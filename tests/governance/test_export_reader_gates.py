@@ -31,6 +31,8 @@ GATE_CALLS = frozenset({
 EXPORT_OPTION = re.compile(r"add_argument\(\s*['\"]--[\w-]*(?:export|full6|package)", re.I)
 
 #: path -> (category, what it reads). Categories: raw-source, not-export.
+MIMIC_CODE_REFERENCE = "raw MIMIC-IV source parquet for the pinned mimic-code conformance reference"
+
 READER_CONTRACTS: dict[str, tuple[str, str]] = {
     "tools/audit_full_concept_dictionary_structure.py": (
         "raw-source", "prepared source tables under --db-root"),
@@ -42,6 +44,8 @@ READER_CONTRACTS: dict[str, tuple[str, str]] = {
         "not-export", "archived run cohort fingerprints and Parquet footer metadata"),
     "tools/build_source_item_catalog.py": (
         "raw-source", "d_labitems / d_items source catalogs under --db"),
+    "tools/conformance/concepts_d2_ld5si.py": ("raw-source", MIMIC_CODE_REFERENCE),
+    "tools/conformance/concepts_d2_ld5v.py": ("raw-source", MIMIC_CODE_REFERENCE),
     "tools/duckdb_raw_parity_census.py": (
         "raw-source", "source tables under --data-path and its own census outputs"),
     "tools/formal_run_receipt.py": (

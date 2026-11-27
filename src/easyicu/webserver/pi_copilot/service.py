@@ -1607,6 +1607,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             return {}
         ext = Path(pi_engine_config.__file__).with_name("extensions") / "subagent" / "index.ts"
         exts = [str(ext)] if ext.is_file() and "subagent" not in config.disabled_tools else []
+        confirm_points = ext.parent.parent / "confirm_points.ts"
+        if "questionnaire" not in config.disabled_tools and confirm_points.is_file():
+            exts.append(str(confirm_points))
         return {"pi_engine": {"tools": pi_engine_registry.catalog(config), "skills": pi_engine_config.load_skills(config), "extensions": exts}}
     def _start_engine_run(self, record: PiSessionRecord, run_id: str, config: EngineConfig, model: Mapping[str, str]) -> RunReceipt:
         workspace = EngineWorkspace(self.workspace_root, str(record.project_id), record.binding.study_context_id or "")
@@ -1618,7 +1621,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 status_code=403,
             )
         source = (
-            {"path": bound["path"], "database": bound["database"], "format": bound.get("format") or "auto"}
+            {
+                "path": bound["path"],
+                "database": bound["database"],
+                "format": bound.get("format") or "auto",
+            }
             if isinstance(bound, Mapping) and bound.get("path") and bound.get("database")
             else {}
         )
@@ -2787,7 +2794,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if record.session_id in self._busy_sessions:
                     # Admission records text only, before any source mutation or
                     # inference. A queued approval cannot acquire future scope.
-                    if (prepared_input.registered_source is not None
+                    if not engine_pi and (prepared_input.registered_source is not None
                         or explicitly_confirms_easyicu_registered_source(provider_text)
                         or is_analyse_both_reply(provider_text)
                         or infer_explicit_turn_actions(provider_text)):
@@ -2809,7 +2816,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # binds another one ends an abandoned folder selection.
         source_before_turn = self._registered_source_identity(record)
         resolve_question_source = (
-            record.agent_mode == "research"
+            not engine_pi
+            and record.agent_mode == "research"
             and record.data_source_authorization.status == "pending"
             and message_origin == "typed"
             and not regenerate_user_entry_id
@@ -2818,7 +2826,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and message_intent in {None, "implement_scientific_question"}
             and infer_research_entry_intent(provider_text) in {"implement_scientific_question", "data_first_entry"}
         )
-        if prepared_input.registered_source is not None:
+        if not engine_pi and prepared_input.registered_source is not None:
             record = self._bind_registered_source_from_message(
                 record,
                 source=prepared_input.registered_source,
@@ -2829,7 +2837,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # action, instead of forcing a second identical confirmation click.
         # The helper still requires an exact validated registry-path match.
         prior_authorization = record.data_source_authorization.model_dump(mode="json")
-        if not resolve_question_source:
+        if not engine_pi and not resolve_question_source:
             self._confirm_registered_source_selected_in_turn(record, user_message=provider_text)
         self._end_selection_superseded_in_turn(
             record,
@@ -2840,10 +2848,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             != prior_authorization
         ):
             self._save_record(record)
+        allowed_actions = () if engine_pi else allowed_actions
         requested_actions = frozenset(
             str(item).strip() for item in allowed_actions if str(item).strip()
         )
-        inferred_actions = infer_explicit_turn_actions(provider_text)
+        inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
         if message_origin == MODEL_OPTION_MESSAGE_ORIGIN:
             # The host marked this text as a clicked option the model wrote.
             # Text inference only proves what the model composed, not what
@@ -2999,7 +3008,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 # Read the original host metadata, not the retry request's
                 # claim about who wrote the text. Legacy turns have no proof.
                 message_origin = str(regenerate_target.get("message_origin") or "unknown")
-            inferred_actions = infer_explicit_turn_actions(provider_text)
+            inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
             if message_origin != "typed":
                 inferred_actions = inferred_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS
             requested_actions = (requested_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS) | (
@@ -3223,6 +3232,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     engine_receipt = self._start_engine_run(active_tool_context.session, job.id, engine_config, model if isinstance(model, Mapping) else {})
                     active_tool_context.pi_engine_receipt = engine_receipt
                     params["run_pids_file"] = str(pi_engine_cancel.pids_file(engine_receipt.run.workspace))
+                    params["run_receipt_path"] = str(engine_receipt.run.workspace / RECEIPT_FILE)
+                    params["bound_db"] = engine_receipt.run.source.get("database", "")
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
                         def _abort() -> None:
@@ -3263,7 +3274,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 refreshed.pi_session_file = (
                     str(state.get("session_file") or "") or refreshed.pi_session_file
                 )
-                if not resolve_question_source:
+                if not engine_pi and not resolve_question_source:
                     self._confirm_registered_source_selected_in_turn(refreshed, user_message=provider_text)
                 self._end_selection_superseded_in_turn(
                     refreshed,

@@ -1,12 +1,15 @@
 import argparse
 import json
+import os
 import subprocess
 import sys
 from contextlib import suppress
+from functools import partial
 from os import killpg
 from pathlib import Path
 from signal import SIGKILL
 from subprocess import DEVNULL
+from time import sleep
 
 from . import edits
 from .locks import _Stop
@@ -36,17 +39,19 @@ def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False, timeout=RUN_T
     for name, path in dirs.items():
         cmd.extend((f"--{name}-dir", str(path)))
     cmd += ["--stub"] if stub else []
+    proc = None
     try:
         out_dir.parent.mkdir(parents=True, exist_ok=True)
-        with subprocess.Popen(
-            cmd, stdout=DEVNULL, stderr=DEVNULL, start_new_session=True
-        ) as proc:
+        stderr = open(f"{out_dir}.stderr", "xb", opener=partial(os.open, mode=0o600))
+        popen_options = dict(stdout=DEVNULL, start_new_session=True)
+        with stderr, subprocess.Popen(cmd, stderr=stderr, **popen_options) as proc:
             try:
                 returncode = proc.wait(timeout=timeout)
             except subprocess.TimeoutExpired:
+                raise _Stop("engine_timeout") from None
+            finally:
                 with suppress(ProcessLookupError):
                     killpg(proc.pid, SIGKILL)
-                raise _Stop("engine_timeout") from None
         if returncode:
             raise subprocess.CalledProcessError(returncode, cmd)
         pre = json.loads((out_dir / "pre.lock").read_text())
@@ -55,6 +60,13 @@ def run_engine(item, skills_dir, task_dir, out_dir, *, stub=False, timeout=RUN_T
             return out_dir
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError):
         pass
+    finally:
+        if proc is not None:
+            with suppress(ProcessLookupError):
+                for _ in range(20):
+                    killpg(proc.pid, 0)
+                    sleep(0.05)
+                raise _Stop("engine_group_not_empty") from None
     raise edits.IntegrityError("engine locks")
 
 

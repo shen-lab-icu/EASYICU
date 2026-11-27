@@ -26,7 +26,7 @@ def ctx(tmp_path):
     for directory in ("manuscript", "receipts", "results"):
         (tmp_path / directory).mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (tmp_path / "manuscript" / name).write_text("Synthetic artifact")
+        (tmp_path / "manuscript" / name).write_text("% Synthetic artifact\n" if name.endswith(".bib") else "Synthetic artifact")
     return ToolContext(
         "session",
         "run",
@@ -276,6 +276,23 @@ def test_frozen_method_arguments_and_hash_remain_stable(ctx):
     assert discovery_safeguards._classify(
         ctx, METHOD, ARGS, digest, spec, digest, 0, receipts
     ) == ("frozen", [], "after_freeze")
+
+
+def test_effect_measure_uses_frozen_endpoints(ctx):
+    args = {"requested_measures": ["OR"]}
+    validator = "pe_validators_effect_measure"
+    row = estimate(endpoint_id="second")
+    record(ctx, row)
+    assert dispatch(validator, args, ctx)["data"]["findings"] == []
+    result = dispatch(validator, {}, ctx)
+    assert [item["code"] for item in result["data"]["findings"]] == [
+        "effect_measure_unspecified"
+    ]
+    freeze(ctx, "first", "second")
+    result = dispatch(validator, {}, ctx)
+    assert [item["code"] for item in result["data"]["findings"]] == [
+        "requested_effect_measure_missing"
+    ]
 
 
 def test_legacy_protocol_uses_supported_estimate_completion(ctx):

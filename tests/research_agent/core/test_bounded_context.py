@@ -5,12 +5,30 @@ from __future__ import annotations
 import pytest
 
 from easyicu.research_agent.agents.core import PlannerAgent
+from easyicu.research_agent.concept_catalog import clinical_definitions
 from easyicu.research_agent.resources import (
     BoundedContextAssembler,
     ContextBudgetExceeded,
     ContextSegment,
 )
-from easyicu.research_agent.schema import CohortDescriptor, ResearchContext
+from easyicu.research_agent.schema import CohortDescriptor, ConceptDescriptor, ResearchContext
+
+
+def test_planner_renders_opt_in_norepi_equiv_definition() -> None:
+    try:
+        spec = ConceptDescriptor(name="norepi_equiv", dtype="float64")
+        group = CohortDescriptor(cohort_name="Synthetic", database="miiv", n_stays=1)
+        query = "Use norepi_equiv_definition=norepi_equiv_interval_v1."
+        task = ResearchContext(research_question=query, cohort=group, variables=[spec])
+        (definition,) = clinical_definitions([spec.name], database="miiv")["items"]
+        desc = definition["description"]
+        messages = PlannerAgent.request_messages(task, planning_contract_context=desc)
+        assert desc in messages[-1].content and "interval-peak" in desc
+        assert "norepi_equiv_interval_v1" in desc
+        assert "dopamine/150 (mimic-code v3.0.1 uses /100)" in desc
+        assert "extra phenylephrine 229630/229632" in desc
+    except Exception as error:
+        pytest.fail(type(error).__name__, pytrace=False)
 
 
 def test_optional_context_is_evicted_as_a_whole_never_mid_string() -> None:

@@ -30,6 +30,7 @@ from easyicu.research_agent.execution.runners.trajectory_stability_executor impo
 )
 from easyicu.research_agent.figures.base import km_estimate
 from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
+from easyicu.research_agent.contracts.table_one import table_one_frame_findings
 from easyicu.research_agent.methods.patient_cluster_survival import (
     bind_groups, clustered_ph_test, cox_fit_arguments, fit_landmark_cox, groups_for,
 )
@@ -39,12 +40,17 @@ from easyicu.research_agent.methods.propensity_weighting import (
 )
 from easyicu.research_agent.methods.table_one import TableOneContractError, _closed_masks, build_grouped_table_one
 from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_estimator
+from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTest
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
 from .receipts import read_builder_definitions
-from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours
+from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
+
+from .tools_methods_tte import TTEParams, run_tte
+
+_LANDMARK_RELATIVE_CLOCKS = {*_FIXED_FOLLOWUP, "los_icu", "icu_death_time_hours"}
 
 
 Column = Annotated[str, StringConstraints(min_length=1, max_length=128, strip_whitespace=True)]
@@ -58,7 +64,6 @@ _IDENTIFIER = re.compile(
     r"|patient[a-z]*stayid|uniquepid|^(?:patient|subject|person|stay|hadm|admission|encounter|icustay)$",
     re.IGNORECASE,
 )
-_SUPPRESSED = "<10"
 
 
 class _Spec(BaseModel):
@@ -69,7 +74,7 @@ Model = TypeVar("Model", bound=_Spec)
 
 
 class TableParams(_Spec, Generic[Model]):
-    table_path: str = Field(description="Workspace-relative tables/ Parquet")
+    table_path: str = Field(description="<ws>-relative tables/ Parquet")
     model: Model
 
 
@@ -79,16 +84,16 @@ class _Grouped(_Spec):
 
 
 class DescribeVariable(_Spec):
+    test: TableOneTest = "none_descriptive_smd_only"
     column: Column
     summary: Literal["both", "mean_sd", "median_iqr", "count_percent"] = "both"
     levels: list[Level] = Field(default_factory=list, max_length=20)
 
 
 class DescribeSpec(_Grouped):
+    p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
-    missing_group: Literal["fail", "exclude_and_report"] = Field(
-        default="fail", description="Rows whose grouping value is missing: fail, or exclude them and report the count",
-    )
+    missing_group: Literal["fail", "exclude_and_report"] = "fail"
 
 
 class _SurvivalGrid(_Grouped):
@@ -148,6 +153,20 @@ class PropensitySpec(RegressionSpec):
     effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
 
 
+class PsmSpec(PropensitySpec):
+    caliper: Annotated[StrictFloat, Field(gt=0, le=1)] | Literal["auto"] | None = None
+
+
+class IptwSpec(PropensitySpec):
+    truncate_quantiles: list[float] | None = Field(None, min_length=2, max_length=2)
+
+    @model_validator(mode="after")
+    def _ordered_quantiles(self) -> IptwSpec:
+        if (bounds := self.truncate_quantiles) and not 0 < bounds[0] < bounds[1] < 1:
+            raise ValueError("truncation quantiles must satisfy 0 < low < high < 1")
+        return self
+
+
 class TrajectorySpec(_Spec):
     features: Covariates = Field(description="Wide table of prespecified continuous trajectory coordinates")
     clusters: int = Field(ge=2, le=10)
@@ -182,8 +201,9 @@ def _minimum(ctx):
 
 
 def _count(n, ctx):
-    if n < _minimum(ctx):
-        return _SUPPRESSED
+    minimum = _minimum(ctx)
+    if n < minimum:
+        return f"<{minimum}"
     step = ctx.config.round_to
     return ((int(n) + step // 2) // step) * step
 
@@ -195,6 +215,7 @@ def _small_cell():
 def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
     metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
     raw_hours = metadata.get(LANDMARK_HOURS_METADATA)
+    hours = None
     if raw_hours is None:
         matches = spec.risk_set != "landmark" and spec.landmark_hours is None
     else:
@@ -207,9 +228,10 @@ def _check_risk_set(spec: _RiskSetSpec, handle) -> None:
     if not matches:
         raise _RiskSetMismatch("Match risk_set and landmark_hours to the table, or rebuild it for the intended risk set.")
     handle.seek(0)
+    return hours
 
 
-def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None):
+def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = None, return_origin=False):
     repeated = sorted({column for column in columns if columns.count(column) > 1})
     if repeated:
         raise _MethodError("Each model role needs its own column; one column was declared in several roles.",
@@ -225,8 +247,7 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
             with os.fdopen(directory.open(path.name, flags), "rb") as handle:
                 if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                     raise OSError("regular file required")
-                if risk_set is not None:
-                    _check_risk_set(risk_set, handle)
+                origin = _check_risk_set(risk_set, handle) if risk_set is not None else None
                 metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
                 semantics = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
                 handle.seek(0)
@@ -244,7 +265,7 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
                 if semantics.get(column + "\0") == "as_recorded":
                     message = 'Unknowns. Rebuild with absence: "assessable_negative".'
                 raise _AbsenceError(message, column=column, kind=kind)
-    return frame
+    return (frame, origin) if return_origin else frame
 
 
 def _complete(frame, columns):
@@ -415,21 +436,28 @@ def _describe(params, ctx):
 
 
 def _table_one(frame, spec, group_levels, levels):
-    return build_grouped_table_one(frame, {
-        "schema_version": "easyicu.table_one/3",
+    required = spec.p_values_required
+    contract = TableOneSpec.model_validate( {
+        "schema_version": f"easyicu.table_one/{1 if required else 3}",
         "group_by": spec.group_by,
         "group_levels": group_levels,
         "missing_group_policy": "exclude_and_report" if spec.missing_group == "exclude_and_report" else "fail_closed",
-        "p_values_required": False,
-        "p_value_adjustment": "not_applicable_data_derived_groups",
+        "p_values_required": required,
+        "p_value_adjustment": "none_descriptive_table" if required else "not_applicable_data_derived_groups",
         "variables": [{
             "name": item.column,
             "summary": item.summary,
             "levels": levels.get(item.column, item.levels),
             "variable_kind": "categorical" if item.summary == "count_percent" else "continuous",
-            "test": "none_descriptive_smd_only",
+            "test": item.test,
         } for item in spec.variables],
     })
+
+    table = build_grouped_table_one(frame, contract)
+    step = AnalysisStep(step_id="describe", intent="Grouped Table 1")
+    if table_one_frame_findings(step, contract, table):
+        raise TableOneContractError("Grouped Table 1 failed its output contract.")
+    return table
 
 
 def _describe_result(spec, table, ctx, missing_group=0):
@@ -440,8 +468,21 @@ def _describe_result(spec, table, ctx, missing_group=0):
     for (variable_order, order), subset in grouped.groupby(["variable_order", "group_order"], sort=False):
         variable = spec.variables[variable_order - 1]
         prefix = [variable.column, f"group_{order}", _count(subset.nonmissing_n.iloc[0], ctx)]
-        missing = _count(int(subset.missing_n.iloc[0]), ctx)
+        missing_n = int(subset.missing_n.iloc[0])
+        obscure_missing = spec.p_values_required and missing_n < 10
+        missing = None if obscure_missing else _count(missing_n, ctx)
         all_groups = grouped.loc[grouped.variable_order.eq(variable_order)]
+        inference = []
+        if spec.p_values_required:
+            p, test = subset[["p_value", "test_name"]].iloc[0]
+            counts = all_groups.nonmissing_n
+            if variable.summary == "count_percent":
+                counts = pd.concat([all_groups["count"], counts - all_groups["count"]])
+            elif all_groups.sd.eq(0).all() and all_groups["mean"].nunique() == 1:
+                p, test = None, "not_testable_no_variation"
+            if ((0 < counts) & (counts < _minimum(ctx))).any():
+                p, test = None, "not_reported_small_cell"
+            inference = [float(p) if pd.notna(p) else None, test]
         if variable.summary == "count_percent":
             # Exact percentages in a partition can reconstruct a sole suppressed cell.
             safe = all(_supported(row.nonmissing_n, ctx, int(row.count)) for row in subset.itertuples())
@@ -452,11 +493,11 @@ def _describe_result(spec, table, ctx, missing_group=0):
                                 for cell in category_rows.itertuples())
                 smd = row.standardized_mean_difference
                 diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
-                rows.append([*prefix, f"level_{level}", count if safe or count == _SUPPRESSED else None,
-                             float(row.percentage) if safe else None, *([None] * 5), *diagnostics])
+                rows.append([*prefix, f"level_{level}", count if safe or isinstance(count, str) else None,
+                             float(row.percentage) if safe else None, *([None] * 5), *diagnostics, *inference])
             continue
         values = [None] * 5
-        if prefix[-1] != _SUPPRESSED:
+        if isinstance(prefix[-1], int):
             row = subset.iloc[0]
             if variable.summary != "median_iqr":
                 values[:2] = [row["mean"], row["sd"]]
@@ -467,7 +508,7 @@ def _describe_result(spec, table, ctx, missing_group=0):
         smd = subset.standardized_mean_difference.iloc[0]
         supported = all(_supported(n, ctx) for n in all_groups.nonmissing_n)
         diagnostics = [missing, float(smd) if supported and pd.notna(smd) else None]
-        rows.append([*prefix, None, None, None, *values, *diagnostics])
+        rows.append([*prefix, None, None, None, *values, *diagnostics, *inference])
     return _result(
         "Grouped Table one computed. Group and category labels follow the declared order.",
         tables=[_group_table(group_rows, events=False), *([ResultTable(
@@ -476,7 +517,7 @@ def _describe_result(spec, table, ctx, missing_group=0):
         )] if missing_group else []), ResultTable(
             id="table_one", title="Grouped Table 1",
             columns=["variable", "group", "n", "category", "count", "percentage",
-                     "mean", "sd", "median", "q25", "q75", "missing_n", "smd"], rows=rows,
+                     "mean", "sd", "median", "q25", "q75", "missing_n", "smd"] + (["p_value", "test_name"] if spec.p_values_required else []), rows=rows,
         )], files=_counts_plot(ctx, "describe", group_rows),
     )
 
@@ -785,26 +826,40 @@ def _propensity(params, ctx, *, kind):
     if limits["min"].max() > limits["max"].min():
         raise _MethodError("The propensity score ranges do not overlap.")
 
-    matching_details = {}
+    details = {}
     if kind == "psm":
-        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity)
+        options = {"caliper": spec.caliper} if spec.caliper is not None else {}
+        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity, **options)
         positions = np.asarray(matching.pairs, dtype=int).ravel()
         analysis = rows.iloc[positions]
         pairs = np.repeat(np.arange(matching.n_pairs), 2)
         _require_arm_support(analysis, spec, ctx)
         _check_binary_terms(analysis, spec.covariates, ctx)
-        matching_details["matching"] = {
+        details["matching"] = {
             "method": matching.method, "caliper": matching.caliper, "seed": matching.random_state,
+            **({"caliper_scale": matching.scale or "probability"} if options else {}),
         }
+        if spec.caliper == "auto":
+            details["matching"]["caliper_rule"] = "0.2 × SD(logit(PS)), Austin (2011)"
         weights = np.zeros(len(rows))
         weights[positions] = 1
         fit_args = {"variance_estimator": "cluster_robust", "cluster_groups": pairs}
     else:
-        weighting = compute_iptw_weights(rows[spec.treatment], propensity)
+        weighting = compute_iptw_weights(
+            rows[spec.treatment], propensity, truncate_quantiles=spec.truncate_quantiles
+        )
         if min(weighting.ess_treated, weighting.ess_control) < _minimum(ctx):
             raise _small_cell()
         analysis = rows
         weights = np.asarray(weighting.weights)
+        fields = ("method", "stabilized", "ess", "ess_treated", "ess_control")
+        details["weighting"] = {key: getattr(weighting, key) for key in fields}
+        for key in ("ess", "ess_treated", "ess_control"):
+            details["weighting"][key] = _count(round(getattr(weighting, key)), ctx)
+        low, high = weighting.truncate_quantiles or (None, None)
+        details["weighting"].update(
+            truncate_low=low, truncate_high=high, ess_formula="Kish (1992) (Σw)²/Σw²"
+        )
         fit_args = {"sample_weights": weights}
 
     fit = fit_estimator(
@@ -821,11 +876,16 @@ def _propensity(params, ctx, *, kind):
         n=_count(len(analysis), ctx), events=_count(int(event.sum()), ctx) if event is not None else None,
     )]
     balance = _balance_table(rows, kind, spec, weights, ctx)
+    before, after = zip(*(row[1:] for row in balance.rows))
+    details["balance_summary"] = {
+        "max_abs_smd_before": None if None in before else max(map(abs, before)),
+        "max_abs_smd_after": None if None in after else max(map(abs, after)),
+    }
     return _result(
         "Propensity adjustment computed. Group 1 is control and group 2 is treated.",
         estimates, [_group_table(_group_rows(groups, ctx, event), events=event is not None), balance],
         files=[_effect_plot(ctx, kind, estimates)],
-        **matching_details,
+        **details,
         estimand="matched_treated_population" if kind == "psm" else "average_treatment_effect",
     )
 
@@ -896,7 +956,7 @@ def _trajectory(params, ctx):
             fields = dict(id=f"trajectory_{group}_{index}", label=f"{group} {feature}",
                           measure="mean", method="observed_data_diagonal_gmm_profile")
             n = _count(len(observed), ctx)
-            if n == _SUPPRESSED:
+            if isinstance(n, str):
                 estimates.append(Estimate(**fields, supported=False, unsupported_reason="small_cell"))
             else:
                 mean = float(observed.mean())
@@ -912,12 +972,18 @@ def _trajectory(params, ctx):
     )
 
 
-def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
+def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResult:
     try:
         if ctx.config.round_to < 10 or ctx.config.round_to % 10:
             raise _MethodError("Count rounding must use a positive multiple of ten.")
         with warnings.catch_warnings(record=True):
-            return run(params, ctx)
+            result = run(params, ctx)
+        if result.status == "ok" and verb:
+            from .advisories import study_advisories
+
+            if advisories := study_advisories(params, ctx, verb=verb):
+                result.data["advisories"] = advisories
+        return result
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
@@ -944,11 +1010,11 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run) -> ToolResult:
 
 def _tool(verb, description, params, run):
     return ToolSpec(f"pe_methods_{verb}", "methods", description, params,
-                    partial(_execute, run=run), mutating=True)
+                    partial(_execute, run=run, verb=verb), mutating=True)
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    _tool("describe", "Generate a grouped Table 1 for declared levels and variables.", TableParams[DescribeSpec], _describe),
+    _tool("describe", "Grouped Table 1.", TableParams[DescribeSpec], _describe),
     _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
     _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test. "
           "Accepts admission or landmark tables.", TableParams[CoxSpec], _cox),
@@ -958,10 +1024,11 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
           TableParams[LandmarkSpec], _landmark),
+    _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
     _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
-          TableParams[PropensitySpec], partial(_propensity, kind="iptw")),
-    _tool("psm", "Estimate an outcome contrast after 1:1 propensity matching and report covariate balance.",
-          TableParams[PropensitySpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture over ≥2 declared time windows.",
+          TableParams[IptwSpec], partial(_propensity, kind="iptw")),
+    _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
+          TableParams[PsmSpec], partial(_propensity, kind="psm")),
+    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates. ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )

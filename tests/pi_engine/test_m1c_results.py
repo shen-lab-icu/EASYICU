@@ -55,7 +55,7 @@ def stub_deliverables(ctx):
     for name in MANUSCRIPT:
         path = ctx.workspace / name
         path.parent.mkdir(exist_ok=True)
-        path.write_bytes(b"synthetic artifact\n")
+        path.write_bytes(b"% synthetic artifact\n")
 
 
 def test_record_updates_named_items_and_replaces_only_supplied_sections(ctx):
@@ -106,6 +106,7 @@ def test_manuscript_smoke_renders_aggregate_table_pdf_and_bibliography(ctx):
                   citation_keys=["strobe_2007"])
     assert result.status == "ok", result.summary
     assert result.files == list(MANUSCRIPT)
+    assert result.data["advisory"]["unresolved_literature_references"] == []
     md, pdf, bib = [ctx.workspace / name for name in MANUSCRIPT]
     assert "## Limitations" in md.read_text() and "Synthetic summary table" in md.read_text()
     assert "../figures/synthetic_trace.png" in md.read_text()
@@ -135,7 +136,7 @@ def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
     assert result.status == "error" and result.error_code == "pdf_render_failed"
     assert result.files == [] and "internal renderer detail" not in result.summary
     for name in MANUSCRIPT:
-        assert (ctx.workspace / name).read_bytes() == b"synthetic artifact\n"
+        assert (ctx.workspace / name).read_bytes() == b"% synthetic artifact\n"
 
 
 def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx):

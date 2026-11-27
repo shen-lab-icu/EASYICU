@@ -53,7 +53,7 @@ def test_pack(tmp_path, fault):
         build_packs(pack, tasks)
 
 
-@pytest.mark.parametrize("fault", "denied work pack link unknown good 0 1".split())
+@pytest.mark.parametrize("fault", "denied work pack link unknown good 0 1 cap".split())
 def test_cli(tmp_path, monkeypatch, fault):
     from tools.evo import run_round
 
@@ -66,6 +66,7 @@ def test_cli(tmp_path, monkeypatch, fault):
     denied = ["EVX01" if fault == "denied" else "EVX03"]
     manifest = tmp_path / "evolve_manifest.json"
     data = dict(evolve=ITEMS, thresholdout_budget=1, denied_to_EVO=denied)
+    data["thresholdout_budget"] += int(fault == "cap")
     raw = json.dumps(data).encode()
     manifest.write_bytes(raw)
     manifest.with_suffix(".sha256").write_text(sha256(raw).hexdigest())
@@ -87,11 +88,12 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
     args = [word for name, path in paths.items() for word in (f"--{name}", str(path))]
     for hook in ("score", "classify", "propose", "decide"):
         args.extend((f"--{hook}-cmd", shlex.join([sys.executable, str(fake), hook])))
+    args.extend(["--max-rounds", "1" if fault == "cap" else "4"])
     if fault == "unknown":
         assert set(run_round.parser()._option_string_actions) == set(args[::2])
         args.append("--unknown")
     stop_reasons = {"0": "budget", "1": "isolation"}
-    if fault != "good" and fault not in stop_reasons:
+    if fault not in {"good", "cap"} and fault not in stop_reasons:
         error = ValueError if fault == "unknown" else locks.IntegrityError
         match = {"denied": "manifest denied", "unknown": None}.get(fault, "custody")
         with pytest.raises(error, match=match):
@@ -128,10 +130,12 @@ json.dump(hooks[sys.argv[1]](), sys.stdout)
     ledger = work / "ledger/ledger.jsonl"
     runner.verify_ledger(ledger)
     entries = list(map(json.loads, ledger.read_text().splitlines()))
+    assert [row["kind"] for row in entries].count("baseline") == 1
     rows = {row["kind"]: row for row in entries}
-    kinds = "run baseline failure_selected candidate reject probe bundle oracle_query promote stop"
+    kinds = "run_started run baseline failure_selected candidate reject probe bundle oracle_query promote stop"
     assert set(rows) == set(kinds.split())
     assert receipt.items() <= rows["run"].items()
     for studies in (entry["studies"] for entry in entries if entry["kind"] == "run"):
         assert studies and all(value == row for value in studies.values())
-    assert rows["oracle_query"]["receipt"]["budget_left"] == 0
+    assert rows["oracle_query"]["receipt"]["budget_left"] == int(fault == "cap")
+    assert rows["stop"]["reason"] == ("max_rounds" if fault == "cap" else "budget")

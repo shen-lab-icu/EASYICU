@@ -9,6 +9,15 @@ on:
       - "src/easyicu/resources.py"
       - "src/easyicu/concept/loader.py"
       - "src/easyicu/data/concept-dict.LOCK.json"
+      - "src/easyicu/data/concept-digests.LOCK.json"
+      - "src/easyicu/concept/definition_identity.py"
+      - "src/easyicu/callbacks.py"
+      - "src/easyicu/concept/callbacks.py"
+      - "src/easyicu/concept/nephrotoxin_coexposure.py"
+      - "src/easyicu/scores/sofa2.py"
+      - "tools/reseal_concept_dict.py"
+      - "tests/governance/test_concept_definition_digests.py"
+      - "CHANGELOG.md"
       - "src/easyicu/data/clinical-contracts.json"
       - "src/easyicu/data/data-sources.json"
       - "src/easyicu/data/sofa2-dict.json"
@@ -37,6 +46,15 @@ on:
       - "src/easyicu/resources.py"
       - "src/easyicu/concept/loader.py"
       - "src/easyicu/data/concept-dict.LOCK.json"
+      - "src/easyicu/data/concept-digests.LOCK.json"
+      - "src/easyicu/concept/definition_identity.py"
+      - "src/easyicu/callbacks.py"
+      - "src/easyicu/concept/callbacks.py"
+      - "src/easyicu/concept/nephrotoxin_coexposure.py"
+      - "src/easyicu/scores/sofa2.py"
+      - "tools/reseal_concept_dict.py"
+      - "tests/governance/test_concept_definition_digests.py"
+      - "CHANGELOG.md"
       - "src/easyicu/data/clinical-contracts.json"
       - "src/easyicu/data/data-sources.json"
       - "src/easyicu/data/sofa2-dict.json"
@@ -114,6 +132,8 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python-version }}
         uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
@@ -173,6 +193,8 @@ jobs:
           python -m pip freeze --all > ci-receipts/resolved-requirements.txt
 
       - name: Run named critical regressions without keyword filtering
+        env:
+          CONCEPT_DIGEST_BASE: ${{ github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before) || format('origin/{0}', github.event.repository.default_branch) }}
         shell: bash
         run: |
           mapfile -t critical_tests < tests/research_agent/critical_regressions.txt

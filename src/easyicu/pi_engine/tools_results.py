@@ -15,7 +15,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO, Literal
 from urllib.parse import quote
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices as Aliases, BaseModel, ConfigDict, Field
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
 from easyicu.research_agent.bibliographic_metadata import (
@@ -25,12 +25,15 @@ from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
 from easyicu.research_agent.literature import _CURATED, LiteratureBundle, manuscript_citable_keys
 from easyicu.research_agent.planning.method_literature import method_literature_citations
 from easyicu.research_agent.reporting.bibtex import render_bibtex
+from easyicu.research_agent.reporting import figure_claim_boundaries
 from easyicu.research_agent.reporting.latex import _LITERATURE_CITATION_PATTERN, scaffold_to_latex
+from easyicu.research_agent.reporting.manuscript_literature import verify_literature_reference_completeness
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
     manuscript_section_specs,
 )
+from easyicu.research_agent.reporting.reporting_checklist import build_record_checklist, build_strobe_checklist
 from easyicu.research_agent.reporting.manuscript_tables import ManuscriptTable
 from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, secure_directory_tree
@@ -38,12 +41,14 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
-from .guard import _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_receipt
 from .replication_artifacts import replication_artifacts
+from .tools_data import bound_source_info
 from .validators_w2 import _measure
 
 _RESULTS = "results/result_tables.json"
+_FIGURE_AUDIT = "results/figure_claim_boundaries.json"
 _MARKDOWN = "manuscript/manuscript.md"
 _PDF = "manuscript/manuscript.pdf"
 _BIB = "manuscript/references.bib"
@@ -64,10 +69,12 @@ _SECTION_KEYS = {
 }
 _IO_ERRORS = (OSError, AuthorityFilesystemError)
 _NONBLOCK = getattr(os, "O_NONBLOCK", 0)
-_BIB_ENTRY = re.compile(r"(?m)^[ \t]*@(?!comment\b|string\b|preamble\b)[a-z]+\s*\{\s*([\w.:-]+)\s*,", re.I)
-_BIB_BRACES = re.compile(r"\\[{}]|[{}]")
-_BIB_FIELD = re.compile(r'(?is)(\w+)\s*=\s*(?:\{((?:[^{}]|\{[^{}]*\})*)\}|"([^"]*)"|(\d+))')
-_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\n+\s*([^#\s])", re.M | re.I)
+_BIB_ENTRY = re.compile(r"@([a-z]+)\s*([{(])", re.I)
+_BIB_SKIP = re.compile(r"(?:%[^\n]*|\s)*")
+_BIB_DELIM = re.compile(r'\\\\|\\[{}"]|[{}()"]')
+_BIB_FIELD = re.compile(r'\s*([\w-]+)\s*=\s*')
+_BIB_PART = re.compile(r'[^\s,{}"=()#%]+')
+_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S", re.M | re.I)
 
 
 class RecordResultsParams(BaseModel):
@@ -94,7 +101,7 @@ class ManuscriptSections(BaseModel):
     results: str
     discussion: str
     limitations: str
-    conclusion: str = ""
+    conclusion: str = Field("", validation_alias=Aliases("conclusion", "conclusions"))
 
 
 class WriteManuscriptParams(BaseModel):
@@ -176,7 +183,7 @@ def _json_bytes(value: Any) -> bytes:
 
 def _read_results(ctx: ToolContext) -> ResultsDocument:
     with _open_artifact(ctx.workspace, _RESULTS) as handle:
-        return ResultsDocument.model_validate(json.load(handle))
+        return ResultsDocument.model_validate(json.load(handle), context={"min_cell": ctx.config.min_cell})
 
 
 def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
@@ -202,6 +209,53 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
             reason = f"{rule['action']} {rule['key']} (missing_policy={rule['missing_policy']})"
         flow.append(FlowStep(step=step, reason=reason, **counts))
     return flow
+
+
+def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> None:
+    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
+    from .validators import _read
+
+    root = ctx.workspace
+    receipts = _events(ctx, _BINDINGS)
+    ideas = (row["idea_id"] for row in receipts if row["event"] == "freeze")
+    specs = (_registered_spec(ctx, idea, receipts) for idea in ideas)
+    protocols = {digest: spec for spec, digest, _ in specs}
+    methods = {}
+    for call in read_analysis(ctx)["analyses"]:
+        if call["tool"].startswith("pe_methods_"):
+            methods.update(dict.fromkeys(call.get("files", []), call))
+
+    def load(path: Path) -> tuple[bytes, Any, bool, Path]:
+        relative = _figure_path(path.relative_to(root).as_posix())
+        call = methods.get(str(relative))
+        artifact = relative if call else relative.with_suffix(".figure_contract.json")
+        with _open_artifact(root, str(relative)):
+            raw = _read(root, str(artifact))
+        if not call:
+            return raw, json.loads(raw), False, root / artifact
+        bound = (protocol := protocols.get(call.get("figure_spec_hash"))) is not None
+        args = call["effective_arguments"]
+        role = (protocol.kind or "frozen") if bound else "exploratory"
+        model = args.get("model", {})
+        threshold = 0 if model.get("treatment") or model.get("group_by") else 1
+        adjusted = len(model.get("covariates") or ()) > threshold or model.get("strata")
+        adjust = "adjusted" if adjusted else "unadjusted"
+        ids = [estimate["id"] for estimate in call["estimates"]]
+        claim = f"{role} {adjust} {call['tool']} on {args['table_path']}: {ids}."
+        if bound and protocol.estimand:
+            claim += f" Estimand: {protocol.estimand}."
+        fields = {
+            "core_claim": claim,
+            "panels": [{"panel_id": "A", "claim": claim}],
+            "cannot_prove": "The recorded analysis alone cannot establish causality or transportability.",
+        }
+        return raw, fields, bound, path
+
+    paths = [root / p for p in dict.fromkeys(document.figures)]
+    audit = figure_claim_boundaries.build_figure_claim_boundary_audit(
+        plan=None, run_dir=root, paths=paths, read_contract=load
+    )
+    _write_artifact(root, _FIGURE_AUDIT, audit.model_dump_json().encode())
 
 
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
@@ -238,12 +292,20 @@ def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
         try:
             merged = prior | updates
             merged["cohort_flow"] = merged.get("cohort_flow") or _builder_flow(ctx)
-            document = ResultsDocument.model_validate(merged)
+            merged["min_cell"] = max(prior.get("min_cell", 10), ctx.config.min_cell)
+            document = ResultsDocument.model_validate(merged, context={"min_cell": ctx.config.min_cell})
             payload = _json_bytes(document.model_dump())
         except ValueError:
             return _error("invalid_results_document", "Results must match the aggregate document schema.")
+        if document.figures:
+            try:
+                _write_figure_boundaries(document, ctx)
+            except (OSError, ValueError, AuthorityFilesystemError):
+                return _error("figure_boundary_write_failed", "Figure audit failed.")
+        elif prior.get("figures"):
+            (ctx.workspace / _FIGURE_AUDIT).unlink(missing_ok=True)
         _write_artifact(ctx.workspace, _RESULTS, payload)
-    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
+    return ToolResult(status="ok", summary="Recorded the aggregate results document.", files=[_RESULTS, _FIGURE_AUDIT] if document.figures else [_RESULTS], data={"superseded": list(dict.fromkeys(superseded))} if superseded else {})
 
 
 def _curated_citations() -> dict[str, CitationRecord]:
@@ -254,19 +316,79 @@ def _curated_citations() -> dict[str, CitationRecord]:
     return {record["key"]: CitationRecord.model_validate(record) for record in records}
 
 
-def _bib_entries(text: str) -> Iterator[tuple[str, str, dict[str, str]]]:
-    for header in _BIB_ENTRY.finditer(text):
-        depth = 1
-        for brace in _BIB_BRACES.finditer(text, header.end()):
-            depth += (brace[0] == "{") - (brace[0] == "}")
-            if depth == 0:
-                fields = {
-                    name.casefold(): braced or quoted or bare or ""
-                    for name, braced, quoted, bare in _BIB_FIELD.findall(text[header.end():brace.start()])
-                }
-                if fields:
-                    yield header[1], text[header.start():brace.end()].strip(), fields
+def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
+    def close(s: str, i: int, ch: str, quote: bool = False) -> int | None:
+        d, q, want = 0, False, {"{": "}", "(": ")", '"': '"'}[ch]
+        for t in _BIB_DELIM.finditer(s, i):
+            if t[0] == '"' and d == 0 and quote:
+                q = not q
+            elif not q and d == 0 and t[0] == want:
+                return t.start()
+            elif (d := d + (t[0] == "{") - (t[0] == "}")) < 0:
+                return None
+
+    macros = {month: month for month in "jan feb mar apr may jun jul aug sep oct nov dec".split()}
+
+    def value(s: str, pos: int) -> tuple[str, int] | None:
+        parts = []
+        while True:
+            pos = len(s) - len(s[pos:].lstrip())
+            if pos == len(s):
+                return None
+            if s[pos] in '{"':
+                if (end := close(s, pos + 1, s[pos])) is None:
+                    return None
+                part, pos = s[pos + 1 : end], end + 1
+            elif match := _BIB_PART.match(s, pos):
+                part, pos = match[0], match.end()
+                if not part.isdecimal():
+                    if part.lower() not in macros:
+                        return None
+                    part = macros[part.lower()]
+            else:
+                return None
+            parts.append(part)
+            pos = len(s) - len(s[pos:].lstrip())
+            if pos == len(s) or s[pos] != "#":
+                return "".join(parts), pos
+            pos += 1
+
+    entries, declarations, pos = [], [], 0
+    while not text.startswith("\ufeff"):
+        if (pos := _BIB_SKIP.match(text, pos).end()) == len(text):
+            return True, entries
+        if not (head := _BIB_ENTRY.match(text, pos)):
+            break
+        kind = head[1].lower()
+        if (end := close(text, head.end(), head[2], kind != "comment")) is None:
+            break
+        body = text[head.end() : end]
+        if kind in {"string", "preamble"}:
+            fm = _BIB_FIELD.match(body) if kind == "string" else None
+            if kind == "string" and not fm:
                 break
+            parsed = value(body, fm.end() if fm else 0)
+            if not parsed or body[parsed[1] :].strip() not in ("", "," if fm else ""):
+                break
+            if fm:
+                macros[fm[1].lower()] = parsed[0]
+                declarations.append(text[head.start() : end + 1])
+        elif kind != "comment":
+            key, sep, rest = body.partition(",")
+            fields, fpos = {}, 0
+            if sep and (key := key.strip()) and not re.search(r'[\s{}()"=#%]', key):
+                while fm := _BIB_FIELD.match(rest, fpos):
+                    if not (parsed := value(rest, fm.end())):
+                        break
+                    fields[fm[1].lower()], fpos = parsed
+                    if not (tail := rest[fpos:].lstrip()).startswith(","):
+                        break
+                    fpos = len(rest) - len(tail) + 1
+            if not fields or rest[fpos:].strip():
+                break
+            entries.append((key, "\n".join([*declarations, text[head.start() : end + 1].strip()]), fields))
+        pos = end + 1
+    return False, entries
 
 
 def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, str]]:
@@ -295,7 +417,8 @@ def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, 
     except FileNotFoundError:
         pass
     records = {}
-    for key, entry, fields in _bib_entries(text):
+    valid, entries = _parse_bibtex(text)
+    for key, entry, fields in entries if valid else ():
         if not fields.get("title"):
             continue
         record = CitationRecord(
@@ -308,29 +431,91 @@ def _packet_citations(ctx: ToolContext) -> dict[str, tuple[CitationRecord, str, 
     return records
 
 
+_CJK_TERMS = {
+    "重症监护": "intensive care icu",
+    "脓毒症 败血症 敗血症 패혈증": "sepsis",
+    "感染性休克": "septic shock",
+    "机械通气 人工呼吸 인공호흡": "mechanical ventilation",
+    "呼吸衰竭": "respiratory failure",
+    "急性呼吸窘迫综合征": "acute respiratory distress syndrome ards",
+    "呼气末正压": "positive end expiratory pressure peep",
+    "潮气量": "tidal volume",
+    "拔管": "extubation",
+    "急性肾损伤": "acute kidney injury aki",
+    "肾脏替代": "renal replacement",
+    "透析": "dialysis",
+    "升压药": "vasopressor vasopressors",
+    "去甲肾上腺素": "norepinephrine",
+    "乳酸": "lactate",
+    "血流动力学": "hemodynamic hemodynamics",
+    "死亡率": "mortality",
+    "生存": "survival",
+    "预后": "prognosis",
+}
+_LIT_STOPWORDS = frozenset("a an and are as at by for from in is of on or the to with".split())
+_CJK_TEXT = r"\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af"
+_LIT_WORD = re.compile(rf"[{_CJK_TEXT}]+|[^\W_{_CJK_TEXT}]+")
+
+
+def _lit_tokens(text: str) -> list[str]:
+    tokens = _LIT_WORD.findall(text.casefold())
+    for aliases, english in _CJK_TERMS.items():
+        if any(term in text for term in aliases.split()):
+            tokens.extend(english.split())
+    return [token for token in tokens if token not in _LIT_STOPWORDS]
+
+
 def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> ToolResult:
-    words = params.query.casefold().split()
+    from collections import Counter
+    from math import log1p
+
+    legacy_words = params.query.casefold().split()
+    terms = set(_lit_tokens(params.query))
     packet = _packet_citations(ctx)
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
     metadata = {"title", "year", "authors", "venue", "doi", "pmid", "url"}
     matches = {}
+    docs = {}
     for key, record in records.items():
         abstract = packet[key][2] if key in packet else ""
-        if not all(word in f"{key} {record.title} {record.venue or ''} {abstract}".casefold() for word in words):
+        heading = f"{key} {record.title}"
+        body = f"{record.venue or ''} {abstract}"
+        freq = Counter(_lit_tokens(heading) * 2 + _lit_tokens(body))
+        haystack = f"{heading} {body}".casefold()
+        exact = all(word in haystack for word in legacy_words)
+        docs[key] = (freq, abstract, exact)
+    size = len(docs)
+    lengths = [sum(freq.values()) for freq, _, _ in docs.values()]
+    average = sum(lengths) / max(1, size) or 1
+    df = Counter(t for freq, _, _ in docs.values() for t in terms.intersection(freq))
+    idf = {t: log1p((size - count + 0.5) / (count + 0.5)) for t, count in df.items()}
+    ranked = {}
+    for key, (freq, _, exact) in docs.items():
+        if exact:
+            ranked[key] = (0, 0.0, "")
             continue
+        hits = sorted(terms.intersection(freq))
+        if not hits:
+            continue
+        norm = 1.2 * (0.25 + 0.75 * sum(freq.values()) / average)
+        score = sum(idf[t] * (2.2 * freq[t]) / (freq[t] + norm) for t in hits)
+        ranked[key] = (1, -score, key)
+    for key in sorted(ranked, key=ranked.__getitem__)[: params.limit]:
+        record = records[key]
+        abstract = docs[key][1]
         item = record.model_dump(include=metadata, exclude_none=True)
         for field in ("year", "pmid"):
             if re.fullmatch(r"[0-9]{1,12}", item.get(field, "")):
                 item[field] = int(item[field])
         snippets = (part[:600].strip() for part in re.split(r"\r?\n|(?<=[.!?])\s+", abstract))
-        if snippet := max((part for part in snippets if part and not _unsafe_text(part)),
-                          key=lambda part: sum(word in part.casefold() for word in words), default=""):
+        safe = (part for part in snippets if part and not _unsafe_text(part))
+        # Stable sorting breaks token-overlap ties by legacy substring overlap.
+        safe = sorted(safe, key=lambda s: -sum(word in s.casefold() for word in legacy_words))
+        if snippet := max(safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""):
             item["abstract"] = snippet
         matches[key] = item
-        if len(matches) == params.limit:
-            break
     return ToolResult(status="ok", summary="Searched the offline literature sources.", data={"citations": matches})
 
 
@@ -350,7 +535,12 @@ def _literature_bundle(
         missing = keys.keys() - citations.keys() - selected
         unresolved.extend(sorted(missing))
         keys = dict.fromkeys(key for key in keys if key not in missing)
-    extra = [citations[key] for key in keys if key not in selected]
+    seen, extra = set(), []
+    for r in (*bundle.citations, *(citations[k] for k in keys if k not in selected)):
+        ids = {v.strip().lower().split("doi.org/")[-1] for v in (r.pmid, r.doi) if v}
+        if r.key in selected or not (ids & seen):
+            seen |= ids
+            extra.extend(() if r.key in selected else (r,))
     staged = {record.key: packet[record.key][1] for record in extra if record.key in packet}
     decisions = [LiteratureScreeningDecision(
         citation_key=key, source="staged_packet", disposition="include", evidence_role="related_context",
@@ -417,11 +607,13 @@ def _binds(call, estimate, endpoint, status):
     roles = (call.get("arguments") or {}).get("model") or {}
     described = "variables" in roles and _describe_variables(call["tool"], roles) or ()
     outcomes = {_endpoint(roles), *(item["column"] for item in described)}
-    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
+    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment", "onset_hours")} - {None}
     covariates = roles.get("covariates", ())
     if endpoint.exposure and endpoint.exposure not in (exposures or covariates):
         return False
     term = endpoint.exposure if not exposures and len(covariates) > 1 else None
+    strategy = roles.get("strategy")
+    term = {"clone_censor": "risk_difference", "msm": "treatment"}.get(strategy, term)
     return (
         endpoint.outcome.key in outcomes
         and call.get("endpoint_id") == endpoint.id
@@ -453,7 +645,7 @@ def _analysis_status(document, ctx):
     for endpoint in protocol.endpoints:
         candidates = {"open"}
         for estimate in (item for item in document.estimates if item.endpoint_id == endpoint.id):
-            status = estimate.completion_status(ctx.config.min_cell).replace(
+            status = estimate.status.replace(
                 "completed_with_suppression", "suppressed"
             )
             if status == "not_estimable":
@@ -474,15 +666,23 @@ def _analysis_status(document, ctx):
         status = "not_completed"
     return {"analysis_status": status, "endpoints": states}
 
-def _render_design(protocol, coverage, document: ToolContext) -> str:
+def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) -> str:
+    from .discovery_safeguards import _LEDGER, _events
+
     if protocol is None:
         return "Design not recorded." + ("\n\nprotocol: missing" if coverage.get("protocol") == "missing" else "")
     lines = []
     design = protocol.model_dump(mode="json", exclude_none=True)
-    for label in ("kind", "estimand", "index_time", "sensitivity_variants"):
+    for label in ("kind", "question", "estimand", "index_time", "sensitivity_variants"):
         value = design.get(label)
         if value is not None:
             lines.append(f"- {label.replace('_', ' ').capitalize()}: {_display(value)}")
+    if spec := protocol.exposure:
+        fields = spec.model_dump(mode="json", exclude_none=True, exclude_defaults=True)
+        lines.append(f"- Exposure: {_display(fields)}")
+    if trial := design.get("target_trial"):
+        keys = ("treatment", "strategies", "time_zero", "grace_period")
+        lines.append(f"- Target trial: {_display({key: trial[key] for key in keys})}")
     states = {key: state for state, keys in coverage.get("endpoints", {}).items() for key in keys}
     for endpoint in protocol.endpoints or ():
         fields = endpoint.model_dump(mode="json", exclude={"id", "outcome"}, exclude_none=True)
@@ -493,8 +693,15 @@ def _render_design(protocol, coverage, document: ToolContext) -> str:
                                     if e.endpoint_id == endpoint.id and e.not_estimable_reason)
             lines.extend(f"  - Reason: {reason}" for reason in reasons)
     idea, parent = protocol.idea_id, protocol.amends
-    if parent:
+    amendments = {
+        event["idea_id"]: event["amends"]
+        for event in _events(ctx, _LEDGER)
+        if event.get("event") == "deviation" and event.get("idea_id") and event.get("amends")
+    }
+    amendments.pop(idea, None)
+    while parent:
         lines.append(f"- Protocol deviation: **{idea}** amends **{parent}**.")
+        idea, parent = parent, amendments.pop(parent, None)
     return "\n".join(lines) or "Design not recorded."
 
 
@@ -507,25 +714,49 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     for call in journal.get("analyses", ()):
         arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
         table = arguments.pop("table_path", None)
-        if "matching" in call:
-            arguments["matching"] = call["matching"]
+        for key in ("matching", "weighting", "balance_summary", "tte_methods"):
+            if key in call:
+                arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
+        if call["tool"] == "pe_methods_describe" and arguments.get("model", {}).get("p_values_required"):
+            names = {r[-1] for t in call.get("tables", ()) for r in t["rows"]}
+            refs = {"welch_t": "Welch (1947)", "chi_square": "Pearson chi-square"}
+            for name in sorted(n for n in names if n and not n.startswith("not_")):
+                calls.append(f"- Table 1: {refs.get(name, name)}.".replace("_", " "))
     identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
     if not identity:
         with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:
             identity = json.load(handle)
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
+    protocol = latest_protocol(ctx)
+    roles = {definition.key: definition.role for definition in document.definitions}
+    if protocol:
+        endpoints = protocol.endpoints or []
+        roles.update((col.key, "covariate") for col in protocol.covariates)
+        roles.update((ep.outcome.key, "outcome") for ep in endpoints)
+        roles.update((ep.exposure, "exposure") for ep in endpoints if ep.exposure)
+        roles[protocol.outcome.key] = "outcome"
+        if trial := protocol.target_trial:
+            roles.update(dict.fromkeys(trial.treatment.concepts, "exposure"))
+        if exposure := protocol.exposure:
+            roles[exposure.key] = "exposure"
     sections = {
-        "Design": _render_design(latest_protocol(ctx), coverage, document),
+        "Design": _render_design(protocol, coverage, document, ctx),
         "Cohort": render_cohort(builds) or "Cohort not recorded.",
-        "Definitions": render_definitions(builds) or "Definitions not recorded.",
+        "Definitions": render_definitions(builds, roles) or "Definitions not recorded.",
         "Statistical analysis": "\n".join(calls) or "Statistical analysis not recorded.",
     }
+    if label := bound_source_info(ctx.source)[1]:
+        sections["Cohort"] += f"\n\nData source: {label}."
     sections["Statistical analysis"] += (
         f"\n\nAnalysis status: {coverage['analysis_status']}.\n\n"
         f"Engine provenance: {_display(provenance) or 'not recorded'}."
+    )
+    sections["Statistical analysis"] += (
+        "\n\nLeakage screening: advisory screen; does not guarantee absence of leakage"
+        " (omits H1-H3 proxies, partial/lambda aliases, inter-procedural/dynamic flows)."
     )
     return "".join(f"\n\n### {heading}\n\n{body}" for heading, body in sections.items())
 
@@ -542,6 +773,60 @@ def _with_table_one(document: ResultsDocument, ctx: ToolContext) -> ResultsDocum
     return document
 
 
+def _reporting_advice(markdown: str, bibliography: LiteratureBundle) -> dict[str, Any]:
+    items: dict[str, Any] = {}
+    for name, build in (("RECORD", build_record_checklist), ("STROBE", build_strobe_checklist)):
+        try:
+            checklist = build(evidence_records=(), bound_manuscript=markdown)
+            # Label checklist numbers so the output guard keeps them as keys.
+            items[name] = {
+                f"item_{item.item_id}": {"status": item.status, "message": item.statement}
+                for item in checklist.items
+                if item.status in {"open", "partial", "researcher_to_complete"}
+            }
+        except ValueError:
+            items[name] = {"status": "unavailable"}
+    try:
+        findings = verify_literature_reference_completeness(bibliography)
+        incomplete = {}
+        for key, reasons in findings.items():
+            if _identifier(key) or _unsafe_text(key):
+                continue
+            label = f"{key} (citation)" if _is_count(_normalize(key)) or key.endswith(" (citation)") else key
+            if _is_count(_normalize(label)):
+                label = f"ref {label}"
+            incomplete[label] = list(reasons)
+        items["incomplete_literature_references"] = incomplete
+    except ValueError:
+        items["literature_completeness"] = {"status": "unavailable"}
+    return items
+
+
+def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[str, list[str]]:
+    from .discovery_safeguards import latest_protocol
+
+    protocol = latest_protocol(ctx)
+    if not protocol or not protocol.endpoints:
+        return {}
+    primary = [item for item in protocol.endpoints if item.priority == "primary"]
+    names = [item.outcome.key.removeprefix("custom:") for item in primary]
+    labels = [(item.id, name if names.count(name) == 1 else item.id) for item, name in zip(primary, names, strict=True)]
+
+    def words(text: str) -> str:
+        return " " + re.sub(r"[\W_]+", " ", text.casefold()).strip() + " "
+
+    def mentions(body: str, *labels: str) -> bool:
+        aliases = "|".join(words(label).strip() or r"(?!)" for label in labels)
+        return bool(re.search(rf"(?<![a-z0-9])(?:{aliases})(?![a-z0-9])", body))
+
+    missing = {}
+    for section in ("abstract", "results"):
+        body = words(prose[section])
+        if gaps := [pair[0] for pair in labels if not mentions(body, *pair)]:
+            missing[section] = gaps
+    return missing
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -555,7 +840,11 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 for spec in manuscript_section_specs()
             }
             coverage = _analysis_status(document, ctx)
+            if gaps := _missing_primary_endpoints(prose, ctx):
+                coverage["missing_primary_endpoints"] = gaps
             sections["methods"] += _recorded_methods(document, ctx, coverage)
+            if label := bound_source_info(ctx.source)[1]:
+                sections["limitations"] += f"\n\nBound data source: {label}; generalizability is limited to this source."
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
@@ -563,7 +852,10 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             tables = _table_exhibits(_with_table_one(document, ctx))
             figure_paths = [_figure_path(path) for path in dict.fromkeys(document.figures)]
             exhibits = _markdown_exhibits(tables, figure_paths)
-            bibliography, bibtex = _literature_bundle(params, document, ctx)
+            unresolved: list[str] = []
+            bibliography, bibtex = _literature_bundle(params, document, ctx, unresolved=unresolved)
+            requested = {*params.citation_keys, *document.citation_keys}
+            unresolved.extend(requested - {key for key, *_ in _parse_bibtex(bibtex)[1]})
             with secure_directory_tree(ctx.workspace, ("manuscript",), create=True) as directory:
                 with TemporaryDirectory(prefix=".render-", dir=directory.path) as temporary:
                     stage = Path(temporary)
@@ -578,7 +870,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     tex_path.write_text(scaffold_to_latex(
                         markdown=markdown, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
-                        figure_paths=pdf_figures, language=params.language, source_database=document.database,
+                        figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
                     if not rendered.success:
@@ -595,8 +887,10 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+    advisory = _reporting_advice(markdown_payload, bibliography)
+    advisory["unresolved_literature_references"] = sorted({key for key in unresolved if not _unsafe_text(key)})
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
-                      data={**coverage}, files=list(_MANUSCRIPT))
+                      data={**coverage, "advisory": advisory}, files=list(_MANUSCRIPT))
 
 
 def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ctx: ToolContext) -> dict:
@@ -606,7 +900,7 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         missing[path] = {"code": code, "explanation": explanation}
 
     def suppressed(value: int | None) -> bool:
-        return value is not None and value < ctx.config.min_cell
+        return value is not None and value < max(document.min_cell, ctx.config.min_cell)
 
     def count(value: int | None, path: str, reason: str = "The count was not reported.") -> int | None:
         if suppressed(value):
@@ -654,8 +948,6 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
     for estimate in document.estimates:
         path = f"estimates.{estimate.id}"
         row = estimate.model_dump(exclude={"ci_low", "ci_high"}, exclude_none=True)
-        if "status" in row:
-            row["status"] = estimate.completion_status(ctx.config.min_cell)
         hide = (
             suppressed(estimate.n)
             or suppressed(estimate.events)
@@ -699,7 +991,15 @@ def _delivery_results(document: ResultsDocument, params: ExportPackageParams, ct
         "estimates": estimates,
         "intervals": intervals,
         "missing_reasons": missing,
+        **_landmark_metadata(ctx),
     }
+
+
+def _landmark_metadata(ctx: ToolContext) -> dict[str, Any]:
+    from .validators_w2 import _timing_records
+
+    *_, hours = _timing_records(ctx)
+    return {"landmark_hours": hours, "time_origin": "icu_landmark"} if hours else {}
 
 
 def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:
@@ -709,8 +1009,9 @@ def _file_entry(relative: str, payload: bytes) -> dict[str, str | int]:
 def _empty_bibliography(root: Path) -> bool:
     with _open_artifact(root, _BIB) as handle:
         bibtex = handle.read().decode("utf-8")
-    if next(_bib_entries(bibtex), None) is not None:
-        return False
+    valid, entries = _parse_bibtex(bibtex)
+    if not valid or entries:
+        return not valid
     with _open_artifact(root, _MARKDOWN) as handle:
         markdown = handle.read().decode("utf-8")
     return bool(_LITERATURE_CITATION_PATTERN.search(markdown) or _BACKGROUND.search(markdown))

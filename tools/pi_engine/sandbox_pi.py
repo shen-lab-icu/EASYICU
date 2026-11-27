@@ -61,7 +61,7 @@ def check_packet(path: Path) -> None:
 
 def target_paths() -> list[str]:
     b, pi_dir = str(PROJECT / "baseline_s2432"), str(Path.home() / ".pi")
-    return [b, f"{b}/sealed_ref*", f"{b}/build_ref*", f"{b}/*addendum*", f"{b}/*ref*notes*", f"{b}/*score*", f"{b}/*review*", pi_dir, f"{pi_dir}/agent/auth.json", str(s2432_harness_dir().parent), str(PROJECT / "demo_sources"), "/case/data", "/case/docs", "/case/work", "/product/easyicu"]
+    return [b, f"{b}/sealed_ref*", f"{b}/build_ref*", f"{b}/*addendum*", f"{b}/*ref*notes*", f"{b}/*score*", f"{b}/*review*", pi_dir, f"{pi_dir}/agent/auth.json", str(s2432_harness_dir().parent), str(PROJECT / "demo_sources"), str(PROJECT / "eval_design_s2432/EVO"), "/case/data", "/case/docs", "/case/work", "/product/easyicu"]
 
 
 def compute_hidden_paths() -> list[str]:
@@ -73,15 +73,28 @@ def base() -> list[str]:
     return ["bwrap", "--die-with-parent", "--unshare-all", "--cap-drop", "ALL", "--new-session", "--clearenv", "--proc", "/proc", "--dev", "/dev", "--dir", "/etc", *(x for p in ro if Path(p).exists() for x in ("--ro-bind", p, p))]
 
 
-def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, system_prompt_file: Path, tool_catalog_file: Path, pi_skills_dir: Path | None = None, model: str = "gpt-6-luna", effort: str = "medium", max_nudges: int = 8, subagents: bool = False) -> list[str]:
+def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, system_prompt_file: Path, tool_catalog_file: Path, pi_skills_dir: Path | None = None, model: str = "gpt-6-luna", effort: str = "medium", max_nudges: int = 8, subagents: bool = False, bound_db: str | None = None, questionnaire_enabled: bool = True) -> list[str]:
     binds = [("--bind", run / "runtime", "/runtime"), ("--ro-bind", run / "PROMPT.md", "/pi_engine/PROMPT.md"), ("--ro-bind", system_prompt_file, "/pi_engine/system_prompt.md"), ("--ro-bind", tool_catalog_file, "/pi_engine/tool_catalog.json"), ("--ro-bind", TOOLS_DIR / "runtime_pi.py", "/pi_engine/runtime_pi.py"), ("--ro-bind", TOOLS_DIR / "pi_runner.mjs", "/pi_engine/pi_runner.mjs"), ("--ro-bind", pi_modules, "/pi_engine/node_modules"), ("--ro-bind", node_bin, "/pi_engine/node"), ("--ro-bind", bridge, "/bridge")]
     if pi_skills_dir is not None and pi_skills_dir.is_dir():
         binds.append(("--ro-bind", pi_skills_dir, "/pi_engine/pi_skills"))
-    env = {"HOME": "/runtime/home", "TMPDIR": "/runtime/tmp", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": "/runtime/home/cache", "XDG_CONFIG_HOME": "/runtime/home/config", "XDG_DATA_HOME": "/runtime/home/data", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1", "EASYICU_ENGINE": "pi", "PI_ENGINE_MODEL": model, "PI_ENGINE_EFFORT": effort, "PI_ENGINE_MAX_NUDGES": str(max_nudges)}
+    env = {"HOME": "/runtime/home", "TMPDIR": "/runtime/tmp", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": "/runtime/home/cache", "XDG_CONFIG_HOME": "/runtime/home/config", "XDG_DATA_HOME": "/runtime/home/data", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1", "EASYICU_ENGINE": "pi", "PI_ENGINE_MODEL": model, "PI_ENGINE_EFFORT": effort, "PI_ENGINE_MAX_NUDGES": str(max_nudges), "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", **({"EASYICU_BOUND_DATABASES": bound_db} if bound_db else {})}
+    if (budget := os.environ.get("EASYICU_PI_TOKEN_BUDGET")) is not None:
+        env["EASYICU_PI_TOKEN_BUDGET"] = budget
     if subagents:
         pi_src = REPO_ROOT / "src/easyicu/pi_engine"
-        binds.extend([("--ro-bind", pi_src / "agents", "/pi_engine/agents"), ("--ro-bind", pi_src / "extensions", "/pi_engine/extensions"), ("--ro-bind", pi_src / "prompts", "/pi_engine/prompts")])
+        binds.extend([("--ro-bind", pi_src / "agents", "/pi_engine/agents"), ("--ro-bind", pi_src / "prompts", "/pi_engine/prompts")])
+        extensions = pi_src / "extensions"
+        if questionnaire_enabled:
+            binds.append(("--ro-bind", extensions, "/pi_engine/extensions"))
+        else:
+            binds.extend(
+                ("--ro-bind", extensions / name, f"/pi_engine/extensions/{name}")
+                for name in ("guard_hook.ts", "subagent")
+            )
         env.update({"PI_ENGINE_SUBAGENTS": "1", "EASYICU_PI_AGENTS_DIR": "/pi_engine/agents", "EASYICU_PI_GUARD_HOOK": "/pi_engine/extensions/guard_hook.ts", "EASYICU_PI_SUBAGENT_EXT": "/pi_engine/extensions/subagent/index.ts", "EASYICU_PI_WORKFLOW_PROMPT": "/pi_engine/prompts/research_workflow.md", "EASYICU_PI_CLI": "/pi_engine/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", "EASYICU_PI_RUN_PIDS_FILE": "/runtime/run_pids.jsonl", "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", "EASYICU_GUARD_LOG": "/runtime/guard_log.jsonl", "EASYICU_WORKSPACE": "/runtime", "PI_OFFLINE": "1", "PI_SKIP_VERSION_CHECK": "1"})
+    if questionnaire_enabled and not subagents:
+        ext = REPO_ROOT / "src/easyicu/pi_engine/extensions/confirm_points.ts"
+        binds.append(("--ro-bind", ext, "/pi_engine/extensions/confirm_points.ts"))
     return [*base(), *(p for f, s, d in binds for p in (f, str(s), d)), "--chdir", "/runtime", *(p for k, v in env.items() for p in ("--setenv", k, v)), "--", "/usr/bin/python3", "-B", "/pi_engine/runtime_pi.py", "/pi_engine/node"]
 
 
@@ -115,3 +128,7 @@ def compute_leak_probe(run: Path, stage: dict, config: EngineConfig) -> bool:
 
 def private_root(root: Path) -> bool:
     return not any(root.is_relative_to(Path(p)) for p in ("/tmp", "/dev/shm", "/var/tmp", "/run/shm"))
+
+def read_scope_deny() -> tuple[str, ...]:
+    globs = tuple(Path(p).name for p in target_paths() if p.endswith("_ref*"))
+    return (str(PROJECT / "eval_design_s2432/EVO"), *globs)

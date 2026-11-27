@@ -43,6 +43,8 @@ import logging
 from ..base import BaseICULoader
 from ..concept.catalog import C565_RENAL_HISTORY_CONCEPTS, VENT_SETTINGS_CONCEPTS
 from ..concept.data_source_contract import ConceptDataSourceStorage
+from ..concept.definition_identity import resolve_definition_id
+from ..concept.interval_nee import KEY as INTERVAL_NEE_KEY
 from ..concept.stay_tables import selected_stay_ids
 from ..storage_layout import StorageIntegrityError
 from ..value_failures import TYPED_VALUE_FAILURES
@@ -1094,6 +1096,70 @@ def _memory_policy_isolates_batches(total_patients: Optional[int]) -> bool:
     return total_patients > 120000
 
 
+_KDIGO_HISTORY = ("stay_attributed_v1", ("history_definition",))
+_KDIGO_URINE = ("collection_trimmed_v1", ("uo_definition",))
+_KDIGO_DEFINITION_OPTIONS = {
+    "kdigo_creat": _KDIGO_HISTORY,
+    "kdigo_creatinine_input": _KDIGO_HISTORY,
+    "kdigo_uo": _KDIGO_URINE,
+    "kdigo_urine_input": _KDIGO_URINE,
+    "kdigo_aki": (None, ("history_definition", "uo_definition")),
+}
+
+
+_DEFINITION_ALTERNATIVES = {
+    ("sep3", "zero_baseline"): ("baseline_sofa", "zero", ()),
+}
+
+
+def registered_definition_versions(key, source):
+    versions = [
+        variant
+        for (concept, variant), (_, _, sources) in _DEFINITION_ALTERNATIVES.items()
+        if concept == key and (not sources or source in sources)
+    ]
+    if key in _KDIGO_DEFINITION_OPTIONS and source == "miiv":
+        versions.append("mimic_code_v3_0_1")
+    if key == "norepi_equiv" and source in ("miiv", "miiv_demo"):
+        versions.append(INTERVAL_NEE_KEY)
+    return {variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}} for variant in versions}
+
+
+def _check_sep3_baseline_mix(concepts):
+    other_roots = {"sep3_sofa1", "sep3_sofa2", "sepsis3_sofa1", "sepsis3_sofa2"}
+    if other_roots.intersection(concepts):
+        raise ValueError("sep3@zero_baseline cannot be combined with another Sepsis-3 baseline consumer")
+
+
+def resolve_definition_versions(definition_versions, kwargs=None):
+    """Validate definition pins and route selectable versions to loader options."""
+    if definition_versions is None:
+        return ()
+    if not isinstance(definition_versions, Mapping):
+        raise TypeError("definition_versions must be a mapping")
+    pins = []
+    options_kwargs = {} if kwargs is None else kwargs
+    for key, version in definition_versions.items():
+        default_id = resolve_definition_id(key)
+        option_default, options = _KDIGO_DEFINITION_OPTIONS.get(key, (None, ()))
+        if version is None or version == option_default:
+            continue
+        value = version
+        if key == "norepi_equiv" and version == INTERVAL_NEE_KEY:
+            options = ("norepi_equiv_definition",)
+        elif (route := _DEFINITION_ALTERNATIVES.get((key, version)) if isinstance(version, str) else None):
+            option, value, _ = route
+            options = (option,)
+        elif not (options and version == "mimic_code_v3_0_1"):
+            options = ()
+            if resolve_definition_id(key, version=version) == default_id:
+                continue
+        for option in options:
+            if options_kwargs.setdefault(option, value) != value:
+                raise ValueError(f"Pin {key} conflicts with {option}")
+        pins.append((key, f"{key}@{version}"))
+    return tuple(sorted(pins))
+
 @_one_resolver_per_call
 def load_concepts(
     concepts: Union[str, List[str]],
@@ -1126,6 +1192,7 @@ def load_concepts(
     memory_efficient: bool = False,  # 🆕 内存优化模式（压缩数据类型）
     require_bounded_sample: bool = False,
     allow_unbounded_fallback: bool = False,
+    definition_versions: Mapping[str, str | None] | None = None,
     **kwargs,
 ) -> Union[pd.DataFrame, Dict[str, pd.DataFrame]]:
     """
@@ -1264,6 +1331,9 @@ def load_concepts(
     requested_concepts = list(concepts_list)
     if _concepts_need_sofa2(concepts_list):
         use_sofa2 = True
+    if pins := resolve_definition_versions(definition_versions, kwargs):
+        kwargs["_definition_version_pins"] = pins
+
 
     # 2026-05-20: SPECIAL_CONCEPTS dispatch — these concepts are NOT in
     # concept-dict.json. The webapp routes them through dedicated loader
@@ -1327,8 +1397,18 @@ def load_concepts(
     }
     # Microbiology culture-positivity (microbiology.py).
     _MICRO_OUTPUTS = {"culture_positive", "bld_culture_positive"}
+    from ..scores.kdigo_aki import _is_stock
+
     _requested = set(concepts_list)
-    _need_kdigo = _requested & _KDIGO_OUTPUTS
+    stock_concepts = {}
+    history, urine = "stay_attributed_v1", "collection_trimmed_v1"
+    if _is_stock(kwargs.get("history_definition", history), history):
+        stock_concepts = {c: c for c in _KDIGO_BUNDLE_OUTPUTS if c.startswith("creat_")}
+        stock_concepts.update(kdigo_creat="aki_stage_creat", kdigo_aki="aki_stage")
+    if _is_stock(kwargs.get("uo_definition", urine), urine):
+        stock_concepts.update(kdigo_uo="aki_stage_uo", kdigo_aki="aki_stage")
+    stock_requested = _requested & stock_concepts.keys()
+    _need_kdigo = (_requested & _KDIGO_OUTPUTS) | stock_requested
     _need_circ = _requested & _CIRC_OUTPUTS
     _need_comorb = _requested & _COMORB_OUTPUTS
     _need_outcome = _requested & _OUTCOME_OUTPUTS
@@ -1358,6 +1438,9 @@ def load_concepts(
                     f"patient_ids 收到字符串 '{patient_ids}'，看起来是数据库名。"
                     f"请使用关键字参数: load_concepts(concepts, database='{patient_ids}')"
                 )
+
+    if ("sep3", "sep3@zero_baseline") in (kwargs.get("_definition_version_pins") or ()):
+        _check_sep3_baseline_mix(requested_concepts)
 
     if patient_ids is None:
         id_kwargs = [
@@ -1975,8 +2058,8 @@ def load_concepts(
         special_dict: Dict[Union[str, tuple[str, ...]], pd.DataFrame] = {}
         if _need_kdigo:
             try:
-                current_requested = _need_kdigo & _KDIGO_BUNDLE_OUTPUTS
-                legacy_requested = _need_kdigo & _KDIGO_LEGACY_OUTPUTS
+                current_requested = (_need_kdigo & _KDIGO_BUNDLE_OUTPUTS) - stock_requested
+                legacy_requested = (_need_kdigo & _KDIGO_LEGACY_OUTPUTS) | stock_requested
                 aki_frames = []
                 if current_requested:
                     from ..scores.aki_profiles import load_renal_aki_bundle
@@ -2001,8 +2084,15 @@ def load_concepts(
                         max_patients=effective_max_patients,
                         verbose=verbose,
                         preloaded_data=_pre or None,
+                                     **{
+                                         k: kwargs[k]
+                                         for k in ("history_definition", "uo_definition")
+                                         if k in kwargs
+                                     },
                     )
                     if isinstance(legacy_aki, pd.DataFrame) and not legacy_aki.empty:
+                        for key in stock_requested:
+                            legacy_aki[key] = legacy_aki[stock_concepts[key]]
                         aki_frames.append((legacy_aki, legacy_requested))
                 for aki_df, requested_outputs in aki_frames:
                     from ..scores.kdigo_aki import detect_time_col

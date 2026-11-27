@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -40,12 +41,20 @@ function matchRoleTools(entries, rawPatterns) {
   const rx = rawPatterns.split(",").map((p) => p.trim()).filter((p) => p.startsWith("pe_")).map((p) => new RegExp(`^${p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`));
   return rx.length ? entries.filter((e) => rx.some((r) => r.test(e.name))) : [];
 }
+function resolveGuardHookPath(env) {
+  const guardPath = path.resolve(env.EASYICU_PI_GUARD_HOOK?.trim() ?? "/pi_engine/extensions/guard_hook.ts");
+  try {
+    if (fs.statSync(guardPath).isFile() && createHash("sha256").update(fs.readFileSync(guardPath)).digest("hex") === "6c1881d5d6168db319e7aec0277950e1de4bdefcd6fa01d7ab0f92e36764c2d6") return guardPath;
+  } catch { /* Unreadable hooks cannot authorize dispatch. */ }
+  throw new Error("Subagent guard_hook missing or unverified");
+}
 export function buildSubagentLoaderConfig(env = process.env) {
   if (!/^(1|true)$/i.test(String(env.PI_ENGINE_SUBAGENTS ?? "").trim())) return null;
+  const guardPath = resolveGuardHookPath(env);
   const workflowPath = env.EASYICU_PI_WORKFLOW_PROMPT || "/pi_engine/prompts/research_workflow.md";
   const workflowText = fs.existsSync(workflowPath) ? fs.readFileSync(workflowPath, "utf8").trim() : "";
   return {
-    additionalExtensionPaths: [env.EASYICU_PI_GUARD_HOOK || "/pi_engine/extensions/guard_hook.ts", env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts"],
+    additionalExtensionPaths: [guardPath, env.EASYICU_PI_SUBAGENT_EXT || "/pi_engine/extensions/subagent/index.ts", ...(fs.existsSync(env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])],
     appendSystemPrompt: workflowText ? [`# Workflow\n\n${workflowText}`] : [],
   };
 }
@@ -65,6 +74,29 @@ export default function registerBridgeExtension(pi) {
     });
   }
 }
+// Thin equivalent of ShellBudgetGuard token budget (src/easyicu/webserver/pi_copilot/node_app/src/shell-budget.mjs:44,:66,:226; main.mjs:38,:1510).
+function parseTokenBudget() {
+  const raw = process.env.EASYICU_PI_TOKEN_BUDGET;
+  if (raw === undefined) return null;
+  const budget = Number(raw);
+  if (/\D/.test(raw) || !Number.isSafeInteger(budget) || budget <= 0) throw new Error("Invalid EASYICU_PI_TOKEN_BUDGET");
+  return budget;
+}
+function sessionConsumedTokens(session) {
+  const total = session?.getSessionStats?.()?.tokens?.total;
+  if (Number.isFinite(total) && total >= 0) return total;
+  return (session?.messages ?? []).reduce((s, m) => s + (m?.role === "assistant" && Number.isFinite(m.usage?.totalTokens) ? m.usage.totalTokens : 0), 0);
+}
+function recordStopReason(reason, env = process.env) {
+  const p = env.EASYICU_RUN_RECEIPT_PATH || (fs.existsSync("/runtime") ? "/runtime/receipts/run_receipt.json" : "");
+  if (!p) return;
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  let data = {};
+  try { data = JSON.parse(fs.readFileSync(p, "utf8")) || {}; } catch {}
+  const tmp = `${p}.tmp.${process.pid}`;
+  fs.writeFileSync(tmp, `${JSON.stringify({ ...data, stop_reason: reason }, null, 2)}\n`, "utf8");
+  fs.renameSync(tmp, p);
+}
 // A text-only turn ends pi's prompt(); the study is finished only once pe_export_package succeeds
 // with a completed analysis. An export marked not completed is honest, but while budget remains it is not an end.
 let exported = false;
@@ -79,6 +111,7 @@ const INCOMPLETE_NUDGE = "The exported package records the analysis as not compl
   + "If the bibliography is empty, find supporting sources with pe_literature_search and record their citation_keys. "
   + "Then record the result, rewrite the manuscript and export again. For each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code.";
 if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
+  const tokenBudget = parseTokenBudget();
   const customTools = JSON.parse(fs.readFileSync(process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
     name: e.name, label: e.name, description: e.description || e.name,
     parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
@@ -92,14 +125,14 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
         result = {};
       }
       if (result?.status === "ok") {
-        exported = ["completed", "completed_not_estimable"].includes(result.data?.analysis_status);
+        exported ||= ["completed", "completed_not_estimable"].includes(result.data?.analysis_status);
         incomplete = !exported;
       }
     }
       return { content: [{ type: "text", text }], details: {} };
     },
   }));
-  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: true } });
+  const settingsManager = SettingsManager.inMemory({ retry: { enabled: false, maxRetries: 0 }, cacheWarming: "off", compaction: { enabled: tokenBudget === null } });
   const modelRuntime = await ModelRuntime.create({ allowModelNetwork: false });
   modelRuntime.registerProvider("s2432", { baseUrl: process.argv[2], apiKey: "local-bridge", api: "openai-responses", models: [providerModelSpec()] });
   const model = modelRuntime.getModel("s2432", modelId);
@@ -108,18 +141,33 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   if (sub) {
     process.env.PI_ENGINE_BASE_URL = process.argv[2];
     const exts = (process.env.EASYICU_PI_SUBAGENT_EXTENSIONS || "").split(path.delimiter).filter(Boolean);
-    if (!exts.includes(HERE_FILE)) process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = [...exts, HERE_FILE].join(path.delimiter);
+    for (const ext of [sub.additionalExtensionPaths[0], HERE_FILE]) if (!exts.includes(ext)) exts.push(ext);
+    process.env.EASYICU_PI_SUBAGENT_EXTENSIONS = exts.join(path.delimiter);
   }
-  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(sub ? { additionalExtensionPaths: sub.additionalExtensionPaths } : {}) });
+  const questionnaireEnabled = customTools.some(t => t.name === "questionnaire");
+  const extPaths = [...new Set([...(sub?.additionalExtensionPaths ?? []), ...(questionnaireEnabled && fs.existsSync(process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts") ? [process.env.EASYICU_PI_CONFIRM_EXT || "/pi_engine/extensions/confirm_points.ts"] : [])])];
+  const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true, noSkills: true, noContextFiles: true, noPromptTemplates: true, noThemes: true, systemPrompt: fs.readFileSync("/pi_engine/system_prompt.md", "utf8"), appendSystemPrompt: [...collectSkillPrompts("/pi_engine/pi_skills"), ...(sub?.appendSystemPrompt ?? [])], ...(extPaths.length ? { additionalExtensionPaths: extPaths } : {}) });
   await resourceLoader.reload();
-  const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools, tools: sub ? [...customTools.map((t) => t.name), "subagent"] : customTools.map((t) => t.name) });
+  if (sub && !resourceLoader.getExtensions().extensions.some((ext) => ext.resolvedPath === sub.additionalExtensionPaths[0] && ext.handlers.has("tool_call"))) throw new Error("Subagent guard hook did not register");
+  const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
+  const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
-    let input = fs.readFileSync(0, "utf8");
+      const budgetReached = () => tokenBudget !== null && sessionConsumedTokens(session) >= tokenBudget;
+  if (tokenBudget !== null) {
+    const stream = session.agent.streamFunction;
+    session.agent.streamFunction = (...args) => {
+      if (budgetReached()) throw new Error("budget_exhausted");
+      return stream(...args);
+    };
+  }
+  let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
+    if (exported) break;
+      if (budgetReached()) { recordStopReason("budget_exhausted"); break; }
       const last = session.messages.at(-1);
       if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
-      if (exported || nudges >= MAX_NUDGES || Date.now() > deadline) break;
+      if (nudges >= MAX_NUDGES || Date.now() > deadline) { if (Date.now() > deadline) recordStopReason("wall_clock"); break; }
       input = incomplete ? INCOMPLETE_NUDGE : NUDGE;
     }
   } finally { session.dispose(); }

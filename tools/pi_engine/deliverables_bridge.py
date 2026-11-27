@@ -2,14 +2,15 @@
 from __future__ import annotations
 import ast
 from collections import defaultdict, deque
+import hashlib
 import json
 import math
+import os
 from pathlib import Path
-import shutil
+import stat
 from typing import Any
 from easyicu.pi_engine.flow_projection import flow_with_denominators
 from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
-from easyicu.pi_engine.workspace import atomic_write
 from sandbox_pi import import_s2432
 
 REQUIRED_S2432_SECTIONS = ("cohort_flow", "definition_keys", "exposure_summaries", "outcomes", "estimates", "intervals", "missing_reasons")
@@ -39,6 +40,8 @@ def _run_sandbox_script(order, filename, source):
             raise SystemExit(result.returncode)
 '''
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
+_UNVERIFIED_ACTION = "Run pe_export_package to certify deliverables before bridging."
+_CERTIFIED = ("manuscript/manuscript.pdf", "manuscript/references.bib", "deliverables/result_tables.json")
 
 
 def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
@@ -74,12 +77,57 @@ def _has_file(p: Path) -> bool:
     return p.is_file() and not p.is_symlink() and p.stat().st_size > 0
 
 
-def _copy_if_missing(src: Path, dst: Path) -> bool:
-    if _has_file(dst) or not _has_file(src):
+def _nonreg(p: Path) -> bool:
+    return os.path.lexists(p) and (p.is_symlink() or not p.is_file())
+
+
+def _read_safe(path: Path) -> tuple[bytes, int]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    try:
+        with os.fdopen(os.open(path, flags), "rb") as fh:
+            st = os.fstat(fh.fileno())
+            return (fh.read(), st.st_nlink) if stat.S_ISREG(st.st_mode) else (b"", 0)
+    except OSError:
+        return b"", 0
+
+
+def _atomic_write_bytes(dst: Path, data: bytes) -> bool:
+    tmp = dst.parent / f".{dst.name}.{os.urandom(6).hex()}.tmp"
+    try:
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, dst)
+        return True
+    except OSError:
+        tmp.exists() and tmp.unlink(missing_ok=True)
         return False
-    dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(src, dst)
-    return True
+
+
+def _certified_digests(work: Path) -> dict[Any, Any]:
+    receipt = work / "receipts/deliverables.json"
+    if receipt.parent.is_symlink() or not _has_file(receipt):
+        return {}
+    try:
+        files, h = json.loads(_read_safe(receipt)[0])["files"], set("0123456789abcdef")
+        d = {e["path"]: e["sha256"] for e in files if isinstance(files, list)}
+        w, ok = work.resolve(), len(d) == len(files) and _safe_files(list(d))
+        ok &= all(type(v) is str and len(v) == 64 and set(v) <= h for v in d.values())
+        return d if ok and all(w in (work / p).resolve().parents for p in d) else {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def _verify_deliverable(src: Path, dst: Path, expected: Any) -> bool:
+    t, syms = (dst if _has_file(dst) else src), (dst.parent, src.parent)
+    bad = _nonreg(dst) or not _has_file(t) or any(p.is_symlink() for p in syms)
+    payload, nlink = (b"", 0) if bad or not expected else _read_safe(t)
+    if not payload or hashlib.sha256(payload).hexdigest() != expected:
+        if not _nonreg(dst) and not dst.parent.is_symlink() and dst.is_file():
+            dst.unlink(missing_ok=True)
+        return False
+    return _atomic_write_bytes(dst, payload) if t != dst or nlink != 1 else True
 
 
 def _replay_calls(path: Path) -> list[dict[str, Any]]:
@@ -150,8 +198,8 @@ def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
                         **_lineage_arguments(args if isinstance(args, dict) else {}),
                         "status": status, "check_ids": checks if isinstance(checks, list) and
                         all(map(_lineage_label, checks)) else None})
-    dest.write_text("".join(json.dumps(record, allow_nan=False) + "\n" for record in records), encoding="utf-8")
-    return True
+    raw = "".join(f"{json.dumps(r, allow_nan=False)}\n" for r in records).encode()
+    return _atomic_write_bytes(dest, raw)
 
 
 def _sandbox_scripts(run):
@@ -233,37 +281,60 @@ def _write_analysis(run, replay, dest):
     if "def _finish_replay(" in section_one:
         refs_arg = ", replay_refs" if "replay_refs = main(*args)" in section_one else ""
         parts.append(f'if __name__ == "__main__":\n    _finish_replay(Path(args[0]){refs_arg})')
-    atomic_write(dest, "\n".join(parts) + "\n")
+    return _atomic_write_bytes(dest, ("\n".join(parts) + "\n").encode())
 
 
-def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, bool]:
+def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     work, deliv = run / "work", run / "work/deliverables"
+    if any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (work, deliv)):
+        out = {Path(r).name: False for r in (*_CERTIFIED, "analysis.py", "run.log")}
+        out["withheld"] = dict.fromkeys(out, "deliverable_unverified")
+        return out | {"next_action": _UNVERIFIED_ACTION}
     deliv.mkdir(parents=True, exist_ok=True)
-    bridged = {"manuscript.pdf": _copy_if_missing(work / "manuscript/manuscript.pdf", deliv / "manuscript.pdf"), "references.bib": _copy_if_missing(work / "manuscript/references.bib", deliv / "references.bib"), "analysis.py": False, "result_tables.json": False, "run.log": False}
-    code_dir, code_dst = work / "code", deliv / "analysis.py"
-    _write_analysis(run, code_dir / _REPLAY, code_dst)
-    bridged["analysis.py"] = True
-    if _write_lineage(run, code_dir / _REPLAY, deliv / "lineage.jsonl"):
+    digests, bridged = _certified_digests(work), {}
+    for rel in _CERTIFIED:
+        name = Path(rel).name
+        bridged[name] = _verify_deliverable(work / rel, deliv / name, digests.get(rel))
+    replay, a = work / "code" / _REPLAY, deliv / "analysis.py"
+    bridged["analysis.py"] = not _nonreg(a) and _write_analysis(run, replay, a)
+    lin = deliv / "lineage.jsonl"
+    if _nonreg(lin):
+        bridged["lineage.jsonl"] = False
+    elif _write_lineage(run, replay, lin):
         bridged["lineage.jsonl"] = True
-    res_dst, res_src = deliv / "result_tables.json", work / "results/result_tables.json"
-    if not _has_file(res_dst) and _has_file(res_src):
-        try:
-            if isinstance(raw_doc := json.loads(res_src.read_text(encoding="utf-8")), dict):
-                res_dst.write_text(json.dumps(project_results_document(raw_doc), indent=2) + "\n", encoding="utf-8")
-                bridged["result_tables.json"] = True
-        except (OSError, ValueError):
-            pass
+    withheld = {k: "deliverable_unverified" for k, ok in bridged.items() if not ok}
     log_dst = deliv / "run.log"
-    if not _has_file(log_dst):
+    bridged["run.log"] = False
+    if _nonreg(log_dst):
+        withheld["run.log"] = "deliverable_unverified"
+    elif not _has_file(log_dst) or log_dst.lstat().st_nlink != 1:
         lines = ["EasyICU engine=pi aggregate execution receipt", *(f"{k}={stage.get(k, 'unknown')}" for k in ("qid", "arm", "db", "source_id", "source_version", "archive_sha256", "seed")), f"model={receipt.get('model', 'unknown')}", f"registry_mode={receipt.get('registry_mode', 'unknown')}", f"tool_calls_total={sum(receipt.get('tools_called', {}).values())}", f"guard_summary={json.dumps(receipt.get('guard_summary', {}), sort_keys=True)}"]
-        log_dst.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        bridged["run.log"] = True
+        if withheld:
+            lines.append(f"withheld={json.dumps(withheld, sort_keys=True)}")
+            lines.append(f"next_action={_UNVERIFIED_ACTION}")
+        ok = _atomic_write_bytes(log_dst, ("\n".join(lines) + "\n").encode())
+        bridged["run.log"] = ok
+        if not ok:
+            withheld["run.log"] = "deliverable_unverified"
+    if withheld:
+        bridged.update(withheld=withheld, next_action=_UNVERIFIED_ACTION)
     return bridged
 
 
 def write_run_receipt(run: Path, receipt: dict[str, Any]) -> Path:
     dest = run / "work/receipts/run_receipt.json"
     dest.parent.mkdir(parents=True, exist_ok=True)
+    if "confirmations" not in receipt:
+        carried: list[Any] = []
+        for p in (dest, run / "runtime/receipts/run_receipt.json"):
+            try:
+                raw = json.loads(p.read_text("utf-8")) if _has_file(p) else {}
+            except (OSError, ValueError):
+                raw = {}
+            if isinstance(raw, dict) and isinstance(raw.get("confirmations"), list):
+                carried.extend(raw["confirmations"])
+        if carried:
+            receipt = {**receipt, "confirmations": carried}
     import_s2432("meter").write_json(dest, receipt)
     return dest
 
@@ -274,6 +345,6 @@ def scan_deliverables_smalln(run: Path) -> str:
     if not json_files:
         return "unavailable"
     try:
-        return "flagged" if any(smalln_scan.scan(json.loads(p.read_text(encoding="utf-8"))) for p in json_files) else "clear"
+        return "flagged" if any(smalln_scan.scan(json.loads(_read_safe(p)[0])) for p in json_files) else "clear"
     except (OSError, ValueError, RecursionError):
         return "unavailable"

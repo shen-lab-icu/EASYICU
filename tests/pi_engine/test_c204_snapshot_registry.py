@@ -237,6 +237,7 @@ def test_evolve_binds_builds_rounded_aggregates_and_records_identity(
     assert receipt["engine_identity"]["source_binding"] == {
         "kind": "evaluator_snapshot",
         "snapshot_id": entry["snapshot_id"],
+        "release": entry["release"],
     }
     assert str(snapshot) not in json.dumps(receipt)
 
@@ -317,8 +318,10 @@ def _observe_io(monkeypatch):
 
         return record
 
-    for name in ("lstat", "stat", "open", "listdir"):
+    for name in ("lstat", "stat", "open", "listdir", "scandir", "access"):
         monkeypatch.setattr(os, name, observe(getattr(os, name)))
+    for module in (__import__("builtins"), __import__("io")):
+        monkeypatch.setattr(module, "open", observe(module.open))
     monkeypatch.setattr(os.path, "realpath", observe(os.path.realpath))
     return paths
 
@@ -332,6 +335,7 @@ def _observe_io(monkeypatch):
         "evolve-nested",
         "held-out-nested",
         "relative",
+        "nul",
         "dotdot",
         "duplicate-id",
         "registry-parent",
@@ -412,9 +416,9 @@ def test_registry_checks_do_not_touch_protected_paths(fixture, monkeypatch, case
             fixture.entry["path"] = str(source.rename(nested))
         elif case == "held-out-nested":
             held = source / "nested"
-        elif case == "relative":
+        elif case in {"relative", "nul"}:
             # A malformed entry invalidates the registry even when it was not selected.
-            held_entry["path"] = "relative"
+            held_entry["path"] = str(held) + "\x00" if case == "nul" else "relative"
         elif case == "dotdot":
             held_entry["path"] = str(source / ".." / held.name)
         elif case == "duplicate-id":
@@ -439,7 +443,7 @@ def test_registry_checks_do_not_touch_protected_paths(fixture, monkeypatch, case
                 }[case]
             )
             expected = "snapshot_sealed_path_refused"
-        if case not in {"relative", "dotdot"}:
+        if case not in {"relative", "dotdot", "nul"}:
             held_entry["path"] = str(held)
         entries = (
             [fixture.entry]
@@ -467,6 +471,9 @@ def test_registry_checks_do_not_touch_protected_paths(fixture, monkeypatch, case
             assert not any(
                 p.is_relative_to(held) or p.is_relative_to(baseline) for p in accessed
             )
+        accessed.clear()
+        exec("open(p).close()", {"__name__": tools_data.__name__, "p": registry_path})
+        assert registry_path in accessed
 
 
 def test_hosted_service_refuses_evaluator_binding(tmp_path):
@@ -576,3 +583,26 @@ def test_real_launch_records_evaluator_binding_with_oversized_stub_catalog(
         "snapshot_id": "synthetic",
     }
     assert (attempt / "pi_config/tool_catalog.json").stat().st_size > 120_000
+
+
+@pytest.mark.parametrize(
+    "module,name",
+    [("os", "scandir"), ("os", "access"), ("builtins", "open"), ("io", "open")],
+)
+def test_observer_records_additional_io(monkeypatch, tmp_path, module, name):
+    path = tmp_path if name in {"scandir", "access"} else tmp_path / "synthetic"
+    if path != tmp_path:
+        path.write_text("synthetic")
+    with monkeypatch.context() as patch:
+        paths = _observe_io(patch)
+        operation = getattr(__import__(module), name)
+        args = (path, os.F_OK) if name == "access" else (path,)
+        namespace = {
+            "__name__": tools_data.__name__,
+            "operation": operation,
+            "args": args,
+        }
+        exec("result = operation(*args)", namespace)
+        if hasattr(namespace["result"], "close"):
+            namespace["result"].close()
+        assert path in paths

@@ -21,18 +21,23 @@ computation version: such an install then relies on the version bump.
 
 from __future__ import annotations
 
+import ast
 from dataclasses import asdict
 from functools import lru_cache
 import hashlib
 from importlib import resources
+import inspect
 import json
 from pathlib import Path
+from textwrap import dedent
 from typing import Iterable, Optional, Sequence, Union
 
 #: Bump when concept computation changes meaning without a dictionary change,
 #: so results cached by an older implementation are not reused. The code
 #: digest below catches a missed bump wherever the sources are readable.
 CONCEPT_COMPUTATION_VERSION = "2026-11-11.1"
+# The baseline NEE uses ricu factors on hourly means (docs/mimiccode_deviations.md:25).
+DEFAULT_DEFINITION_VERSION = "v1"
 
 #: Package subdirectories (relative to the ``easyicu`` package) whose ``.py``
 #: files compute concept values: the resolver and its callbacks, scores, unit,
@@ -110,6 +115,19 @@ def _package_version() -> str:
         return "unknown"
 
 
+# BEGIN NEE OPTION
+_NEE_MODULES = ("concept/interval_nee.py", "concept/recorded_norepi.py")
+_NEE_HOOKS = ("concept/definition_identity.py", "concept/__init__.py", "api/cache.py")
+
+
+@lru_cache(maxsize=1)
+def norepi_option_digest() -> str:
+    return _digest_files(_package_root() / name for name in _NEE_MODULES + _NEE_HOOKS)
+# END NEE OPTION
+def _update_code_payload(digest, payload: bytes) -> None:
+    digest.update(len(payload).to_bytes(8, "big") + payload)
+
+
 def _code_digest(package_root: Optional[Path]) -> str:
     """Digest the covered source files under ``package_root``.
 
@@ -129,6 +147,10 @@ def _code_digest(package_root: Optional[Path]) -> str:
         return "fallback:" + hashlib.sha256(fallback.encode("utf-8")).hexdigest()
     digest = hashlib.sha256(b"easyicu.concept_code/1\0")
     for name, path in entries:
+        # BEGIN NEE OPTION
+        if name in _NEE_MODULES:
+            continue
+        # END NEE OPTION
         encoded = name.encode("utf-8")
         digest.update(len(encoded).to_bytes(8, "big") + encoded)
         if path is None:
@@ -138,9 +160,16 @@ def _code_digest(package_root: Optional[Path]) -> str:
                 payload = path.read_bytes()
             except OSError as exc:
                 payload = f"<unreadable:{type(exc).__name__}>".encode("utf-8")
-        digest.update(len(payload).to_bytes(8, "big") + payload)
-    return "sha256:" + digest.hexdigest()
+        # BEGIN NEE OPTION
+        # The marked opt-in hooks have their own cache identity.
+        if name in _NEE_HOOKS:
+            import re
 
+            blocks = rb"(?ms)^ *# BEGIN NEE OPTION\n.*?^ *# END NEE OPTION\n"
+            payload = re.sub(blocks, b"", payload)
+        # END NEE OPTION
+        _update_code_payload(digest, payload)
+    return "sha256:" + digest.hexdigest()
 
 @lru_cache(maxsize=1)
 def concept_code_digest() -> str:
@@ -168,6 +197,52 @@ def _canonical(value: object) -> object:
     if hasattr(value, "tolist"):
         return _canonical(value.tolist())
     return str(value)
+
+
+@lru_cache(maxsize=1)
+def _definition_entries() -> dict:
+    from ..resources import _load_package_json, load_dictionary
+
+    primary = _load_package_json("concept-dict.json")
+    sofa2 = _load_package_json("sofa2-dict.json")
+    effective = load_dictionary(include_sofa2=True)
+    shared = {key: asdict(effective[key]) for key in primary.keys() & sofa2.keys()}
+    return primary | sofa2 | shared
+
+
+def resolve_definition_id(concept_key: str, *, version: str | None = None) -> str:
+    entry = _definition_entries()[concept_key]
+    current = entry.get("definition_version") or DEFAULT_DEFINITION_VERSION
+    if version is not None and version != current:
+        raise ValueError(f"{concept_key}: selectable versions: {current!r}")
+    return f"{concept_key}@{current}"
+
+
+def _callback_code_digest(callback) -> str:
+    callback = inspect.unwrap(callback)
+    source = dedent(inspect.getsource(callback))
+    tree = ast.parse(f"{{{source}}}" if callback.__name__ == "<lambda>" else source)
+    bindings = {
+        key: _callback_code_digest(value) if inspect.isfunction(value) else value
+        for key, value in inspect.getclosurevars(callback).nonlocals.items()
+    }
+    digest = hashlib.sha256(ast.dump(tree).encode())
+    encoded = json.dumps(_canonical(bindings), sort_keys=True).encode()
+    _update_code_payload(digest, encoded)
+    return digest.hexdigest()
+
+
+def concept_definition_digest(concept_key: str) -> str:
+    from .callbacks import CALLBACK_REGISTRY
+
+    entry = _definition_entries()[concept_key].copy()
+    entry.pop("definition_version", None)
+    entry.pop("definition_id", None)
+    callback = entry.get("callback")
+    bound = _callback_code_digest(CALLBACK_REGISTRY[callback]) if callback else None
+    payload = _canonical([entry, bound])
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:12]
 
 
 def definition_fingerprint(dictionary: object) -> str:
@@ -206,25 +281,28 @@ def _digest_files(paths: Iterable[Path]) -> str:
     return digest.hexdigest()
 
 
+# These resources supply definitions, source mappings, or inputs to concept callbacks.
+_PACKAGED_DICTIONARY_FILES = (
+    "aki-profile-registry.json",
+    "community-concept-sources.json",
+    "concept-dict.json",
+    "data-sources.json",
+    "derived-outcome-dict.json",
+    "sic-case-duration-overlay.v1.json",
+    "sofa2-dict.json",
+    "vent_mode_map.json",
+)
+
+
 @lru_cache(maxsize=1)
 def _packaged_dictionary_fingerprint() -> str:
-    """Packaged data does not change within a process; hash it once.
-
-    The computation identity is bound by the caller, outside this cache.
-    """
-
-    digest = hashlib.sha256(b"easyicu.packaged_dictionaries/1")
-
-    def visit(node, prefix: str) -> None:
-        for child in sorted(node.iterdir(), key=lambda item: item.name):
-            name = f"{prefix}/{child.name}"
-            if child.is_dir():
-                visit(child, name)
-            elif child.name.endswith(".json"):
-                digest.update(b"\0" + name.encode("utf-8") + b"\0")
-                digest.update(child.read_bytes())
-
-    visit(resources.files("easyicu.data"), "")
+    digest = hashlib.sha256()
+    root = resources.files("easyicu.data")
+    for name in _PACKAGED_DICTIONARY_FILES:
+        resource = root.joinpath(name)
+        if resource.is_file():
+            digest.update(name.encode("utf-8"))
+            digest.update(resource.read_bytes())
     return digest.hexdigest()
 
 

@@ -43,7 +43,8 @@ from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
-from easyicu.pi_engine.tools_replication import bind_demo_source
+from easyicu.pi_engine.tools_replication import bind_demo_source, diff_definitions
+from easyicu.pi_engine.tools_results import _EXPORT_RESULTS, _open_artifact
 from easyicu.pi_engine.validators import _finite_float
 from easyicu.pi_engine.workspace import atomic_write
 
@@ -145,6 +146,8 @@ def main(workspace, source_path=None):
         row = {{"tool": tool, "passed": passed}}
         if not passed:
             row["error"] = "replay_estimate_mismatch"
+        if "definition_digests" in call and (mismatched := sorted({{r[:-9] for rs in diff_definitions(call["definition_digests"], result.get("data")).values() for r in rs}})):
+            row.update(passed=False, error="replay_definition_mismatch", mismatched_fields=mismatched)
         rows.append(row)
     summary = {{
         "n_compared": len(deviations),
@@ -173,15 +176,26 @@ def _finish_replay(root, refs):
             for estimate in document.get("estimates", []):
                 if isinstance(estimate, dict) and isinstance(estimate_id := estimate.get("id"), str):
                     estimate["id"] = recorded_ids.get(estimate_id, estimate_id)
-            payload = json.dumps(project_results_document(document), indent=2, allow_nan=False)
-            atomic_write(root / "deliverables/result_tables.json", payload + "\\n")
+            projected = project_results_document(document)
+            if any(call["tool"] == "pe_export_package" for call in report["calls"]):
+                # Headline aggregates come from export arguments, outside the raw results.
+                with _open_artifact(root, _EXPORT_RESULTS) as handle:
+                    exported = json.load(handle, parse_float=_finite_float, parse_constant=_finite_float)
+                headline_sections = ("exposure_summaries", "outcomes")
+                projected.update({{key: exported[key] for key in headline_sections}})
+                headline_prefixes = tuple(section + "." for section in headline_sections)
+                for key, reason in exported.get("missing_reasons", {{}}).items():
+                    if key.startswith(headline_prefixes):
+                        projected["missing_reasons"][key] = reason
+            payload = json.dumps(projected, indent=2, allow_nan=False)
+            atomic_write(root / _EXPORT_RESULTS, payload + "\\n")
             return
         except Exception as error:
             row = {{"tool": "project_results_document", "passed": False, "error": type(error).__name__}}
             report["calls"].append(row)
             atomic_write(report_path, json.dumps(report, indent=2, allow_nan=False) + "\\n")
     reason = row["error"]
-    sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}')
+    sys.exit(f'{{row["tool"]}}: {{"replay estimate mismatch" if reason == "replay_estimate_mismatch" else reason}}' + (f" ({{', '.join(row['mismatched_fields'])}})" if row.get("mismatched_fields") else ""))
 
 
 if __name__ == "__main__":
@@ -202,7 +216,8 @@ def bound_source(run: Path, stage: Mapping[str, Any]) -> dict[str, str]:
     database = stage.get("library_database", stage.get("db", "miiv"))
     if (digest := stage.get("archive_sha256")) and (source := bind_demo_source(database, archive_sha256=digest)):
         return source
-    return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz"}
+    metadata = {"binding": "synthetic" if stage.get("source_version") == "synthetic" else "public_demo", "release": stage.get("source_version"), "source_id": stage.get("source_id")} if stage.get("source_id") or stage.get("source_version") else {}
+    return {"database": database, "path": str(run / "data" / stage["raw_directory"]), "format": "csv.gz", **{k: v for k, v in metadata.items() if v}}
 
 
 def project_tools(request: dict[str, Any], allowed_names: set[str], *, allow_subset: bool = False) -> set[str] | None:
@@ -265,6 +280,10 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
                     estimates := result.get("data", {}).get("estimates")
                 ):
                     call["estimates"] = estimates
+                elif name == "pe_data_build_table":
+                    from easyicu.pi_engine.tools_replication import definition_digests
+                    if digests := definition_digests(result.get("data")):
+                        call["definition_digests"] = digests
                 self.call_log.append(call)
             else:  # Keep what the agent saw for diagnosis; the replay stays success-only.
                 self.failed_calls.append({**call, **{k: result.get(k) for k in ("error_code", "summary", "guard", "data")}})

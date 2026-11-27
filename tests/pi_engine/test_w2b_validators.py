@@ -24,7 +24,7 @@ from easyicu.research_agent.schema import AnalysisStep, ResearchContext
 from easyicu.research_agent.trajectory.contract import trajectory_script_findings
 
 _STEP = AnalysisStep(step_id="review", intent="Review an analysis")
-_FINDING_FIELDS = {"severity", "code", "message", "fix_hint", "location"}
+_FINDING_FIELDS = set("severity code message fix_hint location finding_class".split())
 
 
 @pytest.fixture
