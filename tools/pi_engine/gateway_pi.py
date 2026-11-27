@@ -512,14 +512,17 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         if res is None or res.returncode != 0 or not res.stdout:
             gw.failure = "codex_bridge_failed"
             if res is not None and res.stderr:  # redacted tail only: long opaque strings and URL credentials removed
-                from easyicu.pi_engine.workspace import atomic_write
+                from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
 
                 tail = re.sub(rb"//[^@/\s]+@", b"//<cred>@", re.sub(rb"[A-Za-z0-9_\-\.=]{40,}", b"<redacted>", res.stderr[-2000:]))
-                with suppress(OSError):
-                    atomic_write(
-                        gw.run / "private" / "codex_bridge.stderr.tail",
-                        tail.decode("utf-8", errors="replace"),
-                    )
+                with suppress(OSError, AuthorityFilesystemError):
+                    private = gw.run / "private"
+                    private.mkdir(mode=0o700, exist_ok=True)
+                    with AnchoredDirectory.open(private) as directory:
+                        directory.replace_bytes(
+                            "codex_bridge.stderr.tail",
+                            tail.decode("utf-8", errors="replace").encode("utf-8"),
+                        )
             gw.audit(gw.event_sink, {"type": "provider.error", "timestamp": gw.utc_now(), "provider": "openai-codex", "code": None if res is None else res.returncode})
             self._send(502, "application/json", b'{"error":"codex_bridge_failed"}')
             return
