@@ -930,7 +930,11 @@ def eicu_duration_callback(
         if resolve_ties:
             work["__positive"] = work["__positive"].fillna(False)
             work = work.groupby(
-                [*keys, "__time"], as_index=False, sort=False, dropna=False, observed=True
+                [*keys, "__time"],
+                as_index=False,
+                sort=False,
+                dropna=False,
+                observed=True,
             ).agg({index: "min", "__positive": "all"})
         group = work.groupby(keys, dropna=False, sort=False)
         nxt = group["__time"].shift(-1)

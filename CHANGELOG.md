@@ -32,6 +32,10 @@
 
 - eICU `vaso_ind` now keeps the longest duration for each drug at a shared start. At the default 1-hour interval, the fix restores 1,830 rows across 40 stays (counts floored to 10), changing the output digest without changing the definition version.
 
+- eICU now honors unit-bearing durations alongside numeric hours in `vaso_ind`, resolves tied duration source points with stops first, and carries the largest numeric setting at a tied start in legacy infusion rates.
+  The default 1-hour change covers 180 `vaso_ind` rows across 30 stays, 580 `norepi_dur` rows across 80 stays, 30 `dobu_dur` rows across fewer than 10 stays, and fewer than 10 rows and stays each for `dopa_dur` and `epi_dur` (DEF_DIFF_LDVASOMERGE2, counts floored to 10).
+  Inherited changes cover 560 `norepi60` rows across 80 stays, 30 `dobu60` rows across fewer than 10 stays, and fewer than 10 rows and stays each for `dopa60` and `epi60`. The hourly and maximum-rate digests match the base.
+
 - `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `dobu60@v1 → @v2`: inherits `dobu_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
