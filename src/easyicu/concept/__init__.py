@@ -1300,6 +1300,8 @@ class ConceptResolver:
                 values = coerce_declared_values(values, "logical")
             elif not materialize_missing:
                 continue
+            elif name in logical_names:
+                values = pd.Series(pd.NA, index=df.index, dtype="boolean")
             elif value_dtypes is not None and name in value_dtypes:
                 dtype = value_dtypes[name]
                 if pd.api.types.is_bool_dtype(dtype):
