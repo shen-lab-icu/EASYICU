@@ -1258,7 +1258,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 or key in (*api.concepts.VENT_SETTINGS_CONCEPTS, *api.concepts.C565_RENAL_HISTORY_CONCEPTS)
                 or capture_registry.entry(database.removesuffix("_demo"), key)
                 or not definition or not callable(getattr(definition, "for_data_source", None))
-                or definition.sub_concepts or definition.depends_on or definition.callback):
+                or definition.sub_concepts or definition.depends_on or definition.callback
+                or concept_declares_event_status(key, definition)):
             continue
         capability = profile.concept(key)
         if capability.defined and capability.mapped is False:
