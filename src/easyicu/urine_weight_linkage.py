@@ -130,6 +130,33 @@ def resolve_unkeyed_single_entity_weight(
     return UnkeyedWeightResolution(float(values.iloc[0]), None)
 
 
+def attach_urine_weights(data, weight, ids, time):
+    """Join static weights or evaluate timed weights at each output anchor."""
+    keys = [key for key in ids if key in weight]
+    if not keys or "weight" not in weight:
+        resolution = resolve_unkeyed_single_entity_weight(
+            data, weight, urine_id_columns=ids
+        )
+        return data.assign(weight=resolution.weight)
+
+    if not {"starttime", "endtime"}.issubset(weight):
+        keyed = resolve_keyed_unique_weights(weight, id_columns=keys)
+        return data.merge(keyed, on=keys, how="left", validate="many_to_one")
+
+    timed_keys = [*keys, "starttime"]
+    keyed = resolve_keyed_unique_weights(weight, id_columns=timed_keys)
+    stops = weight[timed_keys + ["endtime"]].drop_duplicates()
+    keyed = keyed.merge(stops, on=timed_keys, validate="one_to_one")
+    dtype = float if pd.api.types.is_numeric_dtype(data[time]) else data[time].dtype
+    anchors = data[[*keys, time]].astype({time: dtype}).sort_values(time)
+    keyed = keyed.astype({"starttime": dtype, "endtime": dtype}).sort_values(
+        "starttime"
+    )
+    joined = pd.merge_asof(anchors, keyed, by=keys, left_on=time, right_on="starttime")
+    values = joined.weight.where(joined[time].lt(joined.endtime))
+    return data.assign(weight=values.set_axis(anchors.index))
+
+
 __all__ = [
     "ConflictingKeyedWeightError",
     "UnkeyedWeightResolution",

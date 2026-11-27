@@ -6771,7 +6771,9 @@ class ConceptResolver:
                 if concept_name == 'urine':
                     from ..scores.urine_output import source_availability
 
-                    urine_receipts = source_availability(combined, id_columns, index_column, interval)
+                    urine_receipts = source_availability(
+                        combined, id_columns, index_column, interval, defer_gaps=True
+                    )
                 # Apply interval change with aggregation (SINGLE aggregation on relative time)
                 from ..concept_output_sources import SPECIMEN_STATUS_OUTPUT_COLUMNS
 
@@ -6853,7 +6855,9 @@ class ConceptResolver:
         if concept_name == 'urine' and interval is None and index_column:
             from ..scores.urine_output import source_availability
 
-            native_urine_receipts = source_availability(combined, id_columns, index_column, None)
+            native_urine_receipts = source_availability(
+                combined, id_columns, index_column, None, defer_gaps=True
+            )
         if signed_sum_bounds and concept_name in combined.columns:
             from .signed_volume import bound_signed_total
 
@@ -6874,6 +6878,10 @@ class ConceptResolver:
 
         if native_urine_receipts is not None:
             combined = combined.merge(native_urine_receipts, on=[*id_columns, index_column], how='left', validate='many_to_one')
+        if concept_name == 'urine' and '_urine_first_at' in combined:
+            from ..scores.urine_output import retained_source_gaps
+
+            combined = retained_source_gaps(combined, id_columns, index_column)
         from ..concept_output_sources import SPECIMEN_STATUS_OUTPUT_COLUMNS
 
         if concept_name in SPECIMEN_STATUS_OUTPUT_COLUMNS:
