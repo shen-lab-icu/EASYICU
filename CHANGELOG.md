@@ -22,6 +22,7 @@
 ### Definition changes / implementation fixes
 
 - `nsaid@v2` excludes aspirin from MIMIC-IV eMAR administration in place (S3025). Aspirin was wrongly included; the selector now matches the stated definition (non-aspirin COX inhibitors) and mimic-code `medication/nsaid.sql`. MIMIC-IV `nsaid_24h` positive stays: 16,190 → 2,430 (r10). The default hourly output changes 62,110 rows across 17,930 stays. Each `nsaid_24h` replay layer loses 13,760 positive stays (r10, `INHERITOR_FLAG`). [DEF_DIFF_LDNSAIDSEL.md](DEF_DIFF_LDNSAIDSEL.md)
+- `norepi_equiv` now enforces its registered inclusive 0–5 output bound after recursive dose calculation (S3017 ③). The default hourly fix removes 10 rows across fewer than 10 stays in MIMIC-IV and 60 rows across 10 stays in eICU (r10). The native counts match. [DEF_DIFF_LDNOREPIFIX.md](DEF_DIFF_LDNOREPIFIX.md)
 
 - `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
