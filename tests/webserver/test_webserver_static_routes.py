@@ -1358,7 +1358,9 @@ def test_native_extraction_module_counts_match_backend_catalog() -> None:
         assert count == expected, f"{name} fallback count should match {group_key}"
 
     assert sum(is_core == "true" for _, _, _, is_core in entries) == 6
-    assert fallback_total == len(cc.CONCEPT_DICTIONARY)
+    grouped = {concept for group in cc.CONCEPT_GROUPS_INTERNAL.values() for concept in group}
+    assert fallback_total == len(grouped)
+    assert set(cc.CONCEPT_DICTIONARY) - grouped == cc.UNGROUPED_PUBLISHED_OPT_IN_CONCEPTS
     assert fallback_total != 219
 
 
