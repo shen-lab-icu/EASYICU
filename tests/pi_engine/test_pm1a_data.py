@@ -375,7 +375,7 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
     keys = "kdigo_aki kdigo_creat kdigo_uo kdigo_creatinine_input kdigo_urine_input"
     expected = dict.fromkeys(keys.split(), kdigo)
     sep3 = None if source == "hirid" else "zero_baseline"
-    expected.update(sep3=sep3, age=None, norepi_equiv=nee)
+    expected.update(sep3=sep3, age="raw_anchor_age" if nee else None, norepi_equiv=nee)
     for key, variant in expected.items():
         result = dispatch("pe_concepts_get", {"key": key}, context)
         data = result["data"]
@@ -396,6 +396,8 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
         versions = data.get("definition_versions", {})
         param = data.get("definition_versions_parameter")
         if variant:
+            if key == "age":
+                assert "age_min and age_max" in versions[variant].pop("description")
             assert versions == {
                 variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}}
             }
