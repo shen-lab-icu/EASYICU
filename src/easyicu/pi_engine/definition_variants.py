@@ -7,7 +7,7 @@ _KDIGO = ("mimic-code v3.0.1", "mimic-code")
 _RRT = ("CRRT as stage 3", "stage 3 for CRRT")
 _NEE = (("interval NEE",), (), ("concurrent NEE",))
 _DESCRIPTORS = {
-    ("sep3", "zero_baseline"): (("EasyICU Sepsis-3",), ("sepsis",), _SOFA),
+    ("sep3", "zero_baseline"): (("EasyICU zero-baseline SOFA",), ("sepsis",), _SOFA),
     ("kdigo_aki", "mimic_code_v3_0_1"): (_KDIGO, ("aki", "kdigo"), _RRT),
     ("age", "raw_anchor_age"): (("anchor_age",), (), ("raw anchor age",)),
     ("norepi_equiv", "norepi_equiv_interval_v1"): _NEE,

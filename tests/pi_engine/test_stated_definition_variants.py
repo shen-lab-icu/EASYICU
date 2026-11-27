@@ -25,6 +25,7 @@ KDIGO = {"kdigo_aki": "mimic_code_v3_0_1"}
         ("Use our AKI definition instead of mimic-code v3.0.1.", None),
         ("Use mimic-code v3.1.0 for KDIGO.", None),
         ("Describe sepsis and AKI.", None),
+        ("Use EasyICU Sepsis-3 for sepsis prevalence.", None),
     ],
 )
 def test_freeze_advises_only_stated_definitions(synthetic, monkeypatch, question, pin):
