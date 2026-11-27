@@ -306,7 +306,6 @@ def _interval(_text: str, tree: ast.Module, _params: _Script) -> Iterator[_Findi
 
 
 _EVENT_ISSUES = {
-    "observation_semantics_receipt_missing": "The missingness audit has no observation-semantics receipt.",
     "event_partition_incomplete": "The receipt lacks a complete event-presence partition.",
     "event_partition_not_closed": "The present and absent event counts do not reconcile.",
     "event_receipt_contradictory": "The event-presence receipt contains contradictory records.",
@@ -1061,26 +1060,29 @@ def _record_inputs(name, ctx, notes):
         return {"literature": bundle}
 
     builds = read_builder_definitions(ctx)
-    latest = builds[-1] if builds else {}
     if name == "dictionary_drift":
         key = "concept_dict_fingerprint"
+        latest = builds[-1] if builds else {}
         return {"manifest": {key: _need(latest.get(key), key)}}
-    if name == "event_semantics":
-        build = _need(latest or None, "R3 aggregate audit (G4b)")
-        if ctx.private_dir:
-            with suppress(AuthorityFilesystemError):
-                build = build | private_flow(ctx.private_dir, Path(build["path"]).stem)
-        return {"summary": build}
     try:
         protocol = latest_protocol(ctx)
     except FileNotFoundError:
         protocol = None
+    if protocol is not None:
+        table = protocol.method.arguments.get("table_path")
+        latest = next((r for r in reversed(builds) if r.get("path") == table), None)
+    else:
+        latest = builds[-1] if builds else None
+    if name == "event_semantics":
+        path = (latest or {}).get("path")
+        if ctx.private_dir and isinstance(path, str) and path.strip():
+            with suppress(AuthorityFilesystemError, OSError, ValueError):
+                flow = private_flow(ctx.private_dir, Path(path).stem)
+                if isinstance(flow, dict) and type(flow.get("n_rows")) is int:
+                    return {"summary": flow}
+        raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
-    table = protocol.method.arguments.get("table_path")
-    build = _need(
-        next((r for r in reversed(builds) if r["path"] == table), None),
-        producer or "pe_data_build_table",
-    )
+    build = _need(latest, producer or "pe_data_build_table")
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     context = _record_context(build, question, protocol)
     if sensitivity:
@@ -1263,6 +1265,8 @@ def _run_recorded(name, legacy, run, params, ctx):
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
         except (OSError, ValueError, RecursionError):
+            if name == "event_semantics":
+                return _feedback([_missing("R3 aggregate audit (G4b)")])
             if name == "calibration_direction":
                 return _feedback([_results_unreadable()])
             raise

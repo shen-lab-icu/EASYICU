@@ -1176,8 +1176,12 @@ def _observation_audit(table, columns, semantics, pairs):
     binary_aggregations = {None, "min", "max", "first", "last", "any"}
     for col in columns:
         key = col.key
-        if col.aggregation in binary_aggregations and semantics.get(key) in event_kinds:
-            values = table[key]
+        values = table[key]
+        if key in pairs.values() or (
+            col.aggregation in binary_aggregations
+            and semantics.get(key) in event_kinds
+            and values.notna().all()
+        ):
             audits[key] = dict(
                 observation_semantics="binary_event_presence",
                 n_total=len(table),
@@ -1189,8 +1193,12 @@ def _observation_audit(table, columns, semantics, pairs):
     for key, status in pairs.items():
         present, absent = table[status].eq(1), table[status].eq(0)
         observed = table[key].notna()
-        time = pd.to_numeric(table[key], errors="coerce")
+        time = pd.Series(np.nan, index=table.index)
+        kind = table[key].dtype.kind
+        if kind not in "bMm" and pd.api.types.infer_dtype(table[key]) != "boolean":
+            time = pd.to_numeric(table[key], errors="coerce")
         blocked |= bool((observed & ~np.isfinite(time).fillna(False)).any())
+        negative = np.isfinite(time) & time.lt(0)
         audits[key] = dict(
             observation_semantics="conditional_event_time",
             n_total=len(table),
@@ -1198,7 +1206,7 @@ def _observation_audit(table, columns, semantics, pairs):
             not_applicable_event_absent_n=int(absent.sum()),
             observed_event_time_n=int((present & observed).sum()),
             missing_event_time_n=int((present & ~observed).sum()),
-            before_origin_n=int((present & time.lt(0)).sum()),
+            before_origin_n=int((present & observed & negative).sum()),
             contradictory_event_absent_with_time_n=int((absent & observed).sum()),
         )
     if not audits:
@@ -1217,7 +1225,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     terminal_outcomes = outcome_keys.union(_OUTCOMES, AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
-    concepts = [col for col in params.concepts if not _is_stay_outcome(col.key)]
+    concepts = [
+        col
+        for col in params.concepts
+        if col.key not in terminal_outcomes | _FIXED_FOLLOWUP
+        and not (_is_stay_outcome(col.key) or _renal_outcome(col.key))
+    ]
     eligible = {col.key for col in concepts}
     pairs = params.event_time_status
     if any(key == event or {key, event} - eligible for key, event in pairs.items()):

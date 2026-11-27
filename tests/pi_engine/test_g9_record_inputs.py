@@ -296,12 +296,13 @@ def update_record(ctx, path, **updates):
         ("time", (30, 60, 20, 10, 0), "conditional_time_denominator_not_closed"),
         ("time", (30, 70, 20, 0, 0), "conditional_time_eligible_count_not_closed"),
         ("time", (30, 70, 20, 10, 1), "event_absent_with_time"),
-        ("missingness", (), "observation_semantics_receipt_missing"),
+        ("missingness", (), None),
         ("temporal", (), "temporal_validity_blocked"),
         ("ordinary", (), None),
     ],
 )
 def test_event_semantics(ctx, kind, counts, code):
+    ctx = replace(ctx, private_dir=ctx.workspace)
     summary = {}
     if counts:
         fields = {
@@ -318,7 +319,8 @@ def test_event_semantics(ctx, kind, counts, code):
         summary["interpretation_class"] = "missingness_measurement_audit"
     if kind == "temporal":
         summary["temporal_validity_audit"] = {"status": "blocked"}
-    write(ctx, JOURNAL, {"builder_definitions": [{"path": TABLE, **summary}]})
+    write(ctx, JOURNAL, {"builder_definitions": [{"path": TABLE}]})
+    write(ctx, "cohort_flow_synthetic.json", {"n_rows": 100, **summary})
     expected = call(ctx, "event_semantics", {"summary": summary})
     assert [item["code"] for item in expected] == ([code] if code else [])
     result = dispatch("pe_validators_event_semantics", {"from_records": True}, ctx)
@@ -326,7 +328,12 @@ def test_event_semantics(ctx, kind, counts, code):
     assert result["data"]["findings"] == expected
 
 
-def test_native_event_audit(ctx, monkeypatch):
+@pytest.mark.parametrize(
+    "mode",
+    ["warning", "partial", "as_recorded", "frozen", "corrupt", "kdigo_aki"]
+    + ["datetime64[ns]", "timedelta64[ns]", "boolean"],
+)
+def test_native_event_audit(ctx, monkeypatch, mode):
     ctx.source["path"] = str(ctx.workspace)
     ctx = replace(ctx, private_dir=ctx.workspace)
     stays = list(range(24))
@@ -335,16 +342,61 @@ def test_native_event_audit(ctx, monkeypatch):
     monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: demo)
     monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {}))
 
-    def load(col, *_):
+    def load(col, *_, **_options):
         return pd.DataFrame({"stay_id": stays, col.key: values[col.key]}), None
 
     monkeypatch.setattr(tools_data, "_load_column", load)
     args = {"name": "study", "concepts": [{"key": key} for key in values]}
     args.update(event_time_status={"hr": "remifentanil"})
-    receipts.dispatch_recorded("pe_data_build_table", args, ctx)
-    (finding,) = call(ctx, "event_semantics", {"from_records": True})
-    assert finding["code"] == "event_time_before_origin_reported"
-    assert finding["severity"] == "warning"
+    expected = None
+    window = dict(start_hours=0, end_hours=24)
+    if mode in {"partial", "as_recorded"}:
+        los = {"los_icu": pd.Series([2.0] * 23 + [0.5], index=stays)}
+        zero = pd.Series(0.0, index=stays)
+        monkeypatch.setattr(
+            tools_data, "_terminal_series", lambda k, *a, **kw: los.get(k, zero)
+        )
+        values["vaso_ind"] = [1.0] * 23 + [None]
+        concept = dict(key="vaso_ind", window=window, aggregation="max")
+        concept["absence"] = mode if mode == "as_recorded" else None
+        args.update(concepts=[concept], event_time_status={})
+    elif mode == "kdigo_aki":
+        values[mode] = [1] * 24
+        args["concepts"][0] = dict(key=mode, window=window, aggregation="max")
+        args["event_time_status"]["hr"] = mode
+    elif mode in {"datetime64[ns]", "timedelta64[ns]", "boolean"}:
+        values["remifentanil"] = [1.0] * 12 + [0.0] * 12
+        values["hr"] = pd.Series([None, 1] + [None] * 22).astype(mode)
+        expected = "temporal_validity_blocked"
+    elif mode != "warning":
+        values.update(remifentanil=[0] * 24, hr=[5.0] * 24)
+        expected = "event_absent_with_time"
+    run = receipts.dispatch_recorded
+    values["age"] = [60] * 24
+    aux = dict(name="aux", concepts=[dict(key="age")])
+    result = run("pe_data_build_table", args, ctx)
+    if mode == "kdigo_aki":
+        assert result["summary"].startswith("Bind distinct non-outcome")
+        return
+    if mode == "frozen":
+        spec = dict(idea_id="study", discovery_db="miiv", population={}, covariates=[])
+        spec.update(outcome=dict(key="remifentanil"), exposure=dict(key="hr"))
+        model = dict(outcome="remifentanil", covariates=["hr"])
+        method = dict(table_path="tables/study.parquet", model=model)
+        spec["method"] = dict(tool="pe_methods_logistic", arguments=method)
+        assert run("pe_spec_freeze", spec, ctx)["status"] == "ok"
+        assert run("pe_data_build_table", aux, ctx)["status"] == "ok"
+    if mode == "corrupt":
+        write(ctx, "cohort_flow_study.json", "{bad")
+        expected = "validator_input_missing"
+    if mode == "warning":
+        (finding,) = call(ctx, "event_semantics", {"from_records": True})
+        assert finding["code"] == "event_time_before_origin_reported"
+        assert finding["severity"] == "warning"
+    else:
+        findings = call(ctx, "event_semantics", {"from_records": True})
+        codes = [item["code"] for item in findings]
+        assert codes == ([expected] if expected else [])
 
 
 def test_physiologic_zeros(ctx, records):
