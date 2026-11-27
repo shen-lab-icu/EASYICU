@@ -32,6 +32,13 @@ _DCN = "xmlns:dc='http://purl.org/dc/elements/1.1/'"
 _SM1 = "<metadata><x><y>n</y><y>=3</y></x></metadata>"
 _SM2 = f"<metadata><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date><x><y>n</y><y>=3</y></x></metadata>"
 _SMOK = f"<metadata><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date><dc:title {_DCN}>Aggregate n=120</dc:title></metadata>"
+_RDF = _XH.split(">", 1)[1]
+_RDF_LEAF = f"<metadata>{_RDF}<rdf:Description xmlns:c='urn:test'><c:n>3</c:n></rdf:Description></rdf:RDF></metadata>"
+_FAKE_META = f"<g><c:metadata xmlns:c='urn:evil'><dc:date {_DCN}>2142-05-14T08:15:00Z</dc:date></c:metadata></g>"
+_RDF_DATE = f"<metadata>{_RDF}<rdf:Description {_DCN} dc:date='2026-11-26T08:15:00Z'/></rdf:RDF></metadata>"
+_RDF_TYPE = f"<metadata>{_RDF}<rdf:Description rdf:resource='http://purl.org/dc/dcmitype/InteractiveResource'/></rdf:RDF></metadata>"
+_XSEQ = _XL.format("n", "<rdf:Seq><rdf:li>3</rdf:li></rdf:Seq>")
+_NAMED = {"kind": pymupdf.LINK_NAMED, "name": "stay_id_12345_n=3"}
 
 
 def _g(tmp, data, r=10, **kw):
@@ -83,6 +90,15 @@ def _ck(k, d):
         ({"description": "2024-05-14 at 08:15", "n": 50}, _B, _TS),
         ({"description": "2024-05-14@08:15", "n": 50}, _B, _TS),
         ({"description": "2024-05-14-08:15", "n": 50}, _B, _TS),
+        ({"description": "08:15 on 2024-05-14", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14/08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14T1:10 matching", "n": 50}, _B, _TS),
+        ({"description": "Protocol 2024-05-14 (1:10 matching)", "n": 50}, _P, ""),
+        (
+            {"description": "Model v2 (1:10 matching), protocol 2024-05-14", "n": 50},
+            _P,
+            "",
+        ),
         ({"description": "2024-05-14 (08:15)", "n": 50}, _B, _TS),
         ({"description": "08:15:00 on 2024-05-14", "n": 50}, _B, _TS),
         ({"description": "2024-5-14", "n": 50}, _B, _TS),
@@ -129,6 +145,8 @@ def test_safe_file_part_and_text_date():
         ("png", b"II*\x00Aggregate n=120\x00", set()),
         ("png", b"II*\x00A\x00" + "n=3".encode("utf-16-le"), _S),
         ("png", b"MM\x00*\x00A" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"MM\x00*\x00A\x00B" + "n=3".encode("utf-16-be"), _S),
+        *(("png", s.encode("utf-16-be"), set()) for s in ("pts=12", "mid=1", "in=3")),
         ("png", b"II*\x00n=\x0b3\x00", _S),
         ("png", b"II*\x00n=\x0c3\x00", _S),
         ("png", b"II*\x00A\x00" + "n=120".encode("utf-16-le"), set()),
@@ -151,6 +169,10 @@ def test_safe_file_part_and_text_date():
         ("svg", _SM2, _S),
         ("svg", f"<text><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date></text>", _T),
         ("svg", _SMOK, set()),
+        ("svg", _RDF_LEAF, _S),
+        ("svg", _FAKE_META, _T),
+        ("svg", _RDF_DATE, set()),
+        ("svg", _RDF_TYPE, set()),
         ("svg", "<metadata><x xmlns:c='urn:test' c:n='3'/></metadata>", _S),
         ("svg", "<metadata><x xmlns:c='urn:test' c:stay_id='12345'/></metadata>", _I),
         ("svg", "<metadata><x xmlns:c='urn:test' c:n='120'/></metadata>", set()),
@@ -170,6 +192,7 @@ def test_safe_file_part_and_text_date():
         ("pdf", (None, ("Aggregate n=120", ""), _XO, None, None), set()),
         ("pdf", (None, None, _XOK, None, None), set()),
         ("pdf", (None, None, _XL.format("n", 3), None, None), _S),
+        ("pdf", (None, None, _XSEQ, None, None), _S),
         ("pdf", (None, None, _XL.format("stayId", 12345), None, None), _I),
         ("pdf", (None, None, _XL.format("eventTime", 12), None, None), _T),
         ("pdf", (None, None, _XL.format("n", 120), None, None), set()),
@@ -177,6 +200,9 @@ def test_safe_file_part_and_text_date():
         ("pdf", (None, None, None, "https://ex/?n%3D3", None), _S),
         ("pdf", (None, None, None, "https://ex/?3+patients", None), _S),
         ("pdf", (None, None, None, "https://ex/?n%253D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?n%25253D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?3%252Bpatients", None), _S),
+        ("pdf", (None, None, None, _NAMED, None), _I | _S),
         ("pdf", (None, None, None, "https://ex/?120+patients", None), set()),
         ("pdf", (None, None, None, {"file": "stay_id_12345_n=3.pdf"}, None), _I | _S),
         (
@@ -273,6 +299,37 @@ def test_complementary_suppression_and_strata(tmp_path, r):
         o, st = _g(tmp_path, {k: 100, "groups": gk}, r)
         ek = {"label": "B", k: "suppressed"}
         assert st == "redacted" and o["data"]["groups"][1] == ek
+
+
+def test_independent_strata_and_tables(tmp_path):
+    payload = {
+        "summary": {"n": 100},
+        "subgroup": {"rare": {"n": 5}, "common": {"n": 95}},
+    }
+    primary = {"exposed": {"n": 40, "rate": 0.25}, "unexposed": {"n": 60, "rate": 0.35}}
+    table = dict(
+        n=50, columns=["group", "n", "rate"], rows=[["X", 25, 0.2], ["Y", 25, 0.3]]
+    )
+    for name, section in (("primary", primary), ("clean_table", table)):
+        got = _g(tmp_path, payload | {name: section}, r=1)[0]["data"]
+        assert got[name] == section
+        assert got["subgroup"] == {"rare": {"n": "<10"}, "common": {"n": "suppressed"}}
+    clean = {"n": 50, "sub1": {"n": 25}, "sub2": {"n": 25}}
+    strata = {"A": {"n": 50, "sub1": {"n": 5}, "sub2": {"n": 45}}, "B": clean}
+    got = _g(tmp_path, {"summary": {"n": 100}, "strata": strata}, r=1)[0]["data"][
+        "strata"
+    ]
+    assert got["A"] == {"n": 50, "sub1": {"n": "<10"}, "sub2": {"n": "suppressed"}}
+    assert got["B"] == clean
+    wrapped = {"A": {"group": {"n": 5}}, "B": {"group": {"n": 95}}}
+    got = _g(tmp_path, {"summary": {"n": 100}, "strata": wrapped}, r=1)[0]["data"]
+    assert got["strata"]["B"]["group"]["n"] == "suppressed"
+
+
+def test_event_suppression_keeps_row_denominators(tmp_path):
+    table = dict(columns=["group", "n", "events"], rows=[["A", 500, 5], ["B", 500, 45]])
+    got = _g(tmp_path, {"summary": {"n": 1000}, "table": table})[0]["data"]
+    assert got["table"]["rows"] == [["A", 500, "<10"], ["B", 500, "suppressed"]]
 
 
 @pytest.mark.parametrize("r", [10, 1])
