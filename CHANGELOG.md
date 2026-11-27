@@ -57,6 +57,8 @@
 - `sep3@2016 → @2016-v2`: inherits `death@v2` via `susp_inf` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with `sep3@2016` are reproducible with EasyICU 0.1.5 (or earlier)
 - `sep3_sofa2@2025-sensitivity-v1 → @2025-sensitivity-v2`: inherits `death@v2` via `susp_inf` (opt-in antibiotic-continuity path only; input correction); own rule unchanged. Results computed with `sep3_sofa2@2025-sensitivity-v1` are reproducible with EasyICU 0.1.5 (or earlier)
 
+- `egfr@v1 → @v2`: requires explicit F/Female or M/Male for the 2021 CKD-EPI creatinine equation, Inker et al. (2021), Table 2, DOI 10.1056/NEJMoa2102953. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+
 ## 0.1.4 — 2026-11-21 — pre-release
 
 A patch on 0.1.3; nothing else changed.

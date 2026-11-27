@@ -9165,7 +9165,9 @@ def _callback_egfr(tables, ctx):
 
     crea = pd.to_numeric(base["crea"], errors="coerce")
     age = pd.to_numeric(base["age"], errors="coerce")
-    female = base["sex"].astype(str).str.strip().str.lower().str.startswith("f")
+    sex = base["sex"].astype("string").str.strip().str.casefold()
+    female = sex.isin(("f", "female"))
+    valid_sex = female | sex.isin(("m", "male"))
     kappa = np.where(female, 0.7, 0.9)
     alpha = np.where(female, -0.241, -0.302)
     ratio = crea / kappa
@@ -9178,7 +9180,7 @@ def _callback_egfr(tables, ctx):
     )
     keep = id_cols + ([idx] if idx else [])
     out = base[keep].copy()
-    out["egfr"] = egfr
+    out["egfr"] = np.where(valid_sex, egfr, np.nan)
     out = out.replace([np.inf, -np.inf], np.nan).dropna(subset=["egfr"])
     # eGFR is derived (CKD-EPI 2021), so its plausibility bounds are decimal
     # thresholds on a computed value: both inclusive, decided with the helpers
