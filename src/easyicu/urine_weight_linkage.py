@@ -72,9 +72,7 @@ def resolve_keyed_unique_weights(
         return pd.DataFrame(columns=[*ids, weight_column])
 
     resolved = weight[ids + [weight_column]].copy()
-    resolved[weight_column] = pd.to_numeric(
-        resolved[weight_column], errors="coerce"
-    )
+    resolved[weight_column] = pd.to_numeric(resolved[weight_column], errors="coerce")
     resolved = resolved.dropna(subset=[*ids, weight_column])
     resolved = resolved[resolved[weight_column] > 0]
     if resolved.empty:
@@ -133,13 +131,18 @@ def resolve_unkeyed_single_entity_weight(
 def attach_urine_weights(data, weight, ids, time):
     """Join static weights or evaluate timed weights at each output anchor."""
     keys = [key for key in ids if key in weight]
+    timed = {"starttime", "endtime"}.issubset(weight)
     if not keys or "weight" not in weight:
         resolution = resolve_unkeyed_single_entity_weight(
             data, weight, urine_id_columns=ids
         )
-        return data.assign(weight=resolution.weight)
+        if not timed or resolution.weight is None:
+            return data.assign(weight=resolution.weight)
+        keys = [key for key in ids if key in data]
+        valid = pd.to_numeric(weight["weight"], errors="coerce").gt(0)
+        weight = weight.loc[valid].assign(**{key: data[key].iloc[0] for key in keys})
 
-    if not {"starttime", "endtime"}.issubset(weight):
+    if not timed:
         keyed = resolve_keyed_unique_weights(weight, id_columns=keys)
         return data.merge(keyed, on=keys, how="left", validate="many_to_one")
 
@@ -152,6 +155,11 @@ def attach_urine_weights(data, weight, ids, time):
     keyed = keyed.astype({"starttime": dtype, "endtime": dtype}).sort_values(
         "starttime"
     )
+    for key in keys:
+        if anchors[key].dtype != keyed[key].dtype:
+            # Object boxing preserves identifiers across signed and unsigned dtypes.
+            anchors[key] = anchors[key].astype(object)
+            keyed[key] = keyed[key].astype(object)
     joined = pd.merge_asof(anchors, keyed, by=keys, left_on=time, right_on="starttime")
     values = joined.weight.where(joined[time].lt(joined.endtime))
     return data.assign(weight=values.set_axis(anchors.index))
