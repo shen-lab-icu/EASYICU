@@ -18,10 +18,13 @@ from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
 from easyicu.research_agent.methods.multiple_testing import _benjamini_hochberg
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
+from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES, CONCEPT_OUTPUT_LOAD_SOURCES
 from easyicu.resources import registered_derived_outcome_ids, registered_variant_ids
 from easyicu.runtime.platform_compat import secure_directory_tree
 
+from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from .errors import mask
 from .guard import safe_file_part, _unsafe_text
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
@@ -249,25 +252,48 @@ def _methods(ctx):
     return {tool.name: tool.params for tool in all_tools(config) if tool.group == "methods"}
 
 
-def _error(code: str, summary: str) -> ToolResult:
-    return ToolResult(status="error", error_code=code, summary=summary)
+def _error(code: str, summary: str, data: dict[str, JsonValue] | None = None) -> ToolResult:
+    return ToolResult(status="error", error_code=code, summary=summary, data=data or {})
+
+
+def _spec_error(*fields: str) -> ToolResult:
+    return _error("invalid_discovery_spec", "Check the discovery spec fields.", {"invalid_fields": list(fields)})
+
+
+def _registered_keys() -> set[str]:
+    return (
+        set(registered_variant_ids())
+        | registered_derived_outcome_ids()
+        | COMPOSITE_CONCEPT_OUTPUT_SOURCES.keys()
+        | CONCEPT_OUTPUT_LOAD_SOURCES.keys()
+        | AKI_REFERENCE_VALUES
+    )
+
+
+def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
+    keys = {"outcome.key": spec.outcome.key}
+    if spec.exposure:
+        keys["exposure.key"] = spec.exposure.key
+    keys.update({f"covariates[{i}].key": c.key for i, c in enumerate(spec.covariates)})
+    errors = []
+    if spec.negative_control:
+        key = spec.negative_control.outcome.key
+        keys["negative_control.outcome.key"] = key
+        if any(c.key == key for c in design.concepts):
+            errors.append("negative_control.outcome.key: must differ from the analysis columns")
+    if protocol := spec.target_trial:
+        keys.update({f"target_trial.treatment.concepts[{i}]": key for i, key in enumerate(protocol.treatment.concepts)})
+        keys["target_trial.outcome.endpoint"] = protocol.outcome.endpoint
+    for i, endpoint in enumerate(spec.endpoints or ()):
+        keys[f"endpoints[{i}].outcome.key"] = endpoint.outcome.key
+        if endpoint.exposure is not None:
+            keys[f"endpoints[{i}].exposure"] = endpoint.exposure
+    roster = _registered_keys()
+    return errors + [f"{field}: expected a registered concept key" for field, key in keys.items() if key not in roster or _unsafe_text(key)]
 
 
 def _registered(spec: Spec, design: BuildTableParams) -> bool:
-    keys = {column.key for column in design.concepts}
-    if spec.negative_control:
-        key = spec.negative_control.outcome.key
-        if key in keys:
-            return False
-        keys.add(key)
-    if protocol := spec.target_trial:
-        keys.update((*protocol.treatment.concepts, protocol.outcome.endpoint))
-    for endpoint in spec.endpoints or ():
-        keys.add(endpoint.outcome.key)
-        if endpoint.exposure is not None:
-            keys.add(endpoint.exposure)
-    registered = registered_variant_ids() | registered_derived_outcome_ids()
-    return keys <= registered and not any(map(_unsafe_text, keys))
+    return not _registration_errors(spec, design)
 
 
 def _endpoint(model):
@@ -287,7 +313,7 @@ def _build_question_record(
     question, requirements = spec.question, spec.requirements
     if question is None or not requirements:
         raise ValueError("Requirements need a protocol question.")
-    roster = registered_variant_ids() | registered_derived_outcome_ids()
+    roster = _registered_keys()
     if questions.question_requirement_problems(
         requirements, question=question, roster=roster, named=()
     ):
@@ -334,15 +360,38 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
     from .workspace import atomic_write
 
     try:
+        field = "idea_id"
         relative = _spec_path(spec.idea_id)
+        field = "discovery_db"
         spec.discovery_db = _db(spec.discovery_db)
         methods = _methods(ctx)
-        for endpoint in spec.endpoints or ():
+        for i, endpoint in enumerate(spec.endpoints or ()):
             if endpoint.method_tool and endpoint.method_tool not in methods:
-                raise ValueError
-        params = methods[spec.method.tool].model_validate(spec.method.arguments)
+                return _spec_error(f"endpoints[{i}].method_tool: expected a registered method tool")
+        method = methods.get(spec.method.tool)
+        if method is None:
+            return _spec_error("method.tool: expected a registered method tool")
+        try:
+            params = method.model_validate(spec.method.arguments)
+        except ValidationError as exc:
+            from .registry import _invalid_fields
+
+            details = _invalid_fields(exc, method.model_json_schema())
+            fields = []
+            for error, detail in zip(exc.errors(include_input=False, include_context=False), details):
+                path, _, message = detail.partition(": ")
+                if error["type"] == "extra_forbidden" or _unsafe_text(path):
+                    path = "model" if error["loc"][:1] == ("model",) else ""
+                    message = "unexpected or invalid field"
+                else:
+                    message = mask(message)
+                field = f"method.arguments.{path}" if path else "method.arguments"
+                fields.append(f"{field}: {message}")
+            return _spec_error(*fields)
         spec.method.arguments = params.model_dump(mode="json")
+        field = "method.arguments.table_path"
         table = spec.table()
+        field = "method.arguments.model"
         model = spec.method.arguments["model"]
         columns = {column.key for column in table.concepts}
         bound = _endpoint(model) == spec.outcome.key
@@ -363,19 +412,32 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             if column := model.get(role):
                 model_covariates.add(column)
         if not model_covariates <= columns or any(map(_unsafe_text, model_covariates)):
-            raise ValueError("Invalid model covariates")
-        if not (_registered(spec, table) and bound and exposure == exposure_key):
-            raise ValueError("Bind the registered exposure and outcome to the method roles.")
+            return _spec_error("method.arguments.model: all model columns must be declared")
+        if not _registered(spec, table):
+            return _spec_error(*_registration_errors(spec, table))
+        if not bound or exposure != exposure_key:
+            return _spec_error("method.arguments.model: must bind the declared exposure and outcome")
         payload = spec._frozen_payload()
         if spec.requirements is not None:
+            field = "requirements"
             inputs = {spec.outcome.key, *model_covariates}
             inputs.update((exposure_key,) if exposure_key else ())
             payload["_question_record"] = _build_question_record(
                 spec, payload, inputs | described if variables is not None else inputs
             )
         canonical = canonical_json(payload)
-    except (KeyError, TypeError, ValueError):
-        return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
+    except ValidationError:
+        return _spec_error("exposure, outcome, covariates: select distinct columns and a valid table name")
+    except (KeyError, TypeError, ValueError) as exc:
+        if field == "requirements":
+            reason = mask(str(exc))
+            return _spec_error(f"requirements: {reason}" if not _unsafe_text(reason) else "requirements: invalid question requirements")
+        message = {
+            "idea_id": "use a safe idea name",
+            "discovery_db": "expected a registered database",
+            "method.arguments.table_path": "use tables/<name>.parquet",
+        }.get(field, "invalid model arguments")
+        return _spec_error(f"{field}: {message}")
     with _workspace_lock(ctx.workspace):
         try:
             previous = _read(ctx.workspace, relative)
@@ -557,7 +619,7 @@ def _observe_build(args, ctx, dispatch):
     except ValidationError:
         return dispatch("pe_data_build_table", args, ctx)
     design = _table_design(table)
-    registered = registered_variant_ids() | registered_derived_outcome_ids()
+    registered = _registered_keys()
     if design["columns"].keys() - registered:
         design["extra_columns"] = True
         design["columns"] = {key: value for key, value in design["columns"].items() if key in registered}
