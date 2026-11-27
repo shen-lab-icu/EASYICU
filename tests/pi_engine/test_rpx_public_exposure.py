@@ -1,12 +1,13 @@
 import runpy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from test_c195_definitions import BUILD, synthetic as synthetic
 from test_g7_methods_renderer import call, render as render
 from easyicu.pi_engine import tools_data
-from tools.pi_engine.gateway_pi import PiGateway
 
+TOOLS = Path(__file__).resolve().parents[2] / "tools" / "pi_engine"
 WINDOW = dict(start_hours=0, end_hours=24, clip={"end": "none"})
 COLUMN = dict(key="lact", window=WINDOW, aggregation="mean")
 REPLAY_FIELDS = (None, "units", "absence_semantics", "window", "rule_elements")
@@ -30,6 +31,9 @@ def test_exposure_reaches_methods(synthetic, render):
 
 @pytest.mark.parametrize("field", REPLAY_FIELDS)
 def test_real_build_replay(synthetic, monkeypatch, field):
+    monkeypatch.syspath_prepend(str(TOOLS))
+    from gateway_pi import PiGateway
+
     run, source = synthetic.workspace, synthetic.source
     (run / "work").mkdir()
     (run / "private").mkdir(mode=0o700)
@@ -39,6 +43,7 @@ def test_real_build_replay(synthetic, monkeypatch, field):
     args = dict(name="t_real", concepts=[column])
     result = PiGateway.dispatch_tool(gateway, BUILD, args)
     assert result["status"] == "ok", result.get("error_code")
+    recorded_column = gateway.call_log[0]["arguments"]["concepts"][0]
     load = tools_data.api.load_concepts
 
     def producer(key, **kwargs):
@@ -52,9 +57,9 @@ def test_real_build_replay(synthetic, monkeypatch, field):
         semantics = "positive_only_event"
         monkeypatch.setattr(tools_data, "_column_absence", lambda *_: semantics)
     elif field == "window":
-        column["window"] = WINDOW | {"end_hours": 12}
+        recorded_column["window"] = WINDOW | {"end_hours": 12}
     elif field == "rule_elements":
-        column["aggregation"] = "max"
+        recorded_column["aggregation"] = "max"
     PiGateway.write_replay(gateway, script := run / "code/replay.py")
     main = runpy.run_path(str(script))["main"]
     fresh = run / "fresh"
