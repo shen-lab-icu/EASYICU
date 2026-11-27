@@ -9,6 +9,7 @@ well enough for the packaged concept dictionary.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..scores.urine_windows import assess_urine_windows, urine_evidence_columns
@@ -5773,8 +5774,9 @@ def _callback_urine24(
     )
 
 
-
-def _coerce_vaso_duration(series: pd.Series) -> pd.Series:
+def _coerce_vaso_duration(
+    series: pd.Series, *, keep_unit_strings: bool = False
+) -> pd.Series:
     if pd.api.types.is_timedelta64_dtype(series):
         return series
     if pd.api.types.is_datetime64_any_dtype(series):
@@ -5786,7 +5788,11 @@ def _coerce_vaso_duration(series: pd.Series) -> pd.Series:
         )
     numeric = pd.to_numeric(series, errors="coerce")
     if numeric.notna().any():
-        return pd.to_timedelta(numeric, unit="h", errors="coerce")
+        hours = pd.to_timedelta(numeric, unit="h", errors="coerce")
+        if keep_unit_strings and not pd.api.types.is_numeric_dtype(series):
+            explicit = pd.to_timedelta(series.where(numeric.isna()), errors="coerce")
+            return hours.fillna(explicit)
+        return hours
     return pd.to_timedelta(series, errors="coerce")
 
 
@@ -5818,7 +5824,10 @@ def _callback_vaso_ind(
     # TRUE)``). They were swapped for ungridded raw tables only when the raw
     # cache happened to hold them, so the indicator depended on cache warmth
     # (B-CACHE-WARMTH).
-    max_duration = _coerce_vaso_duration if database == "eicu" else None
+    convert_duration = partial(
+        _coerce_vaso_duration, keep_unit_strings=database == "eicu"
+    )
+    max_duration = convert_duration if database == "eicu" else None
     merged, id_columns, index_column = _merge_tables(
         tables, ctx=ctx, max_duration_at_start=max_duration
     )
@@ -5857,7 +5866,7 @@ def _callback_vaso_ind(
         merged["__start_dt"] = pd.to_datetime(time_series, errors="coerce")
 
     for col in vaso_cols:
-        merged[col] = _coerce_vaso_duration(merged[col])
+        merged[col] = convert_duration(merged[col])
 
     # 采用R ricu的pmax逻辑 - 对每行的所有duration取max,只有当某行至少有一个valid duration时才创建vaso_ind
     # R: res <- res[, c("vaso_ind", cnc) := list(pmax(get("dopa_dur"), .

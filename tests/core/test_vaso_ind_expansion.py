@@ -7,6 +7,7 @@ the duration as the end time, so an episode starting at hour 10 that lasted
 
 from __future__ import annotations
 
+from itertools import permutations
 from types import SimpleNamespace
 
 import pandas as pd
@@ -68,3 +69,25 @@ def test_eicu_same_start_keeps_each_drugs_longest_episode_in_either_order():
         3: [5.0, 6.0],
     }
     assert original["vaso_ind"].all()
+
+
+def test_eicu_same_start_compares_numeric_hours_with_unit_strings():
+    ctx = SimpleNamespace(
+        interval=None,
+        resolver=None,
+        data_source=SimpleNamespace(config=SimpleNamespace(name="eicu")),
+        patient_ids=None,
+    )
+    rows = [(1, 3.0, 1), (1, 3.0, "3 hours")]
+    for order in permutations(rows):
+        result = _callback_vaso_ind(
+            {
+                "epi_dur": _duration_table("epi_dur", order),
+                "dopa_dur": _duration_table("dopa_dur", [(2, 9.0, 1.0)]),
+            },
+            ctx,
+        ).data
+        assert result.groupby("stay_id")["charttime"].agg(list).to_dict() == {
+            1: [3.0, 4.0, 5.0],
+            2: [9.0],
+        }

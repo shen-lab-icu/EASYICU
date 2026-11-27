@@ -901,10 +901,13 @@ def vent_flag(
 
     return frame
 
-def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
+def eicu_duration_callback(
+    gap_length: pd.Timedelta, *, resolve_ties: bool = True
+) -> Callable:
     """Infer positive observed spans on the exact source clock.
 
-    A zero or missing rate closes a preceding positive span, never starts one.
+    A zero or missing rate closes a preceding positive span, including at a
+    timestamp with a simultaneous positive rate.
     Gaps over the explicit limit break episodes; a final positive singleton
     remains unknown duration. Offsets are source minutes, durations are hours.
     """
@@ -924,6 +927,11 @@ def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
         work["__positive"] = pd.to_numeric(work[val_col], errors="coerce").gt(0)
         keys = ids + (["drugname"] if "drugname" in work else [])
         work = work.dropna(subset=["__time"]).sort_values(keys + ["__time"], kind="stable")
+        if resolve_ties:
+            work["__positive"] = work["__positive"].fillna(False)
+            work = work.groupby(
+                [*keys, "__time"], as_index=False, sort=False, dropna=False, observed=True
+            ).agg({index: "min", "__positive": "all"})
         group = work.groupby(keys, dropna=False, sort=False)
         nxt = group["__time"].shift(-1)
         gap = nxt - work.__time
@@ -3171,13 +3179,14 @@ def units_to_unit(x: pd.Timedelta) -> str:
 
     return unit_map.get(resolution, 'hour')
 
-def _eicu_expand_rate_hours(frame, id_col, time_col, concept_name):
+def _eicu_expand_rate_hours(frame, id_col, time_col, concept_name, *, data_source=None):
     """Summarise hourly active settings; retain the legacy minute dependency path.
 
     Hourly dose rates preserve dev9's six-hour carry cap before a later setting,
     including every hour whose start is at most five hours after the setting.
     Final settings keep a one-hour overhang. Legacy *60 dependencies retain
-    their original projection.
+    their original projection. At a shared start, use the greatest numeric
+    setting. An entirely missing setting still marks a carry boundary.
     """
     from ..concept.window_expansion import expand_wintbl_vectorized
 
@@ -3190,8 +3199,14 @@ def _eicu_expand_rate_hours(frame, id_col, time_col, concept_name):
                            channel=channel, native_scale=60., gap_carry_hours=6.)
     work = frame[[id_col, time_col, concept_name]].copy()
     work[time_col] = pd.to_numeric(work[time_col], errors="coerce") / 60.
-    work = work.dropna(subset=[time_col]).sort_values([id_col, time_col], kind="stable")
-    work = work.drop_duplicates([id_col, time_col], keep="last")
+    work = work.dropna(subset=[time_col])
+    keys = [id_col, time_col]
+    if getattr(getattr(data_source, "config", None), "name", "") == "eicu_demo":
+        work = work.sort_values(keys, kind="stable").drop_duplicates(keys, keep="last")
+    else:
+        work = work.groupby(keys, as_index=False, dropna=False, observed=True)[
+            concept_name
+        ].max()
     nxt = work.groupby(id_col)[time_col].shift(-1)
     work["__duration"] = (nxt - work[time_col]).fillna(1.).clip(upper=6.)
     work = work.dropna(subset=[concept_name])
@@ -3379,7 +3394,9 @@ def eicu_rate_kg_callback(ml_to_mcg: float) -> Callable:
             result_cols = [id_col, time_col, concept_name]
             return pd.DataFrame(columns=result_cols)
         
-        return _eicu_expand_rate_hours(frame, id_col, time_col, concept_name)
+        return _eicu_expand_rate_hours(
+            frame, id_col, time_col, concept_name, data_source=data_source
+        )
     
     return callback
 
@@ -3718,7 +3735,9 @@ def eicu_rate_mass_callback(target_unit: str, mg_label_mcg_above: Optional[float
         if len(frame) == 0:
             return pd.DataFrame(columns=[id_col, time_col, concept_name])
 
-        return _eicu_expand_rate_hours(frame, id_col, time_col, concept_name)
+        return _eicu_expand_rate_hours(
+            frame, id_col, time_col, concept_name, data_source=data_source
+        )
 
     return callback
 
