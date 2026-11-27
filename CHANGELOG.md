@@ -15,7 +15,7 @@
 
 ### Fixes
 
-- vancomycin_piperacillin_tazobactam is opt-in, as documented; it was erroneously in the default medications group
+- vancomycin_piperacillin_tazobactam is opt-in, as documented; it was erroneously in the default medications group (released v0.1.4 kept it in the opt-in diuretic_nephrotoxin module, so no public release exported it by default).
 
 - Nephrotoxin co-exposure (`vancomycin_piperacillin_tazobactam`) returns a typed `not_evaluable` result when a required component is missing. Valid results are unchanged (S2968).
 

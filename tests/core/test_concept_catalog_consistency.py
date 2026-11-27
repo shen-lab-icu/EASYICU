@@ -189,7 +189,8 @@ def test_web_catalog_groups_are_unique_and_complete() -> None:
     assert len(CONCEPT_DICTIONARY) == 375
     assert set(CONCEPT_GROUP_NAMES) >= set(CONCEPT_GROUPS_INTERNAL)
     assert len(grouped) == len(set(grouped))
-    assert set(CONCEPT_DICTIONARY) - set(grouped) == set()
+    # C187 and S2997: the published co-exposure is intentionally opt-in.
+    assert set(CONCEPT_DICTIONARY) - set(grouped) == {"vancomycin_piperacillin_tazobactam"}
     assert set(grouped) <= set(CONCEPT_DICTIONARY)
 
 
