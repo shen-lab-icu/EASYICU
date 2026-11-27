@@ -8498,9 +8498,14 @@ class ConceptResolver:
         # maximum can conceal a low tail before its quality flag is computed.
         if definition.callback in {"vaso60", "bounds_qc"}:
             aggregate_mapping = {name: False for name in sub_names}
-        # These callbacks only rename their input. Preserve explicitly requested
-        # source observations instead of letting the child default to hourly bins.
-        if interval is None and aggregator is False and definition.interval is None:
+        # Preserve native observations for rename-only callbacks without a
+        # declared dependency grid or aggregation.
+        if (
+            interval is None
+            and aggregator is False
+            and definition.interval is None
+            and aggregate_mapping is None
+        ):
             if definition.callback in {
                 "kdigo_creatinine_input",
                 "kdigo_urine_input",

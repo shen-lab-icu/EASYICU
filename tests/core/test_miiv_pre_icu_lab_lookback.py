@@ -137,25 +137,35 @@ def test_kdigo_input_receives_the_pre_icu_creatinine(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("interval", "aggregate", "times", "values"),
+    ("interval", "aggregate", "overrides", "native"),
     [
-        (None, False, [-168 + 1 / 60, -36, -36 + 20 / 60], [0.7, 0.8, 1.8]),
-        ("1h", None, [-168, -36], [0.7, 1.3]),
+        (None, False, None, True),
+        ("1h", None, None, False),
+        ("1h", False, None, False),
+        (None, None, None, False),
+        (None, False, {"aggregate": {"crea": "mean"}}, False),
+        (None, False, {"interval": "1h", "aggregate": {"crea": "mean"}}, False),
     ],
-    ids=["native", "hourly"],
+    ids=["native", "hourly", "hourly_no_final_reducer", "auto", "overlay", "fixed"],
 )
 def test_kdigo_creatinine_alias_respects_the_public_grid(
-    tmp_path, interval, aggregate, times, values
+    tmp_path, interval, aggregate, overrides, native
 ):
+    name = "kdigo_creatinine_input"
+    overlay = None
+    if overrides:
+        overlay = tmp_path / "reducers.json"
+        overlay.write_text(json.dumps({name: overrides}))
     labs = _labs()
     duplicate_hour = labs.iloc[[1]].assign(
         charttime=labs.charttime.iloc[1] + pd.Timedelta(minutes=20), valuenum=1.8
     )
     _source(tmp_path, pd.concat([labs, duplicate_hour], ignore_index=True))
     frame = load_concepts(
-        "kdigo_creatinine_input",
+        name,
         database="miiv",
         data_path=tmp_path,
+        dict_path=overlay,
         patient_ids={"stay_id": [101]},
         interval=interval,
         aggregate=aggregate,
@@ -163,7 +173,60 @@ def test_kdigo_creatinine_alias_respects_the_public_grid(
         r_compatible=False,
         concept_workers=1,
         parallel_workers=1,
-    )["kdigo_creatinine_input"].data.sort_values("charttime")
+    )[name].data.sort_values("charttime")
 
+    times = [-168 + 1 / 60, -36, -36 + 20 / 60] if native else [-168, -36]
+    values = [0.7, 0.8, 1.8] if native else [0.7, 1.3]
     assert frame.charttime.tolist() == pytest.approx(times)
-    assert frame.kdigo_creatinine_input.tolist() == pytest.approx(values)
+    assert frame[name].tolist() == pytest.approx(values)
+
+
+@pytest.mark.parametrize(
+    ("name", "grid", "reducers"),
+    [
+        ("susp_inf", "1h", {"abx": "sum", "samp": False, "infection_icd": "any"}),
+        ("dobu60", "1min", {"dobu_rate": False, "dobu_dur": False}),
+        ("kdigo_creat", None, {"kdigo_creatinine_input": "auto"}),
+    ],
+)
+def test_recursive_dependency_grid(tmp_path, monkeypatch, name, grid, reducers):
+    source = _source(tmp_path)
+    start = _stays().intime.iloc[1] + pd.Timedelta(minutes=20)
+    inputs = pd.DataFrame(
+        [
+            (225798, 100.0, 1.0, "mg/hour", "mg"),
+            (221653, 50.0, 2.0, "mcg/kg/min", "mcg"),
+        ],
+        columns=["itemid", "amount", "rate", "rateuom", "amountuom"],
+    ).assign(stay_id=101, subject_id=1, hadm_id=11, starttime=start)
+    inputs["endtime"] = start + pd.Timedelta(hours=1)
+    inputs = inputs.assign(statusdescription="FinishedRunning", linkorderid=[1, 2])
+    culture = pd.DataFrame({"org_itemid": [80002], "subject_id": [1], "hadm_id": [11]})
+    culture = culture.assign(chartdate=start.normalize(), charttime=start)
+    labels = inputs[["itemid"]].assign(label=["Ceftriaxone", "Dobutamine"])
+    inputs.to_parquet(tmp_path / "inputevents.parquet", index=False)
+    culture.to_parquet(tmp_path / "microbiologyevents.parquet", index=False)
+    labels.to_parquet(tmp_path / "d_items.parquet", index=False)
+
+    resolver = ConceptResolver(load_dictionary("miiv"))
+    original = resolver._load_single_concept
+    calls = {}
+
+    def trace(concept, source, **kwargs):
+        if concept in reducers:
+            calls.setdefault(concept, (kwargs["aggregator"], kwargs["interval"]))
+        return original(concept, source, **kwargs)
+
+    monkeypatch.setattr(resolver, "_load_single_concept", trace)
+    result = resolver.load_concepts(
+        [name],
+        source,
+        patient_ids=[101],
+        interval=None,
+        aggregate=False,
+        merge=False,
+        r_compatible=False,
+    )[name].data
+    assert {child: agg for child, (agg, _) in calls.items()} == reducers
+    assert {step for _, step in calls.values()} == {grid and pd.Timedelta(grid)}
+    assert not result.empty
