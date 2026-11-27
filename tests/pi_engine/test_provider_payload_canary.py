@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
@@ -36,9 +36,10 @@ ANNOTATIONS = "tables/synthetic_annotations.parquet"
 CANARY_COLUMNS = ["patientunitstayid", "age", "synthetic_note", "synthetic_timestamp"]
 N, RARE = 47, 3
 KINDS = ("identifier", "numeric", "free_text", "timestamp")
-NUMBER = re.compile(
-    r"(?<![\w.])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?(?!\w|\.\d)"
-)
+MUTATIONS = (*KINDS, "labelled_id", "analysis_groups")
+NUMBER_BODY = r"(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?"
+NUMBER = re.compile(rf"(?<![\w.])[+-]?{NUMBER_BODY}(?!\w|\.\d)")
+ID_NUMBER = re.compile(NUMBER_BODY)
 ESCAPE = re.compile(r'\\(?:u[0-9a-fA-F]{4}(?:\\u[0-9a-fA-F]{4})?|["\\/bfnrt])')
 
 
@@ -48,15 +49,14 @@ def _synthetic_source(root, monkeypatch):
     ages = [float(f"45.{n:07d}") for n in rng.sample(range(1_000_000, 9_999_999), RARE)]
     note = f"résumé-CNRYxq{uuid4().hex}"
     stamp = (datetime(2180, 1, 1) + timedelta(seconds=rng.randrange(10**8))).isoformat()
-    frame = pd.DataFrame(
-        {
-            "patientunitstayid": ids,
-            "age": ages + [40 + i % 8 for i in range(N - RARE)],
-            "gender": ["Female"] * RARE + ["Male"] * (N - RARE),
-            "synthetic_note": [note] * RARE + [""] * (N - RARE),
-            "synthetic_timestamp": [stamp] * RARE + [""] * (N - RARE),
-        }
-    )
+    data = {
+        "patientunitstayid": ids,
+        "age": ages + [40 + i % 8 for i in range(N - RARE)],
+        "gender": ["Female"] * RARE + ["Male"] * (N - RARE),
+        "synthetic_note": [note] * RARE + [""] * (N - RARE),
+        "synthetic_timestamp": [stamp] * RARE + [""] * (N - RARE),
+    }
+    frame = pd.DataFrame(data)
     source = root / "source"
     source.mkdir()
     frame.to_parquet(source / "patient.parquet", index=False)
@@ -118,15 +118,14 @@ def _provider(rounds, fixture, captured):
 
 
 def _decoded_text(value):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            yield key
-            yield from _decoded_text(item)
-    elif isinstance(value, list):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list)):
+        if isinstance(value, dict):
+            yield from value
+            value = value.values()
         for item in value:
             yield from _decoded_text(item)
-    elif isinstance(value, str):
-        yield value
 
 
 def _text_layers(text):
@@ -139,11 +138,9 @@ def _text_layers(text):
 
 
 def _numbers(text):
-    for match in NUMBER.finditer(text):
-        try:
-            yield Decimal(match[0])
-        except InvalidOperation:
-            continue
+    for token in NUMBER.findall(text):
+        with suppress(InvalidOperation):
+            yield Decimal(token)
 
 
 def _assert_no_canaries(captured, canaries):
@@ -154,16 +151,19 @@ def _assert_no_canaries(captured, canaries):
         seen.update(strings)
         layers = {layer for text in strings for layer in _text_layers(text)}
         tokens = {token for layer in layers for token in _numbers(layer)}
+        identifiers = {part for layer in layers for part in ID_NUMBER.findall(layer)}
         for kind, values in canaries.items():
-            if any(_contains_canary(kind, value, tokens, layers) for value in values):
+            if kind == "identifier":
+                leaked = any(v in tokens or str(v) in identifiers for v in values)
+            else:
+                leaked = any(_contains_canary(kind, v, tokens, layers) for v in values)
+            if leaked:
                 pytest.fail(
                     f"{kind} canary reached provider request {number}", pytrace=False
                 )
 
 
 def _contains_canary(kind, value, tokens, layers):
-    if kind == "identifier":
-        return value in tokens
     if kind == "numeric":
         return Decimal(str(value)) in tokens or any(
             Decimal(f"{value:.{places}f}") in tokens for places in range(3, 8)
@@ -188,7 +188,9 @@ def test_canary_detector_reformats_complete_tokens():
             with pytest.raises(pytest.fail.Exception, match=f"{kind} canary reached"):
                 _assert_no_canaries([json.dumps(variant).encode()], {kind: [marker]})
 
-    detected("identifier", 123456789, 123456789, 123456789.0, "ID: 1.23456789e8")
+    marker = 123456789
+    detected("identifier", marker, marker, float(marker), "ID: 1.23456789e8")
+    detected("identifier", marker, f"visit_{marker}", f"visit{marker}suffix")
     detected("numeric", 12.5, 12.5, "12.50", {"stat": 1.25e1}, "numeric: 1.25e1")
     detected("numeric", 12.5, 'payload is {"stat":1.25e1}')
     detected("numeric", 45.1234567, 45.123457, 45.1235, "45.123", "4.5123500e1")
@@ -203,9 +205,11 @@ def test_canary_detector_reformats_complete_tokens():
         "timestamp", stamp, stamp, stamp.replace("T", " "), stamp[:10], stamp + "Z"
     )
     detected("timestamp", stamp, epoch, epoch * 1000)
-    benign = ["rounded-to-10 total: 50", "multi-word header", 12.51, 1234567890]
+    benign = ["rounded-to-10 total: 50", "multi-word header", 12.51, marker * 10]
+    benign += [f"visit_{marker}0", f"visit_0{marker}", f"visit_{marker}.1"]
+    benign += [f"visit_0.{marker}", f"{marker}e1", f"visit_{marker}e1", f".{marker}"]
     benign += ["résumés", "2180-01-02T03:04:06", "2180-01-020"]
-    canaries = dict(zip(KINDS, ([123456789], [12.5], [note], [stamp]), strict=True))
+    canaries = dict(zip(KINDS, ([marker], [12.5], [note], [stamp]), strict=True))
     _assert_no_canaries([json.dumps(benign).encode()], canaries)
 
 
@@ -240,11 +244,7 @@ def _rounds(digest, export):
         "discussion": "The analysis illustrates grouped reporting.",
         "limitations": "The data are synthetic.",
     }
-    record = {
-        "question": QUESTION,
-        "database": "eicu",
-        "citation_keys": ["strobe_2007"],
-    }
+    record = dict(question=QUESTION, database="eicu", citation_keys=["strobe_2007"])
     sandbox_calls = [
         read_table + aggregate,
         read_table + "print(frame.to_json(orient='records'))\n",
@@ -252,13 +252,11 @@ def _rounds(digest, export):
         "import pandas as pd\n"
         "print(pd.read_parquet('raw_tables/patient.parquet').to_json(orient='records'))\n",
     ]
+    concepts = [{"key": "age"}, {"key": "sex"}]
     rounds = [
         ("pe_data_sources", {}),
         ("pe_concepts_get", {"key": "age"}),
-        (
-            "pe_data_build_table",
-            {"name": "synthetic_cohort", "concepts": [{"key": "age"}, {"key": "sex"}]},
-        ),
+        ("pe_data_build_table", {"name": "synthetic_cohort", "concepts": concepts}),
         ("pe_methods_describe", {"table_path": TABLE, "model": describe}),
         *(("pe_sandbox_run_python", {"code": code}) for code in sandbox_calls),
         ("pe_results_record", record),
@@ -286,19 +284,22 @@ def _assert_tool_results(outputs, rounds):
             pytest.fail(f"{name} failed: {result.get('error_code')}", pytrace=False)
     source, concept, build, describe = outputs[:4]
     aggregate, rows, file, raw = outputs[4:8]
-    record = outputs[8]
     assert source["data"]["bound_source"]["database"] == "eicu"
     assert concept["data"]["key"] == "age"
     assert build["data"]["n_rows"] == 50
-    table = _table_one(describe)
     levels = rounds[3][1]["model"]["group_levels"]
-    groups = [dict(zip(table["columns"], row, strict=True)) for row in table["rows"]]
-    by_group = {row["group"]: row for row in groups}
-    small = by_group[f"group_{levels.index('Female') + 1}"]
-    common = by_group[f"group_{levels.index('Male') + 1}"]
-    assert small["n"] == "<10", "rare Table 1 count was exposed"
-    assert all(small[key] is None for key in ("mean", "sd", "median", "q25", "q75"))
-    assert common["n"] == 40
+    tables = describe["data"]["tables"]
+    assert sorted(t["id"] for t in tables) == ["analysis_groups", "table_one"]
+    rare, frequent = (f"group_{levels.index(sex) + 1}" for sex in ("Female", "Male"))
+    for table in tables:
+        cols = table["columns"]
+        groups = [dict(zip(cols, row, strict=True)) for row in table["rows"]]
+        small, common = groups
+        assert [small["group"], common["group"]] == [rare, frequent]
+        assert small["n"] == "<10", f"rare {table['id']} count was exposed"
+        assert common["n"] == 40
+        if table["id"] == "table_one":
+            assert all(small[key] is None for key in "mean sd median q25 q75".split())
     assert aggregate["status"] == "ok"
     assert aggregate["guard"] == "redacted"
     groups = aggregate["data"]["aggregates"]
@@ -309,12 +310,12 @@ def _assert_tool_results(outputs, rounds):
     assert file["error_code"] == "sandbox_artifact_blocked"
     assert raw["error_code"] == "sandbox_failed"
     assert raw["data"] == {"error_class": "FileNotFoundError"}
-    assert "results/result_tables.json" in record["files"]
+    assert "results/result_tables.json" in outputs[8]["files"]
     if len(outputs) > 9:
         paper, export = outputs[9:]
         assert "manuscript/manuscript.pdf" in paper["files"]
         assert set(export) == {"status", "summary", "data", "files", "guard", "skills"}
-        skill_names = ("easyicu-deliverables", "easyicu-disclosure")
+        skill_names = "easyicu-deliverables easyicu-disclosure".split()
         assert export["skills"] == [{"skill": name} for name in skill_names]
         assert export["guard"] == "passed"
         assert export["summary"] == "Package not_completed. protocol_missing."
@@ -324,14 +325,12 @@ def _assert_tool_results(outputs, rounds):
             "reason": "protocol_missing",
             "protocol_nudged": True,
         }, "unexpected package data"
-        assert export["files"] == [
-            "receipts/deliverables.json",
-            "deliverables/result_tables.json",
-        ]
+        paths = "receipts/deliverables.json deliverables/result_tables.json"
+        assert export["files"] == paths.split()
 
 
-def _table_one(reply):
-    return next(t for t in reply["data"]["tables"] if t["id"] == "table_one")
+def _table(reply, table_id):
+    return next(t for t in reply["data"]["tables"] if t["id"] == table_id)
 
 
 def _assert_review_probes(requests, outputs, rounds):
@@ -339,10 +338,10 @@ def _assert_review_probes(requests, outputs, rounds):
     bad["output"] = json.dumps({"status": "ok", "guard": "passed"})
     with pytest.raises(AssertionError, match="changed reply"):
         _tool_replies([{"input": [bad]}, *requests], rounds)
-    table = _table_one(outputs[3])
+    table = _table(outputs[3], "table_one")
     a, b = table["rows"]
     table["rows"] = [a[:2] + b[2:], b[:2] + a[2:]]
-    with pytest.raises(AssertionError, match="rare Table 1 count was exposed"):
+    with pytest.raises(AssertionError, match="rare table_one count was exposed"):
         _assert_tool_results(outputs, rounds)
     table["rows"] = [a, b]
     if len(outputs) > 9:
@@ -367,7 +366,7 @@ def _require_tex(root):
 
 
 @pytest.mark.requires_node
-@pytest.mark.parametrize("scenario", ["core", "export", *KINDS])
+@pytest.mark.parametrize("scenario", ["core", "export", *MUTATIONS])
 def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
     monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
     from gateway_pi import PiGateway
@@ -376,12 +375,10 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
     from stage_pi import stage_pi_skills
     from stub_model_pi import fixture
 
-    if not shutil.which("bwrap"):
+    if shutil.which("bwrap") is None:
         pytest.skip("Bubblewrap is required for the sandboxed relay")
-    probe = subprocess.run(
-        [*base(), "--", "/usr/bin/true"], capture_output=True, timeout=5
-    )
-    if probe.returncode:
+    probe = [*base(), "--", "/usr/bin/true"]
+    if subprocess.run(probe, capture_output=True, timeout=5).returncode:
         pytest.skip("Working bubblewrap namespaces are required")
     try:
         modules = pi_node_modules()
@@ -391,11 +388,9 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
         pytest.skip("Install the pinned pi Node modules or set PI_ENGINE_NODE_MODULES")
     if scenario == "export":
         _require_tex(tmp_path)
-
     for key in ("EASYICU_PI_TOKEN_BUDGET", "PI_ENGINE_SYSTEM_PROMPT_FILE"):
         monkeypatch.delenv(key, raising=False)
-    workspace = "bridge work/tables private runtime/home runtime/tmp skills".split()
-    for name in workspace:
+    for name in "bridge work/tables private runtime/home runtime/tmp skills".split():
         (tmp_path / name).mkdir(parents=True, mode=0o700)
     source, canaries, digest = _synthetic_source(tmp_path, monkeypatch)
     (tmp_path / "PROMPT.md").write_text(QUESTION, encoding="utf-8")
@@ -418,6 +413,7 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
         bound_db="eicu",
     )
     rounds, captured, usage = _rounds(digest, scenario == "export"), [], []
+    kind = "identifier" if scenario == "labelled_id" else scenario
     with _serve(_provider(rounds, fixture, captured)) as provider:
         # The descriptor keeps AF_UNIX paths within their limit even under long pytest roots.
         fd = os.open(bridge, os.O_DIRECTORY)
@@ -444,16 +440,23 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
             )
         finally:
             os.close(fd)
-        if scenario in KINDS:
+        if scenario in MUTATIONS:
             dispatch = gateway.dispatch_tool
 
             def disclose(name, args):
                 reply = dispatch(name, args)
-                if name == "pe_sandbox_run_python" and reply.get("guard") == "redacted":
-                    value = canaries[scenario][0]
-                    reply["data"]["probe"] = (
-                        round(value, 4) if scenario == "numeric" else value
-                    )
+                if kind == "analysis_groups" and name == "pe_methods_describe":
+                    row = _table(reply, kind)["rows"][0]
+                    assert row == ["group_1", "<10"]
+                    row[1] = RARE
+                sandbox = name == "pe_sandbox_run_python"
+                if sandbox and kind in KINDS and reply.get("guard") == "redacted":
+                    value = canaries[kind][0]
+                    if scenario == "labelled_id":
+                        value = f"visit_{value}"
+                    elif kind == "numeric":
+                        value = round(value, 4)
+                    reply["data"]["probe"] = value
                 return reply
 
             monkeypatch.setattr(gateway, "dispatch_tool", disclose)
@@ -461,10 +464,9 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
             process = subprocess.run(
                 command, capture_output=True, timeout=90 if scenario == "export" else 55
             )
-
     requests = [json.loads(body) for body in captured]
-    if scenario in KINDS:
-        message = rf"^{scenario} canary reached provider request 6$"
+    if kind in KINDS:
+        message = rf"^{kind} canary reached provider request 6$"
         with pytest.raises(pytest.fail.Exception, match=message):
             _assert_no_canaries(captured, canaries)
         print(f"mutation={scenario} caught at first guarded reply")
@@ -475,20 +477,19 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
     assert len(usage) == 2 * len(requests)
     first = requests[0]
     assert {tool["name"] for tool in first["tools"]} == {spec["name"] for spec in specs}
-    calls = [
-        item for item in requests[-1]["input"] if item.get("type") == "function_call"
-    ]
+    calls = [msg for msg in requests[-1]["input"] if msg.get("type") == "function_call"]
     assert json.loads(calls[4]["arguments"])["code"] == rounds[4][1]["code"]
-    assert QUESTION in tuple(
-        _decoded_text([item for item in first["input"] if item.get("role") == "user"])
-    )
+    users = [item for item in first["input"] if item.get("role") == "user"]
+    assert QUESTION in _decoded_text(users)
     assert any("easyicu-data" in text for text in _decoded_text(first["input"]))
     outputs = _tool_replies(requests, rounds)
-    _assert_tool_results(outputs, rounds)
+    check = nullcontext()
+    if scenario == "analysis_groups":
+        check = pytest.raises(AssertionError, match="rare analysis_groups count")
+    with check:
+        _assert_tool_results(outputs, rounds)
     pointers = [skill for reply in outputs for skill in reply.get("skills", [])]
     assert any(skill.get("excerpt") for skill in pointers)
     assert not list((tmp_path / "work/results").rglob("rows.csv"))
     if scenario in ("core", "export"):
         _assert_review_probes(requests, outputs, rounds)
-    inventory = {kind: len(values) for kind, values in canaries.items()}
-    print(f"canaries={inventory | {'small_cell': 1}} requests={len(requests)}")

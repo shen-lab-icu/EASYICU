@@ -33,7 +33,7 @@ metadata.
 | The cohort builder's row values and patient or stay identifiers | [`tools_data.py:1035–1061`][parquet] writes the row-level Parquet file locally. [`tools_data.py:1590–1617`][build] returns metadata and aggregate counts. [`guard.py:304–419`][projection] screens output shapes, identifiers, and text. | [Relay canary] checks every captured request for synthetic identifiers and numeric values from the built cohort and for free text and a timestamp from a synthetic table joined in the sandbox. [Output guard tests] exercise structured identifier and row refusals. |
 | The raw source table and private cohort file contents through ordinary agent file or shell tools | [`sandbox_pi.py:76–96`][mount] gives the agent runtime only its listed mounts. [`pi_runner.mjs:149–153`][session] disables built-in tools. When the guard hook is loaded, [`guard_hook.ts:31–45`][roots] and [`guard_hook.ts:62–79`][hook] block shell tools and protected paths. | [Relay canary] exercises an attempted raw-table read from compute with the default mounts. [Subagent guard tests] exercise direct reads and shell refusals with the hook loaded. |
 | Unstructured sandbox output and the tested row-shaped publication | [`guard.py:548–578`][streams] parses sandbox stdout as restricted aggregate JSON and rejects nonempty stderr. [`sandbox.py:267–283`][publish] scans result files before moving them into the workspace. | [Relay canary] attempts to print cohort rows and publish a row CSV. [Sandbox tests] check stream rejection and staged-file handling. |
-| Recognized calendar timestamps, secret-like strings, and exact counts and statistics for the tested small strata | [`guard.py:304–419`][projection] and [`guard.py:486–526`][guard] apply typed-output rules. [`tools_methods.py:463–516`][describe] masks small-group Table 1 statistics. | [Relay canary] checks the planted timestamp and the small-group responses. [Egress guard tests] cover calendar and epoch values and complementary suppression. [Secret guard tests] cover secret patterns. |
+| Recognized calendar timestamps, secret-like strings, and exact counts and statistics for the tested small strata | [`guard.py:304–419`][projection] and [`guard.py:486–526`][guard] apply typed-output rules. [`tools_methods.py:463–516`][describe] suppresses small-group counts in both native tables and masks small-group Table 1 statistics. | [Relay canary] checks the planted timestamp, suppression and rounding in `table_one` and the `analysis_groups` denominators, and the sandbox aggregate's small-group suppression. [Egress guard tests] cover calendar and epoch values and complementary suppression. [Secret guard tests] cover secret patterns. |
 | Full export file bytes through the package tool response | [`tools_results.py:1033–1064`][export-write] prepares and writes aggregate results and a receipt locally. [`tools_results.py:1065–1073`][export-reply] returns analysis status, related feedback, and the two relative paths. | [Relay canary] checks the package reply shape, analysis status and exact relative paths after rendering a synthetic manuscript. [Results tool tests] exercise local export. |
 
 ## What you control
@@ -59,9 +59,9 @@ metadata.
   The manuscript/export case also requires a local TeX renderer that compiles
   the scaffold. Discovery, cohort build, grouped Table 1, sandbox computation
   and refusals, and results recording run without TeX. The `.github/workflows/ci.yml`
-  `test` matrix selects the file and runs the portable detector test. That job
-  has no pinned pi install step, so the relay cases can skip. The Pi Workspace
-  Security workflow installs Pi for its scoped web tests. [CI shard][ci]
+  `test` matrix selects the file and can exercise the portable detector alone
+  when pinned pi is unavailable. The Pi Workspace Security workflow installs
+  pinned pi and selects web tests. [CI shard][ci]
   · [Pi Workspace Security job][ci-pi]
   Codex provider traffic, web Copilot, live credentials, other native methods,
   and other datasets are outside that capture. [Relay canary]
