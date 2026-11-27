@@ -19,6 +19,7 @@ from tests.support.node import run_node
 import test_provider_payload_canary as canary
 from test_provider_payload_canary_errors import (
     BUILD,
+    NUMBER as NATIVE_COX_VALUE,
     SANDBOX,
     TABLE,
     _request,
@@ -57,19 +58,22 @@ def _dispatch(gateway, tool, args):
         ("availability_empty", BUILD),
         ("pandas_numeric", LINEAR),
         ("runtime_levels", LINEAR),
-        ("cox_warning", COX),
+        ("cox_warning_contract", COX),
+        ("cox_warning_native", COX),
     ],
 )
 def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
+    """The native lifelines warning omits the constant value; the contract case injects it."""
     from tools.pi_engine.stub_model_pi import fixture
 
     (tmp_path / "work/tables").mkdir(parents=True)
     table = tmp_path / "work" / TABLE
     marker = "PermissionError" if case == "sandbox_class" else CELL
+    constant = NATIVE_COX_VALUE if case == "cox_warning_native" else NUMBER
     pd.DataFrame(
         {
             "measure": marker,
-            "constant": NUMBER,
+            "constant": constant,
             "signal": range(1, 31),
             "outcome": [0, 1] * 15,
             "duration": range(1, 31),
@@ -175,26 +179,29 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
             "error_class": "ValidationError",
             "invalid_fields": ["levels: Expected array. too_short", "validation_error"],
         }
-    else:
+    elif tool == COX:
         args["model"] = {
             "event": "outcome",
             "duration": "duration",
             "covariates": ["constant"],
         }
 
-        def fit(self, frame, *args, **kwargs):
-            value = frame.constant.iloc[0]
+        original_fit = CoxPHFitter.fit
+
+        def capture_warning(self, frame, *args, **kwargs):
             try:
-                warnings.warn(
-                    f"Synthetic convergence warning: {value}",
-                    ConvergenceWarning,
-                    stacklevel=1,
-                )
+                if case == "cox_warning_contract":
+                    warnings.warn(
+                        f"Synthetic convergence warning: {frame.constant.iloc[0]}",
+                        ConvergenceWarning,
+                        stacklevel=1,
+                    )
+                return original_fit(self, frame, *args, **kwargs)
             except ConvergenceWarning as exc:
-                seen.append(str(value) in str(exc))
+                seen.append(str(constant) in str(exc))
                 raise
 
-        monkeypatch.setattr(CoxPHFitter, "fit", fit)
+        monkeypatch.setattr(CoxPHFitter, "fit", capture_warning)
 
     captured = []
     with canary._serve(canary._provider([(tool, args)], fixture, captured)) as relay:
@@ -212,15 +219,15 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
     assert gateway.calls == 1 and gateway.failure is None and len(captured) == 2
     relayed = json.loads(captured[-1])["input"][0]["output"]
     assert relayed == output
-    assert marker not in relayed and str(NUMBER) not in relayed
+    assert marker not in relayed and str(constant) not in relayed
     result = json.loads(relayed)
     assert (result["status"], result["error_code"]) == ("error", code)
     assert result["guard"] == ("blocked" if case == "gateway_fallback" else "passed")
     assert all(result["data"].get(key) == value for key, value in expected.items())
     if case == "gateway_fallback":
         assert result["summary"] == "Tool dispatch failed."
-    if case == "cox_warning":
-        assert seen == [True]
+    if tool == COX:
+        assert seen == [case == "cox_warning_contract"]
 
 
 @pytest.mark.requires_node
