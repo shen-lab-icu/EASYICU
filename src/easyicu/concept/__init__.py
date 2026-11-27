@@ -8658,6 +8658,43 @@ class ConceptResolver:
                         grid=sub_interval,
                     )
         
+        callback_kwargs = kwargs
+        if (
+            concept_name == "fluid_balance"
+            and definition.callback == "fluid_balance_hourly"
+        ):
+            intake = sub_tables.get("total_input_ml")
+            urine = sub_tables.get("urine")
+            evaluated_empty = False
+            if (
+                intake is not None
+                and not intake.data.empty
+                and (urine is None or urine.data.empty)
+            ):
+                # An empty concept cache entry may have come from a missing source.
+                availability = _AvailabilityLoadContext(str(db_name))
+                urine = self._ensure_concept_loaded(
+                    "urine",
+                    data_source=data_source,
+                    aggregators=aggregate_mapping or {},
+                    patient_ids=patient_ids,
+                    verbose=verbose,
+                    interval=sub_interval,
+                    align_to_admission=align_to_admission,
+                    _skip_concept_cache=True,
+                    availability_context=availability,
+                    kwargs=sub_kwargs.copy(),
+                )
+                sub_tables["urine"] = urine
+                receipt = table_availability(urine, "urine")
+                evaluated_empty = (
+                    receipt is not None
+                    and receipt.reason == "data_missing"
+                    and bool(receipt.sources_defined)
+                    and not receipt.missing_tables
+                )
+            callback_kwargs = {**kwargs, "_evaluated_empty_urine": evaluated_empty}
+
         ctx = ConceptCallbackContext(
             concept_name=concept_name,
             target=definition.target,
@@ -8665,7 +8702,7 @@ class ConceptResolver:
             resolver=self,
             data_source=data_source,
             patient_ids=patient_ids,
-            kwargs=kwargs,  # Pass kwargs to callback context
+            kwargs=callback_kwargs,  # Pass kwargs to callback context
         )
 
         # Check for database-specific callback override

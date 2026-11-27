@@ -8887,8 +8887,10 @@ def _callback_fluid_balance_hourly(
 
     # Symmetric: a balance needs BOTH sides. urine missing -> input - 0 = +input
     # (the mirror artifact of input missing -> 0 - urine = -urine). Refuse both.
-    _input_missing = _tbl_missing(input_tbl) or _tbl_missing(urine_tbl)
-    if _input_missing:
+    empty_urine = _tbl_missing(urine_tbl)
+    if _tbl_missing(input_tbl) or (
+        empty_urine and not ctx.kwargs.get("_evaluated_empty_urine")
+    ):
         import logging as _logging
         _gid = ref_tbl.id_columns[0] if ref_tbl.id_columns else "stay_id"
         _logging.getLogger("easyicu.concept").warning(
@@ -8956,7 +8958,11 @@ def _callback_fluid_balance_hourly(
         return df[[id_col, "charttime", val_name]].copy()
 
     input_df = to_df(input_tbl, "input_ml")
-    urine_df = to_df(urine_tbl, "urine_ml")
+    urine_df = (
+        input_df[[id_col, "charttime"]].iloc[:0].assign(urine_ml=0.0)
+        if empty_urine
+        else to_df(urine_tbl, "urine_ml")
+    )
     other_df = to_df(other_tbl, "other_ml")
     time_col = "charttime"  # canonical post-rename
 

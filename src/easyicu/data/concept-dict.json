@@ -9708,6 +9708,7 @@
   }
  },
  "fluid_balance": {
+  "definition_version": "v2",
   "class_name": "rec_cncpt",
   "category": "output",
   "unit": "mL",
@@ -9740,6 +9741,7 @@
   }
  },
  "fluid_balance_cumulative": {
+  "definition_version": "v2",
   "class_name": "rec_cncpt",
   "category": "output",
   "unit": "mL",
