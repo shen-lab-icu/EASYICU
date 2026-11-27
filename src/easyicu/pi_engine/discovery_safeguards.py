@@ -25,6 +25,7 @@ from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
 from .guard import safe_file_part, _unsafe_text
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
+from .tools_data import _output_names
 from .tools_results import _workspace_lock
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
@@ -455,10 +456,12 @@ def _database(ctx):
         return None
 
 
-def _table_design(table: BuildTableParams):
+def _table_design(table: BuildTableParams, registered: frozenset[str] | None = None):
+    columns = [*table.concepts, *table.outcome_columns()]
     return {"population": table.population.model_dump(mode="json"),
-            "columns": {column.key: column.model_dump(mode="json", exclude={"key"})
-                        for column in (*table.concepts, *table.outcome_columns())}}
+            "columns": {name: column.model_dump(mode="json", exclude={"key"})
+                        for column, name in zip(columns, _output_names(columns), strict=True)
+            if registered is None or column.key in registered}}
 
 
 def _differences(expected, observed, prefix):
@@ -556,11 +559,10 @@ def _observe_build(args, ctx, dispatch):
         table = BuildTableParams.model_validate(args)
     except ValidationError:
         return dispatch("pe_data_build_table", args, ctx)
-    design = _table_design(table)
     registered = registered_variant_ids() | registered_derived_outcome_ids()
-    if design["columns"].keys() - registered:
+    design = _table_design(table, registered)
+    if len(design["columns"]) != len(table.concepts) + len(table.outcomes):
         design["extra_columns"] = True
-        design["columns"] = {key: value for key, value in design["columns"].items() if key in registered}
     receipt = {"event": "build", "timestamp": _utc_now(), "database": _database(ctx),
                "path": _table_key(f"tables/{table.name}.parquet"), "design": design, "completed": False}
     _append(ctx, _BINDINGS, receipt)

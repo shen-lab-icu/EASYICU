@@ -3,7 +3,9 @@ from __future__ import annotations
 import datetime as dt
 import struct
 import zlib
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib
 import pytest
@@ -11,8 +13,10 @@ import pytest
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-from easyicu.pi_engine import guard
+from easyicu import resources
+from easyicu.pi_engine import guard, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
 
 
 @pytest.fixture
@@ -235,3 +239,160 @@ def test_large_cohort_count_and_typed_figure_refusal(tmp_path: Path) -> None:
     (bad := tmp_path / "b.svg").write_text(s)
     res, st = guard.guard_figure_file(bad)
     assert st == "blocked" and res["forward_action"] and "small_cell" in res["reasons"]
+
+
+@pytest.mark.parametrize("epoch", [False, True])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        (None, None),
+        ("definition", dt.datetime(2040, 1, 1, 1).isoformat()),
+        ("reason", {"stay_id": "synthetic-stay"}),
+        ("units", [[1, 2]]),
+        ("definition_version", 10**9 + 1),
+        ("definition_version", 30000001),
+        ("definition_version", 5),
+        ("definition_version", "stay_30000001"),
+        ("definition_version", "None"),
+    ],
+)
+def test_concept_discovery_guards_registered_version_and_other_fields(ctx, monkeypatch, field, value, epoch):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    key, version = "synthetic_concept", "v-" + dt.date(2040, 1, 1).isoformat()
+    if epoch:
+        version = 1700000000
+    registered = SimpleNamespace(definition_version=str(version), family=key)
+    monkeypatch.setattr(resources, "_registered_dictionary", lambda: {key: registered})
+    metadata = {
+        "definition": "Change of 0.3 mg/dL or output below 0.5 mL/kg/h.",
+        "units": ["mg/dL", "mL/kg/h"],
+        "source_tables": ["synthetic_labs", "synthetic_outputs"],
+        "available": True,
+        "availability": "full",
+        "reason": None,
+        "definition_version": version,
+    }
+    if field is not None:
+        metadata[field] = value
+    monkeypatch.setattr(tools_data, "_definition_row", lambda profile, key: metadata)
+    monkeypatch.setattr(tools_data, "matching_concept_variants", lambda query: [key])
+    detail = dispatch("pe_concepts_get", {"key": key}, ctx)
+    search = dispatch("pe_concepts_search", {"query": key}, ctx)
+    if field is None:
+        assert detail["status"] == search["status"] == "ok"
+        assert detail["data"]["definition_version"] == version
+        assert search["data"]["concepts"][key] == metadata
+    else:
+        assert detail["error_code"] == search["error_code"] == "privacy_blocked"
+
+
+@pytest.mark.parametrize("database", ["mimic_iv", "eicu", "hirid", "aumc", "sic"])
+def test_packaged_discovery_sha_version(ctx, database):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": database})
+    key = "crrt_mode_input"
+    version = resources.registered_definition(key).definition_version
+    detail = dispatch("pe_concepts_get", {"key": key}, ctx)
+    assert detail["status"] == "ok"
+    assert detail["data"]["definition_version"] == version
+    for query in ("crrt", "input"):
+        result = dispatch("pe_concepts_search", {"query": query}, ctx)
+        assert result["status"] == "ok"
+        assert result["data"]["concepts"][key]["definition_version"] == version
+
+
+@pytest.mark.parametrize(
+    "shape", ["results", "extra", "table", "arbitrary", "raw_key", "get", "native_search", "native_sha"]
+)
+def test_discovery_version_requires_registered_discovery_source(ctx, shape):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    key = "kdigo_creatinine_input"
+    record = tools_data._definition_row(tools_data._profile(ctx), key)
+    assert record["definition_version"] == "2026-08-20"
+    sha_key = "crrt_mode_input"
+    sha_record = tools_data._definition_row(tools_data._profile(ctx), sha_key)
+    payloads = {
+        "native_search": {"estimates": [], "tables": [], "database": "mimic_iv", "concepts": {key: record}},
+        "native_sha": {"estimates": [], "tables": [], "key": sha_key, "database": "mimic_iv", "variants": [], **sha_record},
+        "results": {"n": 100, "p_value": 0.01, "results": {key: record}},
+        "extra": {"estimates": [], "tables": [], "extra": {key: record}},
+        "table": {"columns": ["group", "n"], "rows": [["A", 50]], key: record},
+        "arbitrary": {"arbitrary": {key.upper(): record}},
+        "raw_key": {"database": "mimic_iv", "concepts": {key.upper(): record}},
+        "get": {"key": key, "database": "mimic_iv", "variants": [], "n": 100, **record},
+    }
+    result, decision = guard.guard_output({"status": "ok", "data": payloads[shape]}, ctx)
+    assert decision == "blocked"
+    assert result["error_code"] == ("privacy_blocked" if shape == "native_sha" else "timestamp_blocked")
+
+
+@pytest.mark.parametrize("database", ["mimic_iv", "eicu", "hirid", "aumc", "sic"])
+def test_discovery_outcomes_dispatch(ctx, database):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": database})
+    result = dispatch("pe_data_outcomes", {}, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert result["data"]["outcomes"]
+
+
+@pytest.mark.parametrize("poison", ["2142-05-14", 5, "stay_30000001"])
+def test_discovery_outcomes_blocks_unregistered_versions(ctx, monkeypatch, poison):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    definition_row = tools_data._definition_row
+    monkeypatch.setattr(
+        tools_data, "_definition_row",
+        lambda profile, key: definition_row(profile, key) | {"definition_version": poison},
+    )
+    result = dispatch("pe_data_outcomes", {}, ctx)
+    assert (result["status"], result["guard"], result["error_code"]) == ("error", "blocked", "privacy_blocked")
+
+
+@pytest.mark.parametrize("overrides", [{}, {"sofa2": 5}, {"unregistered": None}])
+def test_discovery_versions_mapping_is_checked_per_entry(ctx, monkeypatch, overrides):
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), source={"database": "mimic_iv"})
+    key = "crrt_mode_input"
+    definition_row = tools_data._definition_row
+    versions = {key: resources.registered_definition(key).definition_version, "sofa2": resources.registered_definition("sofa2").definition_version, **overrides}
+    monkeypatch.setattr(
+        tools_data, "_definition_row",
+        lambda profile, key: definition_row(profile, key) | {"definition_versions": versions},
+    )
+    result = dispatch("pe_concepts_get", {"key": key}, ctx)
+    if overrides:
+        assert result["guard"] == "blocked"
+    else:
+        assert result["guard"] == "passed"
+        assert result["data"]["definition_versions"] == versions
+
+
+def test_discovery_version_choices_require_exact_registered_metadata(ctx):
+    from copy import deepcopy
+
+    from easyicu.api.concepts import registered_definition_versions
+    from easyicu.pi_engine.guard import guard_output
+
+    versions = registered_definition_versions("sep3", "miiv")
+    assert versions
+    data = {
+        "key": "sep3",
+        "database": "miiv",
+        "available": True,
+        "definition_versions_parameter": "ConceptColumn.definition_versions",
+        "definition_versions": versions,
+    }
+    payload = {"status": "ok", "data": data, "files": [], b"pi": ":"}
+    result, decision = guard_output(payload, ctx)
+    assert decision != "blocked"
+    assert result["data"]["definition_versions"] == versions
+
+    forged = deepcopy(payload)
+    forged["data"]["definition_versions"][next(iter(versions))]["definition_id"] = (
+        "forged"
+    )
+    result, decision = guard_output(forged, ctx)
+    assert decision == "blocked"
+    assert result["error_code"] == "privacy_blocked"
+
+    unmarked = deepcopy(payload)
+    del unmarked[b"pi"]
+    result, decision = guard_output(unmarked, ctx)
+    assert decision == "blocked"
+    assert result["error_code"] == "privacy_blocked"
