@@ -412,14 +412,24 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             fields = []
             details = _invalid_fields(exc, method.model_json_schema())
             for error, detail in zip(exc.errors(include_input=False), details):
-                field = "method.arguments: unexpected field"
-                if error["type"] != "extra_forbidden" and not _unsafe_text(detail):
-                    field = "method.arguments." + mask(detail).lstrip(": ")
+                field = "method.arguments: invalid value"
+                if error["type"] == "extra_forbidden":
+                    field = "method.arguments: unexpected field"
+                elif not _unsafe_text(detail):
+                    field = mask(f"method.arguments.{detail}")
                 fields.append(field)
             return _spec_error(*fields)
         spec.method.arguments = params.model_dump(mode="json")
         field = "method.arguments.table_path"
-        table = spec.table()
+        try:
+            table = spec.table()
+        except ValidationError as exc:
+            error = exc.errors(include_input=False)[0]
+            if error["loc"] == ("name",):
+                return _spec_error(f"{field}: invalid table name")
+            if error["loc"] == () and error["type"] == "value_error":
+                return _spec_error("covariates: use distinct analysis columns")
+            raise
         field = "method.arguments.model"
         model = spec.method.arguments["model"]
         columns = {column.key for column in table.concepts}
@@ -442,8 +452,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 model_covariates.add(column)
         if not model_covariates <= columns or any(map(_unsafe_text, model_covariates)):
             return _spec_error("method.arguments.model: undeclared column")
-        if not _registered(spec, table):
-            return _spec_error(*_registration_errors(spec, table))
+        if errors := _registration_errors(spec, table):
+            return _spec_error(*errors)
         if not bound or exposure != exposure_key:
             return _spec_error("method.arguments.model: bind exposure and outcome")
         payload = spec._frozen_payload()
@@ -455,12 +465,10 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 spec, payload, inputs | described if variables is not None else inputs
             )
         canonical = canonical_json(payload)
-    except ValidationError:
-        return _spec_error("covariates: use distinct analysis columns")
     except (KeyError, TypeError, ValueError) as exc:
         reason = (
             mask(str(exc))
-            if field == "requirements"
+            if field == "requirements" and not isinstance(exc, ValidationError)
             else "invalid or unsupported value"
         )
         return _spec_error(f"{field}: {reason}")
@@ -660,8 +668,12 @@ def _protocol_scaffold(
             "group_by": outcome,
             "group_levels": ["false", "true"],
         }
+    idea = table.name
+    if len(idea) > 48:
+        digest = sha256_bytes(idea.encode())[:16]
+        idea = "table-" + digest.translate(str.maketrans("0123456789", "ghijklmnop"))
     return {
-        "idea_id": table.name,
+        "idea_id": idea,
         "discovery_db": database,
         "kind": "discovery" if exposure else "descriptive",
         "population": table.population.model_dump(mode="json", exclude_defaults=True),

@@ -158,6 +158,46 @@ def test_unregistered_key_is_rejected_without_echo(ctx):
     )
 
 
+@pytest.mark.parametrize(
+    ("path", "reason"),
+    [
+        ("tables/1bad.parquet", "invalid table name"),
+        ("tables/bad.name.parquet", "invalid table name"),
+        (None, "Expected string. Field required"),
+        (False, "Expected string. Input should be a valid string"),
+    ],
+)
+def test_freeze_reports_table_path_reason(ctx, path, reason):
+    spec = _spec()
+    arguments = spec["method"]["arguments"]
+    if path is None:
+        arguments.pop("table_path")
+    else:
+        arguments["table_path"] = path
+    result = dispatch("pe_spec_freeze", spec, ctx)
+    assert result["error_code"] == "invalid_discovery_spec"
+    assert result["guard"] == "passed"
+    expected = f"method.arguments.table_path: {reason}"
+    assert result["data"]["invalid_fields"] == [expected]
+    assert not (ctx.workspace / "receipts/discovery.jsonl").exists()
+
+
+def test_freeze_reports_duplicate_columns(ctx):
+    spec = _spec() | {"covariates": ["age"]}
+    result = dispatch("pe_spec_freeze", spec, ctx)
+    expected = "covariates: use distinct analysis columns"
+    assert result["data"]["invalid_fields"] == [expected]
+
+
+def test_long_table_name_scaffolds_distinct_freezable_ideas(ctx):
+    name = "cohort_analysis_sensitivity_table_for_icu_outcomes"
+    first = _build(ctx, ("age",), name=name)["data"]["protocol_scaffold"]
+    second = _build(ctx, ("age",), name=name + "_variant")["data"]["protocol_scaffold"]
+    assert first["idea_id"] != second["idea_id"]
+    for scaffold in (first, second):
+        assert dispatch("pe_spec_freeze", scaffold, ctx)["status"] == "ok"
+
+
 @pytest.mark.parametrize("scenario", ["frozen", "disabled", "failed"])
 def test_other_build_paths_omit_scaffold(ctx, scenario):
     if scenario == "frozen":
