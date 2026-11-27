@@ -15,6 +15,7 @@ dictionary lacks, are resolved through ``easyicu.concept_output_sources``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import re
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -431,7 +432,7 @@ def hypothesis_cross_database_feasibility(
 def real_data_concept_feasibility(
     concepts: Sequence[str],
     database: str,
-    data_path: str | Path,
+    data_path: str | Path | Callable[[Sequence[str]], tuple[Any, Mapping[str, str]]],
     *,
     cohort: Optional[Mapping[str, Any]] = None,
     time_window: Optional[str] = None,
@@ -451,6 +452,8 @@ def real_data_concept_feasibility(
     requested concept set. ``time_window`` and ``aggregation`` are recorded as
     requested metadata for downstream triage; S1 does not enforce temporal
     filtering or aggregation rules.
+
+    A frame reader receives the usable concept keys and returns a frame and its absence tags.
 
     ``event_default_false_concepts`` identifies sparse event/logical concepts
     whose present column covers the full cohort even when event-negative rows
@@ -510,7 +513,11 @@ def real_data_concept_feasibility(
             for concept in requested
         }
 
-    frame = _read_prepared_frame(data_path)
+    if callable(data_path):
+        frame, tags = data_path(data_concepts)
+        event_default_false.difference_update(tags)
+    else:
+        frame = _read_prepared_frame(data_path)
     non_structural_blocked = [
         concept for concept in data_concepts if cells[concept].status == "blocked"
     ]
@@ -572,7 +579,7 @@ def real_data_concept_feasibility(
             fraction_missing=single["fraction_missing"],
             n_joint_complete=joint["n_joint_complete"],
             joint_fraction_complete=joint["joint_fraction_complete"],
-            missingness_applicable=True,
+            missingness_applicable=single["concept"] not in event_default_false,
             structural_unavailable=False,
             availability_status=cell.status,
             availability_reason=cell.reason,
