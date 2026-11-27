@@ -42,7 +42,7 @@ from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
 from .guard import _identifier, _is_count, _normalize, _unsafe_text
-from .receipts import read_analysis, read_builder_definitions, read_receipt
+from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
 from .validators_w2 import _measure
@@ -225,14 +225,20 @@ def _builder_flow(ctx: ToolContext) -> list[FlowStep]:
         path = next(filter(None, paths), None)
     build = next((row for row in reversed(read_builder_definitions(ctx)) if path is None or row["path"] == path), {})
     rules = next((row["population_rules"] for row in build.get("definitions", []) if row["key"] == "population"), {})
+    context = read_population_context(ctx, build["path"]) if build else None
+    criteria = context["population"]["criteria"] if context else ()
+    criteria_by_step = {item["criterion_id"]: item for item in criteria}
     flow = []
-    for step, cells in build.get("cohort_flow", {}).items():
+    rows = (build.get("cohort_flow", {}) | dict.fromkeys(criteria_by_step, {})).items()
+    for step, cells in rows if context == build.get("population_context") else ():
+        if criterion := criteria_by_step.get(step):
+            cells = {"n": criterion["n_remaining"], "excluded": criterion["n_excluded"]}
         counts = {key: cells.get(key) for key in ("n", "excluded")}
         counts = {key: value if isinstance(value, int) else None for key, value in counts.items()}
         reason = None
         if step in {"source_icu_stays", "first_icu_stay"} and "index_stay" in rules:
             reason = f"index_stay={rules['index_stay']}"
-        elif rule := rules.get("criteria", {}).get(step):
+        elif rule := criteria_by_step.get(step) or rules.get("criteria", {}).get(step):
             reason = f"{rule['action']} {rule['key']} (missing_policy={rule['missing_policy']})"
         flow.append(FlowStep(step=step, reason=reason, **counts))
     return flow
@@ -736,6 +742,9 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     from .discovery_safeguards import latest_protocol
 
     builds = read_builder_definitions(ctx)
+    for row in builds[:]:
+        if row.get("population_context") != read_population_context(ctx, row["path"]):
+            builds.remove(row)
     journal = read_analysis(ctx)
     calls = []
     for call in journal.get("analyses", ()):
