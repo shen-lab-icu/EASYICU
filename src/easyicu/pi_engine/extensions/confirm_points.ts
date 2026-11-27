@@ -55,7 +55,7 @@ function buildTypedPayload(
     const key = isDb ? "databases" : "deliverables";
     if (keys.some(k => k !== key && (isDb || k !== "plan_digest"))) return { error: `unknown ${key} payload key` };
     const planDigest = typeof p?.plan_digest === "string" ? p.plan_digest : "";
-    if (!isDb && (!/^[0-9a-f]{64}$/.test(planDigest) || planDigest !== process.env.EASYICU_PI_PLAN_DIGEST)) {
+    if (!isDb && (!/^[0-9a-f]{64}$/.test(planDigest) || planDigest !== Reflect.get(globalThis, Symbol.for("easyicu.pi.planDigest")))) {
       return { error: "payload.plan_digest must match the current frozen plan" };
     }
 		const raw = isDb ? p?.databases : p?.deliverables, explicit = raw === undefined ? undefined : cleanList(raw), vals = q ? splitValues(answers?.find((a) => a.id === q.id)?.value) : (explicit ?? []);

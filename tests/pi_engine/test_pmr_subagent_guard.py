@@ -399,7 +399,9 @@ def _base_env(tmp_path: Path, pi_cli: Path) -> tuple[dict[str, str], Path, Path]
         "EASYICU_WORKSPACE": str(ws),
         "EASYICU_RUN_ID": "test-run",
         "EASYICU_PYTHON": sys.executable,
-        "PYTHONPATH": f"{REPO_ROOT / 'src'}:{REPO_ROOT}:{os.environ.get('PYTHONPATH', '')}",
+        "PYTHONPATH": os.pathsep.join(
+            [str(REPO_ROOT / "src"), str(REPO_ROOT), os.environ.get("PYTHONPATH", "")]
+        ),
         "SYNTH_TABLE_PATH": str(table_csv),
     }
     return env, ws, agent_dir
@@ -595,7 +597,8 @@ def test_confirm_points_headless_auto_accept_records_system_confirmations(
     env["STUB_MODE"] = "confirm_headless"
     env["EASYICU_HEADLESS"] = "1"
     digest = "a" * 64
-    env["EASYICU_PI_PLAN_DIGEST"] = "" if digest_case == "unbound" else digest
+    env["EASYICU_PI_PLAN_DIGEST"] = digest
+    env["STUB_PLAN_AUTHORITY"] = "" if digest_case == "unbound" else digest
     env["STUB_PLAN_DIGEST"] = {"missing": "", "stale": "b" * 64}.get(digest_case, digest)
 
     events = _run_pi_json(pi_cli, [stub_ext, CONFIRM_EXT], env, "Run 3 headless confirmations.")
