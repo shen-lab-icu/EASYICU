@@ -77,7 +77,6 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .receipts import read_analysis, read_builder_definitions
-from .errors import ManualArgumentError
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
 from .guard import safe_file_part
@@ -1260,9 +1259,13 @@ def _run_recorded(name, legacy, run, params, ctx):
     try:
         typed = legacy.model_validate(args)
     except ValidationError as exc:
-        if not params.from_records:
-            raise ManualArgumentError(exc, legacy) from None
-        raise
+        if params.from_records:
+            raise
+        from .registry import _invalid_fields
+
+        return ToolResult(status="error", error_code="pe_invalid_arguments",
+                          summary="Tool arguments did not match the parameter schema; see invalid_fields.",
+                          data={"invalid_fields": _invalid_fields(exc, legacy.model_json_schema())})
     if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
     result = run(typed, ctx)

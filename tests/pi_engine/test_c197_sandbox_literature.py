@@ -38,16 +38,16 @@ def context(tmp_path):
     return ToolContext("synthetic", "synthetic", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
 
 
-@pytest.mark.parametrize(("code", "error_class"), [
-    ('from pathlib import Path\nPath("code/analysis.py").write_text("synthetic")', "OSError"),
-    ('raise ValueError("synthetic private diagnostic")', "ValueError"),
-    ('import sys\nsys.exit("synthetic private diagnostic")', "unknown"),
+@pytest.mark.parametrize("code", [
+    'from pathlib import Path\nPath("code/analysis.py").write_text("synthetic")',
+    'raise ValueError("synthetic private diagnostic")',
+    'import sys\nsys.exit("synthetic private diagnostic")',
 ], ids=["read-only", "raised", "unknown"])
-def test_crash_reports_only_exception_class(context, code, error_class):
+def test_crash_reports_fixed_class(context, code):
     result = dispatch("pe_sandbox_run_python", {"code": code}, context)
     assert result.get("error_code") == "sandbox_failed"
     assert result["status"] == "error"
-    assert result["data"] == {"error_class": error_class}
+    assert result["data"] == {"error_class": "ScriptCrash"}
     assert "synthetic private diagnostic" not in json.dumps(result)
     assert "Traceback" not in json.dumps(result)
 

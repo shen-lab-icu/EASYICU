@@ -291,7 +291,8 @@ def test_invalid_arguments_name_fields_without_echoing_values(context):
     assert result["status"] == "error" and result["error_code"] == "pe_invalid_arguments"
     fields = result["data"]["invalid_fields"]
     assert any(f.startswith("concepts[].window.start_hours:") for f in fields)
-    assert any(f.startswith("concepts[].window.start:") for f in fields)
+    assert "concepts[].window: Expected object or null. extra_forbidden" in fields
+    assert all(not f.startswith("concepts[].window.start:") for f in fields)
     assert "privatevalue" not in str(result)
 
 

@@ -308,7 +308,7 @@ def _assert_tool_results(outputs, rounds):
     assert rows["error_code"] == "sandbox_output_rejected"
     assert file["error_code"] == "sandbox_artifact_blocked"
     assert raw["error_code"] == "sandbox_failed"
-    assert raw["data"] == {"error_class": "FileNotFoundError"}
+    assert raw["data"] == {"error_class": "ScriptCrash"}
     assert "results/result_tables.json" in record["files"]
     if len(outputs) > 9:
         paper, export = outputs[9:]

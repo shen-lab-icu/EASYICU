@@ -30,8 +30,7 @@ from .contracts import (
     ToolResult,
     ToolSpec,
 )
-from .errors import ManualArgumentError
-
+from .errors import _VALIDATION_TYPES
 
 _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
 _TOOL_EXTENSIONS = {
@@ -111,7 +110,7 @@ def _schema_at(schema: dict, defs: dict, path: tuple = ()) -> Iterator[dict]:
             prefix = schema.get("prefixItems", ())
             child = prefix[part] if 0 <= part < len(prefix) else schema.get("items")
         else:
-            child = schema.get("properties", {}).get(part, schema.get("additionalProperties"))
+            child = schema.get("properties", {}).get(part)
         if isinstance(child, dict):
             yield from _schema_at(child, defs, tuple(rest))
 
@@ -190,9 +189,12 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
     fields = []
     for error in exc.errors(include_url=False, include_input=False, include_context=False)[:10]:
         loc = error["loc"]
+        while loc and not list(_schema_at(schema, schema.get("$defs", {}), loc)):
+            loc = loc[:-1]
         path = ".".join("[]" if isinstance(part, int) else str(part) for part in loc).replace(".[]", "[]")
+        message = error["type"] if error["type"] in _VALIDATION_TYPES else "validation_error"
         if loc and loc[-1] == "id":
-            fields.append(f"{path} ({error['type']})")
+            fields.append(f"{path} ({message})")
             continue
         expected = []
         for option in _schema_at(schema, schema.get("$defs", {}), loc):
@@ -202,10 +204,9 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
             )
         # Expectations come from the model schema, never from the rejected value.
         hint = " or ".join(dict.fromkeys(expected))[:130]
-        message = error["msg"][:160]
         if hint:
             message = f"Expected {hint}. {message}"
-        fields.append(f"{path[:160]}: {message}"[:300])
+        fields.append(f"{path[:160] or 'arguments'}: {message}"[:300])
     return fields
 
 def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
@@ -419,10 +420,9 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                         data["definition_versions_parameter"] = (
                             "ConceptColumn.definition_versions"
                         )
-            except (ValidationError, ManualArgumentError) as exc:
-                error, model = (exc.error, exc.model) if isinstance(exc, ManualArgumentError) else (exc, spec.params)
+            except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
-                              {"invalid_fields": _invalid_fields(error, model.model_json_schema())})
+                              {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:

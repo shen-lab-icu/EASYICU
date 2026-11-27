@@ -26,7 +26,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, 
 from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
-from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
+from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
 from easyicu.concept.merge_time_index import RELATIVE_HOURS
@@ -63,6 +63,7 @@ from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
+from .errors import exception_label
 from .errors import masked_cause as _masked_cause
 from .guard import _count
 from .guard import safe_text
@@ -729,8 +730,10 @@ def _load_column(
     frame = item if isinstance(item, pd.DataFrame) else item.data
     record = availability.get(load_key) or table_availability(item, load_key)
     if record and (record.status == "blocked" or record.evaluation_status == "not_evaluable"):
-        raise _ColumnError("The producer could not evaluate the concept.",
-                           availability_reason=record.reason_code or record.reason)
+        reason = record.reason_code
+        if type(reason) is not str or reason not in get_args(ConceptEvaluationReason):
+            reason = "blocked" if record.status == "blocked" else "not_evaluable"
+        raise _ColumnError("The producer could not evaluate the concept.", availability_reason=reason)
     # Multi-column producers (kdigo_aki, kdigo_creat) declare which column carries the concept's value.
     value_col = getattr(item, "value_column", None) or load_key
     if key in AKI_REFERENCE_VALUES:
@@ -1580,7 +1583,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
         return ToolResult(status="error", error_code="pe_table_failed",
                           summary="The cohort or a requested column could not be materialized.",
-                          data={"error_class": type(exc).__name__, "cause": _masked_cause(exc)})
+                          data={"error_class": exception_label(exc), "cause": _masked_cause(exc)})
 
     for column in columns:
         absence_semantics.pop(column.key + "\0", None)

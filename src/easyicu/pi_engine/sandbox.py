@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 import csv
 import json
 import os
@@ -34,7 +33,6 @@ _MAX_ARTIFACTS = 128
 _WRITABLE = ("code", "results", "figures")
 _ACTIVE_WORKSPACE: ContextVar[Path | None] = ContextVar("_ACTIVE_WORKSPACE", default=None)
 _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
-_EXCEPTION_CLASS = re.compile(rb"^([A-Z]\w*(?:Error|Exception))(?=:|\r?$)", re.M)
 
 
 class _Params(BaseModel):
@@ -329,12 +327,7 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             finally:
                 _ACTIVE_WORKSPACE.reset(ws_token)
             if returncode:
-                classes = _EXCEPTION_CLASS.findall(stderr)
-                name = classes[-1].decode("ascii") if classes else ""
-                exception = getattr(builtins, name, None)
-                if not isinstance(exception, type) or not issubclass(exception, BaseException):
-                    name = "unknown"
-                return _failure("sandbox_failed", files, error_class=name)
+                return _failure("sandbox_failed", files, error_class="ScriptCrash")
             try:
                 data = parse_sandbox_streams(stdout, stderr)
             except ValueError as exc:

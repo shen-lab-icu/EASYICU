@@ -272,7 +272,7 @@ def test_schema_failures_name_fixed_reasons_without_inputs(methods, ctx, frame, 
     monkeypatch.setattr(methods, "fit_estimator", fail)
     result = _run(methods, ctx, frame, "logistic", LOGISTIC)
     assert result.data["error_class"] == "ValidationError"
-    assert result.data["invalid_fields"] == ["too_short"]
+    assert result.data["invalid_fields"] == ["levels: Expected array. too_short"]
 
 
 @pytest.mark.parametrize(("fit", "phrase"), [

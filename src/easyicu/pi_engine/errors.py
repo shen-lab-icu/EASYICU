@@ -2,25 +2,17 @@
 
 from __future__ import annotations
 
+import builtins
 import re
 from typing import get_args
 
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
 from pydantic_core import ErrorType
 
 _PATH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*")
 _HEX_TOKEN = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 _NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:[.,]\d+)*(?![A-Za-z_])")
 _VALIDATION_TYPES = frozenset(get_args(ErrorType))
-
-
-class ManualArgumentError(Exception):
-    """Validation of caller arguments against a recorded adapter's manual schema."""
-
-    def __init__(self, error: ValidationError, model: type[BaseModel]) -> None:
-        super().__init__("Invalid manual validator arguments.")
-        self.error = error
-        self.model = model
 
 
 def mask(text: str, limit: int = 160) -> str:
@@ -41,8 +33,17 @@ def mask(text: str, limit: int = 160) -> str:
     return re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text).strip()[:limit]
 
 
+def exception_label(exc: BaseException) -> str:
+    from easyicu.research_agent.methods.table_one import TableOneContractError
+
+    cls = type(exc)
+    if cls is ValidationError or cls is TableOneContractError:
+        return "ValidationError" if cls is ValidationError else "TableOneContractError"
+    name = type.__getattribute__(cls, "__name__")
+    return name if getattr(builtins, name, None) is cls else "Exception"
+
+
 def masked_cause(exc: BaseException) -> str:
-    """Return the innermost exception class without inspecting its text or attributes."""
     seen, inner = set(), exc
     while (
         (nxt := inner.__cause__ or inner.__context__) is not None
@@ -51,15 +52,15 @@ def masked_cause(exc: BaseException) -> str:
     ):
         seen.add(id(inner))
         inner = nxt
-    return type(inner).__name__
+    return exception_label(inner)
 
 
 def validation_fields(exc: BaseException) -> list[str] | None:
-    """Return fixed validation reasons when a tool raises without a trusted argument schema."""
     if not isinstance(exc, ValidationError):
         return None
     return [
-        kind if (kind := error["type"]) in _VALIDATION_TYPES else "validation_error"
+        ("levels: Expected array. " if error["loc"][-1:] == ("levels",) else "")
+        + (kind if (kind := error["type"]) in _VALIDATION_TYPES else "validation_error")
         for error in exc.errors(
             include_input=False, include_url=False, include_context=False
         )

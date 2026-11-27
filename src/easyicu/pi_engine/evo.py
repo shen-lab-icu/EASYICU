@@ -412,12 +412,8 @@ def _variable(row: dict, check_ids: list[str]) -> dict:
 
 
 def _failure_cause(attempt: Path, code: int, name: str | None) -> dict:
-    cause = {
-        "error_class": Refused.__name__,
-        "reason": _ENGINE_RUN_FAILED,
-        "exit_code": code,
-        "last_phase": None,
-    }
+    cause = {"error_class": "Refused", "reason": _ENGINE_RUN_FAILED}
+    cause.update(exit_code=code, last_phase=None)
     if name is not None:
         cause["study"] = name
     if code < 0 or code > 128:

@@ -211,7 +211,7 @@ def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkey
         assert seen == [observed]
     _no_canary(captured)
     if tool == SANDBOX and observed:
-        assert result["data"] == {"error_class": observed}
+        assert result["data"] == {"error_class": "ScriptCrash"}
 
 
 @pytest.mark.parametrize(
