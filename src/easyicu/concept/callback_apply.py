@@ -1188,6 +1188,11 @@ def _apply_callback_body(
 
         return apply_source(frame, source=source, concept_name=concept_name, data_source=data_source)
 
+    if expr == "emar_nsaid_administration":
+        from .emar_nsaid import apply_emar_nsaid
+
+        return apply_emar_nsaid(frame, concept_name, data_source)
+
     if expr == "emar_furosemide_equivalent":
         # MIMIC-IV eMAR loop-diuretic doses, deduplicated against inputevents
         # (owner: emar_diuretics; conversion: diuretics).
