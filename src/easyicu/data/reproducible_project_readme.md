@@ -4,7 +4,11 @@ Make the matching EasyICU wheel available to pip and run
 `python -m pip install -r requirements.txt`.
 Copy config.example.toml to config.toml and set your local database path.
 Run `python analysis/run.py`. A match writes aggregate.json.
-A digest mismatch means the guarded aggregates changed.
+A digest mismatch means the Parquet source bytes or guarded aggregates changed.
+Replay removes the previous aggregate before checking the local inputs. Supply
+only `path` and `format = "parquet"` in config.toml. The runner takes no arguments.
+The matching EasyICU build can come from an installed wheel or an editable
+installation that belongs to the producer checkout.
 
 ## Version 1 export limits
 

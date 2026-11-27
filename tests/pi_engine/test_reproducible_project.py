@@ -4,7 +4,6 @@ import json
 import shutil
 import subprocess
 import sys
-import time
 from dataclasses import replace
 from zipfile import ZipFile
 
@@ -35,7 +34,7 @@ CANARIES = (
 MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
 
 
-def _source(path, extra=0):
+def _source(path, extra=0, unused="", chart=False):
     path.mkdir(exist_ok=True)
     n = 43 + extra
     ids = [int(CANARIES[0]) + i for i in range(n)]
@@ -45,20 +44,54 @@ def _source(path, extra=0):
     admission = dict(people, hadm_id=ids, admittime=start)
     patients = dict(people, anchor_age=[30.0 + i % 17 for i in range(n)])
     patients.update(anchor_year=start.year, gender=["F"] * (n - 5) + ["M"] * 5)
-    patients["synthetic_extra"] = CANARIES[2] + CANARIES[3]
+    patients["synthetic_extra"] = CANARIES[2] + CANARIES[3] + unused
     tables = {
         "patients": patients,
         "icustays": dict(stays, outtime=start + pd.Timedelta(days=2)),
         "admissions": dict(admission, dischtime=start + pd.Timedelta(days=3)),
     }
+    if chart:
+        rows = []
+        for item, hour, unit, level in (
+            (220045, 1, "bpm", 65),
+            (220052, 13, "mmHg", 75),
+            (227290, 1, "", 0),
+        ):
+            rows.append(
+                pd.DataFrame(
+                    dict(
+                        **people,
+                        hadm_id=ids,
+                        stay_id=ids,
+                        itemid=item,
+                        valueuom=unit,
+                        charttime=start + pd.Timedelta(hours=hour),
+                        valuenum=[
+                            float(level + (20 if i % 2 else 0) + i % 3)
+                            for i in range(n)
+                        ],
+                        value="CVVH" if item == 227290 else str(level),
+                    )
+                )
+            )
+        pd.concat(rows).to_parquet(path / "chartevents.parquet", index=False)
+        tables["labevents"] = dict(
+            people,
+            hadm_id=ids,
+            itemid=50912,
+            charttime=start,
+            valuenum=1.0,
+            valueuom="mg/dL",
+        )
     for name, columns in tables.items():
         pd.DataFrame(columns).to_parquet(path / f"{name}.parquet", index=False)
 
 
 @pytest.fixture
-def native(tmp_path, monkeypatch):
+def native(tmp_path, monkeypatch, request):
+    variant = getattr(request, "param", "")
     path = tmp_path / "original"
-    _source(path)
+    _source(path, chart=variant in ("trajectory", "first_per_hospitalization"))
     entry = dict(snapshot_id="synthetic", database="miiv", release="synthetic")
     entry.update(role="evolve", restriction="fixture", path=str(path))
     entry["manifest"] = input_hashes(path)
@@ -81,46 +114,78 @@ def native(tmp_path, monkeypatch):
         EngineConfig(engine="pi", disabled_tool_groups=("safeguards",)),
         work / "guard.jsonl",
     )
+    concepts = [{"key": "age"}, {"key": "sex"}]
+    population = {"age_min": 20, "exclude_chronic_dialysis": False}
+    model = dict(
+        group_by="sex", group_levels=["Female", "Male"], variables=[{"column": "age"}]
+    )
+    method = "pe_methods_describe"
+    if variant == "first":
+        population["icu_stays"] = "first"
+        concepts[0]["definition_versions"] = {"age": "raw_anchor_age"}
+    if variant == "first_per_hospitalization":
+        population["index_stay"] = variant
+        concepts.extend(
+            [
+                dict(
+                    key="crrt_mode_input",
+                    window=dict(start_hours=0, end_hours=12, clip={"end": "none"}),
+                    aggregation="any",
+                ),
+                dict(
+                    key="kdigo_aki",
+                    window=dict(start_hours=0, end_hours=24, clip={"end": "none"}),
+                    aggregation="max",
+                    absence="as_recorded",
+                ),
+            ]
+        )
+    if variant == "trajectory":
+        concepts = [
+            dict(
+                key=key,
+                window=dict(
+                    start_hours=start, end_hours=start + 12, clip={"end": "none"}
+                ),
+                aggregation="mean",
+            )
+            for key, start in (("hr", 0), ("map", 12))
+        ]
+        method = "pe_methods_trajectory"
+        model = dict(features=["hr", "map"], clusters=2)
+    if variant == "protocol":
+        ctx = replace(ctx, config=EngineConfig(engine="pi"))
     build = dispatch_recorded(
         "pe_data_build_table",
-        {
-            "name": "analysis",
-            "population": {"age_min": 20, "exclude_chronic_dialysis": False},
-            "concepts": [{"key": "age"}, {"key": "sex"}],
-        },
+        dict(name="analysis", population=population, concepts=concepts),
         ctx,
     )
-    assert build["status"] == "ok", (build.get("error_code"), build["summary"])
-    fit = dispatch_recorded(
-        "pe_methods_describe",
-        {
-            "table_path": "tables/analysis.parquet",
-            "model": {
-                "group_by": "sex",
-                "group_levels": ["Female", "Male"],
-                "variables": [{"column": "age"}],
-            },
-        },
-        ctx,
+    assert build["status"] == "ok", (
+        build.get("error_code"),
+        build["data"].get("reason"),
     )
+    args = dict(table_path="tables/analysis.parquet", model=model)
+    if variant == "protocol":
+        args.update(endpoint_id="primary", variant_id="alternate")
+    fit = dispatch_recorded(method, args, ctx)
     assert fit["status"] == "ok", (fit.get("error_code"), fit["summary"])
     result = dispatch_recorded(
         "pe_results_record",
-        {
-            "question": "Summarize the invented cohort",
-            "database": "MIMIC-IV",
-            "tables": [
-                table for table in fit["data"]["tables"] if table["id"] == "table_one"
+        dict(
+            question="Summarize the invented cohort",
+            database="MIMIC-IV",
+            estimates=[
+                row | {"status": "delivered"} if row["supported"] else row
+                for row in fit["data"].get("estimates", [])
             ],
-        },
+            tables=[t for t in fit["data"].get("tables", []) if t["id"] == "table_one"],
+        ),
         ctx,
     )
     assert result["status"] == "ok"
     (work / "manuscript").mkdir()
     for name in MANUSCRIPT:
-        (work / "manuscript" / name).write_text(
-            "Synthetic artifact\n", encoding="utf-8"
-        )
+        (work / "manuscript" / name).write_text("Synthetic artifact\n")
     return ctx, path
 
 
@@ -141,20 +206,16 @@ def _unpack(tmp_path, ctx):
     return destination
 
 
-def _rerun(project):
-    start = time.monotonic()
-    result = subprocess.run(
-        [sys.executable, "analysis/run.py"],
+def _rerun(project, *args, python=sys.executable, env=None):
+    return subprocess.run(
+        [str(python), "analysis/run.py", *args],
         cwd=project,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
         timeout=90,
     )
-    print(
-        f"project rerun wall seconds={time.monotonic() - start:.3f}, exit={result.returncode}"
-    )
-    return result
 
 
 def test_portable_roundtrip_and_mismatch(tmp_path, native):
@@ -173,12 +234,18 @@ def test_portable_roundtrip_and_mismatch(tmp_path, native):
     rows = reproduced["tables"][0]["rows"]
     assert any("<10" in row or "suppressed" in row for row in rows)
     assert all(text.encode() not in aggregate.read_bytes() for text in CANARIES)
-    aggregate.unlink()
+    delivered = json.loads(
+        (ctx.workspace / "deliverables/result_tables.json").read_bytes()
+    )
+    assert {key: reproduced[key] for key in delivered} == delivered
+    _source(relocated, unused="altered unused bytes")
+    result = _rerun(project)
+    assert result.returncode and result.stderr.strip() == "aggregate_digest_mismatch"
+    assert not aggregate.exists()
+    aggregate.write_text("{}")
     _source(relocated, extra=12)
     result = _rerun(project)
-    assert (
-        result.returncode != 0 and result.stderr.strip() == "aggregate_digest_mismatch"
-    )
+    assert result.returncode and result.stderr.strip() == "aggregate_digest_mismatch"
     assert not aggregate.exists()
 
 
@@ -206,18 +273,33 @@ def test_refusals_preserve_legacy_artifacts(tmp_path, native):
     )
     assert result["data"]["project_error_code"] == "project_unattributed_numbers"
     assert ARCHIVE not in result["files"]
-    bound = replace(ctx, source=ctx.source | {"release": "local copy /private/source"})
-    refused = dispatch_recorded("pe_export_package", {}, bound)
-    assert refused["data"]["project_error_code"] == "project_privacy_blocked"
-    assert ARCHIVE not in refused["files"]
+    releases = (
+        "local copy /private/source",
+        "db:/home/alice/mimic",
+        "~alice/private/mimic",
+        "db,/private/mimic",
+        "db|/private/mimic",
+        "data-root:/synthetic/private",
+        "postgresql://fixture-user:fixture-pass@fixture.invalid/study",
+        "fixture n=4",
+        "4",
+        "ABC-7182",
+        *CANARIES,
+        "",
+    )
+    for release in releases:
+        bound = replace(ctx, source=ctx.source | {"release": release})
+        refused = dispatch_recorded("pe_export_package", {}, bound)
+        assert refused["data"]["project_error_code"] == "project_privacy_blocked"
+        assert (
+            ARCHIVE not in refused["files"] and not (ctx.workspace / ARCHIVE).exists()
+        )
+
     dispatch_recorded("pe_sandbox_run_python", {"code": "print('{}')"}, ctx)
     result = dispatch_recorded("pe_export_package", {}, ctx)
     assert result["data"]["project_error_code"] == "project_sandbox_code"
     assert ARCHIVE not in result["files"]
     assert [(ctx.workspace / name).read_bytes() for name in outputs] == legacy
-    print(
-        "Legacy aggregate and export inventory are byte-identical for refused projects."
-    )
 
 
 def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, native):
@@ -241,7 +323,7 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
     recipe_path = project / "analysis/recipe.json"
     valid = recipe_path.read_text(encoding="utf-8")
     receipt_path.write_text(json.dumps(original), encoding="utf-8")
-    for broken in ("", "{", '{"calls":[],"calls":[]}', '{"calls":[]}'):
+    for broken in ("", "{", "null", "{}", '{"calls":[],"calls":[]}', '{"calls":[]}'):
         recipe_path.write_text(broken, encoding="utf-8")
         result = _rerun(project)
         assert result.returncode and result.stderr.strip() == "project_invalid"
@@ -304,3 +386,59 @@ def test_refuses_unprojected_delivery(native, age_min):
     assert result["status"] == "ok"
     assert result["data"]["project_error_code"] == code
     assert ARCHIVE not in result["files"]
+
+
+@pytest.mark.parametrize(
+    "native", ["first", "first_per_hospitalization", "trajectory"], indirect=True
+)
+def test_registered_definition_disclosures(tmp_path, native, request):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    notes = (project / "definitions/used.md").read_text()
+    receipt = json.loads((project / "receipt.json").read_bytes())
+    if request.node.callspec.params["native"] == "first":
+        assert "age@raw_anchor_age" in notes and "age@v1" not in notes
+        assert "Column only" in notes and "(first)" in notes
+    elif request.node.callspec.params["native"] == "first_per_hospitalization":
+        assert (
+            "(first_per_hospitalization)" in notes and "crrt_mode_input@sha1-" in notes
+        )
+        assert "kdigo_aki@" in notes
+    else:
+        assert "/min" in notes
+    assert all(pin in notes for pins in receipt["concept_definitions"] for pin in pins)
+    (project / "config.toml").write_text('path = "../original"\nformat = "parquet"\n')
+    assert _rerun(project).returncode == 0
+
+
+@pytest.mark.parametrize("native", ["protocol"], indirect=True)
+def test_table_only_method_protocol_labels(native):
+    from easyicu.pi_engine.receipts import read_analysis
+
+    ctx, _ = native
+    (call,) = read_analysis(ctx)["analyses"]
+    assert call["endpoint_id"] == "primary" and call["variant_id"] == "alternate"
+    out = dispatch_recorded("pe_export_package", {}, ctx)
+    assert out["data"]["project_error_code"] == "project_frozen_protocol"
+
+
+def test_legacy_estimate_with_plain_id(tmp_path, native):
+    ctx, _ = native
+    # Older recorded estimates could have an ID without a model prefix.
+    journal = ctx.workspace / "receipts/analysis_calls.json"
+    saved = json.loads(journal.read_bytes())
+    estimate = dict(
+        id="plainid",
+        label="Mean",
+        measure="mean",
+        estimate=1.5,
+        n=40,
+        method="describe",
+        model_id="m1",
+        supported=True,
+    )
+    saved["analyses"][0]["estimates"] = [estimate]
+    journal.write_text(json.dumps(saved))
+    args = {"estimates": [estimate | {"status": "delivered"}]}
+    assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
+    _unpack(tmp_path, ctx)

@@ -6,38 +6,56 @@ import json
 import os
 import re
 import sys
+import tomllib
 from contextlib import redirect_stderr, redirect_stdout, suppress
-from contextvars import ContextVar
-from importlib.metadata import version
+from importlib.metadata import distribution, version
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from easyicu.api.concepts import registered_definition_versions
-from easyicu.concept.definition_identity import resolve_definition_id
+from packaging.version import Version
+
+from easyicu.api.concepts import (
+    registered_definition_versions,
+    resolve_definition_versions,
+)
+from easyicu.concept.export_metadata import metadata_definition_for_concept
+from easyicu.databases.profiles import get_database_profile
+from easyicu.official_demo_sources import SOURCES
+from easyicu.webserver.export_producer_identity import native_export_producer_identity
 from easyicu.research_agent.canonical_json import canonical_json_bytes as encode
 from easyicu.research_agent.canonical_json import canonical_sha256 as digest
 from easyicu.research_agent import concept_dict_audit
-from easyicu.research_agent.canonical_json import sha256_bytes, sha256_file
+from easyicu.research_agent.canonical_json import sha256_bytes
 
 from . import contracts, guard, receipts
 from . import tools_data as data
 from . import tools_results as delivery
-from .builder_definitions import render_cohort, render_definitions
+from .builder_definitions import _resolve_public_definition_id
 from .discovery_safeguards import _db, latest_protocol
-from .registry import all_tools
+from .registry import _schema_at, all_tools
 from .replication_artifacts import replication_artifacts
 
 ARCHIVE = "results/reproducible_project.zip"
-PROJECT_EXPORT = ContextVar("reproducible_project_export", default=False)
 _BUILD = "pe_data_build_table"
-_FREEZE = "pe_spec_freeze"
-_RUNNER = "from easyicu.pi_engine.reproducible_project import main\nraise SystemExit(main())\n"
-_CONFIG = 'path = "local-parquet-directory"\nformat = "parquet"\n'
+_RUNNER = """\
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory(dir=Path.cwd()) as state:
+    os.environ.clear()
+    os.environ.update(dict.fromkeys(
+        ("HOME", "TMPDIR", "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "MPLCONFIGDIR"), state
+    ), LANG="C.UTF-8", TZ="UTC", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1")
+    from easyicu.pi_engine.reproducible_project import main
+    raise SystemExit(main(Path(state)))
+"""
+_CONFIG_FIELDS = {"engine", "min_cell", "round_to", "disabled_tool_groups"}
 _SCHEMA = "easyicu.reproducible_project/1"
-_STACK = "easyicu numpy pandas scipy statsmodels scikit-learn pyarrow duckdb patsy pydantic lifelines matplotlib".split()
-_FORBIDDEN_PATH = re.compile(r"baseline_s2432|build_ref|eval_design_s2432")
-_DATA_DEPENDENT = ("absence_assessment", "criterion_combinations", "availability")
+_STACK = "easyicu numpy pandas scipy statsmodels scikit-learn pyarrow duckdb patsy pydantic lifelines matplotlib fastapi".split()
+_FORBIDDEN_PATH = re.compile(
+    r"baseline_s2432|build[_-]?ref|eval_design_s2432|eval_registry|sealed[_-]?ref", re.I
+)
 _PROTOCOL_FIELDS = {"idea_id", "spec_hash", *contracts.ENDPOINT_LABELS}
 _VERSIONS = "definition_version_unavailable"
 _FROZEN = "project_frozen_protocol"
@@ -47,35 +65,40 @@ class Refusal(ValueError):
     """A disclosure-safe project outcome."""
 
 
-def _versions(build, database):
-    columns = (*build.concepts, *build.outcome_columns())
-    keys = {column.key for column in (*columns, *build.population.criteria)}
-    versions = {
-        f"{key}@{pin}"
-        for column in columns
-        for key, pin in (column.definition_versions or {}).items()
-        if pin in registered_definition_versions(key, database)
-    }
+def _definitions(build, database):
     aliases = data.COMPOSITE_CONCEPT_OUTPUT_SOURCES | data.CONCEPT_OUTPUT_LOAD_SOURCES
-    seen = set()
-    while keys:
-        key = keys.pop()
-        seen.add(key)
-        alias = aliases.get(key, key)
-        keys.add(alias)
-        if definition := data.registered_definition(key):
-            keys.update((*definition.sub_concepts, *definition.depends_on))
-        keys -= seen
-        if definition or alias == key:
-            versions.add(resolve_definition_id(key))
-    return sorted(versions)
+    versions, notes = set(), []
+    heading = f"### tables/{build.name}.parquet ({build.population.index_stay})"
+    for col in (*build.concepts, *build.outcome_columns(), *build.population.criteria):
+        key = col.key
+        public_id = _resolve_public_definition_id(key, aliases.get(key))
+        if not public_id:
+            raise Refusal(_VERSIONS)
+        pins = dict(
+            resolve_definition_versions(getattr(col, "definition_versions", None))
+        )
+        for concept, pin in pins.items():
+            options = registered_definition_versions(concept, database)
+            if pin.partition("@")[2] not in options:
+                raise Refusal(_VERSIONS)
+        effective = pins.pop(public_id.partition("@")[0], public_id)
+        versions.update((effective, *pins.values()))
+        registered = data.registered_definition(key)
+        meta = metadata_definition_for_concept(key, "", {key: registered})
+        options = registered_definition_versions(key, database)
+        variant = options.get(effective.partition("@")[2], {})
+        detail = variant.get("description") or meta.description or ""
+        notes.append(f"- `{key}` (`{effective}`). {meta.units or ''} {detail}".rstrip())
+        notes.extend(f"  - Effective input `{pin}`." for pin in pins.values())
+    return sorted(versions), "\n".join([heading, *notes])
 
 
 def _estimate(row, minimum):
-    counts = {key: None for key in ("n", "events") if type(row.get(key)) is not int}
-    return contracts.Estimate.model_validate(
-        row | counts, context={"min_cell": minimum}
-    )
+    row = {k: v for k, v in row.items() if k != "status"}
+    for key in ("n", "events"):
+        if type(row.get(key)) is not int:
+            row[key] = None
+    return contracts.Estimate.model_validate(row, context={"min_cell": minimum})
 
 
 def _payload(ctx, recipe, outputs):
@@ -83,17 +106,26 @@ def _payload(ctx, recipe, outputs):
     for i, j in recipe["estimates"]:
         row = outputs[i]["estimates"][j]
         mid = f"fit{i}"
-        estimate_id = mid + "_" + row["id"].split("_", 1)[1]
+        estimate_id = mid + "_" + (row["id"].partition("_")[2] or row["id"])
         estimates.append(row | dict(model_id=mid, id=estimate_id))
-    result = {
-        "cohort_flow": [row.model_dump() for row in delivery._builder_flow(ctx)],
-        "estimates": estimates,
-        "tables": [outputs[i]["tables"][j] for i, j in recipe["tables"]],
-    }
-    guarded, decision = guard.guard_output({"status": "ok", "data": result}, ctx)
+    tables = [outputs[i]["tables"][j] for i, j in recipe["tables"]]
+    guarded, decision = guard.guard_output(
+        {"status": "ok", "data": dict(estimates=estimates, tables=tables)}, ctx
+    )
     if decision == "blocked":
         raise Refusal("project_privacy_blocked")
-    return guarded["data"]
+    safe = guarded["data"]
+    flow = delivery._builder_flow(ctx)
+    document = contracts.ResultsDocument.model_construct(
+        cohort_flow=flow,
+        definitions=[],
+        min_cell=ctx.config.min_cell,
+        estimates=[_estimate(row, ctx.config.min_cell) for row in safe["estimates"]],
+    )
+    params = delivery.ExportPackageParams()
+    return delivery._delivery_results(document, params, ctx) | {
+        "tables": safe["tables"]
+    }
 
 
 def _recipe(ctx, document, journal, database):
@@ -121,7 +153,7 @@ def _recipe(ctx, document, journal, database):
             disclosures.append(builds[i])
             outputs.append({})
             seen[path] = i
-        calls.append([tool, args])
+        calls.append([tool, row["effective_arguments"]])
         outputs.append(row)
     if any(path in seen and seen[path] < i for i, path in enumerate(paths)):
         raise ValueError
@@ -130,43 +162,74 @@ def _recipe(ctx, document, journal, database):
         records = {}
         for i, call in enumerate(outputs):
             for j, row in enumerate(call.get(field, ())):
-                normalized = (
-                    _estimate(row, ctx.config.min_cell).model_dump()
-                    if field == "estimates"
-                    else row
-                )
-                records.setdefault(digest(normalized), []).append((i, j))
+                if field == "estimates":
+                    row = _estimate(row, ctx.config.min_cell).model_dump(
+                        exclude={"status"}
+                    )
+                records.setdefault(digest(row), []).append((i, j))
         recipe[field] = []
         for target in getattr(document, field):
-            matches = records.get(digest(target.model_dump()), [])
+            matches = records.get(digest(target.model_dump(exclude={"status"})), [])
             if len(matches) != 1 or matches[0] in recipe[field]:
                 raise Refusal("project_unattributed_numbers")
             recipe[field].extend(matches)
     return recipe, outputs, disclosures
 
 
+def _scan(value, schema, allowed, path=()):
+    if isinstance(value, (list, dict)):
+        items = value.items() if isinstance(value, dict) else enumerate(value)
+        for key, item in items:
+            if key == "declare" and item:
+                raise Refusal("project_privacy_blocked")
+            if key != "definition_versions":
+                _scan(item, schema, allowed, (*path, key))
+    elif guard._time_val(value):
+        raise Refusal("project_privacy_blocked")
+    elif isinstance(value, str) and value not in allowed:
+        if path == ("name",) and guard.safe_file_part(value):
+            return
+        for field in _schema_at(schema, schema.get("$defs", {}), path):
+            if value == field.get("const") or value in field.get("enum", ()):
+                return
+        raise Refusal("project_privacy_blocked")
+
+
 def _preflight(recipe, config, database):
-    tools = {spec.name: spec for spec in all_tools(config)}
-    tables, versions = set(), []
-    methods = set()
+    tools = {
+        spec.name: spec
+        for spec in all_tools(config)
+        if spec.group == "methods" or spec.name == _BUILD
+    }
+    tables, pending, methods, versions, notes = {}, set(), set(), [], []
     if set(recipe) != {"calls", "estimates", "tables"}:
         raise ValueError
     for i, (tool, args) in enumerate(recipe["calls"]):
-        if tool == _FREEZE or _PROTOCOL_FIELDS & args.keys():
+        if tool == "pe_spec_freeze" or _PROTOCOL_FIELDS & args.keys():
             raise Refusal(_FROZEN)
         spec = tools[tool]
+        typed = spec.params.model_validate(args)
+        if args != typed.model_dump(mode="json", exclude_unset=True):
+            raise ValueError
         if tool == _BUILD:
-            try:
-                versions.append(_versions(spec.params.model_validate(args), database))
-            except (KeyError, ValueError) as exc:
-                raise Refusal(_VERSIONS) from exc
-            tables.add(f"tables/{args['name']}.parquet")
-        else:
-            if spec.group != "methods" or args["table_path"] not in tables:
+            pins, text = _definitions(typed, database)
+            versions.append(pins)
+            notes.append(text)
+            path = f"tables/{typed.name}.parquet"
+            if path in pending:
                 raise ValueError
-            spec.params.model_validate(args)
+            pending.add(path)
+            columns = (*typed.concepts, *typed.outcome_columns())
+            tables[path] = {col.key for col in columns}
+            allowed = tables[path] | {col.key for col in typed.population.criteria}
+            allowed.add("assessable_negative")
+        else:
+            path = args["table_path"]
+            allowed = tables[path] | {path, "Female", "Male", "true", "false"}
+            pending.discard(path)
             methods.add(i)
-    if not methods:
+        _scan(args, spec.params.model_json_schema(), allowed)
+    if pending or not methods:
         raise ValueError
     for field in ("estimates", "tables"):
         pairs = list(map(tuple, recipe[field]))
@@ -175,138 +238,159 @@ def _preflight(recipe, config, database):
         for i, j in pairs:
             if type(i) is not int or i not in methods or type(j) is not int or j < 0:
                 raise ValueError
-    return versions
+    return versions, "\n\n".join(notes)
 
 
-def _disclose(builds, versions):
-    public = [{k: row[k] for k in ("path", "definitions")} for row in builds]
-    for row, pins in zip(builds, versions, strict=True):
-        concept_dict_audit.verify_recorded_dict_match(row, require_recorded=True)
-        for record in row["definitions"]:
-            key = record["key"]
-            if key != "population" and record.get("definition_id") not in pins:
-                raise Refusal(_VERSIONS)
-            for field in _DATA_DEPENDENT:
-                record.pop(field, None)
-            if isinstance(record["window"], dict):
-                record["window"].pop("pre_icu_info", None)
-    return render_cohort(public) + "\n\n" + render_definitions(public)
-
-
-def _scan(text, minimum):
-    pattern = r"""(?:^|[\s"'=(\[]|file:)(?:~?/+|[A-Za-z]:[\\/]+|\\{2,})(?=[\w.])"""
-    if text.startswith('{"aggregate_digest":'):
-        for key in ("aggregate_digest", "build", "definitions_digest", "recipe_digest"):
-            text = re.sub(rf'("{key}":")[a-f0-9]{{64}}(")', r"\1digest\2", text)
-    lines = text.splitlines()
-    if guard.scan_text_lines(lines, min_cell=minimum) or any(
-        guard._secret_text(line) or re.search(pattern, line) for line in lines
-    ):
+def _release(database, value):
+    reference = get_database_profile(database).reference_release
+    allowed = {None, "unspecified", "synthetic", reference}
+    allowed.update(s.version for s in SOURCES if _db(s.database) == database)
+    if value not in allowed:
         raise Refusal("project_privacy_blocked")
+    return value or "unspecified"
 
 
 def _runtime():
-    files = sorted(Path(__file__).parent.glob("*.py"))
-    pkgs = {name: version(name) for name in _STACK}
-    return dict(
-        build=digest(list(map(sha256_file, files))),
-        python=sys.version.split()[0],
-        packages=pkgs,
-    )
+    installed = distribution("easyicu")
+    root = Path(__file__).resolve().parents[1]
+    if installed.locate_file("easyicu").resolve() != root:
+        project = root.parents[1]
+        origin = json.loads(installed.read_text("direct_url.json") or "{}")
+        if origin != dict(url=project.as_uri(), dir_info={"editable": True}):
+            raise Refusal("project_environment_mismatch")
+        metadata = tomllib.loads((project / "pyproject.toml").read_text())
+        if metadata["project"]["version"] != installed.version:
+            raise Refusal("project_environment_mismatch")
+    packages = {name: str(Version(version(name))) for name in _STACK}
+    build = native_export_producer_identity()
+    return dict(build=build, python=sys.version.split()[0], packages=packages)
 
 
-def export_project(ctx, document, params):
+def _manifest(path):
+    if _FORBIDDEN_PATH.search(path.as_posix()):
+        raise ValueError
+    manifest = {}
+    with delivery.SecureDirectory(path):
+        for key, _, _ in data._input_members(path, task=True):
+            if _FORBIDDEN_PATH.search(key):
+                raise ValueError
+            with delivery._open_artifact(path, key) as handle:
+                manifest[key] = hashlib.file_digest(handle, "sha256").hexdigest()
+    return manifest
+
+
+def finish_export(ctx, arguments, result):
     try:
-        results = ctx.workspace / "results"
-        with suppress(FileNotFoundError), delivery.SecureDirectory(results) as folder:
-            folder.unlink(Path(ARCHIVE).name)
-        if ctx.config.round_to != 10 or sys.version_info < (3, 11):
-            raise ValueError
-        if next(ctx.workspace.glob("code/sandbox-*/analysis.py"), None):
-            raise Refusal("project_sandbox_code")
-        journal = _read(ctx.workspace, receipts._ANALYSIS_FILE)
-        db = _db(ctx.source["database"])
-        if _db(document.database) != db or replication_artifacts(ctx.workspace):
+        with delivery.SecureDirectory(ctx.workspace / "results") as folder:
+            with suppress(FileNotFoundError):
+                folder.unlink(Path(ARCHIVE).name)
+        if result["status"] != "ok" or ctx.config.round_to != 10:
+            return result
+        files = [*result["files"], ARCHIVE]
+        if guard.guard_output(result | {"files": files}, ctx)[1] == "blocked":
+            raise Refusal("project_privacy_blocked")
+        with delivery._workspace_lock(ctx.workspace):
+            _export(ctx, delivery.ExportPackageParams.model_validate(arguments))
+        return result | {"files": files}
+    except (Refusal, concept_dict_audit.ConceptDictDriftError) as exc:
+        code = str(exc) if isinstance(exc, Refusal) else _VERSIONS
+    except Exception:
+        code = "project_calls_incomplete"
+    return result | {"data": result["data"] | {"project_error_code": code}}
+
+
+def _export(ctx, params):
+    document = delivery._read_results(ctx)
+    if next(ctx.workspace.glob("code/sandbox-*/analysis.py"), None):
+        raise Refusal("project_sandbox_code")
+    journal = _read(ctx.workspace, receipts._ANALYSIS_FILE)
+    db = _db(ctx.source["database"])
+    if _db(document.database) != db or replication_artifacts(ctx.workspace):
+        raise Refusal("project_cross_database")
+    defaults = delivery.ExportPackageParams()
+    if params != defaults or document.min_cell != ctx.config.min_cell:
+        raise Refusal("project_unattributed_numbers")
+    if latest_protocol(ctx):
+        raise Refusal(_FROZEN)
+    projected = delivery._delivery_results(document, params, ctx)
+    saved = _read(ctx.workspace, delivery._EXPORT_RESULTS)
+    if document.cohort_flow != delivery._builder_flow(ctx) or projected != saved:
+        raise Refusal("project_unattributed_numbers")
+    extras = ("definition_keys", "intervals", "landmark_hours")
+    if document.figures or any(projected.get(key) for key in extras):
+        raise Refusal("project_delivery_projection")
+    if not document.cohort_flow or any(
+        not (key.startswith("cohort_flow.") and key.endswith(".excluded"))
+        or reason["code"] != "not_reported"
+        for key, reason in projected["missing_reasons"].items()
+    ):
+        raise Refusal("project_missing_reasons")
+    recipe, outputs, builds = _recipe(ctx, document, journal, db)
+    versions, notes = _preflight(recipe, ctx.config, db)
+    binding = ctx.source.get("registry_entry_sha256")
+    for build in builds:
+        concept_dict_audit.verify_recorded_dict_match(build, require_recorded=True)
+        if build.get("source_binding") != binding:
             raise Refusal("project_cross_database")
+    fingerprint = digest(_manifest(Path(ctx.source["path"])))
+    if binding:
+        entry = data.bind_snapshot(ctx.source["snapshot_id"], db)
         if (
-            params != delivery.ExportPackageParams()
-            or document.min_cell != ctx.config.min_cell
+            digest(entry.model_dump()) != binding
+            or digest(entry.manifest) != fingerprint
         ):
-            raise Refusal("project_unattributed_numbers")
-        if latest_protocol(ctx) is not None:
-            raise Refusal(_FROZEN)
-        if document.cohort_flow != delivery._builder_flow(ctx):
-            raise Refusal("project_unattributed_numbers")
-        projected = delivery._delivery_results(document, params, ctx)
-        extras = ("definition_keys", "intervals", "landmark_hours")
-        if document.figures or any(projected.get(key) for key in extras):
-            raise Refusal("project_delivery_projection")
-        if not document.cohort_flow or any(
-            not (key.startswith("cohort_flow.") and key.endswith(".excluded"))
-            or reason["code"] != "not_reported"
-            for key, reason in projected["missing_reasons"].items()
-        ):
-            raise Refusal("project_missing_reasons")
-        recipe, outputs, builds = _recipe(ctx, document, journal, db)
-        versions = _preflight(recipe, ctx.config, db)
-        notes = _disclose(builds, versions)
-        receipt = _runtime()
-        receipt.update(schema=_SCHEMA, database=db)
-        receipt["recipe_digest"] = digest(recipe)
-        receipt["definitions_digest"] = sha256_bytes(notes.encode())
-        receipt["aggregate_digest"] = digest(_payload(ctx, recipe, outputs))
-        receipt["release"] = ctx.source.get("release") or "unspecified"
-        receipt["privacy"] = "r10"
-        receipt["config"] = ctx.config.model_dump(mode="json")
-        receipt["concept_definitions"] = versions
-        readme = Path(__file__).parents[1] / "data/reproducible_project_readme.md"
-        requirements = "".join(f"{n}=={v}\n" for n, v in receipt["packages"].items())
-        buffer = io.BytesIO()
-        with ZipFile(buffer, "w") as archive:
-            for path, text in {
-                "README.md": readme.read_text(encoding="utf-8"),
-                "receipt.json": encode(receipt).decode(),
-                "definitions/used.md": notes,
-                "analysis/recipe.json": encode(recipe).decode(),
-                "analysis/run.py": _RUNNER,
-                "requirements.txt": requirements,
-                "config.example.toml": _CONFIG,
-            }.items():
-                _scan(text, ctx.config.min_cell)
-                archive.writestr(path, text)
-        delivery._write_artifact(ctx.workspace, ARCHIVE, buffer.getvalue())
-    except (concept_dict_audit.ConceptDictDriftError, Refusal) as exc:
-        return str(exc) if isinstance(exc, Refusal) else _VERSIONS
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
-        return "project_calls_incomplete"
-    return None
+            raise Refusal("aggregate_digest_mismatch")
+    receipt = dict(
+        **_runtime(),
+        schema=_SCHEMA,
+        database=db,
+        release=_release(db, ctx.source.get("release")),
+        privacy="r10",
+        config=ctx.config.model_dump(mode="json", include=_CONFIG_FIELDS),
+        concept_definitions=versions,
+        recipe_digest=digest(recipe),
+        definitions_digest=sha256_bytes(notes.encode()),
+        aggregate_digest=digest(_payload(ctx, recipe, outputs)),
+        source_fingerprint=fingerprint,
+    )
+    readme = Path(__file__).parents[1] / "data/reproducible_project_readme.md"
+    requirements = "".join(f"{n}=={v}\n" for n, v in receipt["packages"].items())
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as archive:
+        for path, text in {
+            "README.md": readme.read_text(encoding="utf-8"),
+            "receipt.json": encode(receipt).decode(),
+            "definitions/used.md": notes,
+            "analysis/recipe.json": encode(recipe).decode(),
+            "analysis/run.py": _RUNNER,
+            "requirements.txt": requirements,
+            "config.example.toml": 'path = "local-parquet-directory"\nformat = "parquet"\n',
+        }.items():
+            archive.writestr(path, text)
+    delivery._write_artifact(ctx.workspace, ARCHIVE, buffer.getvalue())
 
 
 def _read(root, path):
-    options = dict(object_pairs_hook=guard._unique_pairs)
+    options = {"object_pairs_hook": guard._unique_pairs}
     options["parse_constant"] = guard._reject_constant
     with delivery._open_artifact(root, path) as handle:
         return json.load(handle, **options) if path.endswith(".json") else handle.read()
 
 
 def _local_source(root, work, receipt):
-    import tomllib
-
     local = tomllib.loads(_read(root, "config.toml").decode())
-    if local.pop("format") != "parquet" or not local["path"].strip():
+    if local != dict(path=local["path"], format="parquet") or not local["path"].strip():
         raise ValueError
     path = Path(os.path.abspath(root / local["path"]))
-    overlaps = path.is_relative_to(root) or work.is_relative_to(path)
-    if overlaps or _FORBIDDEN_PATH.search(path.as_posix()):
+    if path.is_relative_to(root) or work.is_relative_to(path):
         raise ValueError
-    manifest = {}
-    for key, _, _ in data._input_members(path, task=True):
-        with delivery._open_artifact(path, key) as handle:
-            manifest[key] = hashlib.file_digest(handle, "sha256").hexdigest()
+    manifest = _manifest(path)
+    if digest(manifest) != receipt["source_fingerprint"]:
+        raise Refusal("aggregate_digest_mismatch")
     registry = work / "snapshots.json"
-    bound = dict(snapshot_id="project", restriction="local_project", role="evolve")
+    bound = {k: receipt[k] for k in ("database", "release")}
+    bound.update(snapshot_id="project", restriction="local_project", role="evolve")
     bound.update(path=str(path), manifest=manifest)
-    bound.update({key: receipt[key] for key in ("database", "release")})
     delivery._write_artifact(work, registry.name, encode([bound]))
     os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"] = str(registry)
     return bound | dict(
@@ -318,16 +402,23 @@ def _replay(root, work):
     receipt = _read(root, "receipt.json")
     recipe = _read(root, "analysis/recipe.json")
     config = contracts.EngineConfig.model_validate(receipt["config"])
-    if config.engine != "pi" or config.round_to != 10 or receipt["privacy"] != "r10":
-        raise ValueError
-    pins = receipt.get("concept_definitions")
-    if pins != _preflight(recipe, config, receipt["database"]):
-        raise Refusal(_VERSIONS)
-    notes = _read(root, "definitions/used.md")
-    actual = (_SCHEMA, digest(recipe), sha256_bytes(notes))
-    if actual != tuple(
-        receipt[k] for k in ("schema", "recipe_digest", "definitions_digest")
+    database, release = receipt["database"], receipt["release"]
+    if (
+        config.engine != "pi"
+        or config.round_to != 10
+        or receipt["privacy"] != "r10"
+        or receipt["config"] != config.model_dump(mode="json", include=_CONFIG_FIELDS)
+        or database != _db(database)
+        or release != _release(database, release)
     ):
+        raise ValueError
+    versions, expected_notes = _preflight(recipe, config, database)
+    if receipt.get("concept_definitions") != versions:
+        raise Refusal(_VERSIONS)
+    notes = expected_notes.encode()
+    expected = dict(schema=_SCHEMA, recipe_digest=digest(recipe))
+    expected["definitions_digest"] = sha256_bytes(notes)
+    if receipt | expected != receipt or _read(root, "definitions/used.md") != notes:
         raise ValueError
     if any(receipt[k] != v for k, v in _runtime().items()):
         raise Refusal("project_environment_mismatch")
@@ -349,15 +440,20 @@ def _replay(root, work):
     delivery._write_artifact(root, "aggregate.json", encode(aggregate))
 
 
-def main():
-    for key in list(os.environ):
-        if key.startswith(("EASYICU_", "PI_ENGINE_", "RICU_")):
-            os.environ.pop(key)
+def main(work):
     root = Path.cwd().resolve()
     try:
-        with TemporaryDirectory(dir=root) as folder, open(os.devnull, "w") as sink:
-            with redirect_stdout(sink), redirect_stderr(sink):
-                _replay(root, Path(folder))
+        with delivery.SecureDirectory(root) as folder:
+            with suppress(FileNotFoundError):
+                folder.unlink("aggregate.json")
+        if sys.argv[1:]:
+            raise ValueError
+        with (
+            open(os.devnull, "w") as sink,
+            redirect_stdout(sink),
+            redirect_stderr(sink),
+        ):
+            _replay(root, work)
     except Exception as exc:
         print(exc if isinstance(exc, Refusal) else "project_invalid", file=sys.stderr)
         return 1
