@@ -1220,7 +1220,19 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
-    if hours is not None and not 1 <= hours <= 72:
+    if hours is not None and any(
+        hours >= endpoint.horizon_days * 24
+        and {endpoint.event_concept, endpoint.followup_concept}.intersection(keys)
+        for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
+    ):
+        return ToolResult(
+            status="error",
+            error_code="pe_landmark_horizon",
+            summary="Choose a later endpoint or set landmark_hours before the outcome horizon.",
+        )
+    # The population-context record supports a narrower range than outcome landmarks.
+    population_context_supported = hours is None or 1 <= hours <= 72
+    if not population_context_supported and not outcomes:
         return _error("Use a landmark between 1 and 72 hours.")
     if (params.population.los_min_hours or 0) > (hours or 0):
         return ToolResult(
@@ -1259,13 +1271,6 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         if any(column.window is not None and column.window.end_hours > hours for column in params.concepts):
             return ToolResult(status="error", error_code="pe_landmark_window", summary=(
                 "Set window.end_hours at or before landmark_hours, or choose a later prespecified landmark."
-            ))
-        if any(
-            hours >= endpoint.horizon_days * 24 and {endpoint.event_concept, endpoint.followup_concept}.intersection(keys)
-            for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
-        ):
-            return ToolResult(status="error", error_code="pe_landmark_horizon", summary=(
-                "Choose a later endpoint or set landmark_hours before the outcome horizon."
             ))
     try:
         profile = _profile(ctx)
@@ -1646,7 +1651,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     )
     stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
     database = ctx.source["database"]
-    result.data.update(builder_context_fields(database, params, result.data, stamp))
+    if population_context_supported:
+        result.data.update(builder_context_fields(database, params, result.data, stamp))
     return result
 
 
