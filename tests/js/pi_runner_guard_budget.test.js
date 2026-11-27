@@ -19,7 +19,7 @@ const fakeSession = `
       messages,
     agent: { streamFunction() {} },
       getSessionStats() { return { tokens: { total: prompts * 120 } }; },
-      async prompt() { prompts += 1; messages.push({ role: "assistant", stopReason: "stop", usage: { input: 100, output: 20, totalTokens: 120 } }); },
+      async prompt() { prompts += 1; messages.push(process.env.EASYICU_PI_TOKEN_BUDGET === "200" && prompts === 2 ? { role: "assistant", stopReason: "error", errorMessage: "429 budget_exhausted" } : { role: "assistant", stopReason: "stop", usage: { input: 100, output: 20, totalTokens: 120 } }); },
       dispose() { process.stdout.write(String(prompts)); },
     } };
   }`;

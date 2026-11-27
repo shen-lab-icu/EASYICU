@@ -17,6 +17,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from provider_budget import ProviderBudget
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
 
@@ -248,6 +249,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         self.proxy_env, self.event_sink, self.guard_sink = dict(proxy_env or {}), event_sink, guard_sink
         self.events, self.utc_now, self.trace, self.lock = events_cls(), utc_now_fn, [], Lock()
         self.calls, self.model_requests, self.failure = 0, 0, None
+        self.budget = ProviderBudget()
         self.sent_system_turns: dict[int, tuple[str | None, int | None]] = {}
         self.tool_call_counts, self.guard_status_counts, self.stub_rounds = Counter(), Counter(), build_rounds(self.allowed_tools)
         super().__init__(str(endpoint), _PiGatewayHandler)
@@ -332,7 +334,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             encoding="utf-8",
         )
 
-    def consume(self, event: dict[str, Any]) -> None:
+    def consume(self, event: dict[str, Any], reserved: int) -> None:
         if event.get("type") not in {"response.completed", "response.incomplete"}:
             return
         resp = event.get("response")
@@ -344,7 +346,12 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             return
         usage = {"input_tokens": raw.get("input_tokens"), "output_tokens": raw.get("output_tokens"), "cached_input_tokens": (raw.get("input_tokens_details") or {}).get("cached_tokens", 0), "reasoning_output_tokens": (raw.get("output_tokens_details") or {}).get("reasoning_tokens", 0)}
         self.events.consume(json.dumps({"type": "provider.receipt", "model": self.model}))
+        before = self.events.total
         self.events.consume(json.dumps({"type": "turn.completed", "usage": usage}))
+        if (actual := self.events.total - before) > 0:
+            self.budget.remaining += reserved - actual
+            if actual > reserved:
+                self.failure = "provider_usage_exceeded_reservation"
         self.stamp("token_usage_record")
         self.audit(self.event_sink, {"type": "model.turn", "timestamp": self.utc_now(), "provider": "stub" if self.stub else ("relay" if self.relay else "openai-codex"), "model": self.model, "usage": usage})
 
@@ -462,7 +469,16 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.audit(gw.event_sink, {"type": "unexpected_tool_surface", "timestamp": gw.utc_now()})
             self._send(400, "application/json", b'{"error":"unexpected_tool_surface"}')
             return
+        output = request.get("max_output_tokens", 16_384)
+        if type(output) is not int or output <= 0:
+            raise ValueError("invalid max_output_tokens")
+        output = request["max_output_tokens"] = max(16, min(output, 16_384))
+        payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
         with gw.lock:
+            self.reserved = gw.budget.reserve(payload, output)
+            if not self.reserved:
+                self._send(429, "application/json", b'{"error":"budget_exhausted"}')
+                return
             index = gw.model_requests
             gw.model_requests += 1
         if gw.stub:
@@ -480,9 +496,9 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
                 gw.sent_system_turns[index] = sent_system
             self._stream_sse((ln for chunk in fixture(index, gw.stub_rounds, gw.model) for ln in chunk.splitlines(keepends=True)), selected)
         elif gw.relay is not None:
-            self._forward_relay(json.dumps(request).encode("utf-8"), selected)
+            self._forward_relay(payload, selected)
         else:
-            self._forward_codex(json.dumps(request).encode("utf-8"), selected, index)
+            self._forward_codex(payload, selected, index)
 
     def _observe(self, line: bytes, selected: set[str]) -> None:
         if not line.startswith(b"data: "):
@@ -499,7 +515,9 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             self.server.failure = "unexpected_provider_tool_call"
             return
         with self.server.lock:
-            self.server.consume(event)
+            if self.reserved and kind in {"response.completed", "response.incomplete"}:
+                self.server.consume(event, self.reserved)
+                self.reserved = 0
 
     def _forward_codex(self, payload: bytes, selected: set[str], index: int) -> None:
         gw = self.server

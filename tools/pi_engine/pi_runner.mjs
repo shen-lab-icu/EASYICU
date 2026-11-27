@@ -74,18 +74,12 @@ export default function registerBridgeExtension(pi) {
     });
   }
 }
-// Thin equivalent of ShellBudgetGuard token budget (src/easyicu/webserver/pi_copilot/node_app/src/shell-budget.mjs:44,:66,:226; main.mjs:38,:1510).
 function parseTokenBudget() {
   const raw = process.env.EASYICU_PI_TOKEN_BUDGET;
   if (raw === undefined) return null;
   const budget = Number(raw);
   if (/\D/.test(raw) || !Number.isSafeInteger(budget) || budget <= 0) throw new Error("Invalid EASYICU_PI_TOKEN_BUDGET");
   return budget;
-}
-function sessionConsumedTokens(session) {
-  const total = session?.getSessionStats?.()?.tokens?.total;
-  if (Number.isFinite(total) && total >= 0) return total;
-  return (session?.messages ?? []).reduce((s, m) => s + (m?.role === "assistant" && Number.isFinite(m.usage?.totalTokens) ? m.usage.totalTokens : 0), 0);
 }
 function recordStopReason(reason, env = process.env) {
   const p = env.EASYICU_RUN_RECEIPT_PATH || (fs.existsSync("/runtime") ? "/runtime/receipts/run_receipt.json" : "");
@@ -152,20 +146,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
   const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
-      const budgetReached = () => tokenBudget !== null && sessionConsumedTokens(session) >= tokenBudget;
-  if (tokenBudget !== null) {
-    const stream = session.agent.streamFunction;
-    session.agent.streamFunction = (...args) => {
-      if (budgetReached()) throw new Error("budget_exhausted");
-      return stream(...args);
-    };
-  }
-  let input = fs.readFileSync(0, "utf8");
+    let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
-    if (exported) break;
-      if (budgetReached()) { recordStopReason("budget_exhausted"); break; }
+      if (exported) break;
       const last = session.messages.at(-1);
+      if (last?.stopReason === "error" && /\bbudget_exhausted\b/.test(last.errorMessage ?? "")) { recordStopReason("budget_exhausted"); break; }
       if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
       if (nudges >= MAX_NUDGES || Date.now() > deadline) { if (Date.now() > deadline) recordStopReason("wall_clock"); break; }
       input = incomplete ? INCOMPLETE_NUDGE : NUDGE;

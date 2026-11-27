@@ -32,7 +32,9 @@ const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 const context = translate(req, model);
 const sent = context.systemPrompt;
 const metadata = sent === undefined ? "sent_system sha256=null bytes=null\n" : `sent_system sha256=${createHash("sha256").update(sent, "utf8").digest("hex")} bytes=${Buffer.byteLength(sent, "utf8")}\n`;
-const msg = await rt.completeSimple(model, context, { reasoning: req.reasoning?.effort || effort });
+if (model.compat?.supportsMaxOutputTokens === false && model.maxTokens > req.max_output_tokens) process.exit(2);
+const msg = await rt.completeSimple(model, context, { reasoning: req.reasoning?.effort || effort, maxTokens: req.max_output_tokens, transport: "sse", maxRetries: 0 });
+if (msg.stopReason === "error" || msg.stopReason === "aborted") process.exit(1);
 process.stderr.write(metadata);
 const output = [], events = [];
 let idx = 0;
@@ -50,6 +52,6 @@ for (const block of msg.content || []) {
   }
 }
 const u = msg.usage || {};
-const resp = { id: msg.responseId || `resp_${Date.now()}`, object: "response", model: msg.responseModel || msg.model || model.id, created_at: Math.floor(Date.now() / 1000), status: msg.stopReason === "length" ? "incomplete" : "completed", output, error: null, incomplete_details: null, usage: { input_tokens: u.input ?? 0, output_tokens: u.output ?? 0, total_tokens: u.totalTokens ?? ((u.input ?? 0) + (u.output ?? 0)), input_tokens_details: { cached_tokens: u.cacheRead ?? 0 }, output_tokens_details: { reasoning_tokens: u.reasoning ?? 0 } } };
+const resp = { id: msg.responseId || `resp_${Date.now()}`, object: "response", model: msg.responseModel || msg.model || model.id, created_at: Math.floor(Date.now() / 1000), status: msg.stopReason === "length" ? "incomplete" : "completed", output, error: null, incomplete_details: null, usage: { input_tokens: (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), output_tokens: u.output ?? 0, total_tokens: u.totalTokens, input_tokens_details: { cached_tokens: u.cacheRead ?? 0 }, output_tokens_details: { reasoning_tokens: u.reasoning ?? 0 } } };
 const all = [["response.created", { response: { ...resp, output: [], status: "in_progress", usage: null } }], ...events, ["response.completed", { response: resp }]];
 all.forEach(([type, body], seq) => process.stdout.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq, ...body })}\n\n`));
