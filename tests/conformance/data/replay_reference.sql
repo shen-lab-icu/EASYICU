@@ -113,7 +113,7 @@ SELECT 1 stay_id,TIMESTAMP '2000-01-02 04:00' endtime,7 sofa_24hours,
        2 cns,2 cns_24hours,0 renal,0 renal_24hours;
 CREATE TABLE mimiciv_derived.first_day_sofa AS SELECT *, sofa_24hours sofa FROM mimiciv_derived.sofa;
 CREATE TABLE mimiciv_derived.antibiotic AS SELECT 1 stay_id,subject_id,hadm_id,starttime,stoptime FROM mimiciv_hosp.prescriptions;
-CREATE TABLE mimiciv_derived.nsaid AS SELECT hadm_id,starttime,endtime stoptime FROM mimiciv_icu.inputevents WHERE itemid=229072;
+CREATE TABLE mimiciv_derived.nsaid AS SELECT hadm_id,starttime,stoptime FROM mimiciv_hosp.prescriptions WHERE drug='ibuprofen';
 CREATE TABLE mimiciv_derived.neuroblock AS SELECT stay_id,orderid,starttime,endtime,rate drug_rate,amount drug_amount FROM mimiciv_icu.inputevents WHERE itemid IN (221555,222062);
 CREATE VIEW replay_vaso AS SELECT stay_id,starttime,endtime,linkorderid,itemid,rate vaso_rate,rate drug_rate,amount vaso_amount,orderid FROM mimiciv_icu.inputevents;
 CREATE TABLE mimiciv_derived.dobutamine AS SELECT * FROM replay_vaso WHERE itemid=221653;

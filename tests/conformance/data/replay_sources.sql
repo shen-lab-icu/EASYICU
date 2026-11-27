@@ -126,7 +126,13 @@ SELECT 1::INT stay_id,1::INT subject_id,1::INT hadm_id,226559::INT itemid,
 CREATE TABLE mimiciv_hosp.prescriptions AS
 SELECT 1::INT subject_id,1::INT hadm_id,TIMESTAMP '2000-01-02 03:00' starttime,
        starttime + INTERVAL '12 hours' stoptime,'Vancomycin' drug,
-       'IV' route,'1000' dose_val_rx,'mg' dose_unit_rx;
+       'IV' route,'1000' dose_val_rx,'mg' dose_unit_rx,1::INT pharmacy_id;
+CREATE TABLE mimiciv_hosp.emar AS
+SELECT 1 subject_id,1 hadm_id,'event-one' emar_id,1 emar_seq,1 pharmacy_id,
+       'ibuprofen' medication,'Administered' event_txt,TIMESTAMP '2000-01-02 01:00' charttime;
+CREATE TABLE mimiciv_hosp.emar_detail AS
+SELECT subject_id,emar_id,emar_seq,1 parent_field_ordinal,'1' dose_given,
+       'N' complete_dose_not_given,'PO' route FROM mimiciv_hosp.emar;
 CREATE TABLE mimiciv_hosp.microbiologyevents AS
 SELECT 1::INT subject_id,1::INT hadm_id,1::INT microevent_id,1::INT micro_specimen_id,
        TIMESTAMP '2000-01-02 03:00' charttime, charttime::DATE chartdate,

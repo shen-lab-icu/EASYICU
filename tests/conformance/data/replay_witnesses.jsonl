@@ -42,6 +42,7 @@
 [["mgcs_min_stock[(-6, 24),available_criteria] L2/min"], {"mgcs": ["definition:lane-d-neurologic-scores", "0000"], "tied_minimum_gcs": ["reference:mimic-code-gcs", "0000"]}]
 [["norepi_equiv_24h[(0, 24),available_criteria] L1/max", "norepi_equiv_24h[(0, 24),available_criteria] L2/max"], {"factors": ["kernel:concept/callbacks.py", "0000"], "starts": ["kernel:concept/callbacks.py", "0000"]}]
 [["norepi_rate_24h[(0, 24),available_criteria] L1/max", "norepi_rate_24h[(0, 24),available_criteria] L2/max"], {"starts": ["kernel:concept/callbacks.py", "0000"], "units": ["kernel:concept/callbacks.py", "0000"], "weight": ["reference-choice", "0000"]}]
+[["nsaid_24h[(0, 24),available_criteria] L1/max", "nsaid_24h[(0, 24),available_criteria] L2/max"], {"nsaid_source_evidence": ["definition:lane-d-analgesic-exposure", "1000"], "nsaid_unavailable_negative": ["definition:lane-d-analgesic-exposure", "0111"]}]
 [["pafi_max[(0, 24),available_criteria] L2/max", "pafi_min[(0, 24),available_criteria] L2/min", "pafi_min_stock[(-6, 24),available_criteria] L2/min"], {"pafi_source_replay": ["definition:laned-respiratory-scores", "0000"]}]
 [["pafi_max_stock[(-6, 24),available_criteria] L2/max"], {"pafi_source_replay": ["definition:laned-respiratory-scores", "1000"]}]
 [["peep_max[(0, 24),available_criteria] L2/max", "peep_max_stock[(-6, 24),available_criteria] L2/max", "peep_min[(0, 24),available_criteria] L2/min", "peep_min_stock[(-6, 24),available_criteria] L2/min"], {"peep_source_replay": ["definition:laned-ventilator-settings", "0000"]}]
