@@ -17,7 +17,7 @@ ammonia	ammonia@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 amylase	amylase@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/enzyme.sql		Caps amylase at 3000 U/L. The SQL extraction has no upper amylase filter.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 angiotensin_ii_rate	angiotensin_ii_rate@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 angiotensin_ii_rate_max	angiotensin_ii_rate_max@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-anion_gap	anion_gap@v1	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/chemistry.sql		The component extrema may come from different draws.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+anion_gap	anion_gap@v2	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/chemistry.sql		The component extrema may come from different draws.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 apache_iv	apache_iv@v1	ALIGNED	Zimmerman et al., APACHE IV (Critical Care Medicine, 2006)			6460fbbf81efa49509252dd965ef0e10efa80ad0
 apache_iv_pred_hosp_mort	apache_iv_pred_hosp_mort@v1	ALIGNED	Zimmerman et al., APACHE IV (Critical Care Medicine, 2006)			6460fbbf81efa49509252dd965ef0e10efa80ad0
 apixaban	apixaban@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -33,7 +33,7 @@ bicarb	bicarb@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bicar		Uses the bicarb
 bicarbonate	bicarbonate@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 bili	bili@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bili		Adds a MIMIC-IV chart source and uses 1/17.1 instead of 0.058467 for AUMC and HiRID SI conversion.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 bili_dir	bili_dir@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bili_dir		Changes the AUMC selector and uses 1/17.1 instead of 0.058467 for AUMC and HiRID SI conversion.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-bmi	bmi@v1	UNDER_REVIEW	ricu 0.6.3 concept bmi		The declared BMI bounds may differ from the enforced callback limits.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+bmi	bmi@v2	UNDER_REVIEW	ricu 0.6.3 concept bmi		The declared BMI bounds may differ from the enforced callback limits.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 bnd	bnd@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bnd		Requires percent units in eICU and adds a SICdb source.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 bnp	bnp@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 bps	bps@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -41,7 +41,7 @@ bun	bun@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bun		Uses different conversi
 bun_creatinine_ratio	bun_creatinine_ratio@v1	NO_REFERENCE			No eligible cited comparator for the configured ratio.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 bun_qc	bun_qc@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 bun_raw	bun_raw@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.chemistry.bun, eicu_pivoted.pivoted_lab.bun [MEDIUM]		6460fbbf81efa49509252dd965ef0e10efa80ad0
-ca	ca@v1	UNDER_REVIEW	ricu 0.6.3 concept ca		The eICU exclusion may discard the mmol/L rows before conversion.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+ca	ca@v2	UNDER_REVIEW	ricu 0.6.3 concept ca		The eICU exclusion may discard the mmol/L rows before conversion.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 cai	cai@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept cai		Uses the AUMC actual-pH channel and adds an eICU conversion.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 cai_ph74	cai_ph74@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 calcium_iv	calcium_iv@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -58,7 +58,7 @@ co	co@v1	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_
 co2_tidal	co2_tidal@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 colloid_input_ml	colloid_input_ml@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 compliance	compliance@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-corrected_calcium	corrected_calcium@v1	UNDER_REVIEW	Payne et al., BMJ (1973)		Verify the basis for the 0.8 albumin coefficient compared with Payne's original 1.0.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+corrected_calcium	corrected_calcium@v2	UNDER_REVIEW	Payne et al., BMJ (1973)		Verify the basis for the 0.8 albumin coefficient compared with Payne's original 1.0.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 cort	cort@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept cort		Adds eICU, MIMIC-III, and SICdb sources and uses administered eMAR events in MIMIC-IV.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 cortisol	cortisol@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 crea	crea@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept crea		Raises the upper creatinine bound, adds selectors, and gives laboratory sources priority over charted values.	6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -79,14 +79,14 @@ crrt_replacement_post_flow_set	crrt_replacement_post_flow_set@v1	NO_REFERENCE		o
 crrt_replacement_pre_flow	crrt_replacement_pre_flow@v1	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			6460fbbf81efa49509252dd965ef0e10efa80ad0
 crrt_replacement_pre_flow_set	crrt_replacement_pre_flow_set@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.crrt.prefilter_replacement_rate [HIGH]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 crystalloid_input_ml	crystalloid_input_ml@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-cvp	cvp@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-cvp_qc	cvp_qc@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-cvp_raw	cvp_raw@v1	UNDER_REVIEW			An AUMC selector may apply a lower bound above the declared concept minimum.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+cvp	cvp@v2	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
+cvp_qc	cvp_qc@v2	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
+cvp_raw	cvp_raw@v2	UNDER_REVIEW			An AUMC selector may apply a lower bound above the declared concept minimum.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 d_dimer	d_dimer@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/coagulation.sql		Adds a MIMIC-IV D-dimer selector and applies an upper bound.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dbp	dbp@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dbp		Raises the lower bound, prioritizes invasive over noninvasive channels, and expands selected database mappings.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dbp_invasive	dbp_invasive@v1	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital.ibp_diastolic [LOW]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 dbp_nibp	dbp_nibp@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/vitalsign.sql		Applies narrower MIMIC-IV bounds and adds other databases.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-death	death@v1	UNDER_REVIEW			The report escalates this concept. Comparison excluded from U4.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+death	death@v2	UNDER_REVIEW			The report escalates this concept. Comparison excluded from U4.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 delirium_positive	delirium_positive@v1	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 delirium_tx	delirium_tx@v1	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 delirium_tx_evidence	delirium_tx_evidence@v1	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -97,16 +97,16 @@ dexmedetomidine	dexmedetomidine@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0
 dextrose50	dextrose50@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 diastolic_shock_index	diastolic_shock_index@v1	DEFINITION_DIFFERENCE	Ospina-Tascón et al., diastolic shock index		Divides independently aggregated hourly maximum heart rate by minimum diastolic pressure. The study pairs measurements at defined time points.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 diltiazem	diltiazem@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-dobu60	dobu60@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dobu60		Uses per-infusion minute expansion and inherits EasyICU’s dobutamine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+dobu60	dobu60@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dobu60		Uses per-infusion minute expansion and inherits EasyICU’s dobutamine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dobu_dur	dobu_dur@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dobu_dur		Merges short MetaVision and AUMC gaps and reconstructs CareVue spans with stop markers and a gap limit.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-dobu_rate	dobu_rate@v1	UNDER_REVIEW	ricu 0.6.3 concept dobu_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-dobu_rate_max	dobu_rate_max@v1	UNDER_REVIEW	ricu 0.6.3 concept dobu_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+dobu_rate	dobu_rate@v2	UNDER_REVIEW	ricu 0.6.3 concept dobu_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+dobu_rate_max	dobu_rate_max@v2	UNDER_REVIEW	ricu 0.6.3 concept dobu_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dopa60	dopa60@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dopa60		Uses per-infusion minute expansion and inherits EasyICU’s dopamine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dopa_dur	dopa_dur@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dopa_dur		Merges short gaps, applies status filters, and omits a CareVue milrinone selector.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dopa_rate	dopa_rate@v1	UNDER_REVIEW	ricu 0.6.3 concept dopa_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 dopa_rate_max	dopa_rate_max@v1	UNDER_REVIEW	ricu 0.6.3 concept dopa_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 driving_pres	driving_pres@v1	DEFINITION_DIFFERENCE	Amato et al., NEJM (2015)		Uses paired peak inspiratory pressure and PEEP; Amato defines driving pressure from plateau pressure and PEEP.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-driving_pres_controlled	driving_pres_controlled@v1	UNDER_REVIEW	Amato et al., NEJM (2015)		Hourly pressure extrema may be unpaired, and breath sequence may carry across excluded states.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+driving_pres_controlled	driving_pres_controlled@v2	UNDER_REVIEW	Amato et al., NEJM (2015)		Hourly pressure extrema may be unpaired, and breath sequence may carry across excluded states.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 ecmo	ecmo@v1	UNDER_REVIEW	SOFA-2 (JAMA, 2025)		Mapped MIMIC-IV channels may be omitted and eICU text may admit negated evidence.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 ecmo_blood_flow	ecmo_blood_flow@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 ecmo_fio2	ecmo_fio2@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -115,15 +115,15 @@ ecmo_pump_speed	ecmo_pump_speed@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0
 ecmo_sweep_flow	ecmo_sweep_flow@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 ecmo_type	ecmo_type@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 egcs	egcs@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept egcs		Adds an AUMC eye-response selector and coded eICU eye-response channels.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-egfr	egfr@v1	UNDER_REVIEW	Inker et al., CKD-EPI (NEJM, 2021)		Missing or unknown sex may fall through to the male coefficient.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+egfr	egfr@v2	UNDER_REVIEW	Inker et al., CKD-EPI (NEJM, 2021)		Missing or unknown sex may fall through to the male coefficient.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 enoxaparin	enoxaparin@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 enoximone_rate	enoximone_rate@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 enoximone_rate_max	enoximone_rate_max@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 eos	eos@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept eos		Adds an AUMC selector and SICdb manual differential source and requires percent units in eICU.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-epi60	epi60@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept epi60		Uses per-infusion minute expansion and inherits EasyICU’s epinephrine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+epi60	epi60@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept epi60		Uses per-infusion minute expansion and inherits EasyICU’s epinephrine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 epi_dur	epi_dur@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept epi_dur		Merges short gaps, applies status filters, and restricts HiRID epinephrine to the perfusor source.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-epi_rate	epi_rate@v1	UNDER_REVIEW	ricu 0.6.3 concept epi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-epi_rate_max	epi_rate_max@v1	UNDER_REVIEW	ricu 0.6.3 concept epi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+epi_rate	epi_rate@v2	UNDER_REVIEW	ricu 0.6.3 concept epi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+epi_rate_max	epi_rate_max@v2	UNDER_REVIEW	ricu 0.6.3 concept epi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 esketamine	esketamine@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 esmolol	esmolol@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 esr	esr@v1	ALIGNED	ricu 0.6.3 concept esr			6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -145,8 +145,8 @@ fio2	fio2@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept fio2		Expands AUMC, MIMIC,
 fio2_chart	fio2_chart@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/bg.sql		Uses the charted FiO2 channel with different bounds and coverage beyond MIMIC-IV.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 fio2_lab	fio2_lab@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/bg.sql		Uses the laboratory FiO2 channel with different bounds and coverage beyond MIMIC-IV.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 fio2_set	fio2_set@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Applies EasyICU bounds and returns the hourly median ventilator setting.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-fluid_balance	fluid_balance@v1	UNDER_REVIEW			An empty urine series may suppress the balance calculation.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-fluid_balance_cumulative	fluid_balance_cumulative@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
+fluid_balance	fluid_balance@v2	UNDER_REVIEW			An empty urine series may suppress the balance calculation.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+fluid_balance_cumulative	fluid_balance_cumulative@v2	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 ft4	ft4@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 furosemide	furosemide@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 furosemide_active	furosemide_active@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -247,13 +247,13 @@ news	news@v1	ALIGNED	ricu 0.6.3 concept news			6460fbbf81efa49509252dd965ef0e10e
 nicardipine	nicardipine@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 nitroglycerin	nitroglycerin@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 nlr	nlr@v1	DEFINITION_DIFFERENCE	Zahorec, Bratisl Lek Listy (2001)		Computes the ratio from hourly maximum neutrophil and minimum lymphocyte percentages. Zahorec used paired differential counts.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-norepi60	norepi60@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi60		Uses per-infusion minute expansion and inherits EasyICU’s norepinephrine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+norepi60	norepi60@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi60		Uses per-infusion minute expansion and inherits EasyICU’s norepinephrine rate and duration definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 norepi_dur	norepi_dur@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi_dur		Merges short gaps, adds an eICU order-span fallback, and removes a HiRID norepinephrine selector.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-norepi_equiv	norepi_equiv@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi_equiv		Adds bounds and uses EasyICU’s active-time-weighted vasopressor inputs.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+norepi_equiv	norepi_equiv@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi_equiv		Adds bounds and uses EasyICU’s active-time-weighted vasopressor inputs.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 norepi_order_dur	norepi_order_dur@v1	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_med.drugorderoffset, eicu_pivoted.pivoted_med.drugstopoffset, eicu_pivoted.pivoted_med.norepinephrine [LOW]		6460fbbf81efa49509252dd965ef0e10efa80ad0
-norepi_rate	norepi_rate@v1	UNDER_REVIEW	ricu 0.6.3 concept norepi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-norepi_rate_max	norepi_rate_max@v1	UNDER_REVIEW	ricu 0.6.3 concept norepi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-nsaid	nsaid@v1	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/nsaid.sql		The MIMIC-IV selectors may capture only one NSAID exposure channel.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+norepi_rate	norepi_rate@v2	UNDER_REVIEW	ricu 0.6.3 concept norepi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+norepi_rate_max	norepi_rate_max@v2	UNDER_REVIEW	ricu 0.6.3 concept norepi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+nsaid	nsaid@v2	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/nsaid.sql		The MIMIC-IV selectors may capture only one NSAID exposure channel.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 ntprobnp	ntprobnp@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/cardiac_marker.sql		EasyICU imposes an upper concentration bound. MIMIC-IV SQL projects the numeric result by specimen without that ceiling.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 o2_flow	o2_flow@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/oxygen_delivery.sql		Uses one MIMIC-IV flow channel and caps values. The SQL materializes primary and additional flow channels.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 o2sat	o2sat@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept o2sat		Omits selected chart or alarm channels and applies arterial specimen filtering to blood-gas values.	6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -290,8 +290,8 @@ ph_qc	ph_qc@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 ph_raw	ph_raw@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.ph, eicu_pivoted.pivoted_bg.ph [MEDIUM]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 ph_venous	ph_venous@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.ph, mimiciv_derived.bg.specimen [HIGH]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 phenytoin	phenytoin@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-phn_rate	phn_rate@v1	UNDER_REVIEW	ricu 0.6.3 concept phn_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-phn_rate_max	phn_rate_max@v1	UNDER_REVIEW	ricu 0.6.3 concept phn_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+phn_rate	phn_rate@v2	UNDER_REVIEW	ricu 0.6.3 concept phn_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+phn_rate_max	phn_rate_max@v2	UNDER_REVIEW	ricu 0.6.3 concept phn_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 phos	phos@v1	ALIGNED	ricu 0.6.3 concept phos			6460fbbf81efa49509252dd965ef0e10efa80ad0
 pip	pip@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 piperacillin_tazobactam	piperacillin_tazobactam@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic [HIGH]		6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -312,7 +312,7 @@ ppv	ppv@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 prealbumin	prealbumin@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 prone	prone@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 propofol	propofol@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
-propofol_rate	propofol_rate@v1	UNDER_REVIEW			The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+propofol_rate	propofol_rate@v2	UNDER_REVIEW			The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 ps	ps@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 pt	pt@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept pt		Omits the AUMC selector used for INR and the SICdb Quick-percent selector.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 ptt	ptt@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept ptt		Adds an AUMC PTT selector to the ricu mapping.	6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -343,15 +343,15 @@ sbp_invasive	sbp_invasive@v1	NO_REFERENCE		official derived table (candidate): e
 sbp_nibp	sbp_nibp@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/vitalsign.sql		Applies narrower MIMIC-IV bounds and adds other databases.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 scvo2	scvo2@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 sedated_gcs	sedated_gcs@v1	UNDER_REVIEW			The declared MIMIC-IV selectors are empty and the entry has no callback.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-sep3	sep3@2016	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sep3		Uses a SOFA rise above the running minimum and inherits EasyICU suspicion-of-infection and SOFA definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-sep3_sofa2	sep3_sofa2@2025-sensitivity-v1	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+sep3	sep3@2016-v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sep3		Uses a SOFA rise above the running minimum and inherits EasyICU suspicion-of-infection and SOFA definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+sep3_sofa2	sep3_sofa2@2025-sensitivity-v2	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sex	sex@v1	ALIGNED	ricu 0.6.3 concept sex			6460fbbf81efa49509252dd965ef0e10efa80ad0
 shock_index	shock_index@v1	DEFINITION_DIFFERENCE	Allgöwer and Burri, shock index		Uses hourly maximum heart rate and minimum systolic pressure selected independently. The reference ratio uses paired measurements.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sic_precondition_renal_dysfunction	sic_precondition_renal_dysfunction@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 sirs	sirs@v1	ALIGNED	ricu 0.6.3 concept sirs			6460fbbf81efa49509252dd965ef0e10efa80ad0
-sofa	sofa@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa		Uses a different trailing hourly window and inherits EasyICU component definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-sofa2	sofa2@2025	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-sofa2_cardio	sofa2_cardio@2025	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+sofa	sofa@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa		Uses a different trailing hourly window and inherits EasyICU component definitions.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+sofa2	sofa2@2025-v2	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+sofa2_cardio	sofa2_cardio@2025-v2	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa2_cns	sofa2_cns@2025	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa2_cns_ascertainment	sofa2_cns_ascertainment@2025-ascertainment-alias-v2	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa2_cns_delirium_tx_ascertainment	sofa2_cns_delirium_tx_ascertainment@2025-delirium-tx-ascertainment-v2	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -360,7 +360,7 @@ sofa2_coag	sofa2_coag@2025	UNDER_REVIEW			The five lane D reports do not cover t
 sofa2_liver	sofa2_liver@2025	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa2_renal	sofa2_renal@2025	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa2_resp	sofa2_resp@2025	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-sofa_cardio	sofa_cardio@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa_cardio		Gates peak vasopressor rate by exposure duration before applying cardiovascular SOFA thresholds.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+sofa_cardio	sofa_cardio@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa_cardio		Gates peak vasopressor rate by exposure duration before applying cardiovascular SOFA thresholds.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa_cns	sofa_cns@v1	ALIGNED	ricu 0.6.3 concept sofa_cns			6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa_coag	sofa_coag@v1	ALIGNED	ricu 0.6.3 concept sofa_coag			6460fbbf81efa49509252dd965ef0e10efa80ad0
 sofa_liver	sofa_liver@v1	ALIGNED	ricu 0.6.3 concept sofa_liver			6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -369,7 +369,7 @@ sofa_resp	sofa_resp@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa_resp		Uses 
 spo2	spo2@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept spo2		Prioritizes monitor readings, removes selected alarm and AUMC sources, and adds eICU nurse charting.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 sufentanil	sufentanil@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 supp_o2	supp_o2@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept supp_o2		Adds oxygen flow evidence and additional database sources.	6460fbbf81efa49509252dd965ef0e10efa80ad0
-susp_inf	susp_inf@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept susp_inf		Uses diagnosis and antibiotic evidence by default in eICU, collected-specimen flags, and episode-clipped cultures.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+susp_inf	susp_inf@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept susp_inf		Uses diagnosis and antibiotic evidence by default in eICU, collected-specimen flags, and episode-clipped cultures.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 svo2	svo2@v1	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.svo2 [LOW]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 svr	svr@v1	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.svr [LOW]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 svv	svv@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
@@ -424,7 +424,7 @@ urine_urea	urine_urea@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad
 vancomycin	vancomycin@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic [HIGH]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 vancomycin_iv	vancomycin_iv@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic, mimiciv_derived.antibiotic.route [HIGH]		6460fbbf81efa49509252dd965ef0e10efa80ad0
 vancomycin_piperacillin_tazobactam	vancomycin_piperacillin_tazobactam@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic, mimiciv_derived.antibiotic.route, mimiciv_derived.antibiotic.starttime, mimiciv_derived.antibiotic.stoptime [MEDIUM]		6460fbbf81efa49509252dd965ef0e10efa80ad0
-vaso_ind	vaso_ind@v1	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vaso_ind		Uses a Boolean union of duration and rate inputs. Ricu derives the indicator from duration inputs.	6460fbbf81efa49509252dd965ef0e10efa80ad0
+vaso_ind	vaso_ind@v2	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vaso_ind		Uses a Boolean union of duration and rate inputs. Ricu derives the indicator from duration inputs.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 vco2	vco2@v1	NO_REFERENCE				6460fbbf81efa49509252dd965ef0e10efa80ad0
 vecuronium	vecuronium@v1	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/neuroblock.sql		Reports positive-dose start-hour exposure including boluses, excludes rewritten inputs, and does not emit raw dose intervals.	6460fbbf81efa49509252dd965ef0e10efa80ad0
 vent_breath_seq	vent_breath_seq@v1	NO_REFERENCE		official derived table (candidate): mimiciv_derived.ventilator_setting.ventilator_mode, mimiciv_derived.ventilator_setting.ventilator_mode_hamilton [MEDIUM]		6460fbbf81efa49509252dd965ef0e10efa80ad0
