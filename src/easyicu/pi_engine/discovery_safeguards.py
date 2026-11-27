@@ -452,8 +452,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 model_covariates.add(column)
         if not model_covariates <= columns or any(map(_unsafe_text, model_covariates)):
             return _spec_error("method.arguments.model: undeclared column")
-        if errors := _registration_errors(spec, table):
-            return _spec_error(*errors)
+        if not _registered(spec, table):
+            return _spec_error(*_registration_errors(spec, table))
         if not bound or exposure != exposure_key:
             return _spec_error("method.arguments.model: bind exposure and outcome")
         payload = spec._frozen_payload()
