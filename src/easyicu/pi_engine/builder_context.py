@@ -97,7 +97,12 @@ def population_context_from_build(build) -> PopulationContextRecord | None:
     ):
         return None
     status = dialysis.get("status")
-    if status not in {"disabled", "empty_cohort", "applied", "unavailable"} or not isinstance(dialysis.get("used"), list):
+    if status not in {
+        "disabled",
+        "empty_cohort",
+        "applied",
+        "unavailable",
+    } or not isinstance(dialysis.get("used"), list):
         return None
     if dialysis.get("kind") != ("not_typed" if status == "unavailable" else None):
         return None
@@ -124,7 +129,15 @@ def builder_context_fields(database, params, data, generation, event):
             cells = dict(
                 n_before=before, n_excluded=counts["excluded"], n_remaining=remaining
             )
-            criteria.append({field: value for field, value in (dict(rule, criterion_id=step, window=window) | cells).items() if field != "pre_icu_info"})
+            criteria.append(
+                {
+                    field: value
+                    for field, value in (
+                        dict(rule, criterion_id=step, window=window) | cells
+                    ).items()
+                    if field != "pre_icu_info"
+                }
+            )
         before = remaining
     screen = rules["chronic_dialysis"]
     dialysis = dict(status=screen["status"], used=screen.get("used", []))

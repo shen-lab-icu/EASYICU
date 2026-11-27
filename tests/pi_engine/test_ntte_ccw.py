@@ -88,7 +88,10 @@ def test_ccw_eligibility_and_aggregate_receipt(trial):
         "risk_difference",
         "risk_ratio",
     }
-    assert [row[:2] for row in data["tables"][0]["rows"][:2]] == [["qualifies", "<10"], ["exclusion", 20]]
+    assert [row[:2] for row in data["tables"][0]["rows"][:2]] == [
+        ["qualifies", "<10"],
+        ["exclusion", 20],
+    ]
     calls = read_analysis(ctx)["analyses"]
     assert len(calls) == 1 and calls[0]["tool"] == TOOL
     payload = json.dumps([result, calls])
@@ -100,8 +103,11 @@ def test_ccw_eligibility_and_aggregate_receipt(trial):
     ):
         assert marker not in payload
     document = ResultsDocument(
-        question="Synthetic study", database="synthetic",
-        cohort_flow=[], definitions=[], estimates=[],
+        question="Synthetic study",
+        database="synthetic",
+        cohort_flow=[],
+        definitions=[],
+        estimates=[],
     )
     methods = _recorded_methods(document, ctx, {"analysis_status": "ok"})
     assert "tte_ccw_initiate_vs_defer@1" in methods
@@ -119,7 +125,10 @@ def test_ccw_rejects_conflicting_time_zero(trial):
     assert not read_analysis(ctx)["analyses"]
 
 
-@pytest.mark.parametrize(("zero", "expected"), [(None, "method_risk_set_mismatch"), (0, "pe_invalid_arguments"), (24, None)])
+@pytest.mark.parametrize(
+    ("zero", "expected"),
+    [(None, "method_risk_set_mismatch"), (0, "pe_invalid_arguments"), (24, None)],
+)
 def test_ccw_admission_origin(trial, zero, expected):
     ctx, args = trial
     path = ctx.workspace / args["table_path"]
@@ -132,11 +141,14 @@ def test_ccw_admission_origin(trial, zero, expected):
         assert result["data"]["time_zero_hours"] == zero
 
 
-@pytest.mark.parametrize("timing", [
-    {"grace_period_hours": 25},
-    {"time_zero_hours": 24, "grace_period_hours": 24, "horizon_hours": 48},
-    {"time_zero_hours": 73},
-])
+@pytest.mark.parametrize(
+    "timing",
+    [
+        {"grace_period_hours": 25},
+        {"time_zero_hours": 24, "grace_period_hours": 24, "horizon_hours": 48},
+        {"time_zero_hours": 73},
+    ],
+)
 def test_ccw_invalid_timing(trial, timing):
     ctx, args = trial
     args["model"].update(timing)

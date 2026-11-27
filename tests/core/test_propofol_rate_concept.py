@@ -100,7 +100,7 @@ def test_eicu_regex_and_ml_to_mcg(propofol_rate_entry):
     assert src["sub_var"] == "drugname"
     assert src["class_name"] == "rgx_itm"
     assert "propofol" in src["regex"].lower()
-    assert src["callback"] == "eicu_rate_kg(ml_to_mcg = 10000)"
+    assert src["callback"] == "eicu_rate_kg_literal(ml_to_mcg = 10000)"
     assert src["weight_var"] == "patientweight"
 
 
