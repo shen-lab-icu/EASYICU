@@ -401,16 +401,6 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                     res.data = {"not_applicable": "no_manuscript", "findings": [], "more_findings": False}
                     advisory = True
                 is_err, public = res.status == "error", res.model_dump(mode="json", exclude_none=True)
-                if name == "pe_concepts_get" and res.status == "ok":
-                    from ..api.concepts import registered_definition_versions
-
-                    data = public["data"]
-                    versions = registered_definition_versions(data["key"], data["database"])
-                    if versions and data.get("available"):
-                        data["definition_versions"] = versions
-                        data["definition_versions_parameter"] = (
-                            "ConceptColumn.definition_versions"
-                        )
             except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
                               {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
