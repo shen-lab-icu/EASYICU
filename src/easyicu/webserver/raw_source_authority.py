@@ -765,6 +765,22 @@ def derive_raw_source_first_icu_stay(
     return derived, _first_icu_stay_receipt(bound, table_sha256=digest)
 
 
+def group_raw_stays(data_path: Path, database: str) -> "DerivedPatientGrouping | None":
+    """Project the official identity columns from an already bound raw source."""
+    profile = _PATIENT_GROUPING_PROFILES.get(_database(database))
+    if profile is None:
+        return None
+    table = profile["table"]
+    path = _regular_descendant(data_path, f"{table}.parquet", label=f"{table} table")
+    available, digest = _table_schema_and_digest(path, table=table)
+    bound = _bound_profile(profile, available)
+    columns = [bound["stay_column"], bound["patient_column"]]
+    if not set(columns) <= set(available):
+        raise _patient_grouping_unavailable(database)
+    rows = _read_verified_table(path, digest, table=table, columns=columns)
+    return _derive_patient_grouping(rows, bound, database=database)
+
+
 def _read_verified_table(
     path: Path,
     expected_sha256: str,

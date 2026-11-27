@@ -24,6 +24,7 @@ _COUNTS = frozenset({
     "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
     "at_risk", "group_size", "cohort_size", "stays", "patients",
 })
+NO_PATIENT_COUNT = "unavailable (no patient identifier)"
 _DENOMINATORS = frozenset(
     "n count denominator sample_size n_rows n_total total_n total_count cohort_size group_size stays patients".split()
 )
@@ -299,7 +300,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
     if isinstance(value, dict) and (t := _table(value, minimum, step, depth, pc)) is not None:
         return t
     if isinstance(value, dict):
-        result, counts, raw_c = {}, {}, {}
+        result, counts, raw_c, identity = {}, {}, {}, {}
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
@@ -319,6 +320,12 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 if not isinstance(item, list) or not item or not all(map(is_definition_record, item)):
                     raise ValueError("row_like")
                 result[key] = [_project(r, minimum, step, depth=depth + 1, p=False) for r in item]
+            elif builder and (
+                (key == "n_patients" and item == NO_PATIENT_COUNT)
+                or (key == "analysis_unit" and item in ("icu_stay", "row"))
+                or (key == "patient_identity_available" and type(item) is bool)
+            ):
+                identity[key] = item
             elif _is_count(normalized):
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
@@ -352,7 +359,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             if nz and len(vis) + len(pc or ()) > 1:
                 top = max((*vis.values(), *(pc or {}).values()))
                 counts |= {k: "suppressed" for k, v in vis.items() if v != top}
-        return {**result, **counts}
+        return {**result, **counts, **identity}
     if isinstance(value, list):
         if name in _INTERVALS and len(value) == 2 and all(_number(i) for i in value):
             if any(_time_val(i) for i in value):
