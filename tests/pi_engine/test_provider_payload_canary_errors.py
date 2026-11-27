@@ -3,6 +3,7 @@
 from http.client import HTTPConnection
 from io import StringIO
 import json
+import os
 import socket
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from pydantic import ValidationError
 
 from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.contracts import EngineConfig
+from tests.support.node import run_node
 import test_provider_payload_canary as canary
 
 TEXT = "SaffronDiagnosticError"
@@ -212,17 +214,35 @@ def test_error_result_reaches_relay(case, tool, code, observed, tmp_path, monkey
         assert result["data"] == {"error_class": observed}
 
 
-def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "placement", ["new", "directory_link", "file_link", "hardlink", "fifo"]
+)
+def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch, placement):
     gateway = _setup_gateway(tmp_path, monkeypatch, set())
     import gateway_pi
 
-    row = tmp_path / "synthetic_cell.txt"
-    row.write_text(TEXT)
+    private, outside = tmp_path / "private", tmp_path / "bridge"
+    tail = private / "codex_bridge.stderr.tail"
+    target = outside / "untouched"
+    target.write_bytes(b"unchanged")
+    if placement == "directory_link":
+        private.symlink_to(outside, target_is_directory=True)
+    elif placement != "new":
+        private.mkdir(mode=0o700)
+        {
+            "file_link": tail.symlink_to,
+            "hardlink": lambda p: os.link(p, tail),
+            "fifo": lambda _: os.mkfifo(tail),
+        }[placement](target)
     captured = []
+    token = b"A" * 40
+    diagnostic = (
+        b"ValueError: " + TEXT.encode() + b" https://user:pass@example.test " + token
+    )
 
     def fail(*args, input, **kwargs):
         captured.append(input)
-        return CompletedProcess(args, 1, b"", b"ValueError: " + row.read_bytes())
+        return CompletedProcess(args, 1, b"", diagnostic)
 
     monkeypatch.setattr(gateway_pi.subprocess, "run", fail)
     with canary._serve(gateway):
@@ -233,6 +253,65 @@ def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch):
     output = json.loads(captured[-1])["input"][0]["output"]
     assert output.encode() == error
     _no_canary(captured)
-    tail = "codex_bridge.stderr.tail"
-    assert not (tmp_path / "bridge" / tail).exists(), "stderr tail in agent mount"
-    assert (tmp_path / "private" / tail).stat().st_mode & 0o777 == 0o600
+    assert target.read_bytes() == b"unchanged"
+    assert not (outside / tail.name).exists(), "stderr tail in agent mount"
+    if placement != "directory_link":
+        assert tail.stat().st_mode & 0o777 == 0o600
+        assert tail.read_bytes() == diagnostic.replace(b"user:pass", b"<cred>").replace(
+            token, b"<redacted>"
+        )
+
+
+@pytest.mark.requires_node
+@pytest.mark.xfail(
+    strict=True, reason="lane B #149 subagent stderr", raises=pytest.fail.Exception
+)
+def test_subagent_stderr_stays_out_of_provider_request(tmp_path, monkeypatch):
+    from tools.pi_engine.sandbox_pi import node_binary, pi_node_modules
+    from tools.pi_engine.stub_model_pi import fixture
+
+    root = canary.ROOT / "src/easyicu/pi_engine"
+    child, marker = tmp_path / "fail.cjs", tmp_path / "spawned"
+    path = "/private/mimic/stay_998877.parquet"
+    message = f"ValueError: {TEXT} row_val={NUMBER} path={path}"
+    child.write_text(
+        f"require('fs').writeFileSync({json.dumps(str(marker))}, '1');"
+        f"console.error({json.dumps(message)}); process.exitCode = 1;"
+    )
+    env = {
+        **os.environ,
+        "PI_CODING_AGENT_DIR": str(tmp_path / "pi"),
+        "EASYICU_PI_AGENTS_DIR": str(root / "agents"),
+        "EASYICU_PI_CLI": str(child),
+        "EASYICU_PI_GUARD_HOOK": str(root / "extensions/guard_hook.ts"),
+        "EASYICU_PI_RUN_PIDS_FILE": str(tmp_path / "pids.jsonl"),
+        "EASYICU_PI_SUBAGENT_EXTENSIONS": "",
+    }
+    proc = run_node(
+        str(node_binary()),
+        str(canary.ROOT / "tests/pi_engine/fixtures/subagent_stderr_canary.mjs"),
+        str(pi_node_modules()),
+        str(root / "extensions/subagent/index.ts"),
+        script_file=True,
+        cwd=tmp_path,
+        env=env,
+        timeout=20,
+        check=True,
+    )
+    result = json.loads(proc.stdout)
+    assert marker.is_file() and result["failed"] is True and result["text"]
+    captured = []
+    with canary._serve(canary._provider([], fixture, captured)) as relay:
+        gateway = _setup_gateway(
+            tmp_path,
+            monkeypatch,
+            set(),
+            relay=f"http://127.0.0.1:{relay.server_port}/v1",
+        )
+        with canary._serve(gateway):
+            assert _request(gateway, output=result["text"])[0] == 200
+    assert len(captured) == 1 and gateway.failure is None
+    if any(marker.encode() in captured[0] for marker in (path, TEXT, str(NUMBER))):
+        pytest.fail(
+            "synthetic subagent stderr reached the provider request", pytrace=False
+        )
