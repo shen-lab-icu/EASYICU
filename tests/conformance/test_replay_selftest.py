@@ -168,6 +168,21 @@ def test_cli_rejects_witness_mutants(ctx, capsys, monkeypatch, fault, detail):
     assert rc == 1
 
 
+def test_replay_rejects_fabricated_oxygen_witness(ctx, monkeypatch):
+    spec = next(s for s in core.discover() if s.name == "supp_o2_24h")
+    ctx.layer = "L2"
+    reference = spec.reference(ctx, spec)
+    values, _ = replay.check(ctx, spec, "L2")
+    owner, mask = core.diagnose(ctx, spec, reference, values)[spec.key]
+    assert owner == "definition:lane-d-respiratory-support" and not mask.any()
+    forged = mask.copy()
+    forged.iloc[-1] = True
+    mutant = replace(spec, diagnose=lambda *_: {spec.key: (owner, forged)})
+    monkeypatch.setattr(replay, "arms", lambda: [(mutant, "L2")])
+    _, status = next(replay.verify(ctx))
+    assert status == "FAIL diagnostic mask"
+
+
 def test_medication_membership_survives_cache(ctx, tmp_path, monkeypatch):
     spec = next(s for s in core.discover() if s.name == "cisatracurium_24h")
     raw = pd.DataFrame(

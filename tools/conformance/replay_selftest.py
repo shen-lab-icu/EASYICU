@@ -21,6 +21,7 @@ from tests.conformance.replay_fixtures import (
 )
 
 from . import concepts_charlson_ldchar as charlson
+from .call_origin import CallOriginError, check_call, guard_calls
 from .core import diagnose, discover, easyicu_arm
 from .run import quiet
 
@@ -74,6 +75,7 @@ def snapshot(tables):
     }
 
 
+@guard_calls()
 def check(ctx, spec, layer):
     batch = ctx.stays.tolist()
     calls = []
@@ -85,6 +87,7 @@ def check(ctx, spec, layer):
     direct = getattr(module, loader)
 
     def capture(*args, **options):
+        check_call(loader)
         assert len(calls) < len(expected), "extra public request"
         declared_args, declared_options = expected[len(calls)]
         receipt = {} if component else options["availability_sink"]
@@ -162,7 +165,8 @@ def verify(ctx):
         ctx.layer, ctx.scratch = layer, {"batch_frames": {}}
         try:
             needs_reference = spec.diagnose or spec.key in ("kdigo_creat", "kdigo_uo")
-            ref = spec.reference(ctx, spec) if needs_reference else None
+            with guard_calls():
+                ref = spec.reference(ctx, spec) if needs_reference else None
             values, unknown = check(ctx, spec, layer)
             check_projection(ctx, values, unknown, expected[name])
             check_witnesses(
@@ -172,7 +176,8 @@ def verify(ctx):
         except Exception as exc:
             detail = (
                 str(exc)
-                if isinstance(exc, AssertionError) and len(str(exc)) < 80
+                if isinstance(exc, CallOriginError)
+                or (isinstance(exc, AssertionError) and len(str(exc)) < 80)
                 else type(exc).__name__
             )
             yield name, f"FAIL {detail}"
@@ -183,7 +188,10 @@ def verify(ctx):
 def main():
     with TemporaryDirectory(dir=os.environ["TMPDIR"]) as scratch:
         with quiet(), synthetic_context(Path(scratch)) as ctx:
-            results = list(verify(ctx))
+            try:
+                results = list(verify(ctx))
+            except CallOriginError as exc:
+                results = [("inventory", f"FAIL {exc}")]
     counts = Counter(status.split()[0] for _, status in results)
     for name, status in results:
         print(f"{name} {status}")

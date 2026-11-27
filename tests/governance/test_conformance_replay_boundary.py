@@ -39,7 +39,7 @@ ALLOWED = {
     "d2_ld5si": "concept.mimic_prescription_time.prescription_exposure",  # Selector contrast.
     "d2_ld5v": "api.concepts.load_concepts",  # Public native ventilation comparator.
 }
-ENTRY_POINTS = {"core", "run", "replay_selftest", "export_ledger"}
+ENTRY_POINTS = {"call_origin", "core", "run", "replay_selftest", "export_ledger"}
 ARM_IMPORTS = {
     f"tools.conformance.core.{name}"
     for name in "ConceptSpec ID compare_tables equal hours project_aki_stage r10 reduce_window unwrap".split()

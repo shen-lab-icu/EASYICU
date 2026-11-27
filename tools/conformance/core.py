@@ -10,6 +10,8 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from .call_origin import CallOriginError, ConformanceError, guard_calls
+
 ID = "stay_id"
 DATABASE = "miiv"
 CODEX = Path.home() / "workspace/claude-ws/_codex"
@@ -17,8 +19,6 @@ LANE = Path.home() / "workspace/claude-ws/_data/v6_97f508c6/s732h2/laneD"
 class ReleaseMismatch(Exception):
     pass
 
-class ConformanceError(Exception):
-    pass
 class NotEvaluable(Exception):
     pass
 def masked(fn):
@@ -91,6 +91,7 @@ class Context:
         return {k: unwrap(v) for k, v in result.items()}
 
 
+@guard_calls()
 def discover():
     return [
         spec
@@ -171,6 +172,7 @@ def reduce_window(item, key, window, aggregation, time_col=None):
     return grouped.sum(min_count=1) if aggregation == "sum" else grouped.agg(aggregation)
 
 
+@guard_calls()
 def easyicu_arm(ctx, spec, batch, *, layer):
     """Return the layer values and a cohort-indexed unknown mask."""
     from easyicu.pi_engine.tools_data import (
@@ -249,6 +251,8 @@ def run_layers(ctx, spec, batch, results, errors):
             results[layer].append(pd.Series(values.array, index=values.index, name=values.name))
         except Exception as exc:
             reason = type(exc).__name__
+            if isinstance(exc, CallOriginError):
+                reason = str(exc)
             if isinstance(exc, _ColumnError):
                 code = exc.detail.get("code") or exc.detail.get("availability_reason")
                 allowed = {"harness_definition", "source_unavailable", "not_evaluable", "blocked",
@@ -334,6 +338,7 @@ def metrics(ref, easy, stays, spec, diagnostics=None, assessable=None):
                                 for a in levels(x, spec.categories).values()) if spec.confusion else ())
 
 @masked
+@guard_calls()
 def diagnose(ctx, spec, x, y):
     return spec.diagnose(ctx, spec, x, y) if spec.diagnose else None
 
@@ -342,9 +347,11 @@ def collect(ctx, specs, batches):
     prepared, rows = [], []
     for s in specs:
         try:
-            prepared.append((s, s.reference(ctx, s), {"L1": [], "L2": []}, {}))
+            ref = guard_calls()(s.reference)(ctx, s)
+            prepared.append((s, ref, {"L1": [], "L2": []}, {}))
         except Exception as exc:
-            prepared.append((s, None, {"L1": [], "L2": []}, {"reference": type(exc).__name__}))
+            cause = str(exc) if isinstance(exc, CallOriginError) else type(exc).__name__
+            prepared.append((s, None, {"L1": [], "L2": []}, {"reference": cause}))
     for batch in batches:
         ctx.scratch["batch_frames"] = {}
         for spec, _, results, errors in prepared:
@@ -363,7 +370,9 @@ def collect(ctx, specs, batches):
                     failures[f"reference:{errors['reference']}"] = len(ctx.stays)
                 if not failures:
                     x, y = (ref if left == "reference" else values[left]), values[right]
-                    assessment = spec.assessable(ctx, spec) if spec.assessable and left == "reference" else None
+                    assessment = None
+                    if spec.assessable and left == "reference":
+                        assessment = guard_calls()(spec.assessable)(ctx, spec)
                     row = metrics(x, y, ctx.stays, spec, diagnose(ctx, spec, x, y), assessment)
             except Exception as exc:
                 failures[str(exc) if isinstance(exc, ConformanceError) else type(exc).__name__] = len(ctx.stays)
