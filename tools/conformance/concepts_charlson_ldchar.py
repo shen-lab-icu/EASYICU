@@ -51,16 +51,26 @@ def _diagnose(ctx, spec, ref, easy):
     bad = ~equal(ref, easy, spec)
     raw = {"no_diagnosis_inner_join": bad & easy.isna() & d["n_dx"].eq(0)}
     if spec.name == "charlson_index":
-        na = ref - age_points(d["age"], d["ha"].fillna(False))
+        points = age_points(d["age"], d["ha"].fillna(False))
+        na = ref - points
         adj = na - WEIGHTS["renal"] * d["rd"] + WEIGHTS["malignancy"] * d["md"]
-        raw["age_points_omitted"] = bad & equal(na, easy, spec)
+        raw["age_points_omitted"] = (
+            bad & ref.notna() & easy.notna() & points.gt(0) & equal(na, easy, spec)
+        )
         raw["icd9_codeset_diff"] = bad & ~equal(na, easy, spec) & equal(adj, easy, spec)
     elif spec.name == "charlson_renal":
         raw["icd9_codeset_diff"] = bad & d["rd"] & easy.eq(0)
     elif spec.name == "charlson_diab":
         raw["hierarchy_flag_override"] = bad & d["dh"] & easy.eq(0)
+    age_owner = "definition:lane-d-comorbidity"
     own = "design:definition_difference"
-    return {k: (own, v.fillna(False).astype(bool)) for k, v in raw.items()}
+    return {
+        k: (
+            age_owner if k == "age_points_omitted" else own,
+            v.fillna(False).astype(bool),
+        )
+        for k, v in raw.items()
+    }
 
 
 _B = {"absolute": 0.0, "relative": 0.0, "diagnose": _diagnose}
