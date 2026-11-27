@@ -11,7 +11,16 @@ from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.routing import APIRoute
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StringConstraints, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 from easyicu.databases.profiles import iter_database_profiles
 from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
@@ -39,7 +48,10 @@ from easyicu.webserver.pi_copilot.workspace_csv_download import (
     is_same_origin,
     read_csv_download_form,
 )
-from easyicu.webserver.pi_copilot.workspace_runtime_qa import RuntimeQaError, runtime_qa_bridge
+from easyicu.webserver.pi_copilot.workspace_runtime_qa import (
+    RuntimeQaError,
+    runtime_qa_bridge,
+)
 from .research_append import router as append_router
 from .personal_preferences import router as preferences_router
 from .pi_run_scientific_review import router as scientific_review_router
@@ -225,7 +237,12 @@ class PiOutcomeConfirmationRequest(BaseModel):
     project_id: ShortText
     expected_revision: int = Field(ge=1)
     option_id: ShortText | None = None
-    outcome_text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)] | None = None
+    outcome_text: (
+        Annotated[
+            str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)
+        ]
+        | None
+    ) = None
 
     @model_validator(mode="after")
     def require_one_answer(self) -> PiOutcomeConfirmationRequest:
@@ -368,13 +385,24 @@ class PiDataSourceAuthorizationRequest(BaseModel):
     @model_validator(mode="after")
     def _require_exact_planning_offer(self):
         if self.confirm_recommended_default:
-            if (self.action != "use_registered_source" or self.expected_revision is None
-                    or not self.offer_sha256 or not self.database or not self.source_id):
+            if (
+                self.action != "use_registered_source"
+                or self.expected_revision is None
+                or not self.offer_sha256
+                or not self.database
+                or not self.source_id
+            ):
                 raise ValueError("Confirm the current recommended registered export.")
         elif self.action == "use_official_demo_raw_for_plan":
-            if (self.expected_revision is None or self.offer_sha256 is None
-                    or self.database is not None or self.source_id is not None):
-                raise ValueError("Choose the displayed official Demo planning source without overrides.")
+            if (
+                self.expected_revision is None
+                or self.offer_sha256 is None
+                or self.database is not None
+                or self.source_id is not None
+            ):
+                raise ValueError(
+                    "Choose the displayed official Demo planning source without overrides."
+                )
         elif self.expected_revision is not None or self.offer_sha256 is not None:
             raise ValueError("This source action does not accept a planning offer.")
         return self
@@ -382,7 +410,9 @@ class PiDataSourceAuthorizationRequest(BaseModel):
     @field_validator("database")
     @classmethod
     def _require_database_profile_key(cls, value: str | None) -> str | None:
-        if value is not None and value not in {profile.key for profile in iter_database_profiles()}:
+        if value is not None and value not in {
+            profile.key for profile in iter_database_profiles()
+        }:
             raise ValueError("Choose one exact supported database profile key.")
         return value
 
@@ -494,7 +524,9 @@ class PiProviderConfigRequest(BaseModel):
     ] = "openai-completions"
     enable_ai: StrictBool = False
     remember_key: StrictBool | None = None
-    data_handling: Literal["on_device", "zero_retention_declared", "user_accepted_external", "unspecified"] = "unspecified"
+    data_handling: Literal[
+        "on_device", "zero_retention_declared", "user_accepted_external", "unspecified"
+    ] = "unspecified"
     inference_location: Literal["on_device", "unspecified"] = "unspecified"
     credential_source: Literal["typed", "openrouter_login"] = "typed"
 
@@ -576,9 +608,15 @@ def _raise_codex_http(error: codex_account_sessions.CodexAccountSessionError) ->
 
 
 def _workspace_preview_document(
-    *, file_name: str, artifact_html: str, allow_downloads: bool = False,
-    download_nonce: str = "", runtime_nonce: str = "",
-    source_sha256: str = "", runtime_contract: dict | None = None, generate_csv: bool = False,
+    *,
+    file_name: str,
+    artifact_html: str,
+    allow_downloads: bool = False,
+    download_nonce: str = "",
+    runtime_nonce: str = "",
+    source_sha256: str = "",
+    runtime_contract: dict | None = None,
+    generate_csv: bool = False,
 ) -> str:
     """Keep Host provenance outside the sandboxed model-authored document."""
 
@@ -586,11 +624,15 @@ def _workspace_preview_document(
     bridge = ""
     if download_nonce:
         child, bridge = csv_preview_bridge(
-            download_nonce, generate_csv=generate_csv, allow_downloads=allow_downloads,
+            download_nonce,
+            generate_csv=generate_csv,
+            allow_downloads=allow_downloads,
         )
         artifact_html = "<!doctype html>" + child + artifact_html
     if runtime_nonce:
-        child, runtime_bridge = runtime_qa_bridge(runtime_nonce, source_sha256, runtime_contract)
+        child, runtime_bridge = runtime_qa_bridge(
+            runtime_nonce, source_sha256, runtime_contract
+        )
         artifact_html = "<!doctype html>" + child + artifact_html
         bridge += runtime_bridge
     safe_srcdoc = html_escape(artifact_html, quote=True)
@@ -638,8 +680,11 @@ def get_pi_copilot_literature_source(pmid: ShortText) -> dict:
         status = (
             422
             if code == "literature_source_pmid_invalid"
-            else 403 if code == "literature_source_network_blocked"
-            else 404 if code == "literature_source_not_found" else 502
+            else 403
+            if code == "literature_source_network_blocked"
+            else 404
+            if code == "literature_source_not_found"
+            else 502
         )
         raise HTTPException(status_code=status, detail=exc.detail) from exc
 
@@ -655,31 +700,50 @@ def get_pi_copilot_resource_status() -> dict:
 class PiEngineConfigInput(EngineConfig):
     available_skills: object = Field(default=None, exclude=True)
 
+
 def _call_pi_engine(fn):
     try:
         return fn()
     except PiCopilotError as exc:
         _raise_http(exc)
 
+
 @router.get("/api/copilot/pi/engine-config")
 def get_pi_engine_config(project_id: ShortText) -> dict:
-    return _call_pi_engine(lambda: {**get_pi_copilot_service().get_engine_config(project_id).model_dump(mode="json"), "available_skills": available_skills()})
+    return _call_pi_engine(
+        lambda: {
+            **get_pi_copilot_service()
+            .get_engine_config(project_id)
+            .model_dump(mode="json"),
+            "available_skills": available_skills(),
+        }
+    )
+
 
 @router.put("/api/copilot/pi/engine-config")
 def put_pi_engine_config(project_id: ShortText, body: PiEngineConfigInput) -> dict:
     try:
-        _call_pi_engine(lambda: get_pi_copilot_service().set_engine_config(project_id, body))
+        _call_pi_engine(
+            lambda: get_pi_copilot_service().set_engine_config(project_id, body)
+        )
     except ValueError as exc:
         raise HTTPException(422, detail="Invalid PI engine configuration.") from exc
     return {"ok": True, "config": body.model_dump(mode="json")}
 
+
 @router.get("/api/copilot/pi/engine-runs")
 def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
-    return _call_pi_engine(lambda: get_pi_copilot_service().list_engine_runs(project_id))
+    return _call_pi_engine(
+        lambda: get_pi_copilot_service().list_engine_runs(project_id)
+    )
+
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
 def get_pi_engine_receipt(run_id: ShortText) -> dict:
-    return _call_pi_engine(lambda: get_pi_copilot_service().engine_run_resource(run_id)[1])
+    return _call_pi_engine(
+        lambda: get_pi_copilot_service().engine_run_resource(run_id)[1]
+    )
+
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
 def get_pi_engine_run_file(run_id: str, relative_path: str, request: Request):
@@ -734,7 +798,10 @@ def post_pi_copilot_provider_config(
     body: PiProviderConfigRequest, request: Request, response: Response
 ) -> dict:
     try:
-        if body.data_handling != "unspecified" or body.inference_location != "unspecified":
+        if (
+            body.data_handling != "unspecified"
+            or body.inference_location != "unspecified"
+        ):
             raise declaration_error("settings_only")
         result = get_pi_copilot_service().configure_provider(
             provider=body.provider,
@@ -751,8 +818,12 @@ def post_pi_copilot_provider_config(
         _raise_http(exc)
     if body.credential_source == openrouter_login.CREDENTIAL_SOURCE:
         # The connection store now holds the key; the sign-in has done its job.
-        openrouter_login.login_store().finish(request.cookies.get(openrouter_login.COOKIE_NAME, ""))
-        response.delete_cookie(openrouter_login.COOKIE_NAME, path=openrouter_login.COOKIE_PATH)
+        openrouter_login.login_store().finish(
+            request.cookies.get(openrouter_login.COOKIE_NAME, "")
+        )
+        response.delete_cookie(
+            openrouter_login.COOKIE_NAME, path=openrouter_login.COOKIE_PATH
+        )
     return result
 
 
@@ -767,7 +838,9 @@ router.add_api_route(
 @router.get("/api/copilot/pi/provider-config/credentials")
 def get_pi_remembered_credentials() -> dict:
     try:
-        return {"credentials": get_pi_copilot_service().provider_store.remembered_credentials()}
+        return {
+            "credentials": get_pi_copilot_service().provider_store.remembered_credentials()
+        }
     except PiCopilotError as exc:
         _raise_http(exc)
 
@@ -778,14 +851,24 @@ def delete_pi_remembered_credential(credential_id: str) -> dict:
         service = get_pi_copilot_service()
         with service._lock:
             if service._busy_sessions:
-                raise PiCopilotError("pi_provider_config_busy", "Stop the active response before deleting a key.", status_code=409)
+                raise PiCopilotError(
+                    "pi_provider_config_busy",
+                    "Stop the active response before deleting a key.",
+                    status_code=409,
+                )
             service.provider_store.delete_remembered_credential(credential_id)
-        return {"ok": True, "credentials": service.provider_store.remembered_credentials()}
+        return {
+            "ok": True,
+            "credentials": service.provider_store.remembered_credentials(),
+        }
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
-@router.get("/api/copilot/pi/provider-config/declaration", response_model=PiProviderDeclarationState)
+@router.get(
+    "/api/copilot/pi/provider-config/declaration",
+    response_model=PiProviderDeclarationState,
+)
 def get_pi_copilot_provider_declaration() -> dict:
     try:
         return get_pi_copilot_service().provider_store.declaration_status()
@@ -793,15 +876,22 @@ def get_pi_copilot_provider_declaration() -> dict:
         _raise_http(exc)
 
 
-@router.post("/api/copilot/pi/provider-config/declaration", response_model=PiProviderDeclarationState)
+@router.post(
+    "/api/copilot/pi/provider-config/declaration",
+    response_model=PiProviderDeclarationState,
+)
 def post_pi_copilot_provider_declaration(body: PiProviderDeclarationRequest) -> dict:
     try:
-        return get_pi_copilot_service().declare_provider_data_handling(**body.model_dump())
+        return get_pi_copilot_service().declare_provider_data_handling(
+            **body.model_dump()
+        )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
-def post_pi_copilot_provider_models(body: PiProviderModelsRequest, request: Request) -> dict:
+def post_pi_copilot_provider_models(
+    body: PiProviderModelsRequest, request: Request
+) -> dict:
     try:
         return get_pi_copilot_service().discover_provider_models(
             provider=body.provider,
@@ -829,11 +919,13 @@ def post_pi_copilot_openrouter_login(
     """Start OpenRouter's PKCE sign-in; the key will come back to this host only."""
 
     if not body.enable_ai:
-        _raise_http(PiCopilotError(
-            "external_llm_opt_in_required",
-            "Confirm external AI use before verifying the model service.",
-            status_code=403,
-        ))
+        _raise_http(
+            PiCopilotError(
+                "external_llm_opt_in_required",
+                "Confirm external AI use before verifying the model service.",
+                status_code=403,
+            )
+        )
     callback_url = str(request.base_url).rstrip("/") + openrouter_login.CALLBACK_PATH
     token, auth_url = openrouter_login.login_store().start(callback_url)
     response.set_cookie(
@@ -854,10 +946,16 @@ def get_pi_copilot_openrouter_callback(request: Request) -> Response:
 
     token = request.cookies.get(openrouter_login.COOKIE_NAME, "")
     try:
-        openrouter_login.login_store().exchange_authorization_code(token, request.query_params.get("code", ""))
+        openrouter_login.login_store().exchange_authorization_code(
+            token, request.query_params.get("code", "")
+        )
     except PiCopilotError as exc:
-        redirect = RedirectResponse(f"/?openrouter_login=failed&reason={exc.code}#guided", status_code=303)
-        redirect.delete_cookie(openrouter_login.COOKIE_NAME, path=openrouter_login.COOKIE_PATH)
+        redirect = RedirectResponse(
+            f"/?openrouter_login=failed&reason={exc.code}#guided", status_code=303
+        )
+        redirect.delete_cookie(
+            openrouter_login.COOKIE_NAME, path=openrouter_login.COOKIE_PATH
+        )
         return redirect
     return RedirectResponse("/?openrouter_login=signed_in#guided", status_code=303)
 
@@ -871,7 +969,11 @@ def post_pi_copilot_session(body: PiSessionCreateRequest, request: Request) -> d
                 selected_model = codex_account_sessions.validated_model_for_request(
                     request,
                     str(body.research_model or ""),
-                    **({"source": body.research_model_source} if body.research_model_source else {}),
+                    **(
+                        {"source": body.research_model_source}
+                        if body.research_model_source
+                        else {}
+                    ),
                 )
                 research_provider = ResearchProviderBinding(
                     provider="codex",
@@ -947,7 +1049,9 @@ def get_pi_copilot_codex_models(request: Request) -> dict:
 @router.post("/api/copilot/pi/research-provider/codex/model")
 def post_pi_copilot_codex_model(body: PiProviderModelRequest, request: Request) -> dict:
     try:
-        selected = codex_account_sessions.validated_model_for_request(request, body.model, source="user")
+        selected = codex_account_sessions.validated_model_for_request(
+            request, body.model, source="user"
+        )
         return {"ok": True, "model_selection": {"model": selected, "source": "user"}}
     except codex_account_sessions.CodexAccountSessionError as exc:
         _raise_codex_http(exc)
@@ -1057,13 +1161,23 @@ def get_pi_copilot_workspace_preview(
             relative_file=file,
             checked_sha256=checked_sha256,
         )
-        runtime_request = service.runtime_qa.request(
-            project_id, payload["artifact"]["file"], payload["artifact"]["checked_sha256"], runtime_nonce,
-        ) if runtime_nonce else None
+        runtime_request = (
+            service.runtime_qa.request(
+                project_id,
+                payload["artifact"]["file"],
+                payload["artifact"]["checked_sha256"],
+                runtime_nonce,
+            )
+            if runtime_nonce
+            else None
+        )
     except PiCopilotError as exc:
         _raise_http(exc)
     except RuntimeQaError as exc:
-        raise HTTPException(status_code=409, detail={"error": exc.code, "message": str(exc), "details": exc.details}) from exc
+        raise HTTPException(
+            status_code=409,
+            detail={"error": exc.code, "message": str(exc), "details": exc.details},
+        ) from exc
     artifact = payload["artifact"]
     return HTMLResponse(
         content=_workspace_preview_document(
@@ -1104,72 +1218,102 @@ class PiRuntimeQaReportRequest(PiRuntimeQaRequest):
 
 
 @router.post("/api/copilot/pi/projects/{project_id}/workspace/runtime-qa")
-def begin_pi_copilot_workspace_runtime_qa(project_id: ShortText, body: PiRuntimeQaRequest) -> dict:
+def begin_pi_copilot_workspace_runtime_qa(
+    project_id: ShortText, body: PiRuntimeQaRequest
+) -> dict:
     try:
         return get_pi_copilot_service().begin_workspace_runtime_qa(
-            project_id=project_id, relative_file=body.file, checked_sha256=body.checked_sha256,
+            project_id=project_id,
+            relative_file=body.file,
+            checked_sha256=body.checked_sha256,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
     except RuntimeQaError as exc:
-        raise HTTPException(status_code=422, detail={"error": exc.code, "message": str(exc), "details": exc.details}) from exc
+        raise HTTPException(
+            status_code=422,
+            detail={"error": exc.code, "message": str(exc), "details": exc.details},
+        ) from exc
 
 
 @router.get("/api/copilot/pi/projects/{project_id}/workspace/runtime-qa")
 def get_pi_copilot_workspace_runtime_qa(
-    project_id: ShortText, file: WorkspaceFileText, checked_sha256: Sha256Text,
+    project_id: ShortText,
+    file: WorkspaceFileText,
+    checked_sha256: Sha256Text,
 ) -> dict:
     try:
         return get_pi_copilot_service().get_workspace_runtime_qa(
-            project_id=project_id, relative_file=file, checked_sha256=checked_sha256,
+            project_id=project_id,
+            relative_file=file,
+            checked_sha256=checked_sha256,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
 @router.post("/api/copilot/pi/projects/{project_id}/workspace/runtime-qa/report")
-async def post_pi_copilot_workspace_runtime_qa_report(project_id: ShortText, request: Request) -> dict:
+async def post_pi_copilot_workspace_runtime_qa_report(
+    project_id: ShortText, request: Request
+) -> dict:
     chunks = bytearray()
     async for chunk in request.stream():
         chunks.extend(chunk)
         if len(chunks) > 32_768:
-            raise HTTPException(status_code=413, detail={"error": "runtime_qa_report_too_large"})
+            raise HTTPException(
+                status_code=413, detail={"error": "runtime_qa_report_too_large"}
+            )
     try:
         body = PiRuntimeQaReportRequest.model_validate(json.loads(chunks))
     except (ValueError, TypeError) as exc:
-        raise HTTPException(status_code=422, detail={"error": "runtime_qa_report_invalid"}) from exc
+        raise HTTPException(
+            status_code=422, detail={"error": "runtime_qa_report_invalid"}
+        ) from exc
     try:
         return get_pi_copilot_service().record_workspace_runtime_qa(
-            project_id=project_id, relative_file=body.file, checked_sha256=body.checked_sha256,
-            nonce=body.nonce, report=body.report,
+            project_id=project_id,
+            relative_file=body.file,
+            checked_sha256=body.checked_sha256,
+            nonce=body.nonce,
+            report=body.report,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
     except RuntimeQaError as exc:
-        raise HTTPException(status_code=409, detail={"error": exc.code, "message": str(exc), "details": exc.details}) from exc
+        raise HTTPException(
+            status_code=409,
+            detail={"error": exc.code, "message": str(exc), "details": exc.details},
+        ) from exc
 
 
 @router.post("/api/copilot/pi/projects/{project_id}/workspace/download-csv")
-async def post_pi_copilot_workspace_csv_download(project_id: ShortText, request: Request) -> Response:
+async def post_pi_copilot_workspace_csv_download(
+    project_id: ShortText, request: Request
+) -> Response:
     fields = await read_csv_download_form(request)
     try:
         # Reuse the checked HTML boundary; submitted text cannot read a path or
         # create a workspace file, and a changed source invalidates delivery.
         payload = get_pi_copilot_service().get_workspace_preview(
-            project_id=project_id, relative_file=fields["file"],
+            project_id=project_id,
+            relative_file=fields["file"],
             checked_sha256=fields["expected_sha256"],
         )
     except PiCopilotError as exc:
         _raise_http(exc)
     get_pi_copilot_service().runtime_qa.note_csv_ready(
-        project_id, payload["artifact"]["file"], payload["artifact"]["checked_sha256"],
+        project_id,
+        payload["artifact"]["file"],
+        payload["artifact"]["checked_sha256"],
     )
     return Response(
-        content=fields["csv"].encode("utf-8"), media_type="application/octet-stream",
+        content=fields["csv"].encode("utf-8"),
+        media_type="application/octet-stream",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(fields['filename'], safe='')}",
             "Content-Security-Policy": "sandbox; default-src 'none'",
-            "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
             "X-EasyICU-Source-SHA256": payload["artifact"]["checked_sha256"],
         },
     )
@@ -1406,15 +1550,21 @@ def get_pi_copilot_session_models(
     project_id: Annotated[str, Query(min_length=1, max_length=160)],
 ) -> dict:
     try:
-        return get_pi_copilot_service().conversation_models(session_id, project_id=project_id)
+        return get_pi_copilot_service().conversation_models(
+            session_id, project_id=project_id
+        )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
 @router.post("/api/copilot/pi/sessions/{session_id}/model")
-def post_pi_copilot_session_model(session_id: ShortText, body: PiSessionModelRequest) -> dict:
+def post_pi_copilot_session_model(
+    session_id: ShortText, body: PiSessionModelRequest
+) -> dict:
     try:
-        return get_pi_copilot_service().set_conversation_model(session_id, **body.model_dump())
+        return get_pi_copilot_service().set_conversation_model(
+            session_id, **body.model_dump()
+        )
     except PiCopilotError as exc:
         _raise_http(exc)
 
@@ -1470,15 +1620,21 @@ def post_pi_copilot_message(session_id: ShortText, body: PiMessageRequest) -> di
 @router.get("/api/copilot/pi/sessions/{session_id}/followups")
 def get_pi_followups(session_id: ShortText, project_id: ShortText) -> dict:
     try:
-        return get_pi_copilot_service().followup_messages(session_id, project_id=project_id)
+        return get_pi_copilot_service().followup_messages(
+            session_id, project_id=project_id
+        )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
 @router.post("/api/copilot/pi/sessions/{session_id}/followups/{item_id}/cancel")
-def cancel_pi_followup(session_id: ShortText, item_id: ShortText, body: PiProjectRequest) -> dict:
+def cancel_pi_followup(
+    session_id: ShortText, item_id: ShortText, body: PiProjectRequest
+) -> dict:
     try:
-        return get_pi_copilot_service().cancel_followup(session_id, project_id=body.project_id, item_id=item_id)
+        return get_pi_copilot_service().cancel_followup(
+            session_id, project_id=body.project_id, item_id=item_id
+        )
     except PiCopilotError as exc:
         _raise_http(exc)
 
@@ -1502,11 +1658,16 @@ def post_pi_copilot_cohort_eligibility_selection(
 
 
 @router.post("/api/copilot/pi/sessions/{session_id}/outcome-confirmation")
-def post_pi_copilot_outcome_confirmation(session_id: ShortText, body: PiOutcomeConfirmationRequest) -> dict:
+def post_pi_copilot_outcome_confirmation(
+    session_id: ShortText, body: PiOutcomeConfirmationRequest
+) -> dict:
     try:
         return get_pi_copilot_service().confirm_primary_outcome(
-            session_id, project_id=body.project_id, expected_revision=body.expected_revision,
-            option_id=body.option_id or "", outcome_text=body.outcome_text or "",
+            session_id,
+            project_id=body.project_id,
+            expected_revision=body.expected_revision,
+            option_id=body.option_id or "",
+            outcome_text=body.outcome_text or "",
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1525,8 +1686,16 @@ def post_pi_copilot_plan_decision_selection(
             option_id=body.option_id,
             expected_revision=body.expected_revision,
             run_id=body.run_id,
-            **({"card_sha256": body.card_sha256} if body.card_sha256 is not None else {}),
-            **({"confirm_recommended_default": True} if body.confirm_recommended_default else {}),
+            **(
+                {"card_sha256": body.card_sha256}
+                if body.card_sha256 is not None
+                else {}
+            ),
+            **(
+                {"confirm_recommended_default": True}
+                if body.confirm_recommended_default
+                else {}
+            ),
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1543,7 +1712,11 @@ def post_pi_copilot_agent_plan_configuration(
             project_id=body.project_id,
             expected_revision=body.expected_revision,
             run_id=body.run_id,
-            **({"confirm_recommended_default": True} if body.confirm_recommended_default else {}),
+            **(
+                {"confirm_recommended_default": True}
+                if body.confirm_recommended_default
+                else {}
+            ),
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1551,12 +1724,17 @@ def post_pi_copilot_agent_plan_configuration(
 
 @router.post("/api/copilot/pi/sessions/{session_id}/population-acceptance")
 def post_pi_copilot_population_acceptance(
-    session_id: ShortText, body: PiPopulationAcceptanceRequest,
+    session_id: ShortText,
+    body: PiPopulationAcceptanceRequest,
 ) -> dict:
     try:
         return get_pi_copilot_service().accept_population_inclusion(
-            session_id, project_id=body.project_id, expected_revision=body.expected_revision,
-            run_id=body.run_id, proposal_sha256=body.proposal_sha256, criterion_id=body.criterion_id,
+            session_id,
+            project_id=body.project_id,
+            expected_revision=body.expected_revision,
+            run_id=body.run_id,
+            proposal_sha256=body.proposal_sha256,
+            criterion_id=body.criterion_id,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1564,32 +1742,44 @@ def post_pi_copilot_population_acceptance(
 
 @router.post("/api/copilot/pi/sessions/{session_id}/population-preparation")
 def post_pi_copilot_population_preparation(
-    session_id: ShortText, body: PiPopulationPreparationRequest,
+    session_id: ShortText,
+    body: PiPopulationPreparationRequest,
 ) -> dict:
     try:
         return get_pi_copilot_service().apply_population_preparation(
-            session_id, project_id=body.project_id, expected_revision=body.expected_revision,
-            run_id=body.run_id, proposal_sha256=body.proposal_sha256,
+            session_id,
+            project_id=body.project_id,
+            expected_revision=body.expected_revision,
+            run_id=body.run_id,
+            proposal_sha256=body.proposal_sha256,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
 @router.post("/api/copilot/pi/sessions/{session_id}/continue-reply")
-def post_pi_copilot_continue_reply(session_id: ShortText, body: PiContinueReplyRequest) -> dict:
+def post_pi_copilot_continue_reply(
+    session_id: ShortText, body: PiContinueReplyRequest
+) -> dict:
     try:
         return get_pi_copilot_service().continue_reply(
-            session_id, project_id=body.project_id, source_error_entry_id=body.source_error_entry_id,
+            session_id,
+            project_id=body.project_id,
+            source_error_entry_id=body.source_error_entry_id,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
 @router.post("/api/copilot/pi/sessions/{session_id}/retry-unstarted")
-def post_pi_copilot_retry_unstarted(session_id: ShortText, body: PiContinueReplyRequest) -> dict:
+def post_pi_copilot_retry_unstarted(
+    session_id: ShortText, body: PiContinueReplyRequest
+) -> dict:
     try:
         return get_pi_copilot_service().retry_unstarted_reply(
-            session_id, project_id=body.project_id, source_error_entry_id=body.source_error_entry_id,
+            session_id,
+            project_id=body.project_id,
+            source_error_entry_id=body.source_error_entry_id,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1618,11 +1808,15 @@ def post_pi_copilot_regenerate(
 
 @router.get("/api/copilot/pi/sessions/{session_id}/registered-source-offer")
 def get_pi_copilot_registered_source_offer(
-    session_id: ShortText, project_id: ShortText, database: ShortText,
+    session_id: ShortText,
+    project_id: ShortText,
+    database: ShortText,
 ) -> dict:
     try:
         return get_pi_copilot_service().get_registered_source_offer(
-            session_id, project_id=project_id, database=database,
+            session_id,
+            project_id=project_id,
+            database=database,
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1640,9 +1834,20 @@ def post_pi_copilot_data_source_authorization(
             action=body.action,
             database=body.database,
             source_id=body.source_id,
-            **({"expected_revision": body.expected_revision, "offer_sha256": body.offer_sha256}
-               if body.action == "use_official_demo_raw_for_plan" or body.confirm_recommended_default else {}),
-            **({"confirm_recommended_default": True} if body.confirm_recommended_default else {}),
+            **(
+                {
+                    "expected_revision": body.expected_revision,
+                    "offer_sha256": body.offer_sha256,
+                }
+                if body.action == "use_official_demo_raw_for_plan"
+                or body.confirm_recommended_default
+                else {}
+            ),
+            **(
+                {"confirm_recommended_default": True}
+                if body.confirm_recommended_default
+                else {}
+            ),
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1737,21 +1942,33 @@ def post_pi_copilot_target_trial_approval(
         _raise_http(exc)
 
 
-@router.post("/api/copilot/pi/sessions/{session_id}/quick-answers/{quick_answer_id}/approve")
-def post_pi_quick_answer_approval(session_id: ShortText, quick_answer_id: ShortText, body: PiQuickApprovalRequest) -> dict:
+@router.post(
+    "/api/copilot/pi/sessions/{session_id}/quick-answers/{quick_answer_id}/approve"
+)
+def post_pi_quick_answer_approval(
+    session_id: ShortText, quick_answer_id: ShortText, body: PiQuickApprovalRequest
+) -> dict:
     try:
         return get_pi_copilot_service().approve_quick_answer(
-            session_id, quick_answer_id=quick_answer_id, **body.model_dump(),
+            session_id,
+            quick_answer_id=quick_answer_id,
+            **body.model_dump(),
         )
     except PiCopilotError as exc:
         _raise_http(exc)
 
 
-@router.post("/api/copilot/pi/sessions/{session_id}/quick-answers/{quick_answer_id}/expand")
-def post_pi_quick_answer_expand(session_id: ShortText, quick_answer_id: ShortText, body: PiQuickExpandRequest) -> dict:
+@router.post(
+    "/api/copilot/pi/sessions/{session_id}/quick-answers/{quick_answer_id}/expand"
+)
+def post_pi_quick_answer_expand(
+    session_id: ShortText, quick_answer_id: ShortText, body: PiQuickExpandRequest
+) -> dict:
     try:
         return get_pi_copilot_service().expand_quick_answer(
-            session_id, quick_answer_id=quick_answer_id, **body.model_dump(),
+            session_id,
+            quick_answer_id=quick_answer_id,
+            **body.model_dump(),
         )
     except PiCopilotError as exc:
         _raise_http(exc)

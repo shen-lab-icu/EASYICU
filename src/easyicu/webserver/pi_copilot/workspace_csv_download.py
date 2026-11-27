@@ -48,7 +48,10 @@ async def read_csv_download_form(request: Request) -> dict[str, str]:
     """Accept only a same-origin Host form, before allocating an unbounded body."""
     if not is_same_origin(request):
         raise HTTPException(403, detail={"error": "pi_workspace_csv_origin_blocked"})
-    if request.headers.get("content-type", "").split(";", 1)[0].lower() != "application/x-www-form-urlencoded":
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].lower()
+        != "application/x-www-form-urlencoded"
+    ):
         raise HTTPException(415, detail={"error": "pi_workspace_csv_form_required"})
     body = bytearray()
     async for chunk in request.stream():
@@ -59,16 +62,33 @@ async def read_csv_download_form(request: Request) -> dict[str, str]:
         encoded = body.decode("ascii")
         if re.search(r"%(?![0-9a-fA-F]{2})", encoded):
             raise ValueError("Invalid form escape")
-        fields = parse_qs(encoded, keep_blank_values=True, strict_parsing=True,
-                          encoding="utf-8", errors="strict", max_num_fields=5)
-        if set(fields) != {"file", "expected_sha256", "filename", "media_type", "csv_base64"}:
+        fields = parse_qs(
+            encoded,
+            keep_blank_values=True,
+            strict_parsing=True,
+            encoding="utf-8",
+            errors="strict",
+            max_num_fields=5,
+        )
+        if set(fields) != {
+            "file",
+            "expected_sha256",
+            "filename",
+            "media_type",
+            "csv_base64",
+        }:
             raise ValueError("Unexpected form fields")
         if any(len(values) != 1 for values in fields.values()):
             raise ValueError("Repeated form fields")
         result = {key: values[0] for key, values in fields.items()}
-        if not 1 <= len(result["file"]) <= 240 or not re.fullmatch(r"[a-f0-9]{64}", result["expected_sha256"]):
+        if not 1 <= len(result["file"]) <= 240 or not re.fullmatch(
+            r"[a-f0-9]{64}", result["expected_sha256"]
+        ):
             raise ValueError("Invalid source coordinates")
-        if not CSV_FILENAME.fullmatch(result["filename"]) or result["media_type"] != "text/csv":
+        if (
+            not CSV_FILENAME.fullmatch(result["filename"])
+            or result["media_type"] != "text/csv"
+        ):
             raise ValueError("Only a safe CSV filename is accepted")
         # Form newline normalization must not change the exported CSV bytes.
         csv_bytes = base64.b64decode(result.pop("csv_base64"), validate=True)
@@ -79,11 +99,16 @@ async def read_csv_download_form(request: Request) -> dict[str, str]:
             raise HTTPException(413, detail={"error": "pi_workspace_csv_too_large"})
         return result
     except (UnicodeError, ValueError, binascii.Error) as exc:
-        raise HTTPException(422, detail={"error": "pi_workspace_csv_form_invalid"}) from exc
+        raise HTTPException(
+            422, detail={"error": "pi_workspace_csv_form_invalid"}
+        ) from exc
 
 
 def csv_preview_bridge(
-    nonce: str, *, generate_csv: bool = False, allow_downloads: bool = True,
+    nonce: str,
+    *,
+    generate_csv: bool = False,
+    allow_downloads: bool = True,
 ) -> tuple[str, str]:
     """Supply CSV bytes without Host capability; optionally invoke one page export.
 
@@ -93,7 +118,8 @@ def csv_preview_bridge(
     """
 
     configuration = json.dumps(nonce)
-    child = r"""<script>(function(){
+    child = (
+        r"""<script>(function(){
       'use strict';
       const nonce=NONCE, generateCsv=GENERATE_CSV, limit=1048576, objects=new Map();
       let enabled=ALLOW_DOWNLOADS, epoch='',selectionVersion=0;
@@ -288,10 +314,12 @@ def csv_preview_bridge(
         epochs.add(data.epoch);epoch=data.epoch;enabled=true;choices.clear();startGeneration(epoch,false);
       });
       if(generateCsv && enabled) startGeneration('',true);
-    })();</script>""".replace("NONCE", configuration).replace(
-        "GENERATE_CSV", json.dumps(generate_csv is True)
-    ).replace("ALLOW_DOWNLOADS", json.dumps(allow_downloads is True))
-    wrapper = r"""<script>(function(){
+    })();</script>""".replace("NONCE", configuration)
+        .replace("GENERATE_CSV", json.dumps(generate_csv is True))
+        .replace("ALLOW_DOWNLOADS", json.dumps(allow_downloads is True))
+    )
+    wrapper = (
+        r"""<script>(function(){
       'use strict';
       const nonce=NONCE, frame=document.getElementById('easyicu-workspace-preview-content'),passive=PASSIVE;
       let enabled=ALLOW_DOWNLOADS,epoch='',count=0,last=0,acknowledged=false,selectionVersion=-1,offered=false;
@@ -349,7 +377,8 @@ def csv_preview_bridge(
         parent.postMessage({type:'easyicu:workspace-csv',nonce,epoch,selection_version:selectionVersion,filename:data.filename,media_type:'text/csv',csv:data.csv},'*');
       });
       if(passive) parent.postMessage({type:'easyicu:workspace-csv-ready-control',nonce},'*');
-    })();</script>""".replace("NONCE", configuration).replace(
-        "ALLOW_DOWNLOADS", json.dumps(allow_downloads is True)
-    ).replace("PASSIVE", json.dumps(allow_downloads is not True))
+    })();</script>""".replace("NONCE", configuration)
+        .replace("ALLOW_DOWNLOADS", json.dumps(allow_downloads is True))
+        .replace("PASSIVE", json.dumps(allow_downloads is not True))
+    )
     return child, wrapper
