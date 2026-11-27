@@ -319,12 +319,14 @@ def _alternate(ctx, spec):
         rows = _source_rows(
             ctx, "chartevents", (226707, 226707), "e.valuenum * 2.54 AS cm", "charttime"
         )
-        rows = rows.sort_values("t", kind="stable")
-        native = rows.loc[rows.cm.between(10, 230)].groupby(ID).cm.first()
-        stock = _stock_replay(ctx, "ROUND(AVG(t.height), 2)", "height", _STOCK_DAY)
         if spec.name == "height_stock":
-            native = (native, rows.groupby(ID).cm.first())
-        return native, stock
+            rows = rows.sort_values("t", kind="stable")
+            native = rows.loc[rows.cm.between(10, 230)].groupby(ID).cm.first()
+            stock = _stock_replay(ctx, "ROUND(AVG(t.height), 2)", "height", _STOCK_DAY)
+            return (native, rows.groupby(ID).cm.first()), stock
+        rows = rows.loc[rows.cm.between(10, 230)]
+        stock = _stock_replay(ctx, "ROUND(AVG(t.height), 2)", "height", _STOCK_DAY)
+        return rows.sort_values("t", kind="stable").groupby(ID).cm.first(), stock
     from easyicu.concept.weight_strict import LB_TO_KG, select_strict_weight
 
     rows = _source_rows(
