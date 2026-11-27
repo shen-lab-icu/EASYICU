@@ -505,16 +505,27 @@ def _independence(params: _Variants, _ctx: ToolContext) -> ToolResult:
 
 
 def _manuscript(
-    audit: Callable[..., Iterable[_Finding]], params: _NoParams, ctx: ToolContext,
+    audit: Callable[..., Iterable[_Finding]], params: _NoParams, ctx: ToolContext, retry: bool = False,
 ) -> ToolResult:
     try:
         text = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
         if not text.strip():
             raise ValueError("Empty manuscript")
     except FileNotFoundError:
-        return _feedback([_manuscript_unavailable("manuscript/")])
+        if audit in (_reader_labels, _literature):
+            from .validators import _no_manuscript
+
+            if _no_manuscript(ctx, False):
+                result = _feedback(audit("", params, ctx))
+                if _no_manuscript(ctx, False):
+                    result.data["not_applicable"] = "no_manuscript"
+                    return result
+                if not retry:
+                    return _manuscript(audit, params, ctx, True)
+                return _feedback([_manuscript_unavailable("manuscript/"), *audit("", params, ctx)])
+        return _feedback([_manuscript_unavailable("manuscript/"), *(audit("", params, ctx) if retry else ())])
     except (OSError, ValueError):
-        return _feedback([_manuscript_unavailable(_MANUSCRIPT)])
+        return _feedback([_manuscript_unavailable(_MANUSCRIPT), *(audit("", params, ctx) if retry else ())])
     return _feedback(audit(text, params, ctx))
 
 
@@ -1254,6 +1265,10 @@ def _run_recorded(name, legacy, run, params, ctx):
             notes + [item for item in result.data["findings"] if item not in notes]
         )
         combined.data["more_findings"] |= result.data["more_findings"]
+        if "not_applicable" in result.data:
+            combined.data["not_applicable"] = result.data["not_applicable"]
+        if replay_status:
+            combined.data["replay_status"] = replay_status
         return combined
     if replay_status:
         result.data["replay_status"] = replay_status

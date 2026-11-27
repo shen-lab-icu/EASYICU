@@ -227,7 +227,13 @@ def _discloses_absence(methods: str, key: str, ctx: ToolContext) -> bool:
                          methods, re.IGNORECASE) for pattern in read_rule("event_absence_disclosures", skills_dir=ctx.skills_dir))
 
 
-def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
+def _no_manuscript(ctx: ToolContext, pdf: bool) -> bool:
+    from .registry import _manuscript_state
+
+    return _manuscript_state(ctx, pdf) == "no_manuscript"
+
+
+def _absence_issues(document: ResultsDocument, ctx: ToolContext, manuscript: str | None) -> Iterator[_Finding]:
     try:
         semantics = _recorded_absence(ctx)
     except FileNotFoundError:
@@ -244,11 +250,8 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         key = definition.variant if definition.variant in semantics else definition.key
         if definition.absence_coded_negative is not None:
             coding[key] = definition.absence_coded_negative or coding.get(key, False)
-    try:
-        manuscript = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
-    except (OSError, ValueError):
-        manuscript = ""
-    manuscript = _MARKDOWN_SYNTAX.sub(_space_markup, _text(manuscript))
+    present = manuscript is not None
+    manuscript = _MARKDOWN_SYNTAX.sub(_space_markup, _text(manuscript or ""))
     methods = _existing_scientific_sections(manuscript, accept_aliases=True).get("methods", "")
     methods = " ".join(methods.replace("`", "").replace("**", "").split())
 
@@ -259,14 +262,14 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key, ctx)):
             yield _finding("unknown_absence_coded_negative", "An unknown absence was coded as negative.",
                            f"Keep missing {key} values unknown in the analysis.", _MANUSCRIPT, severity="warning")
-        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key, ctx):
+        elif (kind == "positive_only_event" and coded is True and present and not _discloses_absence(methods, key, ctx)):
             yield _finding("event_absence_disclosure_missing", "Negative coding of a positive-only event needs disclosure.",
                            f"State in Methods that stays without a recorded {key} event in the window were classified as negative.",
                            _MANUSCRIPT, severity="warning")
 
 
-def _definition_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
-    yield from _absence_issues(document, ctx)
+def _definition_issues(document: ResultsDocument, ctx: ToolContext, manuscript: str | None) -> Iterator[_Finding]:
+    yield from _absence_issues(document, ctx, manuscript)
     if not document.definitions:
         yield _finding("definition_disclosure_missing", "No study definitions were disclosed.",
                        "Record the definitions used by the analysis.", f"{_RESULTS}#/definitions")
@@ -808,25 +811,60 @@ def _manuscript_privacy(ctx: ToolContext) -> Iterator[_Finding]:
 _Audit = Callable[[ResultsDocument, ToolContext], Iterator[_Finding]]
 
 
+def _definition_snapshot(ctx: ToolContext) -> tuple[str | None, bool]:
+    try:
+        text = _read(ctx.workspace, _MANUSCRIPT).decode("utf-8")
+        if not text.strip():
+            raise ValueError("Empty manuscript")
+        return text, False
+    except FileNotFoundError:
+        return None, False
+    except (OSError, ValueError):
+        return "", True
+
+
 def _run(audit: _Audit, _params: BaseModel, ctx: ToolContext) -> ToolResult:
+    definitions = audit is _definition_issues
+    text, unreadable = _definition_snapshot(ctx) if definitions else (None, False)
     try:
         document = _read_results(ctx)
     except (OSError, ValueError, RecursionError):
-        return _feedback([_results_unreadable()])
-    return _feedback(audit(document, ctx))
+        document = None
+    def feedback() -> ToolResult:
+        issues = [_results_unreadable()] if document is None else list(
+            _definition_issues(document, ctx, text) if definitions else audit(document, ctx)
+        )
+        if unreadable:
+            issues.insert(0, _manuscript_unavailable(_MANUSCRIPT))
+        return _feedback(issues)
+
+    result = feedback()
+    if definitions and text is None:
+        text, unreadable = _definition_snapshot(ctx)
+        if text is None:
+            result.data["not_applicable"] = "no_manuscript"
+        else:
+            result = feedback()
+    return result
 
 
 def _run_privacy(_params: BaseModel, ctx: ToolContext) -> ToolResult:
-    def issues() -> Iterator[_Finding]:
+    def issues(absent: bool) -> Iterator[_Finding]:
         try:
             document = _read_results(ctx)
         except (OSError, ValueError, RecursionError):
             yield _results_unreadable()
         else:
             yield from _privacy_issues(document, ctx)
-        yield from _manuscript_privacy(ctx)
+        yield from (item for item in _manuscript_privacy(ctx) if not absent or item["code"] != "manuscript_missing")
 
-    return _feedback(issues())
+    absent = _no_manuscript(ctx, True)
+    result = _feedback(issues(absent))
+    if absent and _no_manuscript(ctx, True):
+        result.data["not_applicable"] = "no_manuscript"
+    elif absent:
+        return _feedback(issues(False))
+    return result
 
 
 TOOLS: tuple[ToolSpec, ...] = (
