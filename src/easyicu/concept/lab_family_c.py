@@ -6,7 +6,9 @@ from pyarrow import ArrowInvalid
 
 MEASURED_GAP = "family_c_measured_gap"
 PANEL_GAP = "family_c_panel_gap"
-GAP_CALLBACKS = {MEASURED_GAP, PANEL_GAP}
+EXACT_GAP = "family_c_exact_gap"
+GAP_CALLBACKS = {MEASURED_GAP, PANEL_GAP, EXACT_GAP}
+_SIC = {686: "na", 683: "cl", 666: "bicar"}
 
 _EICU = {"sodium": "na", "chloride": "cl", "bicarbonate": "bicar", "HCO3": "bicar"}
 _MIMIC = {50983: "na", 50902: "cl", 50882: "bicar"}
@@ -87,7 +89,7 @@ def normalize_eicu_calcium(frame, value_column, unit_column):
     return result
 
 
-def prepare_gap(frame, callback):
+def prepare_gap(frame, callback, hirid_analytes=None):
     if frame.empty:
         return frame
     native = {column.casefold(): column for column in frame.columns}
@@ -95,9 +97,11 @@ def prepare_gap(frame, callback):
     if callback == MEASURED_GAP:
         result = _measured_gap(rows)
     else:
-        result = _panel_gap(rows)
+        result = _panel_gap(rows, callback, hirid_analytes)
     value_column = next(
-        col for col in ("valuenum", "labresult", "laboratoryvalue") if col in result
+        col
+        for col in ("valuenum", "labresult", "laboratoryvalue", "value")
+        if col in result
     )
     return result.loc[result[value_column].between(-10, 50)].rename(columns=native)
 
@@ -132,8 +136,21 @@ def _distinct_lab_events(rows):
     return rows.loc[event.isna() | ~event.duplicated()]
 
 
-def _panel_gap(rows):
-    if "labname" in rows:
+def _panel_gap(rows, callback, hirid_analytes):
+    if callback == EXACT_GAP:
+        if hirid_analytes is None:
+            keys, selector, value = (
+                ["caseid", "offset"],
+                "laboratoryid",
+                "laboratoryvalue",
+            )
+            names = _SIC
+        else:
+            keys, selector, value = ["patientid", "datetime"], "variableid", "value"
+            names = hirid_analytes
+        unit = None
+        units = _unit(rows, "unit")
+    elif "labname" in rows:
         keys = ["patientunitstayid", "labresultoffset", "labtypeid"]
         selector, value, unit, names = (
             "labname",
@@ -166,6 +183,9 @@ def _panel_gap(rows):
     panels["analyte"] = rows[selector].map(names)
     values = pd.to_numeric(rows[value], errors="coerce")
     panels["result"] = values.where(units.isin(_GAP_UNITS | {""}))
+    if callback == EXACT_GAP:
+        bounds = panels["analyte"].map(_BOUNDS)
+        panels = panels.loc[panels["result"].between(bounds.str[0], bounds.str[1])]
     panels = panels.dropna(subset=["analyte"]).drop_duplicates()
     panels = panels.loc[~panels.duplicated([*keys, "analyte"], keep=False)]
     wide = panels.pivot(index=keys, columns="analyte", values="result").reindex(
