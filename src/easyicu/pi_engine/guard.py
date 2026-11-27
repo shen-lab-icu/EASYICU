@@ -15,6 +15,7 @@ from typing import Any, Iterable, get_args
 from urllib.parse import unquote
 
 from easyicu.concept.export_metadata import AbsenceSemantics
+from easyicu.research_agent.icu_rules import declared_ordinal_levels
 
 from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
@@ -447,11 +448,17 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                     raise ValueError("invalid_population_context")
                 pop = context["population"]
                 rules = {f"rule_{i}": row for i, row in enumerate(pop["criteria"])}
-                # The validator has matched these lists to public catalog levels.
-                variables = {
-                    key: {k: v for k, v in row.items() if k != "ordinal_levels"}
-                    for key, row in context["variables"].items()
-                }
+                variables = {}
+                for key, row in context["variables"].items():
+                    metadata = dict(row)
+                    levels = metadata.pop("ordinal_levels", None)
+                    if levels is not None and (
+                        not 0 < len(levels) <= 25
+                        or levels != sorted(set(levels))
+                        or tuple(levels) != declared_ordinal_levels(key)
+                    ):
+                        raise ValueError("row_like")
+                    variables[key] = metadata
                 projected = _project(
                     context
                     | {"population": pop | {"criteria": rules}, "variables": variables},
