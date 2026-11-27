@@ -1416,11 +1416,7 @@ def _source(
 
     accepted = {normalize(str(expected)), normalize(bound), normalize(label or bound)}
     if ctx.source.get("binding") == "evaluator_snapshot":
-        accepted = {
-            name
-            for name in accepted
-            if not re.search(r"(?<![a-z0-9])demo(?![a-z0-9])", name)
-        }
+        accepted = {name for name in accepted if not re.search(r"(?<![a-z0-9])demo(?:(?![a-z])|(?=v[0-9]))", name)}
     if isinstance(expected, str) and normalize(document.database) not in accepted:
         yield _issue(
             "results_source_mismatch",
