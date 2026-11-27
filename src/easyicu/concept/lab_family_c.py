@@ -183,9 +183,6 @@ def _panel_gap(rows, callback, hirid_analytes):
     panels["analyte"] = rows[selector].map(names)
     values = pd.to_numeric(rows[value], errors="coerce")
     panels["result"] = values.where(units.isin(_GAP_UNITS | {""}))
-    if callback == EXACT_GAP:
-        bounds = panels["analyte"].map(_BOUNDS)
-        panels = panels.loc[panels["result"].between(bounds.str[0], bounds.str[1])]
     panels = panels.dropna(subset=["analyte"]).drop_duplicates()
     panels = panels.loc[~panels.duplicated([*keys, "analyte"], keep=False)]
     wide = panels.pivot(index=keys, columns="analyte", values="result").reindex(

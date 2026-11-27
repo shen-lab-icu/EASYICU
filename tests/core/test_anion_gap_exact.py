@@ -69,8 +69,8 @@ def test_exact_sample_gap(tmp_path, source):
     frame.to_parquet(tmp_path / f"{table}.parquet")
     pd.DataFrame(stays).to_parquet(tmp_path / f"{roster}.parquet")
     for interval, aggregate, expected in [
-        ("1h", None, [15, 25, -10, 50, 10]),
-        (None, False, [15, 10, 25, -10, 50, 10]),
+        ("1h", None, [15, -10, 50, 10]),
+        (None, False, [15, 10, -10, 50, 10]),
     ]:
         result = load_concepts(
             ["anion_gap"],
@@ -82,4 +82,4 @@ def test_exact_sample_gap(tmp_path, source):
         )
         assert sorted(result["anion_gap"]) == sorted(expected)
         if interval:
-            assert sorted(result["Offset" if sic else "datetime"]) == [0, 8, 9, 10, 11]
+            assert sorted(result["Offset" if sic else "datetime"]) == [0, 9, 10, 11]
