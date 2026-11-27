@@ -1106,7 +1106,10 @@ def _slot_win(p: BuildTableParams, e: dict) -> tuple[bool, dict | None]:
     match = False, None
     for c in src:
         if c.key == col and e.get("landmark", p.landmark_hours) == p.landmark_hours:
-            match = True, c.window.model_dump(mode="json") if c.window else None
+            win = c.window.model_dump(mode="json") if c.window else None
+            if win in e.get("siblings", ()) and win != e.get("window"):
+                continue
+            match = True, win
             if match[1] == e.get("window"):
                 break
     return match
@@ -1169,6 +1172,9 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         e = {"error_code": res.error_code, "column": res.data.get("column")}
         e.update(index=idx, cohort=_cohort_sig(params.population, idx))
         e.update(window=win or _slot_win(params, e)[1], landmark=params.landmark_hours)
+        cols = (*params.concepts, *params.outcome_columns()) if idx is None else ()
+        wins = [c.window for c in cols if c.key == e["column"] and c.window]
+        e["siblings"] = [w.model_dump(mode="json") for w in wins]
         update_failed_builds(ctx, add=e)
     return res
 
@@ -1180,7 +1186,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys
     ):
         return _error("outcomes must be registered outcome or renal concepts")
-    terminal_outcomes = outcome_keys.union(_OUTCOMES, AKI_REFERENCE_VALUES)
+    terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
@@ -1330,7 +1336,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 clip, clip_record = None, None
                 if column.window:
                     clip, clip_record = _terminal_clip(
-                        column, outcome=(column.key in terminal_outcomes),
+                        column, outcome=column in outcomes or column.key in terminal_outcomes,
                         hospital_unit=hospital_unit, terminal=terminal,
                     )
                 if column.key in AKI_REFERENCE_VALUES:

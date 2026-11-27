@@ -132,6 +132,7 @@ def _coverage(ctx: ToolContext, keys: list[str]) -> dict[str, Literal["absent", 
 
 def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, primary: _Effect) -> _DatabaseResult:
     from .registry import dispatch
+    from .tools_data import ConceptColumn, _output_names
 
     source = bind_demo_source(database)
     if source is None:
@@ -165,6 +166,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
                                        concept_gaps=gaps)
             return _DatabaseResult(status="not_estimable", reason="guard_blocked" if built["guard"] == "blocked"
                                    else "table_build_failed", concept_gaps=gaps)
+        slots = [ConceptColumn(**c) for c in columns if isinstance(c, dict)]
+        keys.extend(_output_names(slots))
         for key, meta in built["data"].get("columns", {}).items():
             if key in keys and meta.get("non_missing") in {None, f"<{ctx.config.min_cell}"}:
                 gaps[key] = "missing_is_unknown"
@@ -180,8 +183,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         spec = latest_protocol(ctx) if diffs else None
         if spec and spec.method.arguments.get("table_path") == p:
             cols = (*spec.table().concepts, *(e.outcome for e in spec.endpoints or ()))
-            for c in cols:
-                for r in diffs.get(c.key, ()):
+            for c, name in zip(cols, _output_names(cols), strict=True):
+                for r in diffs.get(name, diffs.get(c.key, ())):
                     if getattr(c, _ALIAS.get(r[:-9], r[:-9]), None):
                         return _DatabaseResult(
                             status="not_estimable",

@@ -33,7 +33,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores.aki_profiles import list_aki_profiles
 
 from .contracts import ResultsDocument, ToolContext, ToolResult, ToolSpec
-from .receipts import RECEIPT_FILE
+from .receipts import RECEIPT_FILE, read_builder_definitions
 from .validator_rules import read_rule
 
 _RESULTS = "results/result_tables.json"
@@ -207,8 +207,9 @@ def _recorded_absence(ctx: ToolContext) -> dict[str, AbsenceSemantics]:
     return semantics
 
 
-def _discloses_absence(methods: str, key: str, ctx: ToolContext) -> bool:
-    aliases = "|".join(re.escape(alias) for alias in (key, *CONCEPT_DICTIONARY.get(key, ())[:2]))
+def _discloses_absence(methods: str, key: str, ctx: ToolContext, concept: str) -> bool:
+    names = (key, concept, "ventilation") if concept == "vent_ind" else (key, concept)
+    aliases = "|".join(map(re.escape, (*names, *CONCEPT_DICTIONARY.get(concept, ())[2:])))
     return any(re.search(pattern.format(concept=rf"(?:{aliases})", window=r"[^.!?。！？]+?\bwindow"),
                          methods, re.IGNORECASE) for pattern in read_rule("event_absence_disclosures", skills_dir=ctx.skills_dir))
 
@@ -216,6 +217,11 @@ def _discloses_absence(methods: str, key: str, ctx: ToolContext) -> bool:
 def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Finding]:
     try:
         semantics = _recorded_absence(ctx)
+        concepts = {}
+        for build in read_builder_definitions(ctx) if semantics else ():
+            for entry in build.get("definitions", ()):
+                if isinstance(w := entry.get("window"), dict) and "concept_key" in w:
+                    concepts[entry["key"]] = w["concept_key"]
     except FileNotFoundError:
         return
     except (AttributeError, OSError, TypeError, ValueError, RecursionError):
@@ -226,8 +232,9 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
         return
 
     coding: dict[str, bool] = {}
+    aliases = semantics.keys() | set(concepts.values())
     for definition in document.definitions:
-        key = definition.variant if definition.variant in semantics else definition.key
+        key = definition.variant if definition.variant in aliases else definition.key
         if definition.absence_coded_negative is not None:
             coding[key] = definition.absence_coded_negative or coding.get(key, False)
     try:
@@ -239,13 +246,13 @@ def _absence_issues(document: ResultsDocument, ctx: ToolContext) -> Iterator[_Fi
     methods = " ".join(methods.replace("`", "").replace("**", "").split())
 
     for key, kind in semantics.items():
-        coded = coding.get(key)
+        coded = coding.get(key, coding.get(concept := concepts.get(key, key)))
         if coded is False or kind == "explicit_negative":
             continue
-        if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key, ctx)):
+        if kind == "missing_is_unknown" and (coded is True or _discloses_absence(methods, key, ctx, concept)):
             yield _finding("unknown_absence_coded_negative", "An unknown absence was coded as negative.",
                            f"Keep missing {key} values unknown in the analysis.", _MANUSCRIPT, severity="warning")
-        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key, ctx):
+        elif kind == "positive_only_event" and coded is True and not _discloses_absence(methods, key, ctx, concept):
             yield _finding("event_absence_disclosure_missing", "Negative coding of a positive-only event needs disclosure.",
                            f"State in Methods that stays without a recorded {key} event in the window were classified as negative.",
                            _MANUSCRIPT, severity="warning")
