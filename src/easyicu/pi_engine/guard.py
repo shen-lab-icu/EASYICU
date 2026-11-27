@@ -15,7 +15,6 @@ from typing import Any, Iterable, get_args
 from urllib.parse import unquote
 
 from easyicu.concept.export_metadata import AbsenceSemantics
-from easyicu.research_agent.icu_rules import declared_ordinal_levels
 
 from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
@@ -444,6 +443,8 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                     _project(r, minimum, step, depth=depth + 1, p=False) for r in item
                 ]
             elif builder and key == "population_context":
+                from easyicu.research_agent.icu_rules import declared_ordinal_levels
+
                 if (context := population_context_from_build(value)) is None:
                     raise ValueError("invalid_population_context")
                 pop = context["population"]
