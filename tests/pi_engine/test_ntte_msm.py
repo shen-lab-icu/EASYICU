@@ -1,5 +1,6 @@
 from math import log
 import json
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -11,8 +12,10 @@ from scipy.stats import norm
 from easyicu.pi_engine import receipts
 from easyicu.pi_engine.discovery_safeguards import _primary
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
+from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.tools_data import LANDMARK_HOURS_METADATA
 from easyicu.pi_engine.tools_results import _recorded_methods
+from easyicu.research_agent.methods import msm
 
 TOOL = "pe_methods_tte"
 MODEL = dict(
@@ -132,7 +135,6 @@ def test_msm_uses_recorded_origin_and_rejects_conflicting_landmark(panel):
     "update",
     [
         {"treatment_lags": [0]},
-        {"treatment_lags": []},
         {"ps_bounds": [0.9, 0.1]},
         {"ps_bounds": [float("nan"), 0.99]},
         {"censoring_policy": "stabilized_ipcw"},
@@ -156,3 +158,40 @@ def test_msm_blocks_rare_binary_baseline(panel):
     frame.to_parquet(path, index=False)
     result = receipts.dispatch_recorded(TOOL, dict(table_path=rel, model=MODEL), ctx)
     assert result["error_code"] == "method_small_cell"
+
+
+def test_msm_accepts_marginal_numerator(panel, monkeypatch):
+    ctx, rel = panel
+    weighting = Mock(wraps=msm.stabilized_iptw)
+    monkeypatch.setattr(msm, "stabilized_iptw", weighting)
+    model = dict(MODEL, baseline=[], treatment_lags=[], truncation_quantiles=None)
+    result = dispatch(TOOL, dict(table_path=rel, model=model), ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert weighting.call_count == MODEL["intervals"]
+    assert all(call.args[2][0] is None for call in weighting.call_args_list)
+    assert [item["label"] for item in result["data"]["estimates"]] == ["treatment"]
+    assert result["data"]["truncation_quantiles"] == "none"
+
+
+@pytest.mark.parametrize(("baseline", "width"), [([], 2), (["base_x"], 1)])
+@pytest.mark.parametrize("score", [np.nan, np.inf, -np.inf])
+def test_msm_refuses_nonfinite_fitted_propensity(
+    panel, monkeypatch, baseline, width, score
+):
+    ctx, rel = panel
+    predict = msm.LogisticRegression.predict_proba
+
+    def predict_with_nonfinite_score(estimator, features):
+        scores = predict(estimator, features)
+        if features.shape[1] == width:
+            scores[0, 1] = score
+        return scores
+
+    monkeypatch.setattr(
+        msm.LogisticRegression, "predict_proba", predict_with_nonfinite_score
+    )
+    model = dict(MODEL, baseline=baseline, treatment_lags=[])
+    result = dispatch(TOOL, dict(table_path=rel, model=model), ctx)
+    assert (result["status"], result["guard"]) == ("error", "passed")
+    assert result["error_code"] == "method_failed"
+    assert result["data"]["cause"] == "MSMError: msm_propensity_not_finite"

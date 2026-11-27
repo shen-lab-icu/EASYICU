@@ -185,8 +185,10 @@ class GMethodSpec(BaseModel):
         if self.estimator == "longitudinal_msm":
             if self.n_bootstrap is not None:
                 raise ValueError("MSM uses a person-cluster sandwich; full weight-estimation bootstrap is not implemented")
-            if self.intervals < 2 or not self.treatment_lags or 0 in self.treatment_lags:
-                raise ValueError("MSM requires multiple periods and positive treatment-history lags")
+            if self.intervals < 2 or 0 in self.treatment_lags:
+                raise ValueError(
+                    "MSM requires multiple periods and any treatment-history lags must be positive"
+                )
             if not self.confounder_lags or self.confounder_lags[0] != 0:
                 raise ValueError("MSM requires current pretreatment confounders")
             if max((*self.treatment_lags, *self.confounder_lags)) >= self.intervals:

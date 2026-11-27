@@ -69,7 +69,7 @@ class MSMSpec(TrialSpec):
     outcome: Column = Field(serialization_alias="outcome_column")
     confounder_history: tuple[Column, ...] = Field(min_length=1, max_length=24)
     baseline: tuple[Column, ...] = Field((), max_length=24, serialization_alias="baseline_columns")
-    treatment_lags: tuple[Lag, ...] = Field((1,), min_length=1, max_length=24)
+    treatment_lags: tuple[Lag, ...] = Field((1,), max_length=24)
     confounder_lags: tuple[tve.Lag, ...] = Field((0,), min_length=1, max_length=24)
     intervals: StrictInt = Field(ge=2, le=24)
     interval_hours: FiniteFloat = Field(gt=0)
