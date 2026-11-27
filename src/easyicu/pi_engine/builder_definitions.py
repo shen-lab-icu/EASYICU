@@ -103,6 +103,24 @@ def _public_version(version, registered_version):
     return version
 
 
+def _concept_code_list(record, registered, producer):
+    version = getattr(registered, "definition_version", None)
+    public = _public_version(producer.get("definition_version") or version, version)
+    identity = record.get("definition_id")
+    if not identity and registered is None:
+        return public
+    source = record["source_concept"]
+    facts = {"definition_id": identity or f"{source}@{public or 'v1'}"}
+    groups = getattr(registered, "sources", {}).values()
+    tables = {entry.table for group in groups for entry in group}
+    if tables := sorted(tables - {None, ""}):
+        facts["source_tables"] = tables
+    if contract := getattr(registered, "clinical_contract_id", None):
+        status = getattr(registered, "clinical_status", None)
+        facts["clinical_contract"] = {"id": contract, "status": status}
+    return facts
+
+
 def _rule_elements(record, producer, registered, declare, executed) -> dict[RuleSlot, RuleElement]:
     window = record["window"]
     los_death = producer.get("los_death") or ("include" if record["key"] in {"los_icu", "los_hosp"} else None)
@@ -112,8 +130,6 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
     defaults.update(_FAMILY_DEFAULTS.get(_rule_family(record["key"], registered), {}))
     bounds = {field: getattr(registered, field, None) for field in ("minimum", "maximum")}
     bounds = {field: bound for field, bound in bounds.items() if bound is not None}
-    registered_version = getattr(registered, "definition_version", None)
-    version = producer.get("definition_version") or registered_version
     context = {key: record[key] for key in ("baseline", "terminal_clipping") if record.get(key)}
     values = {
         "validity_filter": producer.get("filter_bounds") or bounds or None,
@@ -122,7 +138,7 @@ def _rule_elements(record, producer, registered, declare, executed) -> dict[Rule
         "tie_break": record["aggregation"] if windowed else None,
         "censoring": los_death or clip,
         "missingness": producer.get("missing_components") or record["absence_semantics"],
-        "code_list": _public_version(version, registered_version),
+        "code_list": _concept_code_list(record, registered, producer),
     }
     rules: dict[RuleSlot, RuleElement] = {}
     for slot in get_args(RuleSlot):
