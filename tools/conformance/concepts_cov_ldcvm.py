@@ -212,7 +212,12 @@ def _abx_prescriptions(ctx):
                    SELECT 1 FROM mimiciv_icu.icustays prior
                    WHERE prior.hadm_id = i.hadm_id AND prior.intime < i.intime
                      AND p.starttime >= prior.intime AND p.starttime < prior.outtime
-               ) AS prior_icu_onset
+               ) AS prior_icu_onset,
+               EXISTS (
+                   SELECT 1 FROM mimiciv_icu.icustays earlier
+                   WHERE earlier.hadm_id = i.hadm_id AND earlier.outtime < i.outtime
+                     AND p.starttime <= earlier.outtime
+               ) AS earlier_discharge
         FROM mimiciv_icu.icustays i JOIN mimiciv_hosp.prescriptions p USING (hadm_id)
         WHERE p.stoptime > greatest(p.starttime, i.intime) AND i.outtime IS NOT NULL
           AND p.starttime < greatest(i.outtime + INTERVAL '1 hour', i.intime + INTERVAL '24 hours')
@@ -228,9 +233,9 @@ def _abx_prescriptions(ctx):
             pattern, regex=True, na=False
         )
     valid &= _positive_dose(rx["dose_val_rx"]).fillna(False)
-    return rx.loc[valid, [ID, "hour", "before_discharge", "prior_icu_onset"]].assign(
-        hour=lambda x: x["hour"].clip(lower=0)
-    )
+    return rx.loc[
+        valid, [ID, "hour", "before_discharge", "prior_icu_onset", "earlier_discharge"]
+    ].assign(hour=lambda x: x["hour"].clip(lower=0))
 
 
 def _abx_inputs(ctx):
@@ -264,6 +269,9 @@ def _abx_alternates(ctx, spec):
                 .groupby(ID)["hour"]
                 .min(),
                 "rx_hourly": rx.groupby(ID)["hour"].min(),
+                "rx_discharge_roll": rx.loc[~rx["earlier_discharge"]]
+                .groupby(ID)["hour"]
+                .min(),
                 "icu_input": inputs.loc[inputs["hour"].ge(0)].groupby(ID)["hour"].min(),
             }
         ).reindex(ctx.stays)
@@ -279,6 +287,8 @@ def _abx_alternates(ctx, spec):
         # L1 applies the requested first-day endpoint to both sources.
         end = spec.window[1]
         yield first["rx_hourly"].lt(end) | first["icu_input"].lt(end)
+        # Roll prescription onset to the first same-admission ICU discharge at or after it.
+        yield first["rx_discharge_roll"].lt(end) | first["icu_input"].lt(end)
     if ctx.layer == "L2":
         # L2 applies discharge to the projected prescription hour.
         yield first["rx_hourly"].lt(hi) | inputs
