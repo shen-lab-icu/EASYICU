@@ -1,6 +1,8 @@
 import hashlib
 import json
+import os
 from pathlib import Path
+import signal
 import sys
 
 import fitz
@@ -96,3 +98,40 @@ def test_launch_pi_records_withheld_in_receipt(tmp_path: Path, monkeypatch):
     launch_pi.run_engine_pi("DE1", run, stub=True, synthetic=True, skip_collect=True)
     rec = json.loads((run / "work/receipts/run_receipt.json").read_text())
     assert rec["withheld"]["result_tables.json"] == _WHY and rec["next_action"]
+
+
+@pytest.mark.parametrize("kind", ["src", "dst", "read"])
+def test_fifo_never_blocks_and_withholds(tmp_path: Path, kind: str):
+    t = _seed(tmp_path) / (_CERT[0] if kind == "src" else _CERT[2])
+    t.unlink()
+    os.mkfifo(t)
+    old = signal.signal(signal.SIGALRM, lambda *_: 1 / 0)
+    signal.alarm(2)
+    try:
+        if kind == "read":
+            assert db._read_safe(t) in (b"", (b"", 0))
+            with os.fdopen(os.open(t, os.O_RDWR | os.O_NONBLOCK), "wb", 0) as wf:
+                assert wf.write(b"x") and db._read_safe(t) in (b"", (b"", 0))
+            return
+        res = db.bridge_deliverables(tmp_path, {}, {})
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+    assert not res[t.name] and res["withheld"][t.name] == _WHY and res["next_action"]
+
+
+def test_hardlinked_destination_relinked_safely(tmp_path: Path):
+    dst, out = _seed(tmp_path) / _CERT[2], tmp_path / "outside_rt.json"
+    orig, _ = dst.read_bytes(), os.link(dst, out)
+    assert db.bridge_deliverables(tmp_path, {}, {})["result_tables.json"]
+    assert dst.stat().st_nlink == 1 and not os.path.samefile(dst, out)
+    assert out.read_bytes() == orig
+
+
+@pytest.mark.parametrize("name", ["manuscript.pdf", "run.log", "analysis.py"])
+def test_directory_at_destination_fails_closed(tmp_path: Path, name: str):
+    (_seed(tmp_path) / "deliverables" / name).mkdir()
+    res = db.bridge_deliverables(tmp_path, {}, {})
+    assert not res[name] and res["withheld"][name] == _WHY and res["next_action"]
+    p = db.write_run_receipt(tmp_path, {"withheld": res["withheld"]})
+    assert json.loads(p.read_text())["withheld"][name] == _WHY
