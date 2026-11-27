@@ -36,6 +36,7 @@ from ..storage_layout import StorageIntegrityError
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
+from .lab_family_c import EXACT_GAP as _FAMILY_C_EXACT_GAP
 from .lab_family_c import GAP_CALLBACKS as _FAMILY_C_GAP_CALLBACKS
 from .lab_family_c import prepare_gap as _prepare_family_c_gap
 from .lab_family_c import source_table_loader as _family_c_source_loader
@@ -3220,6 +3221,15 @@ class ConceptResolver:
                 _block_duckdb_multi_numeric = False
 
         for source in sources:
+            hirid_analytes = None
+            if source.callback == _FAMILY_C_EXACT_GAP and config.name == "hirid":
+                hirid_analytes = {
+                    code: analyte
+                    for analyte in ("na", "cl", "bicar")
+                    for component in self.dictionary[analyte].for_data_source(config)
+                    for code in component.ids
+                }
+                source = replace(source, ids=list(hirid_analytes))
             _convert_unit_callback_for_duckdb = False  # 每个 source 重置
             use_duckdb_aggregation = False  # 每个 source 重置
             _sql_row_bounded_sum = False  # 每个 source 重置
@@ -4540,7 +4550,7 @@ class ConceptResolver:
             
             family_c_gap = source.callback in _FAMILY_C_GAP_CALLBACKS
             if family_c_gap:
-                frame = _prepare_family_c_gap(frame, source.callback)
+                frame = _prepare_family_c_gap(frame, source.callback, hirid_analytes)
 
             if (data_source.config.name == 'miiv' and source.table == 'labevents'
                     and 'stay_id' not in frame.columns):
