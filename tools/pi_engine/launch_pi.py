@@ -282,8 +282,9 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                         receipt[key] = rt_data[key]
             if rt_stop:
                 receipt["stop_reason"] = rt_stop
+            if wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld"):
+                receipt.update(withheld=wh, next_action=b["next_action"])
             write_run_receipt(root, receipt)
-            bridge_deliverables(root, stage, receipt)
             meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
     if not skip_collect:
         collect_mod.collect_run(root)
