@@ -69,6 +69,7 @@ from .blood_gas_specimen import (
 )
 from .eicu_sedation_scale import RASS_SCALE_CALLBACK, restrict_to_rass_scale
 from .errors import ConceptExtractionUnavailable
+from .lab_family_c import GAP_CALLBACKS, prepare_gap
 from .value_kind import parse_source_numeric
 from .loader import _get_concept_bounds
 from .expr_parser import (
@@ -1083,6 +1084,15 @@ def _apply_callback_body(
         return frame
 
     expr = callback.strip()
+    if expr in GAP_CALLBACKS:
+        return prepare_gap(frame, expr)
+
+    if expr == "family_c_eicu_calcium":
+        from .lab_family_c import normalize_eicu_calcium
+
+        value = concept_name if concept_name in frame else "labresult"
+        return normalize_eicu_calcium(frame, value, unit_column) if value in frame else frame
+
 
     from .eicu_source_callbacks import (
         CALLBACKS as eicu_qc_callbacks, apply as apply_eicu_qc,
@@ -1187,6 +1197,11 @@ def _apply_callback_body(
         from .sicdb_sources import apply_source
 
         return apply_source(frame, source=source, concept_name=concept_name, data_source=data_source)
+
+    if expr == "emar_nsaid_administration":
+        from .emar_nsaid import apply_emar_nsaid
+
+        return apply_emar_nsaid(frame, concept_name, data_source)
 
     if expr == "emar_furosemide_equivalent":
         # MIMIC-IV eMAR loop-diuretic doses, deduplicated against inputevents
@@ -3273,15 +3288,16 @@ def _apply_callback_body(
         )
 
     # Handle eicu_rate_kg(ml_to_mcg = VALUE) - eICU dose rate conversion with weight
-    match = re.fullmatch(r"eicu_rate_kg\(\s*ml_to_mcg\s*=\s*(.+)\)", expr, flags=re.DOTALL)
+    match = re.fullmatch(r"eicu_rate_kg(_literal)?\(\s*ml_to_mcg\s*=\s*(.+)\)", expr, flags=re.DOTALL)
     if match:
-        from ..utils.callback_utils import eicu_rate_kg_callback
+        from ..utils.callback_utils import eicu_rate_kg_callback, eicu_rate_kg_literal_callback
         
         # ``NA`` (2026-11-03 audit round 2, V2): ml/hr rows have no recorded
         # concentration, so they give no dose and stay exposure evidence.
-        _ml_arg = match.group(1).strip()
+        _ml_arg = match.group(2).strip()
         ml_to_mcg = float("nan") if _ml_arg.upper() == "NA" else float(_ml_arg)
-        callback_fn = eicu_rate_kg_callback(ml_to_mcg)
+        factory = eicu_rate_kg_literal_callback if match.group(1) else eicu_rate_kg_callback
+        callback_fn = factory(ml_to_mcg)
         
         # Get necessary variables
         val_var = source.value_var or concept_name

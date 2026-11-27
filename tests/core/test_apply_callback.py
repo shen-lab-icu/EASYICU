@@ -682,6 +682,28 @@ _APPLY_CALLBACK_TARGETS = sorted(
     "callback", _APPLY_CALLBACK_TARGETS, ids=lambda s: s[:50]
 )
 def test_every_shipped_callback_is_dispatched(callback: str):
+    if callback in {"family_c_measured_gap", "family_c_panel_gap"}:
+        labs = pd.DataFrame(
+            {
+                "subject_id": [1, 1, 1],
+                "hadm_id": [1, 1, 1],
+                "charttime": [pd.Timestamp("2024-01-01")] * 3,
+                "itemid": [50983, 50902, 50882],
+                "valuenum": [140.0, 105.0, 25.0],
+                "valueuom": ["mEq/L"] * 3,
+            }
+        )
+        expected = 10.0
+        if callback == "family_c_measured_gap":
+            labs = labs.iloc[[0]].assign(itemid=50868, valuenum=12.0, specimen_id=1)
+            expected = 12.0
+        source = _src(
+            callback, value_var="valuenum", unit_var="valueuom", index_var="charttime"
+        )
+        result = _apply_callback(labs, source, concept_name="anion_gap")
+        assert result["valuenum"].tolist() == [expected]
+        return
+
     """Every callback string in concept-dict.json / sofa2-dict.json that
     is NOT already handled by ``concept_callbacks.CALLBACK_REGISTRY``
     must produce a recognised dispatch in ``_apply_callback`` — i.e.
