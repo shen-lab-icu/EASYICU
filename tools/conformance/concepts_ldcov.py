@@ -151,8 +151,12 @@ oxygen AS (
     UNION ALL
     SELECT stay_id, 'fio2_chart', h, value FROM chart_events WHERE itemid = 223835
 ),
+percent_oxygen AS (
+    SELECT stay_id, concept, h, if(value > 0 AND value <= 1, value * 100, value) AS value
+    FROM oxygen
+),
 valid_oxygen AS (
-    SELECT * FROM oxygen WHERE value BETWEEN 21 AND 100
+    SELECT * FROM percent_oxygen WHERE value BETWEEN 21 AND 100
 ),
 fio2 AS (
     SELECT stay_id, floor(h) AS hour, median(value) AS fio2

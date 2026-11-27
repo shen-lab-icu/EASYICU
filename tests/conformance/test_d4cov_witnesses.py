@@ -17,16 +17,17 @@ CASES = [
         "pafi_max",
         500,
         2000 / 3,
-        [(50821, 4, 300), (223835, 4, 30), (223835, 4.5, 60), (223835, 5, 21)],
+        [(50821, 4, 300), (223835, 4, 0.3), (223835, 4.5, 60), (223835, 5, 0.21)],
     ),
-    ("fio2_lab_min", 50, 21, [(50816, 1, 19), (50816, 2, 21), (50816, 3, 50)]),
-    ("fio2_chart_min", 50, 21, [(223835, 1, 19), (223835, 2, 21), (223835, 3, 50)]),
+    ("fio2_lab_min", 50, 21, [(50816, 1, 19), (50816, 2, 0.21), (50816, 3, 50)]),
+    ("fio2_chart_min", 50, 21, [(223835, 1, 19), (223835, 2, 0.21), (223835, 3, 50)]),
     ("dbp_max", 100, 95, [(225310, 1, 95), (220180, 1.5, 100)]),
     ("peep_max", 18, 12, [(220339, 1, 12), (220339, 1, 41), (224700, 1, 18)]),
     ("fio2_set_max", 80, 60, [(223835, 1, 0.4), (223835, 1.5, 80)]),
 ]
 PRIORITY = ("abs(l.h - c.h) <= 6", "FALSE")
 OXYGEN = ("value BETWEEN 21 AND 100", "value BETWEEN 19 AND 100")
+PERCENT = ("if(value > 0 AND value <= 1, value * 100, value)", "value")
 MUTANTS = {
     "hgb_max": (("51222, 50811", "51222, 51222"), PRIORITY),
     "ph_max": (("bool_and(upper(trim(e.value)) = 'ART.')", "TRUE"), PRIORITY),
@@ -34,8 +35,8 @@ MUTANTS = {
         ("median(value) AS fio2", "max(value) AS fio2"),
         ("value BETWEEN 0 AND 800", "value >= 0"),
     ),
-    "fio2_lab_min": (OXYGEN, ("itemid = 50816", "itemid = 51222")),
-    "fio2_chart_min": (OXYGEN, ("itemid = 223835", "itemid = 220228")),
+    "fio2_lab_min": (OXYGEN, PERCENT),
+    "fio2_chart_min": (OXYGEN, PERCENT),
     "dbp_max": (
         ("ORDER BY itemid = 220180", "ORDER BY 1"),
         ("225310, 220180", "220051, 220180"),
