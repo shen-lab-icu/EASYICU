@@ -2,6 +2,7 @@ import json
 
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
 from easyicu.pi_engine.tools_results import TOOLS
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 
 def test_replay_flow_matches_export_after_rounding(tmp_path, monkeypatch):
@@ -34,7 +35,7 @@ def test_replay_flow_matches_export_after_rounding(tmp_path, monkeypatch):
     manuscript = tmp_path / "manuscript"
     manuscript.mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (manuscript / name).write_text("Synthetic stub", encoding="utf-8")
+        (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic stub", encoding="utf-8")
 
     export = next(tool for tool in TOOLS if tool.name == "pe_export_package")
     assert export.run(export.params.model_validate({}), ctx).status == "ok"

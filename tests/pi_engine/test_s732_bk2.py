@@ -3,6 +3,7 @@ import pytest
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.tools_results import _packet_citations, _parse_bibtex
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 
 @pytest.mark.parametrize(
@@ -94,7 +95,7 @@ def test_invalid_directive_keeps_typed_export_reason(tmp_path):
     )
     ms = tmp_path / "manuscript"
     ms.mkdir()
-    (ms / "manuscript.md").write_text("## Results\n\nSynthetic.\n")
+    (ms / "manuscript.md").write_text("## Results\n\nSynthetic.\n" + "\n\n" + COMPLETE_MANUSCRIPT)
     (ms / "manuscript.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
     (ms / "references.bib").write_text("@string{x=unknown} @article{k, title={ok}}")
     result = dispatch("pe_export_package", {}, ctx)

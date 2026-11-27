@@ -1,10 +1,13 @@
 import json
-from types import SimpleNamespace
+from test_c197_sandbox_literature import stub_pdf
+
+import pytest
+from test_m1c_results import COMPLETE_MANUSCRIPT, ctx, record
 
 from easyicu.pi_engine import builder_definitions as defs
 from easyicu.pi_engine import guard
 from easyicu.pi_engine import tools_results as results
-from test_m1c_results import ctx
+from easyicu.pi_engine.registry import dispatch
 
 
 def test_dictionary_disclosure_quotes_metadata():
@@ -20,10 +23,9 @@ def test_dictionary_disclosure_quotes_metadata():
     assert rec["clinical_contract"]["id"] == "sepsis3_2016"
 
 
-def test_workspace_exhibits(ctx, monkeypatch):  # noqa: F811
+def test_workspace_exhibits(ctx, stub_pdf):  # noqa: F811
     tmp_path = ctx.workspace
-    params = results.RecordResultsParams(question="Synthetic analysis", database="miiv")
-    assert results._record(params, ctx).status == "ok"
+    record(ctx)
     (tmp_path / "figures/nested").mkdir(parents=True)
     png = tmp_path / "figures/nested/observed.png"
     png.write_bytes(b"synthetic PNG")
@@ -39,13 +41,6 @@ def test_workspace_exhibits(ctx, monkeypatch):  # noqa: F811
     (tmp_path / "receipts/analysis_calls.json").write_text(
         json.dumps({"analyses": [call]})
     )
-
-    def render(*, tex_path, **_):
-        path = tex_path.with_suffix(".pdf")
-        path.write_bytes(b"synthetic PDF")
-        return SimpleNamespace(success=True, engine="stub", pdf_path=path)
-
-    monkeypatch.setattr(results, "render_pdf_for_run", render)
     headings = "abstract introduction methods results discussion limitations"
     sections = dict.fromkeys(headings.split(), "Synthetic analysis fixture.")
     sections["title"] = "Synthetic analysis"
@@ -54,8 +49,10 @@ def test_workspace_exhibits(ctx, monkeypatch):  # noqa: F811
     text = (tmp_path / results._MANUSCRIPT[0]).read_text()
     assert "| B | — |" in text and "| Blank |" not in text
     assert "figures/nested/observed.png" in text and "figures/link.png" not in text
-    result = results._export(results.ExportPackageParams(), ctx)
-    assert result.status == "ok"
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "disclosure_incomplete"
+    (ctx.workspace / results._MANUSCRIPT[0]).write_text(text + "\n\n" + COMPLETE_MANUSCRIPT)
+    result = dispatch("pe_export_package", {}, ctx)
+    assert result["status"] == "ok" and result["data"]["disclosure_findings"]
     receipt = json.loads((tmp_path / results._EXPORT_RECEIPT).read_text())
     assert "figures/nested/observed.png" in {item["path"] for item in receipt["files"]}
     assert "figures/link.png" not in {item["path"] for item in receipt["files"]}

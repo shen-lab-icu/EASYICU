@@ -43,6 +43,7 @@ import launch_pi  # noqa: E402
 import sandbox_pi  # noqa: E402
 import stage_pi  # noqa: E402
 import stub_model_pi  # noqa: E402
+from test_m1c_results import install_complete_stub_manuscript
 
 
 # ---------------------------------------------------------------------------
@@ -180,14 +181,15 @@ def make_fake_registry() -> types.ModuleType:
     return mod
 
 
-def _make_subprocess_fake_registry_python(tmp_dir: Path) -> Path:
+def _make_subprocess_stub_python(tmp_dir: Path, use_fake_registry: bool) -> Path:
     """Create a test-only Python wrapper that injects the fake registry into subprocesses."""
     driver = tmp_dir / "_inject_fake_registry.py"
     driver.write_text(
         "import runpy, sys\n"
         f"sys.path.insert(0, {str(REPO_ROOT / 'tests/pi_engine')!r})\n"
         "import test_pm7_harness as _h\n"
-        "sys.modules['easyicu.pi_engine.registry'] = _h.make_fake_registry()\n"
+        "_h.install_complete_stub_manuscript()\n"
+        f"if {use_fake_registry!r}: sys.modules['easyicu.pi_engine.registry'] = _h.make_fake_registry()\n"
         "script = sys.argv[1]\n"
         "sys.argv = sys.argv[1:]\n"
         "runpy.run_path(script, run_name='__main__')\n",
@@ -443,8 +445,8 @@ def test_headless_run_engine_pi_stub_e2e(qid: str, private_scratch: Path):
     cpus = ",".join(str(c) for c in sorted(os.sched_getaffinity(0))[:4])
     script = REPO_ROOT / "tools/pi_engine/run_engine_pi.sh"
     env = dict(os.environ)
-    if importlib.util.find_spec("easyicu.pi_engine.registry") is None:
-        env["PI_ENGINE_PYTHON"] = str(_make_subprocess_fake_registry_python(private_scratch))
+    use_fake_registry = importlib.util.find_spec("easyicu.pi_engine.registry") is None
+    env["PI_ENGINE_PYTHON"] = _make_subprocess_stub_python(private_scratch, use_fake_registry)
     proc = subprocess.run(
         [str(script), qid, str(run_dir), cpus, "--stub", "--synthetic"],
         cwd=str(REPO_ROOT), env=env, capture_output=True, text=True, timeout=120,

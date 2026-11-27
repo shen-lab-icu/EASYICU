@@ -8,6 +8,7 @@ import pytest
 from easyicu.pi_engine import discovery_safeguards, tools_results
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis, record_analysis
 from support_g7_fixtures import _EXPOSURE, _HOURS, frame as frame, source as source
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 _MANUSCRIPT = "manuscript/manuscript.md"
 _ANALYSIS = "receipts/analysis_calls.json"
@@ -239,6 +240,7 @@ def test_missing_records_leave_export_available(source, render):
         assert f"{name} not recorded" in section(text, name)
     assert "protocol: missing" in section(text, "Design")
     assert data["protocol"] == "missing"
+    (ctx.workspace / tools_results._MARKDOWN).write_text(text + "\n\n" + COMPLETE_MANUSCRIPT)
     call(ctx, "pe_export_package", {})
     assert (ctx.workspace / "deliverables/result_tables.json").is_file()
 
@@ -317,7 +319,8 @@ def test_reporting_advisories_leave_export_available(source, render, item):
     citation_keys = [citation]
     if item == "unresolved":
         citation_keys.append("unlisted_reference")
-    _, result = render(ctx, citation_keys=citation_keys, literature=literature)
+    text, result = render(ctx, citation_keys=citation_keys, literature=literature)
+    (ctx.workspace / tools_results._MARKDOWN).write_text(text + "\n\n" + COMPLETE_MANUSCRIPT)
     call(ctx, "pe_export_package", {})
     assert (ctx.workspace / tools_results._EXPORT_RECEIPT).is_file()
     advice = result.get("advisory", {})

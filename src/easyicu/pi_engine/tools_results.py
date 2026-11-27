@@ -1038,6 +1038,9 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from .validators import _finding
+    from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
+
     with _workspace_lock(ctx.workspace):
         try:
             document = _read_results(ctx)
@@ -1057,6 +1060,24 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+            with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
+                markdown = handle.read().decode("utf-8")
+            findings = list(_completeness(markdown, _Completeness(), ctx))
+            checklist = _Checklist(database=document.database)
+            findings.extend(_checklist(markdown, checklist, ctx))
+            legacy = r"\b(?:\w+_undisclosed|No producer declaration)\b"
+            if re.search(legacy, markdown, re.IGNORECASE):
+                finding = _finding(
+                    "definition_disclosure_incomplete",
+                    "The manuscript contains an unresolved definition placeholder.",
+                    "Disclose the available definition metadata.",
+                    _MARKDOWN,
+                )
+                findings.append(finding)
+            if any(item["severity"] == "error" for item in findings):
+                result = _error("disclosure_incomplete", "Disclosure is incomplete.")
+                result.data["findings"] = findings
+                return result
             feedback = _analysis_status(document, ctx)
             if feedback.get("protocol") == "missing":
                 with suppress(OSError, ValueError, AttributeError):
@@ -1070,6 +1091,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 if not feedback.get("protocol_nudged"):
                     feedback.pop("protocol", None)
                 feedback.update(analysis_status="not_completed", reason="empty_bibliography")
+            if findings:
+                feedback["disclosure_findings"] = findings
             _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({**feedback, "files": entries}))
         except (*_IO_ERRORS, ValueError):
             return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")

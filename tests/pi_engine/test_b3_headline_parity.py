@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 
 def test_replayed_headlines_match_export(tmp_path, monkeypatch):
@@ -28,7 +29,7 @@ def test_replayed_headlines_match_export(tmp_path, monkeypatch):
         manuscript = root / "manuscript"
         manuscript.mkdir(parents=True)
         for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-            (manuscript / name).write_text("Synthetic fixture", encoding="utf-8")
+            (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic fixture", encoding="utf-8")
 
     ctx = ToolContext(
         session_id="synthetic",
