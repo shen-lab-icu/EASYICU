@@ -282,15 +282,19 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
     return proj
 
 
-def _strata_records(raw, projected, path=()):
-    if path and not {"columns", "rows"} <= projected.keys():
-        yield raw, projected
-    children = sum(isinstance(item, dict) for item in projected.values())
-    if path and (children != 1 or _raw_counts(raw)):
+def _strata_records(raw, projected, path=(), wrapped=False):
+    if {"columns", "rows"} <= projected.keys():
         return
+    children = sum(isinstance(item, dict) for item in projected.values())
+    if path:
+        yield path[1:], raw, projected
+        if wrapped and not children:
+            yield None, raw, projected
+        if _raw_counts(raw):
+            return
     for key, item in projected.items():
         if isinstance(item, dict) and isinstance(raw.get(key), dict):
-            yield from _strata_records(raw[key], item, (*path, key))
+            yield from _strata_records(raw[key], item, (*path, key), len(path) == children == 1)
 
 
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
@@ -384,9 +388,13 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             else:
                 cp = p and not (builder and key == "cohort_flow")
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
-        records = list(_strata_records(value, result))
-        if records:
-            raw, projected = zip(*records)
+        records = {}
+        for scope, raw, projected in _strata_records(value, result):
+            records.setdefault(scope, []).append((raw, projected))
+        if not depth or any(_raw_counts(raw) for raw, _ in records.get((), ())):
+            records.pop(None, None)
+        for peers in records.values():
+            raw, projected = zip(*peers)
             _suppress_complementary(raw, projected, minimum, c, p, 2)
         tag = f"<{minimum}"
         if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
