@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import json
 import ast
+import os
 from math import isfinite
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -20,6 +21,7 @@ from types import SimpleNamespace
 from typing import Annotated, Any, TypeVar
 
 import pandas as pd
+from pyarrow.parquet import ParquetFile
 from pydantic import (
     BeforeValidator,
     Field,
@@ -42,6 +44,8 @@ from easyicu.research_agent.contracts.product_files import DeliveryRequest, Host
 from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
 from easyicu.research_agent.icu_rules import classify_variable
 from easyicu.research_agent.literature import LiteratureBundle
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.research_agent.methods import source_status
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.population_spec import PopulationSpec
 from easyicu.research_agent.planning.question_requirements import QuestionRequirementsError, judge_recorded_requirements
@@ -79,7 +83,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from .receipts import read_analysis, read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
-from .guard import safe_file_part
+from .guard import _identifier, safe_file_part
 from .validator_rules import read_rule
 from .validators import (
     _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finite_float, _finding, _manuscript_unavailable,
@@ -318,7 +322,58 @@ _EVENT_ISSUES = {
 }
 
 
-def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
+_SOURCE_STATUS_FILE = "observation_semantics_audit.json"
+_SOURCE_STATUS = {
+    "binary_event_presence": source_status.reconcile_binary_event_presence,
+    "measurement_source_status": source_status.reconcile_measurement_source_status,
+    "conditional_event_time": source_status.reconcile_conditional_event_time,
+}
+
+
+def _source_status(summary, ctx) -> ToolResult:
+    strategy = summary["strategy"]
+    reconcile = _SOURCE_STATUS[strategy]
+    path = Path(_workspace_file(summary["table_path"], "tables", ".parquet"))
+    columns = TypeAdapter(dict[str, str]).validate_python(summary["columns"])
+    if "minimum_time" in columns or any(map(_identifier, columns.values())):
+        raise ValueError("Invalid source status columns.")
+    options = {}
+    if "minimum_time" in summary:
+        options["minimum_time"] = TypeAdapter(FiniteFloat).validate_python(
+            summary["minimum_time"]
+        )
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    with SecureDirectory(ctx.workspace / path.parent) as directory:
+        with os.fdopen(directory.open(path.name, flags), "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise ValueError("Expected a regular table file.")
+            projected = ParquetFile(handle).read(columns=list(columns.values()))
+    result = reconcile(projected.to_pandas(ignore_metadata=True), **columns, **options)
+    if ctx.private_dir is not None:
+        record = {
+            "table_path": path.as_posix(),
+            "observation_semantics_audit": {strategy: result.audit},
+            "status_table": json.loads(result.status_table.to_json(orient="records")),
+        }
+        with AnchoredDirectory.open(ctx.private_dir) as directory:
+            directory.replace_bytes(_SOURCE_STATUS_FILE, json.dumps(record).encode())
+    counts = {
+        re.sub(r"\W+", "_", row.source_status) + "_n": row.count
+        for row in result.status_table.itertuples(index=False)
+    }
+    return ToolResult(status="ok", summary="Source status reconciled.", data=counts)
+
+
+def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
+    if params.summary.get("strategy") in tuple(_SOURCE_STATUS):
+        try:
+            return _source_status(params.summary, ctx)
+        except (KeyError, TypeError, ValueError):
+            return ToolResult(
+                status="error",
+                error_code="pe_source_status_contradiction",
+                summary="Could not reconcile the declared source status.",
+            )
     summary = summarize_step_scientific_semantics(params.summary)
     fix = "Reconcile event presence and conditional timing with the recorded source semantics."
     observations = params.summary.get("observation_semantics_audit")
@@ -1012,6 +1067,9 @@ def _record_inputs(name, ctx, notes):
                 status="incomplete", boundary_ready=False, figures=[], errors=[type(exc).__name__]
             )
         return {"audit": audit}
+    if name == "event_semantics" and ctx.private_dir is not None:
+        with suppress(FileNotFoundError):
+            return {"summary": json.loads(_read(ctx.private_dir, _SOURCE_STATUS_FILE))}
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
