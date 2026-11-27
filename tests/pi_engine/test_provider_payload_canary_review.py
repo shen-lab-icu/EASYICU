@@ -178,6 +178,7 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
         expected = {
             "error_class": "ValidationError",
             "cause": "ValidationError",
+            "invalid_fields": ["too_short", "validation_error"],
         }
     elif tool == COX:
         args["model"] = {
