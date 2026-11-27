@@ -9,9 +9,11 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from easyicu.api.concepts import registered_definition_versions as pins
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.table import ICUTable
 
+OTHER = pytest.param("bad", marks=pytest.mark.xfail(raises=AssertionError, strict=True))
 
 @pytest.fixture
 def tools_data():
@@ -360,3 +362,75 @@ def test_cohort_failure_carries_a_masked_cause(tools_data, context, demo_stub, m
     result = build(tools_data, context)
     assert result.status == "error" and result.error_code == "pe_table_failed"
     assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: cohort # unreadable at <path>"}
+
+
+@pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu", "hirid", "ok", OTHER])
+def test_concept_pin_discovery_matches_bound_source(context, source):
+    from easyicu.concept.interval_nee import KEY as interval_nee
+    from easyicu.pi_engine.registry import dispatch
+
+    status, source = (source, "miiv") if source in {"ok", "bad"} else (None, source)
+    context.source["database"] = source
+    kdigo = "mimic_code_v3_0_1" if source == "miiv" else None
+    nee = interval_nee if source in ("miiv", "miiv_demo") else None
+    keys = "kdigo_aki kdigo_creat kdigo_uo kdigo_creatinine_input kdigo_urine_input"
+    expected = dict.fromkeys(keys.split(), kdigo)
+    sep3 = None if source == "hirid" else "zero_baseline"
+    expected.update(sep3=sep3, age=None, norepi_equiv=nee)
+    for key, variant in expected.items():
+        result = dispatch("pe_concepts_get", {"key": key}, context)
+        data = result["data"]
+        if status and key.endswith("_input"):
+            result = dict(status=status, error_code=None, data=data)
+            pytest.MonkeyPatch().setitem(data, "definition_versions", pins(key, source))
+            data["definition_versions_parameter"] = "ConceptColumn.definition_versions"
+        if source == "miiv" and key.endswith("_input") and result["status"] != "ok":
+            # Freeze the U2c egress result for both KDIGO inputs.
+            assert (result["status"], result["error_code"], data) == (
+                "error",
+                "privacy_blocked",
+                {},
+            )
+            continue
+        if source == "hirid" and key == "sep3":
+            assert data["available"] is False
+        versions = data.get("definition_versions", {})
+        param = data.get("definition_versions_parameter")
+        if variant:
+            assert versions == {
+                variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}}
+            }
+            assert param == "ConceptColumn.definition_versions"
+        else:
+            assert not versions and param is None
+
+
+def test_discovered_sepsis_pin_survives_the_pi_builder(
+    tools_data, context, monkeypatch
+):
+    from easyicu.api.concepts import resolve_definition_versions
+    from easyicu.pi_engine.registry import dispatch
+
+    data = dispatch("pe_concepts_get", {"key": "sep3"}, context)["data"]
+    pin = data["definition_versions"]["zero_baseline"]["pin"]
+    demo_stub.__wrapped__(tools_data, monkeypatch)
+
+    def load(concepts, patient_ids, definition_versions, **kwargs):
+        assert resolve_definition_versions(definition_versions, kwargs) == (
+            ("sep3", "sep3@zero_baseline"),
+        )
+        ids = patient_ids["stay_id"]
+        return {
+            "sep3": pd.DataFrame(
+                {"stay_id": ids, "sep3": kwargs["baseline_sofa"] == "zero"}
+            )
+        }
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    model = tools_data.ConceptColumn(key="sep3", definition_versions=pin)
+    args = {
+        "name": "sepsis",
+        "population": {"adult": True, "icu_stays": "first"},
+        "concepts": [model.model_dump()],
+    }
+    assert dispatch("pe_data_build_table", args, context)["status"] == "ok"

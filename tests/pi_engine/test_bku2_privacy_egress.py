@@ -361,3 +361,38 @@ def test_discovery_versions_mapping_is_checked_per_entry(ctx, monkeypatch, overr
     else:
         assert result["guard"] == "passed"
         assert result["data"]["definition_versions"] == versions
+
+
+def test_discovery_version_choices_require_exact_registered_metadata(ctx):
+    from copy import deepcopy
+
+    from easyicu.api.concepts import registered_definition_versions
+    from easyicu.pi_engine.guard import guard_output
+
+    versions = registered_definition_versions("sep3", "miiv")
+    assert versions
+    data = {
+        "key": "sep3",
+        "database": "miiv",
+        "available": True,
+        "definition_versions_parameter": "ConceptColumn.definition_versions",
+        "definition_versions": versions,
+    }
+    payload = {"status": "ok", "data": data, "files": [], b"pi": ":"}
+    result, decision = guard_output(payload, ctx)
+    assert decision != "blocked"
+    assert result["data"]["definition_versions"] == versions
+
+    forged = deepcopy(payload)
+    forged["data"]["definition_versions"][next(iter(versions))]["definition_id"] = (
+        "forged"
+    )
+    result, decision = guard_output(forged, ctx)
+    assert decision == "blocked"
+    assert result["error_code"] == "privacy_blocked"
+
+    unmarked = deepcopy(payload)
+    del unmarked[b"pi"]
+    result, decision = guard_output(unmarked, ctx)
+    assert decision == "blocked"
+    assert result["error_code"] == "privacy_blocked"

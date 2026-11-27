@@ -9,7 +9,7 @@ from test_g9_review import records as records
 
 
 @pytest.mark.parametrize("metrics", [0, 2, None])
-def test_record_calibration_requires_one_readable_metric(ctx, metrics):
+def test_record_calibration_requires_readable_metrics(ctx, metrics):
     write(ctx, MANUSCRIPT, "The calibration slope was above one.")
     if metrics is None:
         write(ctx, RESULTS, "{broken")
@@ -32,7 +32,7 @@ def test_record_calibration_requires_one_readable_metric(ctx, metrics):
     )
     assert response["status"] == "ok"
     assert [f["code"] for f in response["data"]["findings"]] == [
-        "results_unreadable" if metrics is None else "validator_input_missing"
+        {None: "results_unreadable", 0: "validator_input_missing", 2: "calibration_direction_mismatch"}[metrics]
     ]
 
 

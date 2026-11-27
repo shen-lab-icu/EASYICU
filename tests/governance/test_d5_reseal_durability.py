@@ -31,6 +31,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 FILES = (
     "src/easyicu/data/concept-dict.LOCK.json",
+    "src/easyicu/data/concept-digests.LOCK.json",
     "src/easyicu/research_agent/orchestration/profiles.py",
     "src/easyicu/research_agent/providers/client_trust.py",
 )
@@ -56,7 +57,7 @@ def root(tmp_path):
                     ignore=shutil.ignore_patterns("__pycache__", "static", "*.pyc"))
     path = tmp_path / "src/easyicu/data/concept-dict.json"
     data = json.loads(path.read_text())
-    data["_comment_reseal_test"] = "changed by the test"
+    data["abdominal_circumference"]["definition_id"] = "changed by the test"
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False))
     return tmp_path
 

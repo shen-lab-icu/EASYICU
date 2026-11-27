@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import json
 import os
 from pathlib import Path
 import re
@@ -20,6 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
+from . import guard
 from .guard import _unsafe_text, parse_sandbox_streams, safe_file_part
 
 _TIMEOUT = 60
@@ -199,7 +202,77 @@ def _artifacts(stage: Path) -> list[tuple[str, Path]]:
     return sorted(artifacts)
 
 
-def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]]) -> Iterator[str]:
+class SandboxPublishBlockedError(ValueError): ...
+
+
+def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
+    if (ok := type(min_cell) is int and min_cell >= 10) and area in {"code", "figures"}:
+        return guard.scan_figure_file(path, min_cell=min_cell)
+    if not ok or path.stat().st_size > 32 * 1024**2:
+        return ["unsafe_artifact"]
+    return _scan_text(path.read_text("utf-8-sig"), path.suffix.lower(), min_cell)
+
+
+def _json(pairs):
+    obj = guard._unique_pairs(pairs)
+    invalid = [guard._normalize(k) for k, v in obj.items() if type(v) is not int]
+    if any(map(guard._is_count, invalid)) or any(map(guard._identifier, obj)):
+        raise ValueError("row_like")
+    rows = filter(dict.__instancecheck__, obj.values())
+    if table := guard._table(obj, 0, 1, 0):
+        cols = obj["columns"]
+        rows = (_json(zip(cols, r)) for r in obj["rows"] or [[0] * len(cols)])
+    rows = [r for r in rows if not (guard._raw_counts(r) or guard._table(r, 0, 1, 0))]
+    keys = [k for r in rows for k in r]
+    if rows and (table or not guard._raw_counts(obj) or len(keys) != len(set(keys))):
+        raise ValueError("row_like")
+    return obj
+
+
+def _scan_text(text, ext, min_cell):
+    lines = text.splitlines(True)
+    if ext == ".json":
+        data = json.loads(text, object_pairs_hook=_json)
+        if guard._project(data, min_cell, 1) != data:
+            return ["small_cell"]
+    elif (sep := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in set(",\t|;"):
+        header, *rows = csv.reader(lines, delimiter=sep, strict=True)
+        keys = list(map(guard._normalize, header))
+        if r := guard.scan_text_lines(re.sub("(_n|_count)*$", "=", k) for k in keys):
+            return r
+        cells = [(k, v) for row in rows for k, v in zip(keys, row, strict=True)]
+        counts = [v.strip() for k, v in cells if guard._is_count(k)]
+        if not any(map(guard._is_count, keys)) or not all(map(str.isdecimal, counts)):
+            return ["row_like"]
+        if min(map(int, counts), default=min_cell) < min_cell:
+            return ["small_cell"]
+        lines = counts + [f"{k}={v}" for k, v in cells]
+    elif ext in {".txt", ".md"} and "\x00" not in text:
+        if sum(map(bool, map(guard._NUMERIC_FIELDS.fullmatch, lines))) > 1:
+            return ["row_like"]
+        key = r''' *["']?[\w.-]+(?:,? [\w.-]+)?["']? *'''
+        pattern = rf"(?m)^((?:{key})?([,;\t|]){key}(?:\2{key})*)\n+(?:.*\2.*$\n?)+"
+        text = re.sub(r"(?m)^[ :|-]+$\n|^ *\||\| *$|^ +(?=\d)|^ (?=\S)", "", text)
+        aligned = re.sub(r"(?m)^.* {2,}.*$", lambda m: re.sub(" +", "\t", m[0]), text)
+        for m in re.finditer(pattern, aligned):
+            rows = [r for r in m[0].splitlines() if r.count(m[2]) == m[1].count(m[2])]
+            if len(rows) > 1 and (hits := _scan_text("\n".join(rows), m[2], min_cell)):
+                return hits
+        lines = [re.sub(r"""['"]""", "", line).rstrip() + "=" for line in lines]
+    else:
+        return ["unsafe_artifact"]
+    return guard.scan_text_lines(lines, min_cell=min_cell)
+
+
+def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]], min_cell: int) -> Iterator[str]:
+    for area, relative in files:
+        if area != "code" or relative.suffix.lower() in {".svg", ".png", ".pdf"}:
+            try:
+                hits = _scan_published_file(stage / area / relative, area, min_cell)
+            except (OSError, ValueError, csv.Error, IndexError, RecursionError):
+                hits = ["unsafe_artifact"]
+            if hits:
+                raise SandboxPublishBlockedError(f"{area}/{relative}: {hits[0]}")
     for area, relative in files:
         destination = workspace / area / run
         if area == "code":
@@ -264,9 +337,9 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 return _failure("sandbox_output_rejected", files, reason=str(exc))
             try:
                 artifacts = _artifacts(stage)
+                files += _publish(stage, workspace, run, artifacts, ctx.config.min_cell)
             except (OSError, ValueError):
                 return _failure("sandbox_artifact_blocked", files)
-            files.extend(_publish(stage, workspace, run, artifacts))
     except (OSError, ValueError, TypeError, KeyError):
         return _failure("sandbox_unavailable", files)
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)

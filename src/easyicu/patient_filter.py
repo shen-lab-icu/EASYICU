@@ -244,7 +244,9 @@ class PatientFilter:
         except KeyError:
             profile = None
         if profile is None:
-            raise ValueError(f"unsupported_database:{database} (不支持的数据库: {database})")
+            raise ValueError(
+                f"unsupported_database:{database} (不支持的数据库: {database})"
+            )
         self.database = profile.key
         self._database_family = profile.parent_key or profile.key
         self.data_path = Path(data_path) if data_path else None
@@ -281,7 +283,9 @@ class PatientFilter:
         elif self._database_family == 'sic':
             self._demographics = self._load_sic_demographics()
         else:
-            raise ValueError(f"unsupported_database:{self.database}")
+            raise ValueError(
+                f"unsupported_database:{self.database} (不支持的数据库: {self.database})"
+            )
         
         return self._demographics
     
@@ -759,22 +763,23 @@ class PatientFilter:
             if sub_path.is_dir():
                 search_dirs.append(sub_path)
         names = (table_name,)
-        if self._database_family == 'mimic' and self.database != self._database_family:
+        if self._database_family == "mimic" and self.database != self._database_family:
             names += (table_name.upper(),)
         for search_dir in search_dirs:
             for name in names:
-                for ext in ['.csv.gz', '.csv']:
+                for ext in [".csv.gz", ".csv"]:
                     path = search_dir / f"{name}{ext}"
                     if path.exists():
                         return self._read_csv(table_name, path)
-        for ext in ['.parquet', '.csv.gz', '.csv']:
-            found = sorted(self.data_path.rglob(f"{table_name}{ext}"))
-            if found:
-                path = found[0]
-                if ext == '.parquet':
-                    (path,) = self._validated(table_name, path)
-                    return read_parquet(path)
-                return self._read_csv(table_name, path)
+        for ext in [".parquet", ".csv.gz", ".csv"]:
+            for name in (table_name,) if ext == ".parquet" else names:
+                found = sorted(self.data_path.rglob(f"{name}{ext}"))
+                if found:
+                    path = found[0]
+                    if ext == ".parquet":
+                        (path,) = self._validated(table_name, path)
+                        return read_parquet(path)
+                    return self._read_csv(table_name, path)
 
         raise SourceTableNotInstalled(table_name, self.data_path)
 

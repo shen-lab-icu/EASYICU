@@ -237,6 +237,7 @@ def test_evolve_binds_builds_rounded_aggregates_and_records_identity(
     assert receipt["engine_identity"]["source_binding"] == {
         "kind": "evaluator_snapshot",
         "snapshot_id": entry["snapshot_id"],
+        "release": entry["release"],
     }
     assert str(snapshot) not in json.dumps(receipt)
 

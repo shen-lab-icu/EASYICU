@@ -33,6 +33,7 @@ def test_cohort_uses_profile_family_and_keeps_source_identity(family, tmp_path):
 def test_unsupported_source_retains_masked_typed_reason():
     with pytest.raises(ValueError) as caught:
         PatientFilter("synthetic_unknown")
-    assert masked_cause(caught.value).startswith(
-        "ValueError: unsupported_database:synthetic_unknown"
-    )
+    reason = masked_cause(caught.value)
+    assert reason == "ValueError: unsupported_database"
+    assert "synthetic_unknown" not in reason
+    assert "不支持的数据库" not in reason

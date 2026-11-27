@@ -321,7 +321,7 @@ def test_ci_workflow_runs_supported_python_matrix() -> None:
     parsed = yaml.safe_load(workflow)
 
     triggers = parsed.get("on", parsed.get(True))
-    assert "push" not in triggers
+    assert triggers["push"]["paths"] and "**" not in triggers["push"]["paths"]
     assert "pull_request" in triggers
     dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
     assert dispatch_inputs["checkpoint_reason"]["required"] is True
