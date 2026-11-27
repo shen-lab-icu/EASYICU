@@ -1,0 +1,248 @@
+"""Exercise a portable project through the live guarded dispatcher."""
+
+import json
+import shutil
+import subprocess
+import sys
+import time
+from dataclasses import replace
+from zipfile import ZipFile
+
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.tools_data import input_hashes
+from easyicu.research_agent.canonical_json import canonical_sha256
+
+ARCHIVE = "results/reproducible_project.zip"
+MEMBERS = {
+    "README.md",
+    "receipt.json",
+    "definitions/used.md",
+    "analysis/run.py",
+    "analysis/recipe.json",
+    "requirements.txt",
+    "config.example.toml",
+}
+CANARIES = (
+    "135792468",
+    "2173-02-14",
+    "sk-synthetic-sentinel-123456789",
+    "synthetic-row-only",
+)
+MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
+
+
+def _source(path, extra=0):
+    path.mkdir(exist_ok=True)
+    n = 43 + extra
+    ids = [int(CANARIES[0]) + i for i in range(n)]
+    start = pd.Timestamp(CANARIES[1])
+    people = dict(subject_id=ids)
+    stays = dict(people, hadm_id=ids, stay_id=ids, intime=start)
+    admission = dict(people, hadm_id=ids, admittime=start)
+    patients = dict(people, anchor_age=[30 + i % 17 for i in range(n)])
+    patients.update(anchor_year=start.year, gender=["F"] * (n - 5) + ["M"] * 5)
+    patients["synthetic_extra"] = CANARIES[2] + CANARIES[3]
+    tables = {
+        "patients": patients,
+        "icustays": dict(stays, outtime=start + pd.Timedelta(days=2)),
+        "admissions": dict(admission, dischtime=start + pd.Timedelta(days=3)),
+    }
+    for name, columns in tables.items():
+        pd.DataFrame(columns).to_parquet(path / f"{name}.parquet", index=False)
+
+
+@pytest.fixture
+def native(tmp_path, monkeypatch):
+    path = tmp_path / "original"
+    _source(path)
+    entry = dict(snapshot_id="synthetic", database="miiv", release="synthetic")
+    entry.update(role="evolve", restriction="fixture", path=str(path))
+    entry["manifest"] = input_hashes(path)
+    registry = tmp_path / "snapshots.json"
+    registry.write_text(json.dumps([entry]), encoding="utf-8")
+    registry.chmod(0o600)
+    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
+    work = tmp_path / "work"
+    work.mkdir()
+    ctx = ToolContext(
+        "synthetic",
+        "synthetic",
+        work,
+        entry
+        | {
+            "binding": "evaluator_snapshot",
+            "format": "parquet",
+            "registry_entry_sha256": canonical_sha256(entry),
+        },
+        EngineConfig(engine="pi", disabled_tool_groups=("safeguards",)),
+        work / "guard.jsonl",
+    )
+    build = dispatch_recorded(
+        "pe_data_build_table",
+        {
+            "name": "analysis",
+            "population": {"age_min": 20, "exclude_chronic_dialysis": False},
+            "concepts": [{"key": "age"}, {"key": "sex"}],
+        },
+        ctx,
+    )
+    assert build["status"] == "ok", (build.get("error_code"), build["summary"])
+    fit = dispatch_recorded(
+        "pe_methods_describe",
+        {
+            "table_path": "tables/analysis.parquet",
+            "model": {
+                "group_by": "sex",
+                "group_levels": ["Female", "Male"],
+                "variables": [{"column": "age"}],
+            },
+        },
+        ctx,
+    )
+    assert fit["status"] == "ok", (fit.get("error_code"), fit["summary"])
+    result = dispatch_recorded(
+        "pe_results_record",
+        {
+            "question": "Summarize the invented cohort",
+            "database": "MIMIC-IV",
+            "tables": [
+                table for table in fit["data"]["tables"] if table["id"] == "table_one"
+            ],
+        },
+        ctx,
+    )
+    assert result["status"] == "ok"
+    (work / "manuscript").mkdir()
+    for name in MANUSCRIPT:
+        (work / "manuscript" / name).write_text(
+            "Synthetic artifact\n", encoding="utf-8"
+        )
+    return ctx, path
+
+
+def _unpack(tmp_path, ctx):
+    result = dispatch_recorded("pe_export_package", {}, ctx)
+    assert result["status"] == "ok", result.get("error_code")
+    assert ARCHIVE in result["files"], result["data"].get("project_error_code")
+    destination = tmp_path / "portable"
+    with ZipFile(ctx.workspace / ARCHIVE) as archive:
+        assert set(archive.namelist()) == MEMBERS
+        assert len(archive.namelist()) == len(MEMBERS)
+        for name in MEMBERS:
+            content = archive.read(name)
+            assert all(
+                text.encode() not in content for text in (*CANARIES, str(tmp_path))
+            )
+        archive.extractall(destination)
+    return destination
+
+
+def _rerun(project):
+    start = time.monotonic()
+    result = subprocess.run(
+        [sys.executable, "analysis/run.py"],
+        cwd=project,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=90,
+    )
+    print(
+        f"project rerun wall seconds={time.monotonic() - start:.3f}, exit={result.returncode}"
+    )
+    return result
+
+
+def test_portable_roundtrip_and_mismatch(tmp_path, native):
+    ctx, path = native
+    project = _unpack(tmp_path, ctx)
+    relocated = path.rename(tmp_path / "relocated")
+    (project / "config.toml").write_text(
+        'path = "../relocated"\nformat = "parquet"\n', encoding="utf-8"
+    )
+    result = _rerun(project)
+    assert result.returncode == 0, result.stderr
+    receipt = json.loads((project / "receipt.json").read_bytes())
+    aggregate = project / "aggregate.json"
+    reproduced = json.loads(aggregate.read_bytes())
+    assert canonical_sha256(reproduced) == receipt["aggregate_digest"]
+    rows = reproduced["tables"][0]["rows"]
+    assert any("<10" in row or "suppressed" in row for row in rows)
+    assert all(text.encode() not in aggregate.read_bytes() for text in CANARIES)
+    aggregate.unlink()
+    _source(relocated, extra=12)
+    result = _rerun(project)
+    assert (
+        result.returncode != 0 and result.stderr.strip() == "aggregate_digest_mismatch"
+    )
+    assert not aggregate.exists()
+
+
+def test_refusals_preserve_legacy_artifacts(tmp_path, native):
+    ctx, _ = native
+    _unpack(tmp_path, ctx)
+    outputs = ("receipts/deliverables.json", "deliverables/result_tables.json")
+    legacy = [(ctx.workspace / name).read_bytes() for name in outputs]
+    cross = replace(ctx, source=ctx.source | {"database": "eicu"})
+    result = dispatch_recorded("pe_export_package", {}, cross)
+    assert result["data"]["project_error_code"] == "project_cross_database"
+    assert ARCHIVE not in result["files"]
+    assert [(ctx.workspace / name).read_bytes() for name in outputs] == legacy
+    result = dispatch_recorded(
+        "pe_export_package",
+        {"outcomes": {"manual": {"denominator": 40, "statistics": {"mean": 3.25}}}},
+        ctx,
+    )
+    assert result["data"]["project_error_code"] == "project_unattributed_numbers"
+    assert ARCHIVE not in result["files"]
+    bound = replace(ctx, source=ctx.source | {"release": "local copy /private/source"})
+    refused = dispatch_recorded("pe_export_package", {}, bound)
+    assert refused["data"]["project_error_code"] == "project_privacy_blocked"
+    assert ARCHIVE not in refused["files"]
+    dispatch_recorded("pe_sandbox_run_python", {"code": "print('{}')"}, ctx)
+    result = dispatch_recorded("pe_export_package", {}, ctx)
+    assert result["data"]["project_error_code"] == "project_sandbox_code"
+    assert ARCHIVE not in result["files"]
+    assert [(ctx.workspace / name).read_bytes() for name in outputs] == legacy
+    print(
+        "Legacy aggregate and export inventory are byte-identical for refused projects."
+    )
+
+
+def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, native):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    receipt_path = project / "receipt.json"
+    original = json.loads(receipt_path.read_bytes())
+    # No local configuration is present. Version refusal must precede source access.
+    for changed in (None, [["age@unknown", "sex@v1"]]):
+        receipt = original.copy()
+        if changed is None:
+            receipt.pop("concept_definitions")
+        else:
+            receipt["concept_definitions"] = changed
+        receipt_path.write_text(json.dumps(receipt), encoding="utf-8")
+        result = _rerun(project)
+        assert (
+            result.returncode
+            and result.stderr.strip() == "definition_version_unavailable"
+        )
+    recipe_path = project / "analysis/recipe.json"
+    valid = recipe_path.read_text(encoding="utf-8")
+    receipt_path.write_text(json.dumps(original), encoding="utf-8")
+    for broken in ("", "{", '{"calls":[],"calls":[]}', '{"calls":[]}'):
+        recipe_path.write_text(broken, encoding="utf-8")
+        result = _rerun(project)
+        assert result.returncode and result.stderr.strip() == "project_invalid"
+    recipe = json.loads(valid)
+    recipe["calls"].reverse()
+    original["recipe_digest"] = canonical_sha256(recipe)
+    receipt_path.write_text(json.dumps(original), encoding="utf-8")
+    recipe_path.write_text(json.dumps(recipe), encoding="utf-8")
+    result = _rerun(project)
+    assert result.returncode and result.stderr.strip() == "project_invalid"
+    assert not (project / "aggregate.json").exists()

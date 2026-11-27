@@ -406,8 +406,15 @@ _DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
 def dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
-    from .registry import dispatch
+    from .registry import copy_context, dispatch
 
+    if name == "pe_export_package":
+        from .reproducible_project import PROJECT_EXPORT
+
+        with _DISPATCH_LOCKS[hash(ctx.workspace) % len(_DISPATCH_LOCKS)]:
+            context = copy_context()
+            context.run(PROJECT_EXPORT.set, True)
+            return context.run(dispatch, name, arguments, ctx)
     if not (
         name in {"pe_data_build_table", "pe_sandbox_run_python"}
         or name.startswith("pe_methods_")

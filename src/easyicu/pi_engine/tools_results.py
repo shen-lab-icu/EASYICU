@@ -1060,17 +1060,20 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     feedback.pop("protocol", None)
                 feedback.update(analysis_status="not_completed", reason="empty_bibliography")
             _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({**feedback, "files": entries}))
+            files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
+            from .reproducible_project import ARCHIVE, PROJECT_EXPORT, export_project
+
+            if PROJECT_EXPORT.get() and ctx.source.get("database"):
+                if project_error := export_project(ctx, document, params):
+                    feedback["project_error_code"] = project_error
+                else:
+                    files.append(ARCHIVE)
+            summary = f"Package {feedback['analysis_status']}."
+            if reason := feedback.get("reason"):
+                summary += f" {reason}."
+            return ToolResult(status="ok", summary=summary, data=feedback, files=files)
         except (*_IO_ERRORS, ValueError):
             return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
-    summary = f"Package {feedback['analysis_status']}."
-    if reason := feedback.get("reason"):
-        summary += f" {reason}."
-    return ToolResult(
-        status="ok",
-        summary=summary,
-        data=feedback,
-        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
-    )
 
 
 TOOLS: tuple[ToolSpec, ...] = (
