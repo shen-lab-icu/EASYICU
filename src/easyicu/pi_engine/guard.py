@@ -362,6 +362,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         tag = f"<{minimum}"
         if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
             landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
+            patient_only = {key for key, cell in counts.items() if isinstance(cell, str)} == {"n_patients"}
             result = {
                 key: item
                 for key, item in result.items()
@@ -369,6 +370,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 or (depth == 0 and key == "absence_semantics")
                 or (builder and key in {"definitions", "columns", "cohort_flow", "path"})
                 or (builder and key == "population_context")
+                or (builder and patient_only and key == "advisories" and type(counts.get("n_rows")) is int)
                 or key in landmark_fields
             }
             vis = {k: raw_c[k] for k, v in counts.items() if isinstance(v, int)}

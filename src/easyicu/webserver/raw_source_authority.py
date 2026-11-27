@@ -765,13 +765,14 @@ def derive_raw_source_first_icu_stay(
     return derived, _first_icu_stay_receipt(bound, table_sha256=digest)
 
 
-def group_raw_stays(data_path: Path, database: str) -> "DerivedPatientGrouping | None":
+def group_raw_stays(data_path: str | Path, database: str) -> "DerivedPatientGrouping":
     """Project the official identity columns from an already bound raw source."""
     profile = _PATIENT_GROUPING_PROFILES.get(_database(database))
     if profile is None:
-        return None
+        raise _patient_grouping_unavailable(database)
+    source_root = _regular_directory(Path(data_path or ""), label="raw source root")
     table = profile["table"]
-    path = _regular_descendant(data_path, f"{table}.parquet", label=f"{table} table")
+    path = _regular_descendant(source_root, f"{table}.parquet", label=f"{table} table")
     available, digest = _table_schema_and_digest(path, table=table)
     bound = _bound_profile(profile, available)
     columns = [bound["stay_column"], bound["patient_column"]]
@@ -1345,6 +1346,7 @@ __all__ = [
     "RawSourceAuthorityError",
     "derive_raw_source_first_icu_stay",
     "extraction_applies_first_stay_recipe",
+    "group_raw_stays",
     "resolve_manifest_raw_source_binding",
     "resolve_raw_hospital_source_binding",
     "resolve_raw_mimic_iv_source_binding",

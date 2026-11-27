@@ -6,6 +6,7 @@ import pytest
 
 from easyicu.pi_engine import receipts, tools_data
 from easyicu.pi_engine.registry import dispatch
+from easyicu.webserver import raw_source_authority as authority
 from tests.pi_engine.test_pm1a_data import context as builder_context
 
 STAY, PID = "patientunitstayid", "uniquepid"
@@ -62,3 +63,41 @@ def test_unavailable_identity(build, database, unit):
     data = result["data"]
     assert data["analysis_unit"] == unit and data["patient_identity_available"] is False
     assert data["n_patients"] == "unavailable (no patient identifier)"
+
+
+@pytest.mark.parametrize("database", ["hirid", "nwicu"])
+def test_explicit_grouping_requires_verified_identity(build, database):
+    result = build(db=database, include_patient_key=True)
+    assert result.get("error_code") == "pe_table_failed" and result["files"] == []
+    assert result["data"]["error_class"] == "RawSourceAuthorityError"
+
+
+@pytest.mark.parametrize("rows", [0, 9, 12])
+def test_patient_suppression_preserves_advisories(build, tmp_path, monkeypatch, rows):
+    raw = {STAY: range(12), PID: [f"synthetic-{i % 5}" for i in range(12)]}
+    pd.DataFrame(raw).to_parquet(tmp_path / "patient.parquet")
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (list(range(rows)), {}))
+
+    def age(column, database, source, id_col, stays):
+        values = [42.0 if i < 2 else None for i in stays]
+        return pd.DataFrame({id_col: stays, column.key: values}), None
+
+    monkeypatch.setattr(tools_data, "_load_column", age)
+    plain, grouped = build(), build(include_patient_key=True)
+    assert grouped["status"] == "ok" and grouped["data"]["n_patients"] == "<10"
+    assert grouped["data"]["n_rows"] == (10 if rows == 12 else "<10")
+    assert (grouped["guard"], grouped["summary"]) == ("passed", plain["summary"])
+    expected = ("high_missingness",) if rows == 12 else ()
+    assert tuple(grouped["data"].get("advisories", {})) == expected
+
+
+def test_grouping_rejects_invalid_raw_root(tmp_path, monkeypatch):
+    raw = {STAY: [1, 2], PID: ["synthetic-a"] * 2}
+    pd.DataFrame(raw).to_parquet(tmp_path / "patient.parquet")
+    link = tmp_path / "linked"
+    link.symlink_to(tmp_path, target_is_directory=True)
+    monkeypatch.chdir(tmp_path)
+    for root in (link, ".", None):
+        with pytest.raises(authority.RawSourceAuthorityError, match="non-symlink"):
+            authority.group_raw_stays(root, "eicu")
+    assert "group_raw_stays" in authority.__all__
