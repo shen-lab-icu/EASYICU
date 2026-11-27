@@ -1531,6 +1531,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
     for column in columns:
         absence_semantics.pop(column.key + "\0", None)
+    from .advisories import study_advisories as advise
+
+    advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
     return ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
@@ -1539,6 +1542,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             "path": relative.as_posix(),
             "absence_semantics": absence_semantics,
             "definitions": definitions,
+            **({"advisories": advisories} if advisories else {}),
             **({"landmark": landmark} if landmark else {}),
             "n_rows": _public_count(len(table), ctx),
             "columns": {

@@ -569,11 +569,13 @@ def _binds(call, estimate, endpoint, status):
     roles = (call.get("arguments") or {}).get("model") or {}
     described = "variables" in roles and _describe_variables(call["tool"], roles) or ()
     outcomes = {_endpoint(roles), *(item["column"] for item in described)}
-    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment")} - {None}
+    exposures = {roles.get(key) for key in ("exposure", "group_by", "treatment", "onset_hours")} - {None}
     covariates = roles.get("covariates", ())
     if endpoint.exposure and endpoint.exposure not in (exposures or covariates):
         return False
     term = endpoint.exposure if not exposures and len(covariates) > 1 else None
+    strategy = roles.get("strategy")
+    term = {"clone_censor": "risk_difference", "msm": "treatment"}.get(strategy, term)
     return (
         endpoint.outcome.key in outcomes
         and call.get("endpoint_id") == endpoint.id
@@ -674,8 +676,9 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
     for call in journal.get("analyses", ()):
         arguments = {**(call.get("arguments") or {}), **(call.get("effective_arguments") or {})}
         table = arguments.pop("table_path", None)
-        if "matching" in call:
-            arguments["matching"] = call["matching"]
+        for key in ("matching", "weighting", "balance_summary", "tte_methods"):
+            if key in call:
+                arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
         calls.append(f"- **{call['tool']}**{source}: {_display(arguments) or 'arguments not recorded'}")
         if call["tool"] == "pe_methods_describe" and arguments.get("model", {}).get("p_values_required"):
