@@ -11,7 +11,7 @@ class ProviderBudget:
 
     def reserve(self, payload: bytes, output_tokens: int) -> int:
         tokens = len(payload) + 4096 + output_tokens  # Includes provider framing.
-        if tokens <= self.remaining:
+        if self.stop is None and tokens <= self.remaining:
             self.remaining -= tokens
             return tokens
         self.stop = "budget_exhausted"

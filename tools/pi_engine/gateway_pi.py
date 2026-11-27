@@ -469,18 +469,25 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.audit(gw.event_sink, {"type": "unexpected_tool_surface", "timestamp": gw.utc_now()})
             self._send(400, "application/json", b'{"error":"unexpected_tool_surface"}')
             return
-        output = request.get("max_output_tokens", 16_384)
+        output = request.get("max_output_tokens")
+        if output is None:
+            output = 16_384
         if type(output) is not int or output <= 0:
             raise ValueError("invalid max_output_tokens")
         output = request["max_output_tokens"] = max(16, min(output, 16_384))
         payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
         with gw.lock:
             self.reserved = gw.budget.reserve(payload, output)
-            if not self.reserved:
-                self._send(429, "application/json", b'{"error":"budget_exhausted"}')
-                return
-            index = gw.model_requests
-            gw.model_requests += 1
+            if self.reserved:
+                index = gw.model_requests
+                gw.model_requests += 1
+        if not self.reserved:
+            self._send(
+                429,
+                "application/json",
+                b'{"error":"budget_exhausted (insufficient_quota)"}',
+            )
+            return
         if gw.stub:
             outputs = [i.get("output") for i in request.get("input", []) if isinstance(i, dict) and i.get("type") == "function_call_output"]
             if index > 0 and (index > len(gw.stub_rounds) or not outputs or not any(k in json.dumps(outputs[-1]) for k in ("status", "guard"))):

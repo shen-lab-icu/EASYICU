@@ -76,3 +76,18 @@ test("#150 token budget stops loop and records budget_exhausted; unset is unchan
     assert.equal(JSON.parse(fs.readFileSync(rCap, "utf8")).stop_reason, "budget_exhausted");
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+test("Codex --respond enforces the output bound with provider retries disabled", () => {
+  const bridge = path.resolve(__dirname, "../../tools/pi_engine/codex_bridge.mjs");
+  const env = { ...process.env, PI_ENGINE_NODE_MODULES: __dirname, HTTPS_PROXY: "", https_proxy: "", HTTP_PROXY: "", http_proxy: "" };
+  const runtime = `export const ModelRuntime = { create: async () => ({
+    getAvailable: async () => [{ id: "synthetic", compat: { supportsMaxOutputTokens: false }, ...JSON.parse(process.env.BRIDGE_MODEL) }],
+    completeSimple: async (_, __, options) => ({ usage: { input: options.maxTokens, output: options.maxRetries, cacheRead: 3, cacheWrite: 2 }, stopReason: options.transport === "sse" ? "stop" : "error" })
+  }) };`;
+  const hook = `import { registerHooks } from "node:module"; registerHooks({ resolve(id, ctx, next) {
+    return id.endsWith("/pi-coding-agent/dist/index.js") ? { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(runtime))}, shortCircuit: true } : next(id, ctx); } });`;
+  for (const [model, status] of [[{ maxTokens: 512 }, 0], [{ maxTokens: 513 }, 2], [{}, 2], [{ maxTokens: null }, 2]]) {
+    const result = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(hook), bridge, "--respond", "synthetic"], { env: { ...env, BRIDGE_MODEL: JSON.stringify(model) }, input: '{"max_output_tokens":512}', encoding: "utf8" });
+    assert.equal(result.status, status, result.stderr);
+    if (status === 0) assert.match(result.stdout, /"input_tokens":517,"output_tokens":0/);
+  }
+});

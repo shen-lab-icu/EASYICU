@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from types import SimpleNamespace
 import pytest
 from tests.support.node import run_node
 
@@ -96,9 +97,20 @@ def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
         (30000, "pc", True, [200, 429]),
         (38000, "pc", False, [200, 200]),
         (42000, "pc", True, [200, 200]),
+        (30000, "n", False, [200]),
+        (20000, "ps", False, [429, 429]),
+        (30000, "pcs/refund", True, [200, 429, 429]),
+        (30000, "pp/drop", False, [400, 429]),
+        (30000, "pp/http", False, [503, 429]),
+        (30000, "pp/truncated", False, [200, 429]),
+        (30000, "pp/zero", False, [200, 429]),
+        (30000, "pp/missing", False, [200, 429]),
+        (30000, "pp/mismatch", False, [200, 429]),
+        (30000, "p/exceeded", False, [200]),
     ],
 )
 def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, expected):
+    roles, _, outcome = roles.partition("/")
     monkeypatch.setenv("EASYICU_PI_TOKEN_BUDGET", str(cap))
     sink, statuses, delivered = StringIO(), [], []
     settings = dict(run=tmp_path, stage={}, allowed_tools={"pe_data_sources"})
@@ -110,30 +122,49 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
     with gateway_pi.PiGateway("", config=config, **settings) as gateway:
 
         def dispatch(role):
-            tool = "pe_data_sources" if role == "c" else "subagent"
+            tool = "pe_data_sources" if role in {"c", "n"} else "subagent"
             request = dict(model="synthetic", stream=True)
-            request["instructions"] = "é" * 500 if role == "w" else "test"
+            limits = {"n": {"max_output_tokens": None}, "s": {"max_output_tokens": 100}}
+            instructions = "é" * 500 if role == "w" else "test"
+            request.update(limits.get(role, {"instructions": instructions}))
             request["tools"] = [dict(type="function", name=tool)]
             payload = json.dumps(request).encode()
             handler = object.__new__(gateway_pi._PiGatewayHandler)
             handler.server, handler.path = gateway, "/v1/responses"
             handler.headers = {"Content-Length": str(len(payload))}
             handler.rfile = BytesIO(payload)
-            handler._send = lambda status, *_: statuses.append(status)
+            handler.wfile = BytesIO()
+            index = len(statuses)
+            statuses.append(None)
+            handler._send = lambda status, *_: statuses.__setitem__(index, status)
             handler.do_POST()
 
-        def relay(handler, payload, selected):
-            delivered.append(json.loads(payload).get("max_output_tokens"))
-            handler._send(200)
+        def get_response():
             if overlap and len(delivered) == 1:
                 dispatch(roles[1])
-            usage = dict(input_tokens=16000, output_tokens=100)
-            response = dict(model="synthetic", usage=usage)
+            if outcome == "drop":
+                raise gateway_pi.http.client.RemoteDisconnected()
+            actual = {"refund": 200, "zero": 0, "exceeded": 50000}.get(outcome, 16100)
+            response = dict(model="other" if outcome == "mismatch" else "synthetic")
+            if outcome != "missing":
+                response["usage"] = dict(input_tokens=actual, output_tokens=0)
             event = json.dumps(dict(type="response.completed", response=response))
-            handler._observe(b"data: " + event.encode(), selected)
+            data = f"data: {event[:30] if outcome == 'truncated' else event}"
+            stream = BytesIO(data.encode())
+            status = 503 if outcome == "http" else 200
+            return SimpleNamespace(status=status, readline=stream.readline)
 
-        monkeypatch.setattr(gateway_pi._PiGatewayHandler, "_forward_relay", relay)
-        for role in roles[:1] if overlap else roles:
+        conn = SimpleNamespace(getresponse=get_response, close=lambda: None)
+        conn.request = lambda method, path, body, headers: delivered.append(body)
+        monkeypatch.setattr("http.client.HTTPConnection", lambda *_, **__: conn)
+        for role in roles[::2] if overlap else roles:
             dispatch(role)
-        assert (statuses, gateway.model_requests) == (expected, expected.count(200))
-        assert delivered == [16384] * expected.count(200)
+        assert (statuses, gateway.model_requests) == (expected, len(delivered))
+        limits = [json.loads(payload)["max_output_tokens"] for payload in delivered]
+        assert limits == [16384] * (len(expected) - expected.count(429))
+        if outcome:
+            reserved = len(delivered[0]) + 4096 + 16384
+            charged = {"refund": 200, "exceeded": 50000}.get(outcome, reserved)
+            assert gateway.budget.remaining == cap - charged
+        overage = gateway.failure == "provider_usage_exceeded_reservation"
+        assert overage is (outcome == "exceeded")

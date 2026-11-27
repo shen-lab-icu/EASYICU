@@ -32,7 +32,9 @@ const req = JSON.parse(Buffer.concat(chunks).toString("utf8"));
 const context = translate(req, model);
 const sent = context.systemPrompt;
 const metadata = sent === undefined ? "sent_system sha256=null bytes=null\n" : `sent_system sha256=${createHash("sha256").update(sent, "utf8").digest("hex")} bytes=${Buffer.byteLength(sent, "utf8")}\n`;
-if (model.compat?.supportsMaxOutputTokens === false && model.maxTokens > req.max_output_tokens) process.exit(2);
+if (model.compat?.supportsMaxOutputTokens === false && (
+  !Number.isSafeInteger(model.maxTokens) || model.maxTokens <= 0 || model.maxTokens > req.max_output_tokens
+)) process.exit(2);
 const msg = await rt.completeSimple(model, context, { reasoning: req.reasoning?.effort || effort, maxTokens: req.max_output_tokens, transport: "sse", maxRetries: 0 });
 if (msg.stopReason === "error" || msg.stopReason === "aborted") process.exit(1);
 process.stderr.write(metadata);
