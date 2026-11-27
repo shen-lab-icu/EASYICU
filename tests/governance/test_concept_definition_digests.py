@@ -63,7 +63,7 @@ def check_digest_drift(locked, current, *, resolver, changelog_text):
         entries = {
             entry
             for entry in documented
-            if entry[1] == new_id or entry[:2] == (new_id, old_id)
+            if entry[0] == old_id or entry[1] == new_id or entry[:2] == (new_id, old_id)
         }
         if entries != {(old_id, new_id, True)}:
             errors.append(
@@ -163,7 +163,7 @@ def test_digest_equal_metadata_passes(field, monkeypatch):
 
 @pytest.mark.parametrize(
     "prior,current",
-    [("2016", "2016-v2"), ("v1", "2016-v2"), ("2016-v2", "2016")],
+    [("2016", "2016-v2"), ("v1", "2016-v2"), ("2016-v2", "2016"), ("2016", "bogus")],
 )
 def test_duplicate_release_entries_match_locked_transition(prior, current):
     entry = (
@@ -177,4 +177,4 @@ def test_duplicate_release_entries_match_locked_transition(prior, current):
     errors = check_digest_drift(
         old, new, resolver=resolve_definition_id, changelog_text=entry
     )
-    assert bool(errors) == (prior != "2016"), errors
+    assert bool(errors) == ((prior, current) != ("2016", "2016-v2")), errors
