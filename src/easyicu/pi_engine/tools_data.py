@@ -1246,6 +1246,32 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             "Choose a source with registered ICU length of stay and ICU death timing for landmark eligibility."
         ))
 
+    # Only dictionary leaves with no source or executable derivation are certain
+    # to produce the runtime "unmapped" receipt. Defer special and pinned
+    # producers, and treatment streams whose absence may be assessable.
+    capture_registry = packaged_treatment_capture_registry().registry
+    for column in columns:
+        key = column.key
+        definition = registered_definition(key)
+        if (column.definition_versions or key in COMPOSITE_CONCEPT_OUTPUT_SOURCES
+                or key in _OUTCOMES or _renal_outcome(key)
+                or key in (*api.concepts.VENT_SETTINGS_CONCEPTS, *api.concepts.C565_RENAL_HISTORY_CONCEPTS)
+                or capture_registry.entry(database.removesuffix("_demo"), key)
+                or not definition or not callable(getattr(definition, "for_data_source", None))
+                or definition.sub_concepts or definition.depends_on or definition.callback):
+            continue
+        capability = profile.concept(key)
+        if capability.defined and capability.mapped is False:
+            try:
+                unmapped = not definition.for_data_source(registered_source_config(database))
+            except (KeyError, ValueError, TypeError):
+                continue
+            if unmapped:
+                return ToolResult(status="error", error_code="pe_column_unavailable",
+                                  summary="A requested column could not be built; see data.",
+                                  data={"column": key, "reason": "The producer could not evaluate the concept.",
+                                        "availability_reason": "unmapped"})
+
     relative = Path("tables") / f"{params.name}.parquet"
     absence_semantics = {}
     definitions = []
