@@ -69,6 +69,7 @@ from .blood_gas_specimen import (
 )
 from .eicu_sedation_scale import RASS_SCALE_CALLBACK, restrict_to_rass_scale
 from .errors import ConceptExtractionUnavailable
+from .lab_family_c import GAP_CALLBACKS, prepare_gap
 from .value_kind import parse_source_numeric
 from .loader import _get_concept_bounds
 from .expr_parser import (
@@ -1083,6 +1084,9 @@ def _apply_callback_body(
         return frame
 
     expr = callback.strip()
+    if expr in GAP_CALLBACKS:
+        return prepare_gap(frame, expr)
+
     if expr == "family_c_eicu_calcium":
         from .lab_family_c import normalize_eicu_calcium
 
