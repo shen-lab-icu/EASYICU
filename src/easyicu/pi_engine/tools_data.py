@@ -1293,9 +1293,10 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 and columns[0].key in AKI_REFERENCE_VALUES
                 and "missing_components" in params.model_fields_set
             )
-            nonrenal_override = population.exclude_chronic_dialysis is True and not any(map(_renal_outcome, keys))
             enabled = not disabled and (
-                legacy_staging_outcome or nonrenal_override or any(map(_renal_outcome, outcome_keys))
+                population.exclude_chronic_dialysis is True
+                or legacy_staging_outcome
+                or any(map(_renal_outcome, outcome_keys))
             )
             rules = {
                 "icu_stays": population.icu_stays,
