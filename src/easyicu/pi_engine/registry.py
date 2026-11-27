@@ -420,7 +420,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
-        grid = not is_err and tool == "pe_methods_competing_risks" and res.data["cif"]
+        grid = not is_err and res.data.get("cif", False)
         if project is not None:
             public = project(public)
         digest = None
@@ -429,7 +429,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             digest = public["data"].pop("sha256")
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
-        options = {"cif_grid": grid} if grid else {}
+        options = {"cif_grid": grid} if tool == "pe_methods_competing_risks" else {}
         guarded, status = _guard_result(public, ctx, advisory=advisory, **options)
         if status == "blocked":
             code = guarded.get("error_code")
