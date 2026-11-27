@@ -284,7 +284,7 @@ def test_public_definition_ids(synthetic):
     assert record["definition_id"] == f"crrt_mode_input@sha1-{version[:12]}"
     assert (
         record["rule_elements"]["code_list"]["value"]["definition_id"]
-        == f"sha1-{version[:12]}"
+        == record["definition_id"]
     )
     payload = _build(synthetic)
     payload["data"]["definitions"] = [record]
