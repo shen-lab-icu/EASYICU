@@ -256,7 +256,8 @@ def test_recorded_w6_suppression(ctx, verb):
     assert code in advice(method(ctx, path, **linear))
     completed = method(ctx, path, verb, **models[verb])
     if verb == "competing_risks":
-        assert completed["guard"] == "blocked"
+        # S3021 requires timestamp suppression when the grid matches an observed event time.
+        assert (completed["guard"], completed["error_code"]) == ("blocked", "privacy_blocked")
         assert code in advice(method(ctx, path, **linear))
         return
     advice(completed)

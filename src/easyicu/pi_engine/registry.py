@@ -206,7 +206,9 @@ def _invalid_fields(exc: ValidationError, schema: dict) -> list[str]:
         fields.append(f"{path[:160]}: {message}"[:300])
     return fields
 
-def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
+def _guard_result(
+    public: dict[str, Any], ctx: ToolContext, *, advisory: bool, cif_grid=False
+) -> tuple[dict[str, Any], str]:
     findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
     keys = set("severity code message fix_hint location finding_class".split())
     if not isinstance(findings, list) or not all(
@@ -215,9 +217,10 @@ def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -
         and all(isinstance(value, str) for value in item.values())
         for item in findings
     ):
-        return guard.guard_output(public, ctx)
+        return guard.guard_output(public, ctx, cif_grid=cif_grid)
     data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
-    guarded, status = guard.guard_output(public | {"data": data}, ctx)
+    public = public | {"data": data}
+    guarded, status = guard.guard_output(public, ctx, cif_grid=cif_grid)
     if status in {"passed", "redacted"}:
         rows = list(guarded["data"]["findings"].values())
         guarded["data"]["findings"] = rows
@@ -417,6 +420,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
+        grid = not is_err and tool == "pe_methods_competing_risks" and res.data["cif"]
         if project is not None:
             public = project(public)
         digest = None
@@ -425,10 +429,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             digest = public["data"].pop("sha256")
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
-        if tool == "pe_methods_competing_risks":
-            guarded, status = guard.guard_output(public, ctx, cif_grid=True)
-        else:
-            guarded, status = _guard_result(public, ctx, advisory=advisory)
+        guarded, status = _guard_result(public, ctx, advisory=advisory, cif_grid=grid)
         if status == "blocked":
             code = guarded.get("error_code")
             if code == "sandbox_output_rejected":

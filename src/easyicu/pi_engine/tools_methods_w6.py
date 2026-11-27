@@ -18,6 +18,7 @@ from easyicu.research_agent.methods.multiple_testing import build_multiple_testi
 from easyicu.research_agent.methods.prediction_validation import evaluate_binary_predictions
 
 from .contracts import ToolResult
+from .guard import _CifGrid
 from .tools_w6_common import Column, Covariates, Level, Spec, TableParams, coefficients, interval, read, require, rounded, tool
 
 
@@ -71,15 +72,18 @@ def _competing(params, ctx):
         raise ValueError("competing risk event codes")
     _check_binary_terms(rows, s.covariates or (), ctx)
     curve = {}
+    grid = sorted({*s.evaluation_times, s.difference_time})
+    times = _CifGrid.supported_times(grid, duration, event, groups, ctx, require)
     for group in ("group_1", "group_2"):
         mask = groups.eq(group)
         d, e = duration[mask], event[mask]
-        for time in (*s.evaluation_times, s.difference_time):
-            require(ctx, int(d.ge(time).sum()), *(int((d.le(time) & e.eq(code)).sum()) for code in (0, 1, 2)))
         cif = competing_risks.estimate_cif(d, e, s.event_of_interest, s.evaluation_times, s.seed)
+        if not times or cif.times != tuple(s.evaluation_times):
+            return ToolResult(status="ok", summary="", data={"cif": "withheld"})
         curve[group] = {
-            f"time_{i}": {"time": time, "estimate": value}
+            f"time_{i}": {"time": time, "estimate": round(value, 8)}
             for i, (time, value) in enumerate(zip(cif.times, cif.cif, strict=True), 1)
+            if time in times
         }
     comparison = competing_risks.cif_difference(
         duration, event, groups, s.event_of_interest, s.difference_time,
@@ -92,6 +96,8 @@ def _competing(params, ctx):
         "gray": {"statistic": test.statistic, "df": test.df, "p_value": test.p_value},
         "claim_ceiling": "analysis_only",
     }
+    if s.difference_time not in times:
+        del data["difference"]
     if s.covariates:
         recoded = event.map({0: 0, s.event_of_interest: 1, 3 - s.event_of_interest: 2})
         fitted = competing_risks.fit_fine_gray(

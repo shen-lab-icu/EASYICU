@@ -10,6 +10,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zlib
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Iterable, get_args
 from urllib.parse import unquote
@@ -21,6 +22,7 @@ from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
+_CIF_GAP = 6
 _COUNTS = frozenset({
     "n", "count", "counts", "denominator", "numerator", "events", "excluded",
     "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
@@ -320,7 +322,20 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
 
 
 class _CifGrid(dict):
-    """Mark a CIF grid from the registered method for aggregate projection."""
+    @staticmethod
+    def supported_times(times, d, e, groups, ctx, require_cells):
+        if any(t % _CIF_GAP or t >= 1e5 for t in times) or d[e.gt(0)].isin(times).any():
+            return []
+        published = [0]
+        for t in times:
+            risk = groups[d.ge(t)].value_counts()
+            eligible = d.le(t) & (d.gt(published[-1]) | e.eq(0))
+            counts = e[eligible].groupby(groups).value_counts()
+            cells = [*risk, *counts] if len(risk) == 2 and len(counts) == 6 else [0]
+            with suppress(ValueError):
+                require_cells(ctx, *cells)
+                published.append(t)
+        return published[1:]
 
 
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
@@ -494,7 +509,7 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
 
 
 def guard_output(
-    payload: dict[str, Any], ctx: ToolContext, *, cif_grid: bool = False
+    payload: dict[str, Any], ctx: ToolContext, *, cif_grid: dict | str | bool = False
 ) -> tuple[dict[str, Any], GuardStatus]:
     minimum, step = ctx.config.min_cell, ctx.config.round_to
     if type(minimum) is not int or minimum < 10 or step < 1:
@@ -532,6 +547,8 @@ def guard_output(
                 for grid in cif.values()
                 for key in grid
             ):
+                raise ValueError("timestamp_blocked")
+            if cif != cif_grid:
                 raise ValueError("timestamp_blocked")
             data = {**data, "cif": {key: _CifGrid(grid) for key, grid in cif.items()}}
         if {"estimates", "tables"} <= data.keys():
