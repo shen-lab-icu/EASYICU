@@ -13,7 +13,12 @@ import deliverables_bridge as bridge  # noqa: E402
 
 @pytest.mark.parametrize(
     "field,value",
-    [("label", "alpha-demo2"), ("label", "demo2.2"), ("release", "demo2.2")],
+    [
+        ("label", "alpha-demo2"),
+        ("label", "demo2.2"),
+        ("release", "demo2.2"),
+        ("label", "alpha-demov2"),
+    ],
 )
 def test_snapshot_rejects_demo(tmp_path, field, value):
     source = {"database": "alpha", "binding": "evaluator_snapshot", field: value}
