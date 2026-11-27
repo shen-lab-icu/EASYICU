@@ -1,3 +1,4 @@
+from dataclasses import replace
 from importlib import import_module
 import json
 import logging
@@ -233,14 +234,14 @@ def test_build_name_cannot_escape_workspace(tools_data, context):
 
 @pytest.mark.parametrize("database", ["miiv", "eicu"])
 def test_every_registered_definition_passes_the_output_guard(tools_data, context, database):
-    from easyicu.pi_engine.guard import guard_output
+    from easyicu.pi_engine.registry import dispatch
 
     profile = tools_data.research_capability_profile(database)
+    ctx = replace(context, source={**context.source, "database": database})
     blocked = []
     for key in sorted(tools_data.CONCEPT_DICTIONARY):
-        row = tools_data._definition_row(profile, key)
-        _, status = guard_output({"status": "ok", "summary": "", "data": {"concepts": {key: row}}}, context)
-        if status == "blocked":
+        result = dispatch("pe_concepts_search", {"query": key, "limit": 1}, ctx)
+        if result["guard"] == "blocked":
             blocked.append(key)
     assert blocked == []
     assert tools_data._definition_row(profile, "sofa2")["definition_version"] == "2025-v2"
