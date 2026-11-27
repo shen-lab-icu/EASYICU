@@ -934,16 +934,24 @@ def _hospital_discharge_hours(database, source, id_col, stays, *, hospital_unit)
     return (pd.to_datetime(end) - pd.to_datetime(frame[icu.start])).dt.total_seconds() / 3600
 
 
-def _terminal_series(key, table, db, source, id_col, stays, *, hospital_unit, loaded=None):
+def _terminal_series(key, table, database, source, id_col, stays, *, hospital_unit, loaded=None):
     if not stays:
         return pd.Series(dtype="float64")
     if key in table:
         return table.set_index(id_col)[key]
     if key == "hospital_discharge":
-        return _hospital_discharge_hours(db, source, id_col, stays, hospital_unit=hospital_unit)
+        return _hospital_discharge_hours(database, source, id_col, stays, hospital_unit=hospital_unit)
     if key in {"icu_death", _ICU_DEATH_TIME}:
-        return icu_mortality.load_icu_death(db, source, patient_ids={id_col: stays}).set_index(id_col)[key]
-    values, record = _load_column(ConceptColumn(key=key), db, source, id_col, stays)
+        cache_key = ("icu_death", _ICU_DEATH_TIME)
+        deaths = loaded.get(cache_key) if loaded is not None else None
+        if deaths is None:
+            deaths = icu_mortality.load_icu_death(database, source, patient_ids={id_col: stays}).set_index(id_col)
+            result = deaths[key]
+            if loaded is not None:
+                loaded[cache_key] = deaths
+            return result
+        return deaths[key]
+    values, record = _load_column(ConceptColumn(key=key), database, source, id_col, stays)
     if loaded is not None:
         loaded[key] = values, record
     return values.set_index(id_col, verify_integrity=True)[key]
@@ -1256,6 +1264,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         key = column.key
         definition = registered_definition(key)
         if (column.definition_versions or key in COMPOSITE_CONCEPT_OUTPUT_SOURCES
+                or key in CONCEPT_OUTPUT_LOAD_SOURCES
                 or key in _OUTCOMES or _renal_outcome(key)
                 or key in (*api.concepts.VENT_SETTINGS_CONCEPTS, *api.concepts.C565_RENAL_HISTORY_CONCEPTS)
                 or capture_registry.entry(database.removesuffix("_demo"), key)
