@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 from dataclasses import replace
 
 import pandas as pd
@@ -109,8 +110,62 @@ def test_rejects_mutants(ctx, monkeypatch, field, name, error):
     monkeypatch.setattr(core.Context, "load", mutate_load)
     monkeypatch.setattr(replay, "easyicu_arm", mutate_arm)
     monkeypatch.setattr(replay, "arms", lambda: [(spec, "L2")])
-    [(_, status)] = list(replay.verify(ctx))
+    _, status = next(replay.verify(ctx))
     assert status.startswith("FAIL ") and error in status
+
+
+@pytest.mark.parametrize("mode", ["empty", "missing", "extra", "duplicate"])
+def test_cli_rejects_inventory_mutants(tmp_path, capsys, monkeypatch, mode):
+    skips = [(s, layer) for s, layer in replay.arms() if s.key == "death"]
+    spec, layer = skips[0]
+    variants = {
+        "empty": [],
+        "missing": skips[1:],
+        "extra": skips + [(replace(spec, name="unexpected"), layer)],
+        "duplicate": skips + skips[:1],
+    }
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setattr(replay, "arms", lambda: variants[mode])
+    name = "unexpected" if mode == "extra" else spec.name
+    detail = {"extra": "undeclared", "duplicate": "duplicate"}.get(mode, "missing")
+    assert replay.main() == 1
+    assert (
+        f"{name}[None,available_criteria] {layer}/max FAIL {detail} arm"
+        in capsys.readouterr().out
+    )
+
+
+@pytest.mark.parametrize(
+    "fault,detail",
+    [
+        ("fabricated", "owner"),
+        ("mask", "mask"),
+        ("cohort", "cohort"),
+        ("names", "names"),
+        ("type", "mask type"),
+    ],
+)
+def test_cli_rejects_witness_mutants(ctx, capsys, monkeypatch, fault, detail):
+    spec = next(s for s in core.discover() if s.name == "rrt_24h")
+    observed = pd.Series([True, False, False, False], index=ctx.stays)
+    owner = "definition:lane-d-renal-support"
+    variants = {
+        "fabricated": {"rrt": ("definition:probe", observed | True)},
+        "mask": {"rrt": (owner, observed | True)},
+        "cohort": {"rrt": (owner, observed.iloc[::-1])},
+        "names": {"renamed": (owner, observed)},
+        "type": {"rrt": (owner, observed.astype(int))},
+    }
+    mutant = replace(spec, diagnose=lambda *_: variants[fault])
+    monkeypatch.setenv("TMPDIR", str(ctx.source))
+    monkeypatch.setattr(replay, "synthetic_context", lambda _: nullcontext(ctx))
+    monkeypatch.setattr(replay, "arms", lambda: [(mutant, "L2")])
+    rc = replay.main()
+    assert (
+        f"rrt_24h[(0, 24),available_criteria] L2/max FAIL diagnostic {detail}\n"
+        in capsys.readouterr().out
+    )
+    assert rc == 1
 
 
 def test_medication_membership_survives_cache(ctx, tmp_path, monkeypatch):

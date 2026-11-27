@@ -1,5 +1,6 @@
 """Check registered conformance arms and witnesses on synthetic data."""
 
+import json
 import os
 from collections import Counter
 from hashlib import sha256
@@ -12,6 +13,7 @@ from easyicu import api
 from easyicu.concept.availability_signal import table_availability
 from easyicu.scores.comorbidity import load_comorbidity
 from tests.conformance.replay_fixtures import (
+    DATA,
     cases,
     expected_outputs,
     requests,
@@ -21,6 +23,42 @@ from tests.conformance.replay_fixtures import (
 from . import concepts_charlson_ldchar as charlson
 from .core import diagnose, discover, easyicu_arm
 from .run import quiet
+
+
+SKIPS = {
+    "hospital_mortality[None,available_criteria] L1/max",
+    "hospital_mortality[None,available_criteria] L2/max",
+}
+
+
+def expected_witnesses():
+    """Expand shared expectations keyed by full arm labels."""
+    expected = {}
+    for line in (DATA / "replay_witnesses.jsonl").read_text().splitlines():
+        arms, witnesses = json.loads(line)
+        for arm in arms:
+            assert arm not in expected, "duplicate witness declaration"
+            expected[arm] = witnesses
+    return expected
+
+
+def check_witnesses(ctx, actual, expected):
+    if actual is None:
+        actual = {}
+    assert isinstance(actual, dict) and actual.keys() == expected.keys(), (
+        "diagnostic names"
+    )
+    for name, (owner, mask) in actual.items():
+        expected_owner, bits = expected[name]
+        assert owner == expected_owner, "diagnostic owner"
+        assert isinstance(mask, pd.Series) and mask.index.equals(ctx.stays), (
+            "diagnostic cohort"
+        )
+        assert pd.api.types.is_bool_dtype(mask), "diagnostic mask type"
+        flags = {"0": False, "1": True, "-": pd.NA}
+        assert mask.astype("boolean").array.equals(
+            pd.array([flags[bit] for bit in bits], dtype="boolean")
+        ), "diagnostic mask"
 
 
 def digest(frame):
@@ -103,9 +141,22 @@ def verify(ctx):
     if not __debug__:
         raise RuntimeError("Replay checks require assertions")
     expected = expected_outputs(ctx.stays)
+    witnesses = expected_witnesses()
+    if not expected or SKIPS & expected.keys() or witnesses.keys() - expected.keys():
+        yield "inventory", "FAIL invalid fixture declarations"
+        return
+    inventory, seen = expected.keys() | SKIPS, set()
     for spec, layer in arms():
         name = f"{spec.name}[{spec.window},{spec.missing_components}] {layer}/{spec.aggregation}"
-        if spec.key == "death":
+        if name not in inventory or name in seen:
+            detail = "duplicate" if name in seen else "undeclared"
+            yield name, f"FAIL {detail} arm"
+            continue
+        seen.add(name)
+        if (name in SKIPS) != (spec.key == "death"):
+            yield name, "FAIL skip identity"
+            continue
+        if name in SKIPS:
             yield name, "SKIP mortality reads a prohibited field"
             continue
         ctx.layer, ctx.scratch = layer, {"batch_frames": {}}
@@ -114,7 +165,9 @@ def verify(ctx):
             ref = spec.reference(ctx, spec) if needs_reference else None
             values, unknown = check(ctx, spec, layer)
             check_projection(ctx, values, unknown, expected[name])
-            diagnose(ctx, spec, ref, values)
+            check_witnesses(
+                ctx, diagnose(ctx, spec, ref, values), witnesses.get(name, {})
+            )
             yield name, "POPULATED"
         except Exception as exc:
             detail = (
@@ -123,6 +176,8 @@ def verify(ctx):
                 else type(exc).__name__
             )
             yield name, f"FAIL {detail}"
+    for name in sorted(inventory - seen):
+        yield name, "FAIL missing arm"
 
 
 def main():

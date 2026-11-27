@@ -89,9 +89,19 @@ class Context:
         if tables:
             return result
         return {k: unwrap(v) for k, v in result.items()}
+
+
 def discover():
-    return [spec for file in sorted(Path(__file__).parent.glob("concepts_*.py"))
-            for spec in getattr(importlib.import_module(f"{__package__}.{file.stem}"), 'CONCEPTS', ())]
+    return [
+        spec
+        for file in sorted(Path(__file__).parent.glob("concepts_*.py"))
+        if not file.stem.startswith("concepts_d2_")
+        for spec in getattr(
+            importlib.import_module(f"{__package__}.{file.stem}"), "CONCEPTS", ()
+        )
+    ]
+
+
 def compare_tables(a, b, key=ID):
     if str(CODEX) not in sys.path:
         sys.path.insert(0, str(CODEX))
