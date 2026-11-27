@@ -168,3 +168,30 @@ def test_iptw_requested_controls(synthetic, field, value, invalid):
     if not stabilized:
         assert result["estimates"][0]["method"] == "unstabilized_iptw_sandwich"
     assert _dispatch(ctx, "iptw", **{field: invalid})["status"] == "error"
+
+
+def test_propensity_seed_egress_and_bounds(synthetic):
+    ctx, _ = synthetic
+    result = _run(ctx, "psm", random_state=99_999)
+    assert result["matching"]["seed"] == 99_999
+    repeat = _run(ctx, "psm", random_state=99_999)["estimates"][0]
+    assert result["estimates"][0]["estimate"] == repeat["estimate"]
+    for kind in ("psm", "iptw"):
+        for seed in (100_000, 10**9, 2**31 - 1, 2**32 - 1, True, 7.0, None):
+            assert (
+                _dispatch(ctx, kind, random_state=seed)["error_code"]
+                == "pe_invalid_arguments"
+            )
+
+
+def test_iptw_stabilization_changes_imbalanced_ess(synthetic):
+    ctx, _ = synthetic
+    rng = np.random.default_rng(19)
+    x = rng.normal(size=300)
+    arm = rng.binomial(1, 1 / (1 + np.exp(1.3 - 0.9 * x)))
+    pd.DataFrame(dict(arm=arm, x=x, y=arm + x + rng.normal(size=len(x)))).to_parquet(
+        ctx.workspace / "tables/synthetic.parquet", index=False
+    )
+    stable = _run(ctx, "iptw", truncate_quantiles=None)["weighting"]
+    raw = _run(ctx, "iptw", truncate_quantiles=None, stabilized=False)["weighting"]
+    assert stable["ess"] > raw["ess"]

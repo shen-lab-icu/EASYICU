@@ -158,7 +158,7 @@ class PropensitySpec(RegressionSpec):
     treatment: Column = Field(description="Treatment indicator coded 0 for control and 1 for treated")
     effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
     C: Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)] = DEFAULT_C
-    random_state: Annotated[StrictInt, Field(ge=0, le=2**32 - 1)] = DEFAULT_RANDOM_STATE
+    random_state: Annotated[StrictInt, Field(ge=0, le=99_999)] = DEFAULT_RANDOM_STATE
 
 
 class PsmSpec(PropensitySpec):
