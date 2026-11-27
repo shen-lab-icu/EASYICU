@@ -824,6 +824,10 @@ class ICUDataSource:
         if eicu_io:
             columns = None
 
+        requested_columns: tuple[str, ...] = ()
+        if self.config.name == "miiv" and columns is not None:
+            columns = requested_columns = tuple(columns)
+
         # ✅ 关键修复：提前保存原始 stay_id 过滤器值
         # 因为后续对于 hospital tables (labevents等) 会将 stay_id 转换成 subject_id/hadm_id
         # 但转换后无法恢复原始 stay_id，导致 join 后引入额外患者
@@ -1076,7 +1080,8 @@ class ICUDataSource:
                 table_name, columns, 
                 patient_ids_filter=patient_ids_filter,
                 concept_itemid_filter=concept_itemid_filter,
-                wide_table_value_columns=wide_table_value_columns  # 🚀 传递宽表value列用于NULL过滤
+                wide_table_value_columns=wide_table_value_columns,  # 🚀 传递宽表value列用于NULL过滤
+                missing_columns=requested_columns,
             )
 
             # 应用过滤器，但跳过已经被 patient_ids_filter 处理的过滤器
@@ -1550,6 +1555,7 @@ class ICUDataSource:
         patient_ids_filter: Optional[FilterSpec] = None,
         concept_itemid_filter: Optional[Tuple[str, set]] = None,  # 🚀 概念特定 itemid 过滤器
         wide_table_value_columns: Optional[List[str]] = None,  # 🚀 宽表value列用于NULL过滤
+        missing_columns: Iterable[str] = (),
     ) -> pd.DataFrame:
         # 🔍 调试日志：显示请求的列（仅在DEBUG级别显示）
         if columns:
@@ -1635,7 +1641,7 @@ class ICUDataSource:
         with capturing_consumed():
             return self._load_raw_frame_uncached(
                 table_name, columns, patient_ids_filter, concept_itemid_filter,
-                wide_table_value_columns, enable_caching, cache_key,
+                wide_table_value_columns, enable_caching, cache_key, missing_columns,
             )
 
     def _load_raw_frame_uncached(
@@ -1647,6 +1653,7 @@ class ICUDataSource:
         wide_table_value_columns: Optional[List[str]],
         enable_caching: bool,
         cache_key: tuple,
+        missing_columns: Iterable[str],
     ) -> pd.DataFrame:
         """The read behind :meth:`_load_raw_frame`'s payload cache.
 
@@ -1698,11 +1705,31 @@ class ICUDataSource:
                         expected_cols.append(defaults.unit_var)
                     if defaults.time_vars:
                         expected_cols.extend(defaults.time_vars)
-                    
-                    # 返回空DataFrame，避免抛出错误
-                    return pd.DataFrame(
+                    empty = pd.DataFrame(
                         columns=list(dict.fromkeys(expected_cols)) or ["index"]
                     )
+                    # Optional sources still need their declared requested fields
+                    # so callbacks can validate the empty projection normally.
+                    declared = table_cfg.columns or {}
+                    dtypes = {
+                        "col_character": "string",
+                        "col_datetime": "datetime64[ns]",
+                        "col_double": "float64",
+                        "col_integer": "Int64",
+                        "col_logical": "boolean",
+                    }
+                    for column in missing_columns:
+                        if column in declared and column not in empty:
+                            descriptor = declared[column]
+                            spec = (
+                                descriptor.get("spec")
+                                if isinstance(descriptor, Mapping)
+                                else None
+                            )
+                            empty[column] = pd.Series(
+                                dtype=dtypes.get(str(spec), "object")
+                            )
+                    return empty
 
                 raise MissingTableSourceError(
                     f"No table source registered for '{table_name}' "
