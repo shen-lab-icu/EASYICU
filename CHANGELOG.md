@@ -19,7 +19,19 @@
 
 - Nephrotoxin co-exposure (`vancomycin_piperacillin_tazobactam`) returns a typed `not_evaluable` result when a required component is missing. Valid results are unchanged (S2968).
 
-### Definition changes
+### Definition changes / implementation fixes
+
+- **Urine request-composition dependence (A, S3017).** The hourly `uo_6h`,
+  `uo_12h`, `uo_24h` and their coverage and partial-window outputs preserve keys for
+  stays without an eligible weight. Each rate-family output restores 19,820
+  keys across 1,380 MIMIC-IV stays and 37,940 keys across 4,640 eICU stays.
+- **Urine gap predecessor (B, S3020).** Measure gaps between retained urine
+  buckets after applying the registered volume bounds. On MIMIC-IV, this
+  corrects 760 `urine` rows across 290 stays, fewer than 10 rows per rate-family
+  output, and 10–50 rows per `urine24` output. Each affected derived output
+  changes in fewer than 10 stays. The eICU digests are equal for B.
+
+  Counts are for the default 1 h outputs and are floored to ten.
 
 - `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
