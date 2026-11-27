@@ -79,15 +79,32 @@ def test_default_definition_ids_for_rates_and_inheritors():
     assert [resolve_definition_id(key) for key in keys] == [f"{key}@{labels.get(key, 'v2')}" for key in keys]
 
 
+def test_corrected_dobutamine_reaches_dobu60(tmp_path):
+    source = _eicu_source(
+        tmp_path,
+        "eicu",
+        infusiondrug=pd.DataFrame(
+            {
+                "infusionoffset": [0, 120],
+                "drugrate": [0.005, 0],
+                "drugname": "Dobutamine (mg/kg/min)",
+                "patientweight": 80,
+            }
+        ),
+    )
+    result = load_rates(source, ["dobu60"])
+    assert positive_hours(result, "dobu60") == pytest.approx({0: 5.0, 1: 5.0})
+
+
 def excluded_fixture(tmp_path, database):
-    labels = ["Dopamine (mg/kg/min)", "Milrinone (mcg/kg/hr)"]
+    labels = ["Dopamine (mg/kg/min)", "Milrinone (mcg/kg/hr)", "Milrinone (mg/kg/min)"]
     source = _eicu_source(
         tmp_path,
         database,
         infusiondrug=pd.DataFrame(
             {
-                "infusionoffset": [0, 60, 0, 60],
-                "drugrate": [0.02, 0, 30, 0],
+                "infusionoffset": [0, 60, 0, 60, 120, 180],
+                "drugrate": [0.02, 0, 30, 0, 0.0005, 0],
                 "drugname": [label for label in labels for _ in range(2)],
                 "patientweight": 80,
             }
