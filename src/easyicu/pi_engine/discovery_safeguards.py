@@ -271,7 +271,7 @@ def _registered(spec: Spec, design: BuildTableParams) -> bool:
 
 
 def _endpoint(model):
-    return next((model[key] for key in ("outcome", "event", "event_time") if isinstance(model.get(key), str)), None)
+    return next((model[key] for key in ("outcome", "event", "event_time", "death_hours") if isinstance(model.get(key), str)), None)
 
 
 def _describe_variables(tool: str, model: dict) -> list[dict] | None:
@@ -353,11 +353,16 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         group = model.get("group_by")
         if exposure_key is None and group in columns:
             group = None
-        exposure = model.get("treatment", group)
+        exposure = model.get("onset_hours", model.get("treatment", group))
         if exposure is None and exposure_key in (model.get("covariates") or ()):
             exposure = exposure_key
-        model_covariates = model.get("covariates") or ()
-        if not set(model_covariates) <= columns or any(map(_unsafe_text, model_covariates)):
+        model_covariates = set(model.get("covariates") or ())
+        for role in ("confounder_history", "baseline", "inclusions", "exclusions"):
+            model_covariates.update(model.get(role) or ())
+        for role in ("censoring", "icu_exit_hours", "endpoint_observed"):
+            if column := model.get(role):
+                model_covariates.add(column)
+        if not model_covariates <= columns or any(map(_unsafe_text, model_covariates)):
             raise ValueError("Invalid model covariates")
         if not (_registered(spec, table) and bound and exposure == exposure_key):
             raise ValueError("Bind the registered exposure and outcome to the method roles.")
@@ -424,11 +429,22 @@ def _registered_spec(ctx, idea, receipts):
     return spec, digest, frozen
 
 
-def latest_protocol(ctx: ToolContext) -> Spec | None:
+def latest_protocol(ctx: ToolContext, path: str | None = None, call: dict | None = None) -> Spec | None:
     receipts = _events(ctx, _BINDINGS)
-    last = next((row for row in reversed(receipts) if row["event"] == "freeze"), None)
-    if last is not None:
-        return _registered_spec(ctx, last["idea_id"], receipts)[0]
+    call = call or {}
+    refs = {item["id"] for item in call.get("estimates", ())}
+    idea, digest = call.get("idea_id"), call.get("spec_hash")
+    attempts = _events(ctx, _LEDGER) if refs and not (idea or digest) else ()
+    attempt = next((row for row in attempts if row.get("estimate_ref") in refs), None)
+    for row in reversed(receipts):
+        if row["event"] != "freeze" or (idea and row["idea_id"] != idea):
+            continue
+        if (digest and row["sha256"] != digest) or (attempt is not None and row["sha256"] != attempt["spec_hash"]):
+            continue
+        if row.get("timestamp", "") <= call.get("recorded_at", row.get("timestamp", "")):
+            spec = _registered_spec(ctx, row["idea_id"], receipts)[0]
+            if path is None or spec.method.arguments.get("table_path") == path:
+                return spec
     return None
 
 
@@ -493,11 +509,16 @@ def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
 
 
 def _primary(data, exposure, ctx):
+    from .tools_methods_tte import CCW, MSM
+
     items = data.get("estimates")
     if not isinstance(items, list):
         items = []
-    matches = [row for row in items if isinstance(row, dict) and row.get("label") == exposure]
-    if not matches and len(items) == 1 and isinstance(items[0], dict):
+    terms = {CCW: "risk_difference", MSM: "treatment"}
+    matches = [
+        row for row in items if isinstance(row, dict) and row.get("label") == terms.get(row.get("method"), exposure)
+    ]
+    if len(items) == 1 and isinstance(items[0], dict) and items[0].get("method") not in terms:
         matches = items
     if len(matches) == 1 and matches[0].get("supported") is not False:
         try:
@@ -581,7 +602,7 @@ def observe(name, args: Mapping, ctx, dispatch):
         model = args["model"] if isinstance(args.get("model"), Mapping) else {}
         terms = model.get("covariates")
         default = terms[0] if isinstance(terms, list) and terms else None
-        exposure = model.get("treatment", default) if spec is None else None
+        exposure = model.get("onset_hours", model.get("treatment", default)) if spec is None else None
         if spec and spec.exposure:
             exposure = spec.exposure.key
         project = _projection(ctx, exposure, {"discovery": audit}) if bound else None

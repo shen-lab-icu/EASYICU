@@ -1,0 +1,442 @@
+concept_key	family	conformance_status	reference_source	candidate_reference	difference_reason	evidence
+abdominal_circumference	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:39734
+abx	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept abx		Adds dose, status and route filters through MIMIC-IV input and prescription callbacks, plus an eICU HICL fallback.	src/easyicu/data/concept-dict.json:237 ; ricu/extdata/config/concept-dict.json:2
+acetazolamide	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:36932
+acute_rrt_input	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_stages.sql		Uses broad active RRT input. The SQL uses CRRT mode for the RRT criterion.	src/easyicu/data/concept-dict.json:11431 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_stages.sql:2
+adh_rate	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept adh_rate		Returns an active-time-weighted rate in units per minute and excludes AUMC terlipressin.	src/easyicu/data/concept-dict.json:865 ; ricu/extdata/config/concept-dict.json:113
+adh_rate_max	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept adh_rate		Returns the hourly maximum summed active rate in units per minute.	src/easyicu/data/concept-dict.json:45357 ; ricu/extdata/config/concept-dict.json:113
+adm	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept adm		Selects the latest MIMIC service at ICU admission instead of a direct service field and adds HiRID APACHE admission sources.	src/easyicu/data/concept-dict.json:1002 ; src/easyicu/concept/service_at_admission.py:34 ; ricu/extdata/config/concept-dict.json:199
+adv_resp	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:272
+age	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept age		Adjusts MIMIC-IV anchor age by the ICU admission year and uses whole years for MIMIC-III.	src/easyicu/data/concept-dict.json:1205 ; ricu/extdata/config/concept-dict.json:256
+alb	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept alb		Adds a unit-gated AUMC albumin source and a capped SICdb source.	src/easyicu/data/concept-dict.json:1278 ; ricu/extdata/config/concept-dict.json:328
+albumin_iv	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:1367
+alp	labs	ALIGNED	ricu 0.6.3 concept alp			src/easyicu/data/concept-dict.json:1591 ; ricu/extdata/config/concept-dict.json:397
+alt	labs	ALIGNED	ricu 0.6.3 concept alt			src/easyicu/data/concept-dict.json:1664 ; ricu/extdata/config/concept-dict.json:463
+amiodarone	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:1737
+ammonia	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:30642
+amylase	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/enzyme.sql		Caps amylase at 3000 U/L. The SQL extraction has no upper amylase filter.	src/easyicu/data/concept-dict.json:30717 ; mimic-code/mimic-iv/concepts_duckdb/measurement/enzyme.sql:11
+angiotensin_ii_rate	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:41833
+angiotensin_ii_rate_max	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:45495
+anion_gap	labs	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/chemistry.sql		The component extrema may come from different draws.	src/easyicu/data/concept-dict.json:2005 ; src/easyicu/concept/callbacks.py:2514 ; mimic-code/mimic-iv/concepts_duckdb/measurement/chemistry.sql:11
+apache_iv	scores	ALIGNED	Zimmerman et al., APACHE IV (Critical Care Medicine, 2006)			src/easyicu/data/concept-dict.json:30562 ; doi:10.1097/01.CCM.0000215112.84523.F0:Methods
+apache_iv_pred_hosp_mort	scores	ALIGNED	Zimmerman et al., APACHE IV (Critical Care Medicine, 2006)			src/easyicu/data/concept-dict.json:30593 ; doi:10.1097/01.CCM.0000215112.84523.F0:Methods
+apixaban	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:2037
+aspirin	meds	NO_REFERENCE		official derived table (candidate): mimiciv_derived.nsaid.nsaid [HIGH]		src/easyicu/data/concept-dict.json:2074
+ast	labs	ALIGNED	ricu 0.6.3 concept ast			src/easyicu/data/concept-dict.json:2245 ; ricu/extdata/config/concept-dict.json:529
+avpu	scores	ALIGNED	ricu 0.6.3 concept avpu			src/easyicu/data/concept-dict.json:2318 ; ricu/extdata/config/concept-dict.json:595
+basos	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept basos		Requires percent units in eICU and adds a SICdb manual differential source.	src/easyicu/data/concept-dict.json:2326 ; ricu/extdata/config/concept-dict.json:603
+be	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept be		Requires arterial specimens, prioritizes laboratory channels, and negates eICU base deficit.	src/easyicu/data/concept-dict.json:2411 ; ricu/extdata/config/concept-dict.json:668
+be_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.baseexcess, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42009
+beta2_microglobulin_urine	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39756
+bicar	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bicar		Adds a MIMIC-IV arterial blood-gas source and an eICU HCO3 label, requires arterial AUMC samples, and removes SICdb selectors.	src/easyicu/data/concept-dict.json:2559 ; ricu/extdata/config/concept-dict.json:737
+bicarb	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bicar		Uses the bicarbonate definition with arterial AUMC filtering, an extra eICU label and MIMIC-IV source, and fewer SICdb selectors.	src/easyicu/data/concept-dict.json:2658 ; ricu/extdata/config/concept-dict.json:737
+bicarbonate	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:2760
+bili	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bili		Adds a MIMIC-IV chart source and uses 1/17.1 instead of 0.058467 for AUMC and HiRID SI conversion.	src/easyicu/data/concept-dict.json:3012 ; ricu/extdata/config/concept-dict.json:804
+bili_dir	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bili_dir		Changes the AUMC selector and uses 1/17.1 instead of 0.058467 for AUMC and HiRID SI conversion.	src/easyicu/data/concept-dict.json:3095 ; ricu/extdata/config/concept-dict.json:873
+bmi	scores	UNDER_REVIEW	ricu 0.6.3 concept bmi		The declared BMI bounds may differ from the enforced callback limits.	src/easyicu/data/concept-dict.json:3165 ; src/easyicu/concept/callbacks.py:2483 ; ricu/extdata/config/concept-dict.json:942
+bnd	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bnd		Requires percent units in eICU and adds a SICdb source.	src/easyicu/data/concept-dict.json:3179 ; ricu/extdata/config/concept-dict.json:951
+bnp	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34430
+bps	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:41986
+bun	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept bun		Uses different conversion factors for urea in AUMC, HiRID, and SICdb.	src/easyicu/data/concept-dict.json:3264 ; ricu/extdata/config/concept-dict.json:1009
+bun_creatinine_ratio	scores	NO_REFERENCE			No eligible cited comparator for the configured ratio.	src/easyicu/data/concept-dict.json:31175
+bun_qc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:38303
+bun_raw	labs	NO_REFERENCE		official derived table (candidate): mimiciv_derived.chemistry.bun, eicu_pivoted.pivoted_lab.bun [MEDIUM]		src/easyicu/data/concept-dict.json:38229
+ca	labs	UNDER_REVIEW	ricu 0.6.3 concept ca		The eICU exclusion may discard the mmol/L rows before conversion.	src/easyicu/data/concept-dict.json:3337 ; src/easyicu/concept/callback_apply.py:904 ; ricu/extdata/config/concept-dict.json:1079
+cai	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept cai		Uses the AUMC actual-pH channel and adds an eICU conversion.	src/easyicu/data/concept-dict.json:3426 ; ricu/extdata/config/concept-dict.json:1151
+cai_ph74	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:38620
+calcium_iv	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:3506
+cam_icu	scores	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_score.delirium_scale, eicu_pivoted.pivoted_score.delirium_score [LOW]		src/easyicu/data/concept-dict.json:42267
+cholesterol	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34534
+ci	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.ci [LOW]		src/easyicu/data/concept-dict.json:40332
+cisatracurium	meds	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/neuroblock.sql		Reports positive-dose start-hour exposure including boluses, excludes rewritten inputs, and does not emit raw dose intervals.	src/easyicu/data/concept-dict.json:3840 ; src/easyicu/concept/callback_apply.py:1101 ; mimic-code/mimic-iv/concepts_duckdb/medication/neuroblock.sql:6
+ck	labs	ALIGNED	ricu 0.6.3 concept ck			src/easyicu/data/concept-dict.json:4051 ; ricu/extdata/config/concept-dict.json:1218
+ckmb	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept ckmb		Excludes the HiRID activity source and replaces the AUMC activity selector with a mass selector.	src/easyicu/data/concept-dict.json:4124 ; ricu/extdata/config/concept-dict.json:1284
+ckmb_activity	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:39504
+ckmb_hirid_raw	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:4183
+cl	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept cl		Adds an AUMC chloride selector to the ricu mapping.	src/easyicu/data/concept-dict.json:4200 ; ricu/extdata/config/concept-dict.json:1350
+co	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.co [LOW]		src/easyicu/data/concept-dict.json:33451
+co2_tidal	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40714
+colloid_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:42287
+compliance	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:4282
+corrected_calcium	labs	UNDER_REVIEW	Payne et al., BMJ (1973)		Verify the basis for the 0.8 albumin coefficient compared with Payne's original 1.0.	src/easyicu/data/concept-dict.json:31236 ; src/easyicu/concept/callbacks.py:9089 ; doi:10.1136/bmj.4.5893.643:p643
+cort	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept cort		Adds eICU, MIMIC-III, and SICdb sources and uses administered eMAR events in MIMIC-IV.	src/easyicu/data/concept-dict.json:4357 ; ricu/extdata/config/concept-dict.json:1417
+cortisol	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34314
+crea	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept crea		Raises the upper creatinine bound, adds selectors, and gives laboratory sources priority over charted values.	src/easyicu/data/concept-dict.json:4540 ; ricu/extdata/config/concept-dict.json:1441
+crea_clearance_measured	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39790
+crea_qc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:38455
+crea_raw	labs	NO_REFERENCE		official derived table (candidate): mimiciv_derived.chemistry.creatinine, eicu_pivoted.pivoted_lab.creatinine [MEDIUM]		src/easyicu/data/concept-dict.json:38318
+crp	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept crp		Caps eICU values and adds SICdb C-reactive protein selectors and a conversion.	src/easyicu/data/concept-dict.json:4677 ; ricu/extdata/config/concept-dict.json:1510
+crrt_blood_flow	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:39996 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:56
+crrt_blood_flow_set	scores	NO_REFERENCE		official derived table (candidate): mimiciv_derived.crrt.blood_flow [HIGH]		src/easyicu/data/concept-dict.json:40051
+crrt_citrate_flow	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:40095 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+crrt_dialysate_flow	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:40118 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+crrt_dilution_mode_set	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:42671
+crrt_mode_input	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:11446 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+crrt_replacement_flow	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:40150 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+crrt_replacement_flow_set	scores	NO_REFERENCE		official derived table (candidate): mimiciv_derived.crrt.replacement_rate [HIGH]		src/easyicu/data/concept-dict.json:40199
+crrt_replacement_post_flow	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:40222 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+crrt_replacement_post_flow_set	scores	NO_REFERENCE		official derived table (candidate): mimiciv_derived.crrt.postfilter_replacement_rate [HIGH]		src/easyicu/data/concept-dict.json:40254
+crrt_replacement_pre_flow	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:40277 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+crrt_replacement_pre_flow_set	scores	NO_REFERENCE		official derived table (candidate): mimiciv_derived.crrt.prefilter_replacement_rate [HIGH]		src/easyicu/data/concept-dict.json:40309
+crystalloid_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:42695
+cvp	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:4757
+cvp_qc	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:38776
+cvp_raw	vitresp	UNDER_REVIEW			An AUMC selector may apply a lower bound above the declared concept minimum.	src/easyicu/data/concept-dict.json:4776
+d_dimer	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/coagulation.sql		Adds a MIMIC-IV D-dimer selector and applies an upper bound.	src/easyicu/data/concept-dict.json:30788 ; mimic-code/mimic-iv/concepts_duckdb/measurement/coagulation.sql:8
+dbp	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dbp		Raises the lower bound, prioritizes invasive over noninvasive channels, and expands selected database mappings.	src/easyicu/data/concept-dict.json:4909 ; ricu/extdata/config/concept-dict.json:1574
+dbp_invasive	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital.ibp_diastolic [LOW]		src/easyicu/data/concept-dict.json:36012
+dbp_nibp	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/vitalsign.sql		Applies narrower MIMIC-IV bounds and adds other databases.	src/easyicu/data/concept-dict.json:36159 ; mimic-code/mimic-iv/concepts_duckdb/measurement/vitalsign.sql:29
+death	scores	UNDER_REVIEW			The report escalates this concept. Comparison excluded from U4.	src/easyicu/data/concept-dict.json:5171
+delirium_positive	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:835
+delirium_tx	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:1398
+delirium_tx_evidence	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:1405
+delirium_tx_proxy	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:1418
+dex	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dex		Changes AUMC volume and timing filters, requires eICU infusion evidence, and excludes rewritten MetaVision inputs.	src/easyicu/data/concept-dict.json:5262 ; ricu/extdata/config/concept-dict.json:1712
+dexamethasone	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:5579
+dexmedetomidine	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:5764
+dextrose50	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:5997
+diastolic_shock_index	vitresp	DEFINITION_DIFFERENCE	Ospina-Tascón et al., diastolic shock index		Divides independently aggregated hourly maximum heart rate by minimum diastolic pressure. The study pairs measurements at defined time points.	src/easyicu/data/concept-dict.json:31159 ; doi:10.1186/s13613-020-00658-8:Study design
+diltiazem	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:6207
+dobu60	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dobu60		Uses per-infusion minute expansion and inherits EasyICU’s dobutamine rate and duration definitions.	src/easyicu/data/concept-dict.json:6421 ; ricu/extdata/config/concept-dict.json:2035
+dobu_dur	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dobu_dur		Merges short MetaVision and AUMC gaps and reconstructs CareVue spans with stop markers and a gap limit.	src/easyicu/data/concept-dict.json:6436 ; ricu/extdata/config/concept-dict.json:1835
+dobu_rate	meds	UNDER_REVIEW	ricu 0.6.3 concept dobu_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:6615 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:1934
+dobu_rate_max	meds	UNDER_REVIEW	ricu 0.6.3 concept dobu_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:45559 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:1934
+dopa60	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dopa60		Uses per-infusion minute expansion and inherits EasyICU’s dopamine rate and duration definitions.	src/easyicu/data/concept-dict.json:6770 ; ricu/extdata/config/concept-dict.json:2223
+dopa_dur	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept dopa_dur		Merges short gaps, applies status filters, and omits a CareVue milrinone selector.	src/easyicu/data/concept-dict.json:6785 ; ricu/extdata/config/concept-dict.json:2043
+dopa_rate	meds	UNDER_REVIEW	ricu 0.6.3 concept dopa_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:6949 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:2131
+dopa_rate_max	meds	UNDER_REVIEW	ricu 0.6.3 concept dopa_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:45716 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:2131
+driving_pres	ventout	DEFINITION_DIFFERENCE	Amato et al., NEJM (2015)		Uses paired peak inspiratory pressure and PEEP; Amato defines driving pressure from plateau pressure and PEEP.	src/easyicu/data/concept-dict.json:7091 ; doi:10.1056/NEJMsa1410639:p748
+driving_pres_controlled	ventout	UNDER_REVIEW	Amato et al., NEJM (2015)		Hourly pressure extrema may be unpaired, and breath sequence may carry across excluded states.	src/easyicu/data/concept-dict.json:35457 ; src/easyicu/concept/callbacks.py:8147 ; doi:10.1056/NEJMsa1410639:p748
+ecmo	vitresp	UNDER_REVIEW	SOFA-2 (JAMA, 2025)		Mapped MIMIC-IV channels may be omitted and eICU text may admit negated evidence.	src/easyicu/data/concept-dict.json:7105 ; doi:10.1001/jama.2025.20516:Table 2
+ecmo_blood_flow	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40378
+ecmo_fio2	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40413
+ecmo_indication	vitresp	DEFINITION_DIFFERENCE	SOFA-2 (JAMA, 2025)		Infers organ attribution from circuit mode (VV respiratory, VA/VAV cardiovascular). SOFA-2 uses the clinical indication for support.	src/easyicu/data/concept-dict.json:7239 ; doi:10.1001/jama.2025.20516:Table 2
+ecmo_pump_speed	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40458
+ecmo_sweep_flow	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40504
+ecmo_type	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:44204
+egcs	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept egcs		Adds an AUMC eye-response selector and coded eICU eye-response channels.	src/easyicu/data/concept-dict.json:7268 ; ricu/extdata/config/concept-dict.json:2231
+egfr	scores	UNDER_REVIEW	Inker et al., CKD-EPI (NEJM, 2021)		Missing or unknown sex may fall through to the male coefficient.	src/easyicu/data/concept-dict.json:33172 ; src/easyicu/concept/callbacks.py:9118 ; doi:10.1056/NEJMoa2102953:Table 2
+enoxaparin	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:7367
+enoximone_rate	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:44243
+enoximone_rate_max	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:45860
+eos	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept eos		Adds an AUMC selector and SICdb manual differential source and requires percent units in eICU.	src/easyicu/data/concept-dict.json:7588 ; ricu/extdata/config/concept-dict.json:2297
+epi60	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept epi60		Uses per-infusion minute expansion and inherits EasyICU’s epinephrine rate and duration definitions.	src/easyicu/data/concept-dict.json:7679 ; ricu/extdata/config/concept-dict.json:2562
+epi_dur	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept epi_dur		Merges short gaps, applies status filters, and restricts HiRID epinephrine to the perfusor source.	src/easyicu/data/concept-dict.json:7694 ; ricu/extdata/config/concept-dict.json:2362
+epi_rate	meds	UNDER_REVIEW	ricu 0.6.3 concept epi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:7879 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:2461
+epi_rate_max	meds	UNDER_REVIEW	ricu 0.6.3 concept epi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:45902 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:2461
+esketamine	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41267
+esmolol	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:8065
+esr	labs	ALIGNED	ricu 0.6.3 concept esr			src/easyicu/data/concept-dict.json:8220 ; ricu/extdata/config/concept-dict.json:2570
+esrd_dialysis	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:97
+etco2	ventout	DEFINITION_DIFFERENCE	ricu 0.6.3 concept etco2		Shares ricu's AUMC conversion and bounds. EasyICU omits one MIMIC-III selector present in ricu.	src/easyicu/data/concept-dict.json:8296 ; ricu/extdata/config/concept-dict.json:2616
+etco2_qc	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:37823
+etco2_raw	ventout	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_o2.etco2 [LOW]	Opt-in unbounded sibling with the same source normalization. VERIFY found no direct ricu or mimic-code counterpart.	src/easyicu/data/concept-dict.json:37714 ; src/easyicu/datasource.py:3670
+ett_gcs	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept ett_gcs		Adds AUMC and SICdb evidence and expands eICU sedation evidence.	src/easyicu/data/concept-dict.json:8404 ; ricu/extdata/config/concept-dict.json:2663
+evlwi	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:40539
+fena	scores	ALIGNED	Espinel, JAMA (1976)			src/easyicu/data/concept-dict.json:39310 ; Espinel, JAMA 236:579-581
+fentanyl	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:8501
+fentanyl_rate	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:8792
+ferritin	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:30854
+feurea	scores	ALIGNED	Carvounis et al., Kidney International (2002)			src/easyicu/data/concept-dict.json:39334 ; Carvounis et al., Kidney International 62:2223-2229
+ffp	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:8978
+ffp_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:44283
+fgn	labs	ALIGNED	ricu 0.6.3 concept fgn			src/easyicu/data/concept-dict.json:9136 ; ricu/extdata/config/concept-dict.json:2726
+fio2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept fio2		Expands AUMC, MIMIC, and SICdb sources and applies eICU channel priority and explicit bounds.	src/easyicu/data/concept-dict.json:9209 ; ricu/extdata/config/concept-dict.json:2795
+fio2_chart	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/bg.sql		Uses the charted FiO2 channel with different bounds and coverage beyond MIMIC-IV.	src/easyicu/data/concept-dict.json:9421 ; mimic-code/mimic-iv/concepts_duckdb/measurement/bg.sql:77
+fio2_lab	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/bg.sql		Uses the laboratory FiO2 channel with different bounds and coverage beyond MIMIC-IV.	src/easyicu/data/concept-dict.json:9565 ; mimic-code/mimic-iv/concepts_duckdb/measurement/bg.sql:36
+fio2_set	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Applies EasyICU bounds and returns the hourly median ventilator setting.	src/easyicu/data/concept-dict.json:2 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:46
+fluid_balance	ventout	UNDER_REVIEW			An empty urine series may suppress the balance calculation.	src/easyicu/data/concept-dict.json:9624
+fluid_balance_cumulative	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:9656
+ft4	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34931
+furosemide	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:9671
+furosemide_active	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41512
+gcs	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept gcs		Extends component sources and clips eICU pre-admission RASS used for sedation handling.	src/easyicu/data/concept-dict.json:9927 ; ricu/extdata/config/concept-dict.json:2891
+gedvi	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:40574
+gef	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:40609
+ggt	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/enzyme.sql		Caps GGT at 5000 U/L. The SQL extraction has no upper GGT filter.	src/easyicu/data/concept-dict.json:33562 ; mimic-code/mimic-iv/concepts_duckdb/measurement/enzyme.sql:17
+glu	labs	ALIGNED	ricu 0.6.3 concept glu			src/easyicu/data/concept-dict.json:9948 ; ricu/extdata/config/concept-dict.json:2900
+hba1c	labs	UNDER_REVIEW	ricu 0.6.3 concept hba1c		The AUMC offset may be applied to values already reported as percentages.	src/easyicu/data/concept-dict.json:10047 ; src/easyicu/utils/callback_utils.py:299 ; ricu/extdata/config/concept-dict.json:2979
+hbco	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept hbco		Applies percent units and bounds and adds charted and SICdb sources.	src/easyicu/data/concept-dict.json:10102 ; ricu/extdata/config/concept-dict.json:3015
+hct	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept hct		Scales AUMC fractional hematocrit to percentages conditionally. Ricu always multiplies by 100.	src/easyicu/data/concept-dict.json:10174 ; src/easyicu/utils/callback_utils.py:368 ; ricu/extdata/config/concept-dict.json:3051
+hct_qc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:38058
+hct_raw	labs	NO_REFERENCE		official derived table (candidate): mimiciv_derived.complete_blood_count.hematocrit, eicu_pivoted.pivoted_lab.hematocrit [MEDIUM]		src/easyicu/data/concept-dict.json:37989
+hdl	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34598
+height	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept height		Applies eICU height quality control and excludes a MIMIC-III selector present in ricu.	src/easyicu/data/concept-dict.json:10242 ; ricu/extdata/config/concept-dict.json:3111
+heparin	meds	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_infusion.heparin, eicu_pivoted.pivoted_med.heparin [LOW]		src/easyicu/data/concept-dict.json:10355
+hgb	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept hgb		Adds blood-gas and charted hemoglobin channels with laboratory priority.	src/easyicu/data/concept-dict.json:10623 ; ricu/extdata/config/concept-dict.json:3183
+hgb_qc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:37974
+hgb_raw	labs	NO_REFERENCE		official derived table (candidate): mimiciv_derived.complete_blood_count.hemoglobin, mimiciv_derived.bg.hemoglobin, eicu_pivoted.pivoted_lab.hemoglobin [MEDIUM]		src/easyicu/data/concept-dict.json:37838
+hr	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept hr		Prioritizes monitor data over charted values and expands AUMC, eICU, and SICdb mappings.	src/easyicu/data/concept-dict.json:10758 ; ricu/extdata/config/concept-dict.json:3252
+hydromorphone	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41302
+icp	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/icp.sql		Applies different bounds to the same MIMIC-IV chart sources.	src/easyicu/data/concept-dict.json:34003 ; mimic-code/mimic-iv/concepts_duckdb/measurement/icp.sql:8
+icu_unit_type	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:1142
+il6	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:39565
+infection_icd	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:10877
+inr_pt	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept inr_pt		Adds AUMC and SICdb selectors and converts one AUMC prothrombin-time channel to a ratio.	src/easyicu/data/concept-dict.json:10906 ; ricu/extdata/config/concept-dict.json:3319
+ins	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept ins		Changes overlap allocation and status filtering, applies source-specific unit handling, and adds SICdb.	src/easyicu/data/concept-dict.json:10989 ; ricu/extdata/config/concept-dict.json:3376
+insp_time	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40747
+insulin	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:11163
+intra_abdominal_pres	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.iap [LOW]		src/easyicu/data/concept-dict.json:39825
+iron	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34735
+k	labs	ALIGNED	ricu 0.6.3 concept k			src/easyicu/data/concept-dict.json:11347 ; ricu/extdata/config/concept-dict.json:3456
+kdigo_aki	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_stages.sql		Uses broad active RRT, ICU-stay smoothing, and urine output based on trimmed collection intervals.	src/easyicu/data/concept-dict.json:11500 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_stages.sql:2
+kdigo_creat	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_creatinine.sql		Leaves stage unavailable without a prior baseline and uses ICU-stay-attributed labs and a floating-point tolerance.	src/easyicu/data/concept-dict.json:11520 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_creatinine.sql:2
+kdigo_creatinine_input	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_creatinine.sql		Uses ICU-stay-attributed creatinine with a pre-ICU lookback and multiple selectors.	src/easyicu/data/concept-dict.json:11468 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_creatinine.sql:2
+kdigo_uo	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Trims collection intervals, caps intermeasurement gaps, and uses a single weight for the ICU stay.	src/easyicu/data/concept-dict.json:11536 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+kdigo_urine_input	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/urine_output.sql			src/easyicu/data/concept-dict.json:11485 ; mimic-code/mimic-iv/concepts_duckdb/measurement/urine_output.sql:2
+ketamine	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:11553
+kidney_tx	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:125
+labetalol	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:11700
+lact	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept lact		Adds HiRID venous lactate selectors and substitutes a SICdb selector.	src/easyicu/data/concept-dict.json:11910 ; ricu/extdata/config/concept-dict.json:3523
+lact_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.lactate, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42037
+ldh	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/enzyme.sql		Caps LDH at 20000 U/L. The SQL extraction has no upper LDH filter.	src/easyicu/data/concept-dict.json:30925 ; mimic-code/mimic-iv/concepts_duckdb/measurement/enzyme.sql:18
+ldl	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34662
+levetiracetam	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:11993
+levosimendan	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:41895
+lipase	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:30994
+loop_diuretic	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:36259
+loop_diuretic_furosemide_eq	meds	UNDER_REVIEW			Uses the documented IV-furosemide-equivalent scale with route-specific factors. No direct ricu or mimic-code comparator was identified.	src/easyicu/data/concept-dict.json:37091 ; VERIFY_meds.md:13
+lorazepam	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:12231
+los_hosp	scores	ALIGNED	ricu 0.6.3 concept los_hosp			src/easyicu/data/concept-dict.json:12426 ; ricu/extdata/config/concept-dict.json:3590
+los_icu	scores	ALIGNED	ricu 0.6.3 concept los_icu			src/easyicu/data/concept-dict.json:12471 ; ricu/extdata/config/concept-dict.json:3635
+lymph	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept lymph		Excludes an unresolved HiRID channel, requires percent units in eICU, and adds a SICdb source.	src/easyicu/data/concept-dict.json:12536 ; ricu/extdata/config/concept-dict.json:3693
+lymph_abs	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/blood_differential.sql		Adds a unit-filtered chart source and upper bound and omits the SQL percentage-times-WBC fallback.	src/easyicu/data/concept-dict.json:39582 ; mimic-code/mimic-iv/concepts_duckdb/measurement/blood_differential.sql:28
+magnesium_iv	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:12624
+mannitol	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:12945
+map	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept map		Raises the lower bound, prioritizes invasive pressure, and changes database mappings.	src/easyicu/data/concept-dict.json:13152 ; ricu/extdata/config/concept-dict.json:3767
+map_invasive	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital.ibp_mean [LOW]		src/easyicu/data/concept-dict.json:35483
+map_nibp	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/vitalsign.sql		Applies narrower MIMIC-IV bounds and adds other databases.	src/easyicu/data/concept-dict.json:35661 ; mimic-code/mimic-iv/concepts_duckdb/measurement/vitalsign.sql:30
+mch	labs	ALIGNED	ricu 0.6.3 concept mch			src/easyicu/data/concept-dict.json:13442 ; ricu/extdata/config/concept-dict.json:3844
+mchc	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept mchc		Uses a different HiRID conversion factor for g/L to g/dL.	src/easyicu/data/concept-dict.json:13509 ; ricu/extdata/config/concept-dict.json:3911
+mcv	labs	ALIGNED	ricu 0.6.3 concept mcv			src/easyicu/data/concept-dict.json:13583 ; ricu/extdata/config/concept-dict.json:3980
+mean_airway_pres	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:13650
+mech_circ_support	vitresp	ALIGNED	SOFA-2 (JAMA, 2025)			src/easyicu/data/concept-dict.json:13742 ; doi:10.1001/jama.2025.20516:Table 2
+mech_vent	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept mech_vent		Distinguishes invasive and noninvasive support, adds database coverage, and filters cancelled MIMIC-IV procedures.	src/easyicu/data/concept-dict.json:13952 ; ricu/extdata/config/concept-dict.json:4047
+mech_vent_opioid_sensitivity	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:38859
+mech_vent_rule	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:38823
+meropenem	meds	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic [HIGH]		src/easyicu/data/concept-dict.json:14325
+methadone	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41346
+methb	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept methb		Adds an AUMC methemoglobin selector and a SICdb source.	src/easyicu/data/concept-dict.json:14518 ; ricu/extdata/config/concept-dict.json:4086
+mews	scores	ALIGNED	ricu 0.6.3 concept mews			src/easyicu/data/concept-dict.json:14590 ; ricu/extdata/config/concept-dict.json:4146
+mg	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept mg		Multiplies eICU mEq/L by 1.215 before reporting mg/dL. Ricu divides by 1.215.	src/easyicu/data/concept-dict.json:14604 ; ricu/extdata/config/concept-dict.json:4154
+mgcs	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept mgcs		Adds an AUMC motor-response selector and coded eICU motor-response channels.	src/easyicu/data/concept-dict.json:14681 ; ricu/extdata/config/concept-dict.json:4226
+midazolam	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:14782
+midazolam_rate	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:15048
+milrinone	meds	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/milrinone.sql		Reports positive-dose start-hour exposure and excludes rewritten inputs. The SQL returns raw rate and amount intervals.	src/easyicu/data/concept-dict.json:15201 ; src/easyicu/concept/callback_apply.py:1101 ; mimic-code/mimic-iv/concepts_duckdb/medication/milrinone.sql:7
+milrinone_rate	meds	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/milrinone.sql		eICU selectors use microgram units. MIMIC-IV SQL exposes interval rates. Verify equivalence to EasyICU's hourly active-rate rule.	src/easyicu/data/concept-dict.json:44364 ; mimic-code/mimic-iv/concepts_duckdb/medication/milrinone.sql:2-7
+milrinone_rate_max	meds	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/milrinone.sql		eICU selectors use microgram units. MIMIC-IV SQL exposes interval rates. Verify equivalence to EasyICU's hourly maximum rule.	src/easyicu/data/concept-dict.json:46089 ; mimic-code/mimic-iv/concepts_duckdb/medication/milrinone.sql:2-7
+minute_vol	ventout	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql			src/easyicu/data/concept-dict.json:15403 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:40
+minute_vol_qc	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:38804
+minute_vol_raw	ventout	NO_REFERENCE		official derived table (candidate): mimiciv_derived.ventilator_setting.minute_volume [HIGH]		src/easyicu/data/concept-dict.json:38785
+minute_vol_spont	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40770
+modified_shock_index	vitresp	ALIGNED	Liu et al., modified shock index			src/easyicu/data/concept-dict.json:31143 ; Liu et al., modified shock index:Methods
+monos	labs	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/blood_differential.sql			src/easyicu/data/concept-dict.json:33757 ; mimic-code/mimic-iv/concepts_duckdb/measurement/blood_differential.sql:43
+morphine	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:15498
+motor_response	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:730
+mpv	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:33917
+myoglobin	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:35025
+myoglobin_qc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:38605
+myoglobin_raw	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:38570
+na	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept na		Retains only one of ricu’s two SICdb sodium selectors.	src/easyicu/data/concept-dict.json:15757 ; ricu/extdata/config/concept-dict.json:4292
+na_qc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:38555
+na_raw	labs	NO_REFERENCE		official derived table (candidate): mimiciv_derived.chemistry.sodium, eicu_pivoted.pivoted_lab.sodium [MEDIUM]		src/easyicu/data/concept-dict.json:38470
+neostigmine	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:15841
+neut	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept neut		Combines HiRID segmented and band neutrophils, requires percent units in eICU, and adds a SICdb source.	src/easyicu/data/concept-dict.json:16013 ; ricu/extdata/config/concept-dict.json:4359
+neut_abs	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/blood_differential.sql		Adds unit-filtered chart sources and an upper bound and omits the SQL percentage-times-WBC fallback.	src/easyicu/data/concept-dict.json:39673 ; mimic-code/mimic-iv/concepts_duckdb/measurement/blood_differential.sql:38
+news	scores	ALIGNED	ricu 0.6.3 concept news			src/easyicu/data/concept-dict.json:16127 ; ricu/extdata/config/concept-dict.json:4432
+nicardipine	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:16143
+nitroglycerin	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:16374
+nlr	labs	DEFINITION_DIFFERENCE	Zahorec, Bratisl Lek Listy (2001)		Computes the ratio from hourly maximum neutrophil and minimum lymphocyte percentages. Zahorec used paired differential counts.	src/easyicu/data/concept-dict.json:31194 ; src/easyicu/concept/callbacks.py:9058 ; PMID:11723675:Abstract/Methods
+norepi60	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi60		Uses per-infusion minute expansion and inherits EasyICU’s norepinephrine rate and duration definitions.	src/easyicu/data/concept-dict.json:16576 ; ricu/extdata/config/concept-dict.json:4647
+norepi_dur	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi_dur		Merges short gaps, adds an eICU order-span fallback, and removes a HiRID norepinephrine selector.	src/easyicu/data/concept-dict.json:16591 ; ricu/extdata/config/concept-dict.json:4440
+norepi_equiv	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept norepi_equiv		Adds bounds and uses EasyICU’s active-time-weighted vasopressor inputs.	src/easyicu/data/concept-dict.json:16953 ; ricu/extdata/config/concept-dict.json:4539
+norepi_order_dur	meds	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_med.drugorderoffset, eicu_pivoted.pivoted_med.drugstopoffset, eicu_pivoted.pivoted_med.norepinephrine [LOW]		src/easyicu/data/concept-dict.json:16857
+norepi_rate	meds	UNDER_REVIEW	ricu 0.6.3 concept norepi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:16969 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:4546
+norepi_rate_max	meds	UNDER_REVIEW	ricu 0.6.3 concept norepi_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:46182 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:4546
+nsaid	meds	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/nsaid.sql		The MIMIC-IV selectors may capture only one NSAID exposure channel.	src/easyicu/data/concept-dict.json:41706 ; mimic-code/mimic-iv/concepts_duckdb/medication/nsaid.sql:48
+ntprobnp	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/cardiac_marker.sql		EasyICU imposes an upper concentration bound. MIMIC-IV SQL projects the numeric result by specimen without that ceiling.	src/easyicu/data/concept-dict.json:33944 ; mimic-code/mimic-iv/concepts_duckdb/measurement/cardiac_marker.sql:10-14
+o2_flow	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/oxygen_delivery.sql		Uses one MIMIC-IV flow channel and caps values. The SQL materializes primary and additional flow channels.	src/easyicu/data/concept-dict.json:37409 ; mimic-code/mimic-iv/concepts_duckdb/measurement/oxygen_delivery.sql:58
+o2sat	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept o2sat		Omits selected chart or alarm channels and applies arterial specimen filtering to blood-gas values.	src/easyicu/data/concept-dict.json:17151 ; ricu/extdata/config/concept-dict.json:4655
+octreotide	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:17317
+osmolality	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:31065
+other_output_ml	ventout	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_uo.outputtotal, eicu_pivoted.pivoted_uo.urineoutput [LOW]		src/easyicu/data/concept-dict.json:31255
+other_vaso	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:1130
+oxycodone	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41414
+oxygenation_index	vitresp	ALIGNED	Ortiz et al.; PALICC			src/easyicu/data/concept-dict.json:33154 ; PALICC:Oxygenation index
+packed_rbc	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:17462
+packed_rbc_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:44455
+pafi	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept pafi		Uses median FiO2, does not impute room air for missing FiO2, and changes matching and bounds.	src/easyicu/data/concept-dict.json:17625 ; ricu/extdata/config/concept-dict.json:4760
+pantoprazole	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:17641
+pap_dia	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.padiastolic [LOW]		src/easyicu/data/concept-dict.json:33289
+pap_mean	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.pamean [LOW]		src/easyicu/data/concept-dict.json:33370
+pap_sys	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.pasystolic [LOW]		src/easyicu/data/concept-dict.json:33208
+parenteral_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:44553
+pawp	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.paop [LOW]		src/easyicu/data/concept-dict.json:34241
+pc_above_peep_set	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40814
+pco2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept pco2		Requires arterial samples, prioritizes laboratory sources, and converts AUMC kPa to mmHg.	src/easyicu/data/concept-dict.json:17974 ; ricu/extdata/config/concept-dict.json:4769
+pco2_mixed_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.pco2, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42083
+pco2_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.pco2, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42111
+pct	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34381
+peep	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Uses set PEEP alone, with a tighter bound and hourly median aggregation. The SQL pools set and total PEEP with MAX.	src/easyicu/data/concept-dict.json:18102 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:45
+peep_intrinsic	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40857
+peep_set	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Separates set PEEP from the pooled SQL field and applies tighter bounds.	src/easyicu/data/concept-dict.json:18246 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:45
+peep_total	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Separates total PEEP from the pooled SQL field and applies tighter bounds.	src/easyicu/data/concept-dict.json:18344 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:45
+persistent_critical_illness	scores	ALIGNED	Iwashyna et al., Lancet Respiratory Medicine (2016)			src/easyicu/data/concept-dict.json:33194 ; Iwashyna et al., Lancet Respir Med:Methods
+ph	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept ph		Requires arterial specimens, prioritizes laboratory sources, and adds charted channels.	src/easyicu/data/concept-dict.json:18426 ; ricu/extdata/config/concept-dict.json:4836
+ph_dialysis	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:153
+ph_kidney_tx	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:181
+ph_mixed_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.ph, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42139
+ph_qc	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:38214
+ph_raw	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.ph, eicu_pivoted.pivoted_bg.ph [MEDIUM]		src/easyicu/data/concept-dict.json:38073
+ph_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.ph, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42166
+phenytoin	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:18566
+phn_rate	meds	UNDER_REVIEW	ricu 0.6.3 concept phn_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:18744 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:4902
+phn_rate_max	meds	UNDER_REVIEW	ricu 0.6.3 concept phn_rate		The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:46365 ; src/easyicu/utils/callback_utils.py:3206 ; ricu/extdata/config/concept-dict.json:4902
+phos	labs	ALIGNED	ricu 0.6.3 concept phos			src/easyicu/data/concept-dict.json:18909 ; ricu/extdata/config/concept-dict.json:4985
+pip	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:18982
+piperacillin_tazobactam	meds	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic [HIGH]		src/easyicu/data/concept-dict.json:41637
+piritramide	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41232
+plateau_pres	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Filters plateau measurements against peak inspiratory pressure and PEEP before applying concept bounds.	src/easyicu/data/concept-dict.json:19087 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:44
+plateau_pres_raw	ventout	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql			src/easyicu/data/concept-dict.json:19107 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:44
+platelet_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:45121
+platelets	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:19183
+plr	labs	UNDER_REVIEW			The report’s British Journal of Surgery citation could not be matched to the cited platelet-to-lymphocyte study.	src/easyicu/data/concept-dict.json:31214 ; src/easyicu/concept/callbacks.py:9066
+plt	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept plt		Lowers the minimum and adds charted and laboratory sources with laboratory priority.	src/easyicu/data/concept-dict.json:19338 ; ricu/extdata/config/concept-dict.json:5055
+po2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept po2		Lowers the minimum, removes a SICdb selector, and adds arterial filtering and AUMC conversion.	src/easyicu/data/concept-dict.json:19461 ; ricu/extdata/config/concept-dict.json:5122
+po2_mixed_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.po2, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42202
+po2_venous	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.bg.po2, mimiciv_derived.bg.specimen [HIGH]		src/easyicu/data/concept-dict.json:42230
+potassium	labs	ALIGNED	ricu 0.6.3 concept k			src/easyicu/data/concept-dict.json:19595 ; ricu/extdata/config/concept-dict.json:3456
+potassium_iv	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:19681
+potassium_sparing_diuretic	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:36750
+ppv	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:40632
+prealbumin	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34990
+prone	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:40892
+propofol	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:19950
+propofol_rate	meds	UNDER_REVIEW			The eICU callback may relabel mg/kg/min as mcg/kg/min without converting the magnitude.	src/easyicu/data/concept-dict.json:20205 ; src/easyicu/utils/callback_utils.py:3206
+ps	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:20352
+pt	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept pt		Omits the AUMC selector used for INR and the SICdb Quick-percent selector.	src/easyicu/data/concept-dict.json:20445 ; ricu/extdata/config/concept-dict.json:5189
+ptt	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept ptt		Adds an AUMC PTT selector to the ricu mapping.	src/easyicu/data/concept-dict.json:20490 ; ricu/extdata/config/concept-dict.json:5247
+pulse_pressure	vitresp	NO_REFERENCE			No eligible cited comparator for subtraction after separate aggregation.	src/easyicu/data/concept-dict.json:20560
+qsofa	scores	ALIGNED	ricu 0.6.3 concept qsofa			src/easyicu/data/concept-dict.json:20580 ; ricu/extdata/config/concept-dict.json:5313
+ramsay	scores	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_score.sedation_scale, eicu_pivoted.pivoted_score.sedation_score [LOW]		src/easyicu/data/concept-dict.json:45234
+rass	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept rass		Adds eICU sedation labels and scale filtering and a SICdb RASS source.	src/easyicu/data/concept-dict.json:20592 ; ricu/extdata/config/concept-dict.json:5321
+rbc	labs	ALIGNED	ricu 0.6.3 concept rbc			src/easyicu/data/concept-dict.json:20683 ; ricu/extdata/config/concept-dict.json:5382
+rdw	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept rdw		Uses a different SICdb RDW selector.	src/easyicu/data/concept-dict.json:20745 ; ricu/extdata/config/concept-dict.json:5441
+remifentanil	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41130
+remifentanil_rate	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:45254
+renal_excl	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:209
+renal_resistive_index	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39847
+resp	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept resp		Omits two ricu MIMIC-IV selectors and adds eICU and AUMC channels and a HiRID lower bound.	src/easyicu/data/concept-dict.json:20806 ; ricu/extdata/config/concept-dict.json:5500
+resp_spont	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Adds a MIMIC-IV weaning source, gates units, and applies an upper bound.	src/easyicu/data/concept-dict.json:40926 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:39
+retic	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:35107
+rocuronium	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:20964
+rrt	scores	UNDER_REVIEW	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/rrt.sql		The cited SQL reads input events but has no output-events source as the report claims.	src/easyicu/data/concept-dict.json:21179 ; mimic-code/mimic-iv/concepts_duckdb/treatment/rrt.sql:15
+rrt_criteria	scores	ALIGNED	SOFA-2 (JAMA, 2025)			src/easyicu/data/concept-dict.json:21645 ; doi:10.1001/jama.2025.20516:Table 2
+rrt_modality	scores	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/treatment/crrt.sql			src/easyicu/data/concept-dict.json:45311 ; mimic-code/mimic-iv/concepts_duckdb/treatment/crrt.sql:2
+safi	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept safi		Uses pulse oximetry saturation and median FiO2 and does not fill missing FiO2 with room air.	src/easyicu/data/concept-dict.json:21666 ; ricu/extdata/config/concept-dict.json:5567
+samp	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept samp		Marks collected eICU specimens as positive regardless of culture result and removes AUMC selectors.	src/easyicu/data/concept-dict.json:21681 ; ricu/extdata/config/concept-dict.json:5575
+sao2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sao2		Requires arterial specimens, prioritizes laboratory values, and revises source mappings.	src/easyicu/data/concept-dict.json:21764 ; ricu/extdata/config/concept-dict.json:5634
+saps3	scores	UNDER_REVIEW	Moreno et al., SAPS 3 (Intensive Care Medicine, 2005)		EasyICU reads SICdb's native SAPS 3 field. Its calculation has yet to be verified against Moreno's published method.	src/easyicu/data/concept-dict.json:30624 ; doi:10.1007/s00134-005-2763-5:Methods
+sas	scores	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_score.sedation_scale, eicu_pivoted.pivoted_score.sedation_score [LOW]		src/easyicu/data/concept-dict.json:45337
+sbp	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sbp		Raises the lower bound, prioritizes invasive pressure, and changes database mappings.	src/easyicu/data/concept-dict.json:21904 ; ricu/extdata/config/concept-dict.json:5717
+sbp_invasive	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital.ibp_systolic [LOW]		src/easyicu/data/concept-dict.json:35765
+sbp_nibp	vitresp	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/vitalsign.sql		Applies narrower MIMIC-IV bounds and adds other databases.	src/easyicu/data/concept-dict.json:35912 ; mimic-code/mimic-iv/concepts_duckdb/measurement/vitalsign.sql:28
+scvo2	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:34173
+sedated_gcs	scores	UNDER_REVIEW			The declared MIMIC-IV selectors are empty and the entry has no callback.	src/easyicu/data/concept-dict.json:22166
+sep3	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sep3		Uses a SOFA rise above the running minimum and inherits EasyICU suspicion-of-infection and SOFA definitions.	src/easyicu/data/concept-dict.json:22178 ; ricu/extdata/config/concept-dict.json:5784
+sep3_sofa2	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:2
+sex	scores	ALIGNED	ricu 0.6.3 concept sex			src/easyicu/data/concept-dict.json:22204 ; ricu/extdata/config/concept-dict.json:5793
+shock_index	vitresp	DEFINITION_DIFFERENCE	Allgöwer and Burri, shock index		Uses hourly maximum heart rate and minimum systolic pressure selected independently. The reference ratio uses paired measurements.	src/easyicu/data/concept-dict.json:31127 ; doi:10.1055/s-0028-1106070:pp1947-1950
+sic_precondition_renal_dysfunction	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39358
+sirs	scores	ALIGNED	ricu 0.6.3 concept sirs			src/easyicu/data/concept-dict.json:22279 ; ricu/extdata/config/concept-dict.json:5865
+sofa	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa		Uses a different trailing hourly window and inherits EasyICU component definitions.	src/easyicu/data/concept-dict.json:22294 ; ricu/extdata/config/concept-dict.json:5873
+sofa2	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:22
+sofa2_cardio	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:90
+sofa2_cns	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:132
+sofa2_cns_ascertainment	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:188
+sofa2_cns_delirium_tx_ascertainment	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:170
+sofa2_cns_proxy_sensitivity	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:152
+sofa2_coag	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:62
+sofa2_liver	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:76
+sofa2_renal	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:206
+sofa2_resp	scores	UNDER_REVIEW			The five lane D reports do not cover this SOFA-2 entry.	src/easyicu/data/sofa2-dict.json:42
+sofa_cardio	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa_cardio		Gates peak vasopressor rate by exposure duration before applying cardiovascular SOFA thresholds.	src/easyicu/data/concept-dict.json:22318 ; ricu/extdata/config/concept-dict.json:5881
+sofa_cns	scores	ALIGNED	ricu 0.6.3 concept sofa_cns			src/easyicu/data/concept-dict.json:22361 ; ricu/extdata/config/concept-dict.json:5890
+sofa_coag	scores	ALIGNED	ricu 0.6.3 concept sofa_coag			src/easyicu/data/concept-dict.json:22370 ; ricu/extdata/config/concept-dict.json:5898
+sofa_liver	scores	ALIGNED	ricu 0.6.3 concept sofa_liver			src/easyicu/data/concept-dict.json:22380 ; ricu/extdata/config/concept-dict.json:5907
+sofa_renal	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa_renal		Adds scaled partial-window urine estimates and caps the gap between recorded urine outputs.	src/easyicu/data/concept-dict.json:22390 ; ricu/extdata/config/concept-dict.json:5916
+sofa_resp	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept sofa_resp		Uses median FiO2 and arterial PaO2 and leaves some hours without respiratory scores.	src/easyicu/data/concept-dict.json:22411 ; ricu/extdata/config/concept-dict.json:5925
+spo2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept spo2		Prioritizes monitor readings, removes selected alarm and AUMC sources, and adds eICU nurse charting.	src/easyicu/data/concept-dict.json:22429 ; ricu/extdata/config/concept-dict.json:5933
+sufentanil	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41175
+supp_o2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept supp_o2		Adds oxygen flow evidence and additional database sources.	src/easyicu/data/concept-dict.json:22545 ; ricu/extdata/config/concept-dict.json:6002
+susp_inf	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept susp_inf		Uses diagnosis and antibiotic evidence by default in eICU, collected-specimen flags, and episode-clipped cultures.	src/easyicu/data/concept-dict.json:22588 ; ricu/extdata/config/concept-dict.json:6010
+svo2	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.svo2 [LOW]		src/easyicu/data/concept-dict.json:34087
+svr	vitresp	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_vital_other.svr [LOW]		src/easyicu/data/concept-dict.json:40655
+svv	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:40678
+t4	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:35060
+tco2	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept tco2		Excludes eICU chemistry-panel bicarbonate, applies arterial filtering, and prioritizes laboratory sources.	src/easyicu/data/concept-dict.json:22610 ; ricu/extdata/config/concept-dict.json:6026
+temp	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept temp		Drops a MIMIC-IV selector, adds AUMC and eICU sources, and detects Fahrenheit values in eICU.	src/easyicu/data/concept-dict.json:22695 ; ricu/extdata/config/concept-dict.json:6073
+temp_qc	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:37699
+temp_raw	vitresp	NO_REFERENCE		official derived table (candidate): mimiciv_derived.vitalsign.temperature, eicu_pivoted.pivoted_vital.temperature [MEDIUM]		src/easyicu/data/concept-dict.json:37547
+terlipressin	vitresp	NO_REFERENCE				src/easyicu/data/concept-dict.json:41931
+tgcs	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept tgcs		Adds an eICU Glasgow Coma Scale total label to the ricu mapping.	src/easyicu/data/concept-dict.json:22846 ; ricu/extdata/config/concept-dict.json:6158
+thiazide_diuretic	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:36558
+tibc	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34798
+tidal_vol	ventout	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql			src/easyicu/data/concept-dict.json:22899 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:42
+tidal_vol_set	ventout	ALIGNED	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql			src/easyicu/data/concept-dict.json:23065 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:41
+tidal_vol_spont	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Adds a MIMIC-IV weaning source, gates units to mL, and applies an upper bound.	src/easyicu/data/concept-dict.json:40999 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:43
+tnt	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept tnt		Adds a HiRID troponin T selector and scales it to ng/mL.	src/easyicu/data/concept-dict.json:23159 ; ricu/extdata/config/concept-dict.json:6195
+tnt_hs	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:39536
+torasemide	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41606
+total_input_ml	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:23234
+total_protein	labs	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/chemistry.sql		EasyICU allows zero and aggregates by time bucket. MIMIC-IV SQL excludes zero and takes the specimen maximum.	src/easyicu/data/concept-dict.json:33846 ; mimic-code/mimic-iv/concepts_duckdb/measurement/chemistry.sql:10,25-28
+tramadol	meds	NO_REFERENCE				src/easyicu/data/concept-dict.json:41465
+transferrin	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34868
+transpulm_pres_exp	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:41042
+transpulm_pres_insp	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:41064
+tri	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept tri		Adds a MIMIC-IV Troponin I selector to the ricu mapping.	src/easyicu/data/concept-dict.json:28545 ; ricu/extdata/config/concept-dict.json:6263
+trig	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:33621
+tsh	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:33685
+uo_12h	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Trims collection intervals, caps gaps, and uses a single ICU-stay weight for the 12-hour rate.	src/easyicu/data/concept-dict.json:28601 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+uo_12h_covered_h	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Clips collection to the 12-hour window and breaks coverage across long gaps.	src/easyicu/data/concept-dict.json:38732 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+uo_12h_partial_window	ventout	NO_REFERENCE		official derived table (candidate): mimiciv_derived.kdigo_uo.uo_tm_12hr, mimiciv_derived.urine_output_rate.uo_tm_12hr [HIGH]		src/easyicu/data/concept-dict.json:38743
+uo_24h	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Trims collection intervals, caps gaps, and uses a single ICU-stay weight for the 24-hour rate.	src/easyicu/data/concept-dict.json:28618 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+uo_24h_covered_h	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Clips collection to the 24-hour window and breaks coverage across long gaps.	src/easyicu/data/concept-dict.json:38754 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+uo_24h_partial_window	ventout	NO_REFERENCE		official derived table (candidate): mimiciv_derived.kdigo_uo.uo_tm_24hr, mimiciv_derived.urine_output_rate.uo_tm_24hr [HIGH]		src/easyicu/data/concept-dict.json:38765
+uo_6h	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Trims collection intervals, caps gaps, and uses a single ICU-stay weight for the 6-hour rate.	src/easyicu/data/concept-dict.json:28635 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+uo_6h_covered_h	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql		Clips collection to the 6-hour window and breaks coverage across long gaps.	src/easyicu/data/concept-dict.json:38710 ; mimic-code/mimic-iv/concepts_duckdb/organfailure/kdigo_uo.sql:2
+uo_6h_partial_window	ventout	NO_REFERENCE		official derived table (candidate): mimiciv_derived.kdigo_uo.uo_tm_6hr, mimiciv_derived.urine_output_rate.uo_tm_6hr [HIGH]		src/easyicu/data/concept-dict.json:38721
+uric_acid	labs	NO_REFERENCE				src/easyicu/data/concept-dict.json:34470
+urine	ventout	DEFINITION_DIFFERENCE	ricu 0.6.3 concept urine		Uses a lower upper bound and changes source mappings, including rate-based HiRID extraction.	src/easyicu/data/concept-dict.json:28652 ; ricu/extdata/config/concept-dict.json:6314
+urine24	ventout	DEFINITION_DIFFERENCE	ricu 0.6.3 concept urine24		Requires full 24-hour coverage and caps gaps between measurements. Ricu allows shorter coverage and fills gaps.	src/easyicu/data/concept-dict.json:28861 ; ricu/extdata/config/concept-dict.json:6395
+urine24_available_at	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:38677
+urine24_covered_h	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/urine_output_rate.sql		Reports coverage after capping collection gaps and clipping to the 24-hour window.	src/easyicu/data/concept-dict.json:38666 ; mimic-code/mimic-iv/concepts_duckdb/measurement/urine_output_rate.sql:2
+urine24_est	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/score/sofa.sql		Scales partially observed urine to 24 hours under a collection-gap limit.	src/easyicu/data/concept-dict.json:38642 ; mimic-code/mimic-iv/concepts_duckdb/score/sofa.sql:2
+urine24_est_available_at	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:38688
+urine24_observed_ml	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/urine_output_rate.sql		Back-apportions measured urine across capped collection intervals and clips them to the 24-hour window.	src/easyicu/data/concept-dict.json:38655 ; mimic-code/mimic-iv/concepts_duckdb/measurement/urine_output_rate.sql:2
+urine24_uses_future	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:38699
+urine_cl	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39870
+urine_crea	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:38998
+urine_k	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39929
+urine_na	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:38884
+urine_osm	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39109
+urine_urea	scores	NO_REFERENCE				src/easyicu/data/concept-dict.json:39200
+vancomycin	meds	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic [HIGH]		src/easyicu/data/concept-dict.json:28874
+vancomycin_iv	meds	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic, mimiciv_derived.antibiotic.route [HIGH]		src/easyicu/data/concept-dict.json:41781
+vancomycin_piperacillin_tazobactam	meds	NO_REFERENCE		official derived table (candidate): mimiciv_derived.antibiotic.antibiotic, mimiciv_derived.antibiotic.route, mimiciv_derived.antibiotic.starttime, mimiciv_derived.antibiotic.stoptime [MEDIUM]		src/easyicu/data/concept-dict.json:41692
+vaso_ind	meds	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vaso_ind		Uses a Boolean union of duration and rate inputs. Ricu derives the indicator from duration inputs.	src/easyicu/data/concept-dict.json:29084 ; ricu/extdata/config/concept-dict.json:6403
+vco2	ventout	NO_REFERENCE				src/easyicu/data/concept-dict.json:41086
+vecuronium	meds	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/medication/neuroblock.sql		Reports positive-dose start-hour exposure including boluses, excludes rewritten inputs, and does not emit raw dose intervals.	src/easyicu/data/concept-dict.json:29106 ; src/easyicu/concept/callback_apply.py:1101 ; mimic-code/mimic-iv/concepts_duckdb/medication/neuroblock.sql:6
+vent_breath_seq	ventout	NO_REFERENCE		official derived table (candidate): mimiciv_derived.ventilator_setting.ventilator_mode, mimiciv_derived.ventilator_setting.ventilator_mode_hamilton [MEDIUM]		src/easyicu/data/concept-dict.json:35322
+vent_end	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vent_end		Expands ventilation-end sources and adds cancellation filtering.	src/easyicu/data/concept-dict.json:29234 ; ricu/extdata/config/concept-dict.json:6411
+vent_ind	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vent_ind		Uses invasive-only support and MIMIC-IV procedure intervals where the comparison uses broader or charted support.	src/easyicu/data/concept-dict.json:29424 ; ricu/extdata/config/concept-dict.json:6488
+vent_mode	ventout	NO_REFERENCE		official derived table (candidate): mimiciv_derived.ventilator_setting.ventilator_mode, mimiciv_derived.ventilator_setting.ventilator_mode_hamilton [HIGH]		src/easyicu/data/concept-dict.json:35186
+vent_rate	ventout	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql		Both use the MIMIC-IV set-rate selector. EasyICU caps at 60 and uses hourly median. SQL takes the chart-time maximum.	src/easyicu/data/concept-dict.json:29439 ; mimic-code/mimic-iv/concepts_duckdb/measurement/ventilator_setting.sql:37,52
+vent_start	vitresp	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vent_start		Expands AUMC and MIMIC-IV start sources and removes selected eICU and MIMIC-III sources.	src/easyicu/data/concept-dict.json:29537 ; ricu/extdata/config/concept-dict.json:6498
+vgcs	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept vgcs		Adds an AUMC verbal-response selector and coded eICU verbal-response channels.	src/easyicu/data/concept-dict.json:29893 ; ricu/extdata/config/concept-dict.json:6561
+warfarin	meds	NO_REFERENCE		official derived table (candidate): eicu_pivoted.pivoted_med.warfarin [LOW]		src/easyicu/data/concept-dict.json:29992
+wbc	labs	DEFINITION_DIFFERENCE	ricu 0.6.3 concept wbc		Adds an upper bound and extra laboratory and charted selectors, with laboratory priority.	src/easyicu/data/concept-dict.json:30195 ; ricu/extdata/config/concept-dict.json:6627
+weight	scores	DEFINITION_DIFFERENCE	ricu 0.6.3 concept weight		Adds MIMIC-IV weight sources including pounds, expands other database channels, and drops a ricu MIMIC-III selector.	src/easyicu/data/concept-dict.json:30326 ; ricu/extdata/config/concept-dict.json:6693
+weight_admit_strict	scores	DEFINITION_DIFFERENCE	mimic-code v3.0.1 mimic-iv/concepts_duckdb/demographics/weight_durations.sql		Prioritizes admission, converted pounds, pre-ICU, and charted weights. The comparison SQL averages admission weights.	src/easyicu/data/concept-dict.json:39377 ; mimic-code/mimic-iv/concepts_duckdb/demographics/weight_durations.sql:2
+weight_admit_strict_source	scores	NO_REFERENCE		official derived table (candidate): mimiciv_derived.weight_durations.weight_type, eicu_pivoted.pivoted_weight.source_table, eicu_pivoted.pivoted_weight.weight_type [MEDIUM]		src/easyicu/data/concept-dict.json:39418
+weight_admit_strict_time_h	scores	NO_REFERENCE		official derived table (candidate): mimiciv_derived.weight_durations.starttime, eicu_pivoted.pivoted_weight.chartoffset [MEDIUM]		src/easyicu/data/concept-dict.json:39464
