@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from easyicu.pi_engine import guard
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import all_tools, dispatch
 from easyicu.research_agent.contracts.prediction_validation import BootstrapSpec, PredictionValidationSpec
@@ -165,12 +166,37 @@ def test_competing_risks_blocks_unsafe_grid(case, monkeypatch, coordinate):
 
 
 def test_numbered_cif_grid_blocked_outside_method(case):
-    from easyicu.pi_engine import guard
-
     ctx, _ = case
     data = {"cif": {"group_1": {"time_1": {"time": 1, "estimate": 0.5}}}}
-    _, status = guard.guard_output({"status": "ok", "data": data}, ctx)
-    assert status == "blocked"
+    out, status = guard.guard_output({"status": "ok", "data": data}, ctx)
+    assert (status, out["error_code"]) == ("blocked", "timestamp_blocked")
+    assert "return" in guard.guard_output.__annotations__
+
+
+@pytest.mark.parametrize(
+    "group,code",
+    [
+        ([["time_1", {"time": 18, "estimate": 0.2}]], "privacy_blocked"),
+        (["ab", "cd"], "privacy_blocked"),
+        ({"time_1\u0662": {"time": 18, "estimate": 0.2}}, "timestamp_blocked"),
+    ],
+)
+def test_competing_risks_rejects_invalid_cif(case, group, code):
+    ctx, _ = case
+    payload = {"status": "ok", "summary": "Ok.", "data": {"cif": {"group_1": group}}}
+    out, status = guard.guard_output(payload, ctx, cif_grid=True)
+    assert (status, out["error_code"]) == ("blocked", code)
+
+
+def test_competing_risks_disabled_dispatch_cannot_enable_cif(case):
+    from easyicu.pi_engine.registry import _dispatch
+
+    ctx, _ = case
+    ctx = replace(ctx, config=ctx.config.model_copy(update={"engine": "legacy"}))
+    data = {"cif": {"group_1": {"time_1": {"time": 18, "estimate": 0.5}}}}
+    payload = {"status": "ok", "summary": "Injected.", "data": data, "files": []}
+    out = _dispatch("pe_methods_competing_risks", {}, ctx, project=lambda _: payload)
+    assert out["guard"] == "blocked"
 
 
 def test_rmst(case):

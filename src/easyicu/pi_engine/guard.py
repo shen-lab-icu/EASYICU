@@ -309,7 +309,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
-            if type(value) is _CifGrid and re.fullmatch(r"time_[1-9]\d{0,4}", key):
+            if type(value) is _CifGrid and re.fullmatch(r"time_[1-9][0-9]{0,4}", key):
                 time = item.get("time") if isinstance(item, dict) else None
                 if not (_number(time) and 0 <= time < 10**5):
                     raise ValueError("timestamp_blocked")
@@ -461,7 +461,9 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     return projected, changed
 
 
-def guard_output(payload: dict[str, Any], ctx: ToolContext, *, cif_grid: bool = False):
+def guard_output(
+    payload: dict[str, Any], ctx: ToolContext, *, cif_grid: bool = False
+) -> tuple[dict[str, Any], GuardStatus]:
     minimum, step = ctx.config.min_cell, ctx.config.round_to
     if type(minimum) is not int or minimum < 10 or step < 1:
         return _blocked()
@@ -487,8 +489,12 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext, *, cif_grid: bool = 
             if (source := stamp.partition("/")[0]).isascii() and source.isdecimal():
                 minimum = (minimum, int(source))
         if cif_grid and status == "ok" and "cif" in data:
-            cif = {key: _CifGrid(grid) for key, grid in data["cif"].items()}
-            data = data | {"cif": cif}
+            cif = data["cif"]
+            if not isinstance(cif, dict) or not all(
+                isinstance(grid, dict) for grid in cif.values()
+            ):
+                raise ValueError("row_like")
+            data = {**data, "cif": {key: _CifGrid(grid) for key, grid in cif.items()}}
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
