@@ -567,13 +567,17 @@ def _figure_path(value: str) -> PurePosixPath:
 
 
 def _table_exhibits(document: ResultsDocument) -> tuple[ManuscriptTable, ...]:
-    return tuple(
-        ManuscriptTable(
-            caption=table.title, columns=tuple(table.columns),
-            rows=tuple(tuple("" if cell is None else str(cell) for cell in row) for row in table.rows),
-        )
-        for table in document.tables
-    )
+    exhibits = []
+    for table in document.tables:
+        labels, cells = [], []
+        for label, column in zip(table.columns, zip(*table.rows)):
+            if any(str(value).strip() for value in column if value is not None):
+                labels.append(label)
+                cells.append(tuple("—" if v is None else str(v) for v in column))
+        if labels:
+            rows = tuple(zip(*cells))
+            exhibits.append(ManuscriptTable(table.title, tuple(labels), rows))
+    return tuple(exhibits)
 
 
 def _markdown_exhibits(tables: tuple[ManuscriptTable, ...], figures: list[PurePosixPath]) -> str:
