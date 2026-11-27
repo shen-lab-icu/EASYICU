@@ -457,6 +457,8 @@ def _profile(ctx: ToolContext) -> ResearchCapabilityProfile:
 def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
     if isinstance(params, SourcesParams) and params.strategy == "availability":
         return _source_feasibility(params, ctx)
+    if params.model_fields_set - {"strategy"}:
+        return _error("These inputs require the availability strategy.")
     profile = _profile(ctx)
     supplied_format = ctx.source.get("format")
     source_format = supplied_format if supplied_format in ("parquet", "csv", "csv.gz", "raw") else None
@@ -473,38 +475,50 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
 def _feasibility_frame(path, ctx, concepts):
     build = read_analysis(ctx)["tables"].get(f"tables/{path.name}")
     outcomes = BuildTableParams(**build).outcome_columns() if build else ()
-    if set(concepts).intersection(col.key for col in outcomes):
+    normalize = avail.normalize_concept_name
+    if any(normalize(col.key) in concepts for col in outcomes):
         raise Refused("Feasibility requires non-outcome concepts.")
     with AnchoredDirectory.open(path.parent) as folder:
         with folder.open_regular(path.name) as handle:
+            if os.fstat(handle.fileno()).st_nlink != 1:
+                raise OSError("private regular file required")
             parquet = pq.ParquetFile(handle)
             metadata = parquet.schema_arrow.metadata or {}
-            frame = parquet.read(columns=concepts).to_pandas(ignore_metadata=True)
+            cols = [c for c in parquet.schema_arrow.names if normalize(c) in concepts]
+            frame = parquet.read(columns=cols).to_pandas(ignore_metadata=True)
     return frame, json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
 
 
 def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
     keys = list(map(avail.normalize_concept_name, params.concepts))
     dbs = list(map(avail.normalize_database_name, params.databases))
-    known = {item.name for item in get_packaged_registry()} | {"miiv_demo"}
-    if not keys or "" in keys or set(dbs) - known:
+    known = {item.name for item in get_packaged_registry()}
+    if not keys or "" in keys or {db.removesuffix("_demo") for db in dbs} - known:
         return _error("Select concepts and configured databases.")
     data = avail.hypothesis_cross_database_feasibility(concepts=keys, databases=dbs)
     if params.table:
         if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
             return _error("Feasibility requires non-outcome concepts.")
-        db = _profile(ctx).schema_database
-        path = ctx.workspace / "tables" / f"{params.table}.parquet"
-        probes = avail.real_data_concept_feasibility(
-            keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
-        )
+        label = avail.normalize_database_name(bound_source_info(ctx.source)[0])
+        try:
+            db = label.removesuffix("_demo")
+            path = ctx.workspace / "tables" / f"{params.table}.parquet"
+            if db not in known or path.resolve() != path or not path.is_file():
+                return _error("Select a bound database and existing workspace table.")
+            probes = avail.real_data_concept_feasibility(
+                keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
+            )
+        except Refused as exc:
+            return _error(str(exc))
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            return _error("The workspace Parquet table could not be read.")
         fields = {"denominator_n", "n_present", "n_joint_complete"}
         cells = {}
         for key, row in probes.items():
             counts = row.model_dump(include=fields)
             applicable = row.missingness_applicable
             cells[key] = dict(presence=counts, missingness_applicable=applicable)
-        data["real_data_feasibility"] = {bound_source_info(ctx.source)[0]: cells}
+        data["real_data_feasibility"] = {label: cells}
     return ToolResult(status="ok", summary="Concept feasibility.", data=data)
 
 
@@ -557,6 +571,10 @@ def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResu
         assess_research_construct,
     )
 
+    raw = params.database or ctx.source.get("database")
+    db = avail.normalize_database_name(str(raw or "")).removesuffix("_demo")
+    if not db and (raw is not None or params.table_path is not None):
+        return _error("Select a database.")
     available = None
     if params.table_path is not None:
         path = Path(params.table_path)
@@ -570,14 +588,15 @@ def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResu
             with SecureDirectory(ctx.workspace / path.parent) as directory:
                 flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
                 with os.fdopen(directory.open(path.name, flags), "rb") as handle:
-                    if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                    info = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                         raise OSError("regular file required")
                     available = pq.ParquetFile(handle).schema_arrow.names
-        except (OSError, ValueError):
+        except (OSError, ValueError, pa.ArrowException):
             return _error("The workspace Parquet schema could not be read.")
     result = assess_research_construct(
         params.query,
-        database=params.database or ctx.source.get("database"),
+        database=db or None,
         available_concepts=available,
     )
     return ToolResult(
@@ -587,7 +606,11 @@ def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResu
 
 def _search(params: SearchParams, ctx: ToolContext) -> ToolResult:
     if params.strategy == "construct_answerability":
+        if "limit" in params.model_fields_set:
+            return _error("Limit requires the search strategy.")
         return _construct_answerability(params, ctx)
+    if params.model_fields_set & {"database", "table_path"}:
+        return _error("These inputs require the construct answerability strategy.")
     profile = _profile(ctx)
     query = params.query.strip().lower()
     registered = matching_concept_variants(query)

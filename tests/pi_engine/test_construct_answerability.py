@@ -33,7 +33,8 @@ def test_construct_answerability(tmp_path, monkeypatch, term, columns, verdict, 
     )
     args = {"query": term, "strategy": "construct_answerability"}
     if columns is not None:
-        args |= {"table_path": "tables/synthetic.parquet", "database": "miiv"}
+        table = "synthetic" if columns else "empty_concepts"
+        args |= {"table_path": f"tables/{table}.parquet", "database": "miiv_demo"}
         path = tmp_path / args["table_path"]
         path.parent.mkdir()
         pq.write_table(
@@ -62,3 +63,22 @@ def test_construct_answerability(tmp_path, monkeypatch, term, columns, verdict, 
         assert data["resolution_kind"] == "proxy_only"
         assert data["available_primitives"] == columns
         assert data["missing_primitives"] == ["propofol_rate"]
+
+
+def test_demo_labels_and_ignored_parameters(tmp_path):
+    cfg = EngineConfig(engine="pi")
+    source = {"database": "miiv_demo"}
+    ctx = ToolContext("s", "r", tmp_path, source, cfg, tmp_path / "guard.jsonl")
+    args = dict(query="rass", strategy="construct_answerability")
+    for explicit in ({}, {"database": "  miiv_demo  "}):
+        result = dispatch("pe_concepts_search", args | explicit, ctx)
+        assert result["data"]["source_state"] == "database_capability_only"
+    fluid = dict(args, query="fluid balance")
+    for db in ("eicu_demo", "mimic_demo", "miiv_demo", "sic_demo"):
+        result = dispatch("pe_concepts_search", dict(fluid, database=db), ctx)
+        assert result["data"]["verdict"] == "needs_review"
+    search = dict(args, strategy="search", database="eicu")
+    search["table_path"] = "tables/nonexistent.parquet"
+    for invalid in (dict(args, database="   "), dict(args, limit=10), search):
+        result = dispatch("pe_concepts_search", invalid, ctx)
+        assert result["status"] == "error" and not result.get("error_code")
