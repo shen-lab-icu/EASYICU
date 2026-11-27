@@ -136,7 +136,14 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
             handler.wfile = BytesIO()
             index = len(statuses)
             statuses.append(None)
-            handler._send = lambda status, *_: statuses.__setitem__(index, status)
+
+            def send(status, _mime, body=None):
+                statuses[index] = status
+                if status == 429:
+                    assert not gateway.lock.locked()
+                    assert "insufficient_quota" in json.loads(body)["error"]
+
+            handler._send = send
             handler.do_POST()
 
         def get_response():
