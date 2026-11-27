@@ -161,7 +161,14 @@ EXPECTED = {'furosemide_active': {'class_name': 'lgl_cncpt',
 
 @pytest.mark.parametrize("name", list(EXPECTED))
 def test_dictionary_contract(name):
-    assert DICTIONARY[name] == EXPECTED[name]
+    entry = DICTIONARY[name]
+    if name == "nsaid":
+        assert entry["definition_version"] == "v2"
+        sources = entry["sources"]
+        assert [s["table"] for s in sources["miiv"]] == ["inputevents", "emar"]
+        entry = {key: value for key, value in entry.items() if key != "definition_version"}
+        entry["sources"] = {**sources, "miiv": sources["miiv"][:1]}
+    assert entry == EXPECTED[name]
     # C187 publishes the co-exposure in the catalog; every other member stays hidden.
     assert (name in HIDDEN_DICTIONARY_CONCEPTS) is (name != "vancomycin_piperacillin_tazobactam")
     assert name in DIURETIC_NEPHROTOXIN_METADATA

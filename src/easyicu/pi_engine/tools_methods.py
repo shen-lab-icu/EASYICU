@@ -58,6 +58,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause, validation_fields
+from .receipts import read_builder_definitions
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
 from .tools_methods_tte import TTEParams, run_tte
@@ -240,6 +241,10 @@ class _SmallCellError(_MethodError):
 
 class _RiskSetMismatch(_MethodError):
     """The caller's risk set disagrees with the table metadata."""
+
+
+class _TrajectoryInputError(_MethodError):
+    """Raised when trajectory clustering receives single-timepoint input."""
 
 
 def _minimum(ctx):
@@ -1020,12 +1025,56 @@ def _propensity(params, ctx, *, kind):
     )
 
 
+_TRAJECTORY_MIN_FRACTION = 0.5
+_TRAJECTORY_REASONS = {
+    "fewer_than_two_features": "Trajectory clustering needs at least two distinct time-point features.",
+    "single_time_window": "Trajectory features share a single time window or stay-level summary.",
+    "insufficient_longitudinal_stays": "Too few stays have at least two observed time points.",
+    "missing_builder_record": "Missing builder record.",
+}
+
+
+def _refuse_trajectory(reason: str):
+    action = "Use one build, with the same concept requested in at least two distinct windows, or declare a substitution."
+    raise _TrajectoryInputError(f"{_TRAJECTORY_REASONS[reason]} {action}", reason=reason)
+
+
+def _check_trajectory_windows(table_path: str, features: list[str], ctx: ToolContext) -> list[list[int]]:
+    path = Path(table_path).as_posix()
+    window_columns = {}
+    try:
+        builds = read_builder_definitions(ctx)
+        build = next(b for b in reversed(builds) if b.get("path") == path)
+        by_key = {d["key"]: d["window"] for d in build["definitions"]}
+        for index, feature in enumerate(features):
+            window = by_key[feature]
+            if window is None or window == "stay-level":
+                continue
+            basis = window["basis"]
+            start, end = window["start_hours"], window["end_hours"]
+            if not basis.strip() or not 0 <= end - start < math.inf:
+                raise ValueError
+            window_columns.setdefault((basis, start, end), []).append(index)
+    except Exception:
+        _refuse_trajectory("missing_builder_record")
+    if len(window_columns) < 2:
+        _refuse_trajectory("single_time_window")
+    return list(window_columns.values())
+
+
 def _trajectory(params, ctx):
     spec = params.model
+    if len(set(spec.features)) < 2:
+        _refuse_trajectory("fewer_than_two_features")
     frame = _read(params, ctx, spec.features)
+    window_columns = _check_trajectory_windows(params.table_path, spec.features, ctx)
     matrix = frame.apply(pd.to_numeric).to_numpy(dtype=float, na_value=np.nan)
     if np.isinf(matrix).any():
         raise _MethodError("Trajectory coordinates must be finite when observed.")
+    observed = np.isfinite(matrix)
+    longitudinal = sum(observed[:, columns].any(axis=1) for columns in window_columns) >= 2
+    if longitudinal.sum() < max(_minimum(ctx), len(matrix) * _TRAJECTORY_MIN_FRACTION):
+        _refuse_trajectory("insufficient_longitudinal_stays")
     scaled, _ = _scale_coordinates(matrix, columns=spec.features)
     labels, _, _ = _fit_with_engine(
         scaled, engine=DIAG_GMM_BEST_OF_10_ENGINE, n_components=spec.clusters,
@@ -1089,6 +1138,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_risk_set_mismatch")
+    except _TrajectoryInputError as exc:
+        return ToolResult(status="error", summary=str(exc), error_code="method_trajectory_single_timepoint", data=exc.detail)
     except _AbsenceError as exc:
         return ToolResult(
             status="error",
@@ -1130,6 +1181,6 @@ TOOLS: tuple[ToolSpec, ...] = (
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates.",
+    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates. ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )
