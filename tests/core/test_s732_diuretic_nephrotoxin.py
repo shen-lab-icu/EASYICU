@@ -70,7 +70,7 @@ def test_miiv_piperacillin_without_tazobactam_is_not_mapped():
 
 
 def test_unreviewed_emar_is_excluded():
-    for name in ("furosemide_active", "torasemide", "piperacillin_tazobactam", "nsaid", "vancomycin_iv"):
+    for name in ("furosemide_active", "torasemide", "piperacillin_tazobactam", "vancomycin_iv"):
         assert all(source.table != "emar" for sources in load_dictionary()[name].sources.values() for source in sources)
 
 

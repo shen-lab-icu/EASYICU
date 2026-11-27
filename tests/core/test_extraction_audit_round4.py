@@ -834,7 +834,9 @@ def test_r4_l_items_dictionary_contracts():
     assert excluded(d["cvp_raw"]["sources"]["mimic"][0], "valueuom", "%")
     assert excluded(_src(d, "fio2", "eicu", table="lab"), "labmeasurenameinterface", "lpm")
     assert excluded(_src(d, "pip", "eicu", table="lab"), "labmeasurenameinterface", "cwp")
-    assert excluded(d["ca"]["sources"]["eicu"][0], "labmeasurenameinterface", "mmol/L")
+    calcium = d["ca"]["sources"]["eicu"][0]
+    assert calcium["callback"] == "family_c_eicu_calcium"
+    assert "exclude_regex" not in calcium
     assert excluded(d["tibc"]["sources"]["eicu"][0], "labmeasurenameinterface", "ng/dL")
     # R4-088: HiRID boolean drugs need a dose above numerical noise
     hirid = [s for c in d.values() for s in (c.get("sources") or {}).get("hirid", []) if s.get("table") == "pharma"]
