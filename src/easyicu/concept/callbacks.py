@@ -1270,6 +1270,7 @@ def _merge_tables(
     how: str = "outer",
     ctx: Optional[ConceptCallbackContext] = None,  # Add ctx parameter
     sidecar_columns: Optional[Mapping[str, Iterable[str]]] = None,
+    max_duration_at_start: Optional[Callable[[pd.Series], pd.Series]] = None,
 ) -> tuple[pd.DataFrame, list[str], Optional[str]]:
     """Merge component tables into a single DataFrame.
 
@@ -1389,7 +1390,16 @@ def _merge_tables(
         # 确保所有列都存在
         cols_to_keep = [c for c in cols_to_keep if c in frame.columns]
         frame = frame[cols_to_keep]
-        
+
+        if max_duration_at_start and name in frame and key_cols:
+            if set(key_cols).issubset(frame) and frame.duplicated(key_cols).any():
+                # Same-start episodes cover the span of the longest one.
+                frame = frame.assign(**{name: max_duration_at_start(frame[name])})
+                groups = frame.groupby(
+                    key_cols, sort=False, dropna=False, observed=True
+                )
+                frame = groups[name].max().reset_index()
+
         standardized_tables[name] = (frame, table)  # 🚀 update with processed frame
 
     # 🚀 FAST PATH: pd.concat(axis=1) for outer join with clean key columns
@@ -5764,6 +5774,22 @@ def _callback_urine24(
 
 
 
+def _coerce_vaso_duration(series: pd.Series) -> pd.Series:
+    if pd.api.types.is_timedelta64_dtype(series):
+        return series
+    if pd.api.types.is_datetime64_any_dtype(series):
+        from ..table.duration import DurationUnitError
+
+        raise DurationUnitError(
+            "vaso_ind received a datetime-typed duration; the producer must "
+            "publish a timedelta or a numeric duration with a declared unit"
+        )
+    numeric = pd.to_numeric(series, errors="coerce")
+    if numeric.notna().any():
+        return pd.to_timedelta(numeric, unit="h", errors="coerce")
+    return pd.to_timedelta(series, errors="coerce")
+
+
 def _callback_vaso_ind(
     tables: Dict[str, ICUTable],
     ctx: ConceptCallbackContext,
@@ -5781,7 +5807,8 @@ def _callback_vaso_ind(
 
         return union_vaso_indicator(tables, ctx, _callback_vaso_ind)
 
-    if getattr(getattr(ctx.data_source, "config", None), "name", "") == "aumc":
+    database = getattr(getattr(ctx.data_source, "config", None), "name", "")
+    if database == "aumc":
         from .aumc_intervals import vaso_indicator
 
         return vaso_indicator(tables, ctx)
@@ -5791,7 +5818,10 @@ def _callback_vaso_ind(
     # TRUE)``). They were swapped for ungridded raw tables only when the raw
     # cache happened to hold them, so the indicator depended on cache warmth
     # (B-CACHE-WARMTH).
-    merged, id_columns, index_column = _merge_tables(tables, ctx=ctx, how="outer")
+    max_duration = _coerce_vaso_duration if database == "eicu" else None
+    merged, id_columns, index_column = _merge_tables(
+        tables, ctx=ctx, max_duration_at_start=max_duration
+    )
     time_col = index_column or "starttime"
     cols = list(id_columns) + ([time_col] if time_col else [])
     empty_cols = cols + ["vaso_ind"]
@@ -5826,32 +5856,8 @@ def _callback_vaso_ind(
     else:
         merged["__start_dt"] = pd.to_datetime(time_series, errors="coerce")
 
-    def _coerce_duration(series: pd.Series) -> pd.Series:
-        if pd.api.types.is_timedelta64_dtype(series):
-            return series
-        # A datetime is a point in time, not a duration. The former branch
-        # guessed seconds-since-2000 when every value lay within a year of
-        # 2000-01-01 and otherwise wiped the whole column, so one row decided
-        # the rest (lead-r13 magnitude-inference sweep, #13).
-        if pd.api.types.is_datetime64_any_dtype(series):
-            from ..table.duration import DurationUnitError
-
-            raise DurationUnitError(
-                "vaso_ind received a datetime-typed duration; the producer must "
-                "publish a timedelta or a numeric duration with a declared unit"
-            )
-        # For numeric values, assume duration is in HOURS (consistent with eICU/ricu conventions)
-        # pd.to_timedelta on raw numbers defaults to nanoseconds, which is wrong
-        # First try to convert to numeric - if successful, interpret as hours
-        numeric = pd.to_numeric(series, errors="coerce")
-        if numeric.notna().any():
-            return pd.to_timedelta(numeric, unit="h", errors="coerce")
-        # Last resort: try string parsing (e.g., "1 hour", "30 minutes")
-        converted = pd.to_timedelta(series, errors="coerce")
-        return converted
-
     for col in vaso_cols:
-        merged[col] = _coerce_duration(merged[col])
+        merged[col] = _coerce_vaso_duration(merged[col])
 
     # 采用R ricu的pmax逻辑 - 对每行的所有duration取max,只有当某行至少有一个valid duration时才创建vaso_ind
     # R: res <- res[, c("vaso_ind", cnc) := list(pmax(get("dopa_dur"), .
