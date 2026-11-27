@@ -282,19 +282,18 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
     return proj
 
 
-def _strata_records(raw, projected, path=(), wrapped=False):
-    if {"columns", "rows"} <= projected.keys():
-        return
-    children = sum(isinstance(item, dict) for item in projected.values())
-    if path:
+def _strata_records(raw, projected, path=()):
+    if path and not {"columns", "rows"} <= projected.keys():
         yield path[1:], raw, projected
-        if wrapped and not children:
-            yield None, raw, projected
-        if _raw_counts(raw):
-            return
+    children = sum(isinstance(item, dict) for item in projected.values())
+    if path and (_raw_counts(raw) or {"columns", "rows"} <= projected.keys()):
+        return
     for key, item in projected.items():
         if isinstance(item, dict) and isinstance(raw.get(key), dict):
-            yield from _strata_records(raw[key], item, (*path, key), len(path) == children == 1)
+            leaf = not any(isinstance(v, dict) for v in item.values())
+            if len(path) == children == 1 and leaf and "rows" not in item:
+                yield None, raw[key], item
+            yield from _strata_records(raw[key], item, (*path, key))
 
 
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
