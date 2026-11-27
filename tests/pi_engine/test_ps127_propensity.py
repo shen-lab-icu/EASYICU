@@ -129,3 +129,42 @@ def test_constant_scores_fail_closed_and_ess_is_coarsened(synthetic):
     assert _dispatch(ctx, "psm", caliper="auto")["status"] == "error"
     weights = _run(ctx, "iptw")["weighting"]
     assert (weights["ess_control"], weights["ess_treated"]) == (50, 70)
+
+
+@pytest.mark.parametrize("options", [{"caliper": None}, {"random_state": 7}])
+def test_psm_requested_controls(synthetic, options):
+    ctx, _ = synthetic
+    default = _run(ctx, "psm")
+    requested = _run(ctx, "psm", **options)
+    if "caliper" in options:
+        assert requested["matching"]["caliper"] is None
+        assert requested["estimates"][0]["n"] > default["estimates"][0]["n"]
+    else:
+        assert requested["matching"]["seed"] == 7
+        assert _dispatch(ctx, "psm", random_state=-1)["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "field,value,invalid",
+    [("stabilized", False, 1), ("C", 0.05, 0), ("eps", 0.45, 0.5)],
+)
+def test_iptw_requested_controls(synthetic, field, value, invalid):
+    ctx, frame = synthetic
+    options = {field: value}
+    result = _run(ctx, "iptw", truncate_quantiles=None, **options)
+    stabilized = options.get("stabilized", True)
+    ps = estimate_propensity_scores(frame.arm, frame[["x"]], C=options.get("C", 1.0))
+    eps = options.get("eps", 1e-6)
+    scores = np.clip(ps.propensity_scores, eps, 1 - eps)
+    weights = np.where(frame.arm, 1 / scores, 1 / (1 - scores))
+    treated = frame.arm == 1
+    expected = np.average(frame.y[treated], weights=weights[treated]) - np.average(
+        frame.y[~treated], weights=weights[~treated]
+    )
+    diagnostics = result["weighting"]
+    assert diagnostics["stabilized"] is stabilized
+    assert diagnostics["truncate_low"] is diagnostics["truncate_high"] is None
+    assert result["estimates"][0]["estimate"] == pytest.approx(expected)
+    if not stabilized:
+        assert result["estimates"][0]["method"] == "unstabilized_iptw_sandwich"
+    assert _dispatch(ctx, "iptw", **{field: invalid})["status"] == "error"
