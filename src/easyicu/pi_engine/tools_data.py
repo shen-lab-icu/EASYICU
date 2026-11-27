@@ -1403,7 +1403,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         load_options = {} if clip is None else {"clip": clip}
                         if assess_infection and infection_captured:
                             load_options["sofa_inputs"] = tuple(registered_definition("sofa").sub_concepts)
-                        if column.key in terminal_values and column == ConceptColumn(key=column.key):
+                        if (column.key in terminal_values
+                                and column.model_copy(update={"los_death": "include"}) == ConceptColumn(key=column.key)):
                             values, record = terminal_values[column.key]
                         else:
                             values, record = _load_column(
