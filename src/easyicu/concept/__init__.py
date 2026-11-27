@@ -6267,8 +6267,8 @@ class ConceptResolver:
             interval is not None and index_column and index_column in combined.columns
             and not is_win_tbl_target and not is_id_tbl_target
         )
-        if not _hourly_branch:
-            # The SQL row-bounded marker only informs the hourly bound step.
+        if not _hourly_branch and interval is not None:
+            # Discard internal flags for routes that skip the shared row bounds.
             combined = combined.drop(columns=[_SQL_ROW_BOUNDED_COLUMN, HOURLY_BOUNDED], errors="ignore")
         if _hourly_branch:
             # DEBUG
@@ -6659,6 +6659,7 @@ class ConceptResolver:
                         logger.info(f"win_tbl expand skipped for {concept_name} (using raw rows): {e}")
                     # Continue without expansion
             
+        if _hourly_branch or interval is None:
             # 🔧 FIX 2026-03-10: filter_bounds (min/max) BEFORE change_interval aggregation
             # R ricu load_concepts.num_cncpt actual flow:
             #   1. load_concepts(as_item(x)):
@@ -6730,6 +6731,7 @@ class ConceptResolver:
                     combined = combined.dropna(subset=[concept_name])
             combined = combined.drop(columns=[_SQL_ROW_BOUNDED_COLUMN, HOURLY_BOUNDED], errors="ignore")
 
+        if _hourly_branch:
             if _select_channels:
                 from .source_channel import select_preferred_channel
 
