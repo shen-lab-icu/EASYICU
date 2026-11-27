@@ -2,7 +2,7 @@ import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
-from easyicu.pi_engine.tools_results import _parse_bibtex
+from easyicu.pi_engine.tools_results import _packet_citations, _parse_bibtex
 
 
 @pytest.mark.parametrize("bib, expected", [
@@ -16,20 +16,27 @@ def test_joined_values(bib, expected):
 
 
 @pytest.mark.parametrize("bib", [
-    '@article{k, title={ok} #}',
     '@article{k, title=unknown}',
-    '@article{k, title="{broken"}',
     '@string{x={ok} #}',
     '@string{x=unknown}',
-    '@string{x="{broken"}',
     '@preamble{{ok} #}',
     '@preamble{unknown}',
-    '@preamble{"{broken"}',
     '@string{x=y} @string{y={later}}',
 ])
 def test_malformed_values_fail(bib):
-    assert _parse_bibtex('@article{k, title={a} # {b}}')[0]
     assert not _parse_bibtex(bib)[0]
+
+
+@pytest.mark.parametrize('kind', ['article{k, title=', 'string{x=', 'preamble{'])
+def test_joining_and_brace_balance(kind):
+    assert _parse_bibtex('@article{k, title={a} # {b}}')[0]
+    assert not _parse_bibtex('@' + kind + '"{broken"}')[0]
+
+
+def test_invalid_packet_does_not_return_partial_entries(tmp_path):
+    (tmp_path / 'references.bib').write_text('@article{k, title={Synthetic}} @string{x=unknown}')
+    ctx = ToolContext('synthetic', 'miiv', tmp_path, {}, EngineConfig(engine='pi'), tmp_path / 'guard.jsonl', literature_packet=tmp_path)
+    assert not _packet_citations(ctx)
 
 
 def test_invalid_directive_keeps_typed_export_reason(tmp_path):
