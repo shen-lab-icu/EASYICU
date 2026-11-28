@@ -376,11 +376,14 @@ def test_outside_context_window_suppresses_definition_disclosure(
     )
     assert "population_context" not in data
     receipt = receipts.read_builder_definitions(synthetic)[0]
-    assert not {
-        "population_context",
-        "observation_semantics_audit",
-        "registered_exact_zero_counts",
-    } & receipt.keys()
+    assert (
+        not {
+            "population_context",
+            "observation_semantics_audit",
+            "registered_exact_zero_counts",
+        }
+        & receipt.keys()
+    )
     for definitions in (data["definitions"], receipt["definitions"]):
         assert definitions
         assert all(not {"source_support", "timing"} & row.keys() for row in definitions)

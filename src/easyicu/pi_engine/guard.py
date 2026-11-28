@@ -21,28 +21,12 @@ from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
-_COUNTS = frozenset(
-    {
-        "n",
-        "count",
-        "counts",
-        "denominator",
-        "numerator",
-        "events",
-        "excluded",
-        "missing",
-        "non_missing",
-        "nonmissing",
-        "sample_size",
-        "total_n",
-        "total_count",
-        "at_risk",
-        "group_size",
-        "cohort_size",
-        "stays",
-        "patients",
-    }
-)
+_COUNTS = frozenset({
+    "n", "count", "counts", "denominator", "numerator", "events", "excluded",
+    "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
+    "at_risk", "group_size", "cohort_size", "stays", "patients",
+})
+NO_PATIENT_COUNT = "unavailable (no patient identifier)"
 _DENOMINATORS = frozenset(
     "n count denominator sample_size n_rows n_total total_n total_count cohort_size group_size stays patients".split()
 )
@@ -441,12 +425,9 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
     ):
         return t
     if isinstance(value, dict):
-        result, counts, raw_c = {}, {}, {}
+        result, counts, raw_c, identity = {}, {}, {}, {}
         zero_counts = name == "registered_exact_zero_counts"
-        builder = (
-            depth == 0
-            and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
-        )
+        builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
             if isinstance(key, str) and (_secret_key(key) or _secret_text(key)):
@@ -477,9 +458,13 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                     or not all(map(is_definition_record, item))
                 ):
                     raise ValueError("row_like")
-                result[key] = [
-                    _project(r, minimum, step, depth=depth + 1, p=False) for r in item
-                ]
+                result[key] = [_project(r, minimum, step, depth=depth + 1, p=False) for r in item]
+            elif builder and (
+                (key == "n_patients" and item == NO_PATIENT_COUNT)
+                or (key == "analysis_unit" and item in ("icu_stay", "row"))
+                or (key == "patient_identity_available" and type(item) is bool)
+            ):
+                identity[key] = item
             elif builder and key == "population_context":
                 from easyicu.research_agent.icu_rules import declared_ordinal_levels
 
@@ -556,14 +541,11 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             raw, projected = zip(*peers)
             _suppress_complementary(raw, projected, minimum, c, p, 2)
         tag = f"<{minimum}"
-        if (any(isinstance(cell, str) for cell in counts.values())) or (
-            tag in counts.values()
-        ):
-            landmark_fields = (
-                _landmark_build_fields(result)
-                if depth == 0 and "n_rows" in counts
-                else ()
-            )
+        if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
+            landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
+            patient_only = {
+                key for key, cell in counts.items() if isinstance(cell, str)
+            } == {"n_patients"}
             if builder:
                 landmark_fields += (
                     "observation_semantics_audit",
@@ -578,6 +560,12 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                     builder and key in {"definitions", "columns", "cohort_flow", "path"}
                 )
                 or (builder and key == "population_context")
+                or (
+                    builder
+                    and patient_only
+                    and key == "advisories"
+                    and type(counts.get("n_rows")) is int
+                )
                 or key in landmark_fields
             }
             vis = {k: raw_c[k] for k, v in counts.items() if isinstance(v, int)}
@@ -585,7 +573,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             if nz and len(vis) + len(pc or ()) > 1:
                 top = max((*vis.values(), *(pc or {}).values()))
                 counts |= {k: "suppressed" for k, v in vis.items() if v != top}
-        return {**result, **counts}
+        return {**result, **counts, **identity}
     if isinstance(value, list):
         if name == "ordinal_levels":
             raise ValueError("row_like")
