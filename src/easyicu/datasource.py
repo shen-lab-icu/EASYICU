@@ -825,7 +825,13 @@ class ICUDataSource:
             columns = None
 
         requested_columns: tuple[str, ...] = ()
-        if self.config.name == "miiv" and columns is not None:
+        # Sparse infusion callbacks need typed fields even when inputevents is absent.
+        # eMAR callbacks use a missing status column to detect an unavailable source.
+        if (
+            self.config.name == "miiv"
+            and table_name == "inputevents"
+            and columns is not None
+        ):
             columns = requested_columns = tuple(columns)
 
         # ✅ 关键修复：提前保存原始 stay_id 过滤器值
@@ -1082,7 +1088,7 @@ class ICUDataSource:
                 concept_itemid_filter=concept_itemid_filter,
                 wide_table_value_columns=wide_table_value_columns  # 🚀 传递宽表value列用于NULL过滤
             )
-            if frame.attrs.pop("_easyicu_unavailable_table", False):
+            if frame.attrs.pop("_easyicu_unavailable_table", False) and requested_columns:
                 declared = self.config.get_table(table_name).columns or {}
                 dtypes = {
                     "col_character": "string",
