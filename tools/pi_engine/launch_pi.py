@@ -251,7 +251,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 rt_data = {}
             if not isinstance(rt_data, dict):
                 rt_data = {}
-            rt_stop = rt_data.get("stop_reason")
+            rt_stop = gateway.budget.stop or rt_data.get("stop_reason")
             rt_stop = rt_stop if rt_stop in {"budget_exhausted", "wall_clock"} else None
             failure = failure or rt_stop or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
             cap_hit = failure in {"wall_clock", "budget_exhausted"}
