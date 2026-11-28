@@ -1,6 +1,5 @@
 """Unix-socket gateway for engine=pi: direct registry dispatch + host-side openai-codex/relay."""
 from __future__ import annotations
-from base64 import b64encode
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
@@ -18,7 +17,6 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.tools_results import _authorize_figure
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
 
@@ -241,7 +239,9 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, endpoint: str, *, run: Path, stage: dict[str, Any], config: EngineConfig, allowed_tools: set[str], model: str, stub: bool, relay: str | None, api_key: str | None, proxy_env: Mapping[str, str] | None, node_bin: Path | None, pi_modules: Path | None, event_sink, guard_sink, events_cls, utc_now_fn, source_override: dict[str, str] | None = None, skills_dir: Path | None = None) -> None:
-        self.run, self.stage, self.config, self.stub = run.resolve(), stage, config, stub
+        self.run, self.stage, self.stub = run.resolve(), stage, stub
+        # PI figure publication cannot yet supply checkpoint and audit authority.
+        self.config = config.model_copy(update={"allow_external_figure_upload": False})
         self.source_override, self.skills_dir = source_override, skills_dir
         self.allowed_tools, self.model, self.api_key, self.node_bin, self.pi_modules = set(allowed_tools), model, api_key, node_bin, pi_modules
         self.relay = urlsplit(relay) if relay else None
@@ -274,8 +274,6 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):
                 raise TypeError("non_dict_tool_result")
-            if result.get("data", {}).get("external_figure"):
-                return result
             call = {"tool": name, "arguments": arguments}
             if (order := _CALL_ORDER.get()) is not None:
                 call["order"] = order
@@ -392,35 +390,11 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
 
 
 _BINARY_INPUT = re.compile(
-    r'"(?:image_url|file_id|file_url|file_data|image_base64)"\s*:'
-    r'|"type"\s*:\s*"(?:input_image|input_file|output_image|computer_screenshot)"'
+    r'"(?:image_?url|file_?(?:id|url|data)|image_?base64|inline_?data|(?:audio|video)_?url)"\s*:'
+    r'|"type"\s*:\s*"(?:input_|output_)?(?:image|file|audio|video|document|image_url|computer_screenshot)"'
+    r'|\bdata:[^,\s"]*,',
+    re.IGNORECASE,
 )
-
-
-def _prepare_attachment(request, gateway: PiGateway) -> dict | None:
-    if _BINARY_INPUT.search(json.dumps(request.get("input"), ensure_ascii=True)):
-        raise ValueError("Direct attachments are disabled.")
-    items = request.get("input")
-    if not isinstance(items, list) or not items:
-        return None
-    output = items[-1]
-    if not isinstance(output, dict) or output.get("type") != "function_call_output":
-        return None
-    payload = output.get("output")
-    if not isinstance(payload, str) or '"external_figure"' not in payload:
-        return None
-    result = json.loads(payload)
-    ref = result.get("data", {}).get("external_figure")
-    if result.get("status") != "ok" or not ref:
-        return None
-    if gateway.stub or gateway.relay is None:
-        raise ValueError("External figure images require a relay.")
-    run = gateway.run
-    payload, receipt = _authorize_figure(run / "work", run.name, gateway.config, ref)
-    image = "data:image/png;base64," + b64encode(payload).decode("ascii")
-    content = [{"type": "input_image", "image_url": image}]
-    items.append({"role": "user", "content": content})
-    return receipt
 
 
 class _PiGatewayHandler(BaseHTTPRequestHandler):
@@ -505,14 +479,10 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.audit(gw.event_sink, {"type": "unexpected_tool_surface", "timestamp": gw.utc_now()})
             self._send(400, "application/json", b'{"error":"unexpected_tool_surface"}')
             return
-        try:
-            receipt = _prepare_attachment(request, gw)
-        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        if _BINARY_INPUT.search(json.dumps(request, ensure_ascii=False)):
             self._send(400, "application/json", b'{"error":"figure_upload_refused"}')
             return
         with gw.lock:
-            if receipt:
-                gw.audit(gw.event_sink, {"type": "figure.upload_authorized", **receipt})
             index = gw.model_requests
             gw.model_requests += 1
         if gw.stub:

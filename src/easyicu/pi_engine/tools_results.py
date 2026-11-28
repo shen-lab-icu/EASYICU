@@ -50,7 +50,7 @@ from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
 from .validators_w2 import _measure
 from .contracts import EngineConfig
-from .guard import _safe_files, _unique_pairs
+from .guard import _reject_constant, _safe_files, _unique_pairs, scan_figure_file
 
 _RESULTS = "results/result_tables.json"
 _FIGURE_AUDIT = "results/figure_claim_boundaries.json"
@@ -209,30 +209,45 @@ def _write_artifact(root: Path, relative: str, payload: bytes) -> None:
             directory.replace_bytes(path.name, payload)
 
 
+def _read_figure_audit(root: Path, relative: str):
+    with _open_artifact(root, relative) as handle:
+        payload = handle.read()
+    return payload, json.loads(
+        payload, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+    )
+
+
 def _authorize_figure(root: Path, run_id: str, config: EngineConfig, relative: str):
     if config.allow_external_figure_upload is not True:
         raise ValueError("Figure upload disabled.")
     if not _safe_files([relative]) or not relative.startswith("evidence/"):
         raise ValueError("Invalid figure reference.")
-    for manifest in root.glob("manifest*.json"):
-        with _open_artifact(root, manifest.name) as handle:
-            json.load(handle, object_pairs_hook=_unique_pairs)
+    for manifest in ("manifest.json", "manifest_partial.json"):
+        with suppress(FileNotFoundError):
+            _read_figure_audit(root, manifest)
     checkpoint = artifacts.load_run_artifact_authority(root) or {}
-    if checkpoint.get("run_id") != run_id:
+    if (
+        checkpoint.get("run_id") != run_id
+        or (sequence := artifacts._checkpoint_sequence(checkpoint)) is None
+    ):
         raise ValueError("No current run checkpoint.")
     active = artifacts.active_step_evidence_ids(checkpoint["per_step_records"])
     evidence = EvidenceStore(root).read_view()
-    policy = egress.FigureEgressPolicy(True, evidence, root, frozenset(active))
+    policy = egress.FigureEgressPolicy(
+        True, evidence, root, frozenset(active), read_audit=_read_figure_audit
+    )
     with _open_artifact(root, relative) as handle:
         payload = handle.read(2 * 1024**2 + 1)
-    if not payload.startswith(b"\x89PNG\r\n\x1a\n") or len(payload) > 2 * 1024**2:
+    if len(payload) > 2 * 1024**2 or scan_figure_file(
+        "figure.png", min_cell=config.min_cell, payload=payload
+    ):
         raise ValueError("Invalid figure payload.")
     (receipt,) = egress.authorize_figure_upload(
         [root / relative], policy=policy, destination="external"
     )
     if hashlib.sha256(payload).hexdigest() != receipt["sha256"]:
         raise ValueError("Changed figure payload.")
-    receipt["checkpoint_sequence"] = checkpoint.get("checkpoint_sequence")
+    receipt["checkpoint_sequence"] = sequence
     return payload, receipt
 
 

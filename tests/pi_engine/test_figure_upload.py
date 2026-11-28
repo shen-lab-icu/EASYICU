@@ -1,22 +1,24 @@
 import json
 import os
-from base64 import b64decode
 from dataclasses import replace
+from io import StringIO
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
+from PIL.PngImagePlugin import PngInfo
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
+from easyicu.pi_engine.tools_results import _authorize_figure, _read_figure_audit
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.authority.runtime_artifacts import write_run_checkpoint
 from easyicu.research_agent.figures.skill import _register_publication_figure_bundle
-from tools.pi_engine.gateway_pi import _prepare_attachment
+from tools.pi_engine.gateway_pi import PiGateway, _PiGatewayHandler
 
 
 @pytest.fixture
-def figure(tmp_path):
+def figure(tmp_path, request):
     root = tmp_path / "work"
     store = EvidenceStore(root)
     store.register_json(
@@ -27,7 +29,16 @@ def figure(tmp_path):
         payload={"n_patients": 40},
     )
     png, contract = root / "plot.png", root / "contract.json"
-    Image.new("RGB", (8, 8)).save(png)
+    variant = getattr(request, "param", None)
+    if variant == "fake":
+        png.write_bytes(b"\x89PNG\r\n\x1a\nsubject_id=98765432,n=2")
+    else:
+        metadata = PngInfo()
+        if variant == "metadata":
+            metadata.add_text(
+                "comment", "subject_id=98765432,n=3,admit_time=2020-01-02"
+            )
+        Image.new("RGB", (8, 8)).save(png, pnginfo=metadata)
     contract.write_text("{}")
     panel = SimpleNamespace(role="primary_estimand", title="Aggregate")
     _, (record,) = _register_publication_figure_bundle(
@@ -55,6 +66,10 @@ def _check(ctx, path):
 def test_external_dispatch(figure):
     ctx, path, audit = figure
     assert _check(ctx, path)["status"] == "ok"
+    ref = path.relative_to(ctx.workspace).as_posix()
+    payload, receipt = _authorize_figure(ctx.workspace, ctx.run_id, ctx.config, ref)
+    assert payload == path.read_bytes()
+    assert receipt["privacy_audit_sha256"] and receipt["checkpoint_sequence"]
     disabled = replace(ctx, config=EngineConfig(engine="pi"))
     assert _check(disabled, path)["status"] == "error"
     manifest = ctx.workspace / "manifest.json"
@@ -91,18 +106,95 @@ print('{"aggregates":{"rare":{"n":3},"common":{"n":42}}}')"""
     assert any(path.endswith("/chart.svg") for path in result["files"])
 
 
-def test_transport(figure):
+@pytest.mark.parametrize("figure", ["metadata", "fake"], indirect=True)
+def test_registered_png_still_needs_guard(figure):
     ctx, path, _ = figure
-    output = {"type": "function_call_output", "output": json.dumps(_check(ctx, path))}
-    request = {"input": [output]}
-    gateway = SimpleNamespace(run=ctx.workspace.parent, config=ctx.config)
-    gateway.stub, gateway.relay = False, True
-    receipt = _prepare_attachment(request, gateway)
-    image = request["input"][-1]["content"][0]["image_url"]
-    assert b64decode(image.split(",", 1)[1]) == path.read_bytes()
-    assert receipt["privacy_audit_sha256"] and receipt["checkpoint_sequence"]
-    with pytest.raises(ValueError, match="Direct attachments"):
-        _prepare_attachment(request, gateway)
-    path.write_bytes(path.read_bytes() + b"x")
-    with pytest.raises(RuntimeError):
-        _prepare_attachment({"input": [output]}, gateway)
+    assert _check(ctx, path)["error_code"] == "figure_upload_refused"
+
+
+def test_audit_links(figure):
+    ctx, path, audit = figure
+    target = audit.rename(audit.with_name("same.json"))
+    for link in (audit.symlink_to, audit.hardlink_to, lambda _: os.mkfifo(audit)):
+        link(target)
+        assert _check(ctx, path)["error_code"] == "figure_upload_refused"
+        audit.unlink()
+    audit.write_text('{"aggregate_only": false, "aggregate_only": true}')
+    with pytest.raises(ValueError, match="duplicate_key"):
+        _read_figure_audit(ctx.workspace, str(audit.relative_to(ctx.workspace)))
+
+
+@pytest.fixture
+def model_gateway(figure):
+    ctx, _, _ = figure
+    with PiGateway(
+        "\0lb-f148x-" + ctx.run_id,
+        run=ctx.workspace.parent,
+        stage={},
+        config=ctx.config,
+        allowed_tools={"pe_validators_visual_qa"},
+        model="synthetic",
+        stub=False,
+        relay="http://127.0.0.1/v1",
+        api_key=None,
+        proxy_env=None,
+        node_bin=None,
+        pi_modules=None,
+        event_sink=StringIO(),
+        guard_sink=StringIO(),
+        events_cls=dict,
+        utc_now_fn=str,
+        source_override={},
+    ) as gateway:
+        handler = object.__new__(_PiGatewayHandler)
+        handler.server = gateway
+        statuses, forwarded = [], []
+        handler._send = lambda status, *_: statuses.append(status)
+        handler._forward_relay = lambda payload, _: forwarded.append(payload)
+        yield handler, statuses, forwarded
+
+
+def test_model_refuses_media_everywhere(model_gateway):
+    handler, statuses, forwarded = model_gateway
+    image = {"type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png"}
+    url = {"type": "image_url", "image_url": "https://example.invalid/plot.png"}
+    cases = (
+        {"input": [{"role": "user", "content": [image]}]},
+        {"input": [{"role": "user", "content": [{"type": "file", "data": "eA=="}]}]},
+        {"messages": [{"role": "user", "content": [url]}]},
+        {"metadata": {"nested": ["data:image/png;base64,iVBORw0KGgo="]}},
+    )
+    for extra in cases:
+        handler._handle_model(_request(**extra))
+        assert statuses.pop() == 400 and forwarded == []
+
+
+def _request(**extra):
+    tools = [{"type": "function", "name": "pe_validators_visual_qa"}]
+    return {"model": "synthetic", "stream": True, "tools": tools, **extra}
+
+
+def test_live_gateway_keeps_upload_disabled(model_gateway, figure):
+    handler, _, _ = model_gateway
+    ctx, path, _ = figure
+    result = _check(replace(ctx, config=handler.server.config), path)
+    assert result["error_code"] == "figure_upload_refused"
+
+
+def test_tool_output_is_opaque(model_gateway, monkeypatch):
+    from easyicu.pi_engine import receipts
+
+    handler, statuses, forwarded = model_gateway
+    result = {"status": "ok", "data": None}
+    monkeypatch.setattr(receipts, "dispatch_recorded", lambda *_: result)
+    assert handler.server.dispatch_tool("pe_validators_visual_qa", {}) == result
+    for payload in (
+        '["external_figure"]',
+        '{"status":"ok","data":null,"external_figure":"x"}',
+        'note: "external_figure" is disabled',
+        '{"status":"ok","data":{"external_figure":"evidence/synthetic.png"}}',
+    ):
+        request = _request(input=[{"type": "function_call_output", "output": payload}])
+        handler._handle_model(request)
+        assert json.loads(forwarded[-1]) == request and len(request["input"]) == 1
+    assert statuses == []

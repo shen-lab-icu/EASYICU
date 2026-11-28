@@ -34,9 +34,9 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence
+from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence
 
-from ..authority.evidence_store import sha256_of_file
+from ..authority.evidence_store import sha256_of_bytes, sha256_of_file
 from .figure_privacy import (
     FIGURE_PRIVACY_RECEIPT_SCHEMA,
     TRUSTED_AUDIT_VERSIONS,
@@ -129,6 +129,7 @@ class FigureEgressPolicy:
     #: separately from ``uploaded`` because a refusal has no transport outcome:
     #: nothing was authorized, so nothing can later complete or fail.
     refused: List[Dict[str, str]] = field(default_factory=list)
+    read_audit: Optional[Callable[[Path, str], tuple[bytes, Any]]] = None
 
     def record_refusal(
         self, *, path: str, reason: str, destination: str, evidence_id: str = ""
@@ -218,7 +219,7 @@ def _mapping(value: Any) -> Dict[str, Any]:
 def _verify_host_privacy_authorization(
     record: Any,
     *,
-    evidence: Any,
+    policy: FigureEgressPolicy,
     run_dir: Path,
 ) -> Dict[str, Any]:
     """Prove the ``aggregate_only`` verdict was reached by this host.
@@ -238,6 +239,7 @@ def _verify_host_privacy_authorization(
     Returns the receipt so the caller can put it in the egress entry.
     """
 
+    evidence = policy.evidence
     metadata = _mapping(getattr(record, "metadata", None))
     evidence_id = str(getattr(record, "evidence_id", "") or "<unknown>")
 
@@ -287,10 +289,19 @@ def _verify_host_privacy_authorization(
     if audit_record is None:
         raise deny(f"its privacy audit {audit_id!r} does not resolve to a record")
 
-    audit_path = Path(run_dir) / str(getattr(audit_record, "relative_path", "") or "")
-    if not audit_path.is_file():
-        raise deny(f"its privacy audit {audit_id!r} is missing from the run directory")
-    audit_sha = sha256_of_file(audit_path)
+    try:
+        if policy.read_audit is None:
+            if not (audit_path := run_dir / audit_record.relative_path).is_file():
+                raise FileNotFoundError(audit_path)
+            audit_bytes = audit_path.read_bytes()
+            receipt = json.loads(audit_bytes.decode("utf-8"))
+        else:
+            audit_bytes, receipt = policy.read_audit(
+                run_dir, audit_record.relative_path
+            )
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError) as exc:
+        raise deny(f"its privacy audit {audit_id!r} is missing or unreadable") from exc
+    audit_sha = sha256_of_bytes(audit_bytes)
     registered_audit_sha = str(getattr(audit_record, "sha256", "") or "")
     if audit_sha != registered_audit_sha:
         raise deny(
@@ -298,10 +309,6 @@ def _verify_host_privacy_authorization(
             f"digest ({audit_sha[:12]}… != {registered_audit_sha[:12]}…)"
         )
 
-    try:
-        receipt = json.loads(audit_path.read_text(encoding="utf-8"))
-    except Exception as exc:  # noqa: BLE001 - unparseable audit clears nothing
-        raise deny(f"its privacy audit {audit_id!r} is unreadable: {exc}") from exc
     if not isinstance(receipt, Mapping):
         raise deny(f"its privacy audit {audit_id!r} is not an audit receipt")
     if str(receipt.get("schema") or "") != FIGURE_PRIVACY_RECEIPT_SCHEMA:
@@ -489,9 +496,7 @@ def _authorize_one_figure(
             "active checkpoint; a stale artefact must not be uploaded"
         )
 
-    audit = _verify_host_privacy_authorization(
-        record, evidence=policy.evidence, run_dir=run_dir
-    )
+    audit = _verify_host_privacy_authorization(record, policy=policy, run_dir=run_dir)
 
     return {
         "path": str(relative),

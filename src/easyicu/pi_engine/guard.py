@@ -10,6 +10,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zlib
+from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable, get_args
 from urllib.parse import unquote, unquote_plus
@@ -789,12 +790,18 @@ def _pdf_lines(doc: Any) -> list[str]:
     return lines + (_svg_lines(x, svg=False) if (x := doc.get_xml_metadata()) else [])
 
 
-def scan_figure_file(path: str | Path, *, min_cell: int = 10) -> list[str]:
+def scan_figure_file(
+    path: str | Path, *, min_cell: int = 10, payload: bytes | None = None
+) -> list[str]:
     target, ext = Path(path), Path(path).suffix.lower()
-    if min_cell < 1 or ext not in (".svg", ".png", ".pdf") or not target.is_file():
+    if (
+        min_cell < 1
+        or ext not in (".svg", ".png", ".pdf")
+        or (payload is None and not target.is_file())
+    ):
         return ["unsafe_artifact"]
     try:
-        raw = target.read_bytes()
+        raw = target.read_bytes() if payload is None else payload
         if not 0 < len(raw) <= 50 * 1024 * 1024:
             raise ValueError
         if ext == ".svg":
@@ -804,7 +811,7 @@ def scan_figure_file(path: str | Path, *, min_cell: int = 10) -> list[str]:
                 raise ValueError
             from PIL import Image
 
-            with Image.open(target) as im:
+            with Image.open(BytesIO(raw)) as im:
                 im.load()
             lines = _png_text(raw)
         else:
@@ -812,7 +819,7 @@ def scan_figure_file(path: str | Path, *, min_cell: int = 10) -> list[str]:
                 raise ValueError
             import pymupdf
 
-            with pymupdf.open(target) as doc:
+            with pymupdf.open(stream=raw, filetype="pdf") as doc:
                 if doc.is_repaired or doc.needs_pass or not len(doc):
                     raise ValueError
                 lines = _pdf_lines(doc)
