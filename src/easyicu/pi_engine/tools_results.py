@@ -41,7 +41,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive, sec
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import Definition, Estimate, FlowStep, ResultsDocument, ResultTable, ToolContext, ToolResult, ToolSpec
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unique_pairs, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -53,6 +53,7 @@ _MARKDOWN = "manuscript/manuscript.md"
 _PDF = "manuscript/manuscript.pdf"
 _BIB = "manuscript/references.bib"
 _MANUSCRIPT = (_MARKDOWN, _PDF, _BIB)
+_SECTION_CHECKPOINT = "manuscript/sections.json"
 _EXPORT_RESULTS = "deliverables/result_tables.json"
 _EXPORT_RECEIPT = "receipts/deliverables.json"
 _ENDPOINT_STATES = ("delivered", "suppressed", "not_estimable", "substituted", "open")
@@ -106,11 +107,17 @@ class ManuscriptSections(BaseModel):
 
 class WriteManuscriptParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    sections: ManuscriptSections
+    sections: ManuscriptSections | None = None
+    patch_sections: dict[str, str] | None = Field(default=None, min_length=1)
     citation_keys: list[str] = Field(default_factory=list, description="Keys from the offline literature tool.")
     literature: LiteratureBundle | None = Field(default=None, description="An existing reviewed literature bundle.")
     authors: list[str] = Field(default_factory=list)
     language: Literal["en", "zh"] = "en"
+
+
+class _SectionCheckpoint(WriteManuscriptParams):
+    sections: ManuscriptSections
+    rendered: ManuscriptSections
 
 
 class LiteratureSearchParams(BaseModel):
@@ -933,23 +940,53 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
 
 
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
+    patch = params.patch_sections
+    specs = {spec.key: spec for spec in manuscript_section_specs()}
+    if (params.sections is None) == (patch is None) or set(patch or ()) - specs.keys():
+        return _error("invalid_manuscript_patch", "Invalid draft or patch selection.")
+    for key, body in (patch or {}).items():
+        heading, _, content = _ensure_section_heading(specs[key], body).partition("\n")
+        text = heading.removeprefix("# ") if key == "title" else content
+        repeated = re.search(r"(?m)^ {0,3}#{1,2}(?=[ \t]|$)", content)
+        if not text.strip() or repeated or len(body.encode(errors="replace")) > 64_000:
+            return _error("invalid_manuscript_patch", "Invalid section repair prose.")
+
     with _workspace_lock(ctx.workspace):
+        previous = {}
+        if patch:
+            try:
+                with _open_artifact(ctx.workspace, _SECTION_CHECKPOINT) as handle:
+                    snapshot = json.load(handle, object_pairs_hook=_unique_pairs)
+                saved = _SectionCheckpoint.model_validate(snapshot)
+                params, previous = saved, saved.rendered.model_dump()
+            except (*_IO_ERRORS, ValueError):
+                return _error(
+                    "invalid_section_checkpoint", "A valid draft is required."
+                )
         try:
             document = _read_results(ctx)
         except (*_IO_ERRORS, ValueError):
             return _error("invalid_results_document", "Record a valid aggregate results document before rendering.")
         try:
-            prose = params.sections.model_dump()
+            prose = params.sections.model_dump() | (patch or {})
+            selected = prose if patch is None else patch
             sections = {
-                spec.key: _ensure_section_heading(spec, prose[spec.key])
-                for spec in manuscript_section_specs()
+                key: _ensure_section_heading(specs[key], prose[key]) for key in selected
             }
+            sections.update(
+                {key: value for key, value in previous.items() if key not in selected}
+            )
             coverage = _analysis_status(document, ctx)
             if gaps := _missing_primary_endpoints(prose, ctx):
                 coverage["missing_primary_endpoints"] = gaps
-            sections["methods"] += _recorded_methods(document, ctx, coverage)
-            if label := bound_source_info(ctx.source)[1]:
-                sections["limitations"] += f"\n\nBound data source: {label}; generalizability is limited to this source."
+            if "methods" in selected:
+                sections["methods"] += _recorded_methods(document, ctx, coverage)
+            if "limitations" in selected and (
+                label := bound_source_info(ctx.source)[1]
+            ):
+                sections["limitations"] += (
+                    f"\n\nBound data source: {label}; generalizability is limited to this source."
+                )
             markdown = _assemble_scientific_sections(sections)
             completed = coverage["analysis_status"] != "not_completed"
             title = prose["title"] if completed else f"Analysis not completed: {prose['title']}"
@@ -988,7 +1025,16 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         return _error("pdf_render_failed", "The PDF renderer did not produce an artifact.")
                     markdown_payload = "\n\n".join(part for part in (markdown, exhibits) if part) + "\n"
                     payloads = (markdown_payload.encode("utf-8"), rendered.pdf_path.read_bytes(), bibtex.encode("utf-8"))
-                    for relative, payload in zip(_MANUSCRIPT, payloads, strict=True):
+                    checkpoint = params.model_dump(mode="json")
+                    checkpoint.update(sections=prose, rendered=sections)
+                    artifacts = dict(zip(_MANUSCRIPT, payloads, strict=True))
+                    artifacts[_SECTION_CHECKPOINT] = _json_bytes(checkpoint)
+                    for relative in artifacts:
+                        with suppress(FileNotFoundError):
+                            info = directory.stat(PurePosixPath(relative).name)
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                raise ValueError("Invalid manuscript artifact target")
+                    for relative, payload in artifacts.items():
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
