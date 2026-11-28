@@ -335,8 +335,13 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             try:
                 artifacts = _artifacts(stage)
                 files += _publish(stage, workspace, run, artifacts, ctx.config.min_cell)
+            except SandboxPublishBlockedError as exc:
+                reason = str(exc).rpartition(": ")[2]
+                return _failure("sandbox_artifact_blocked", files, reason=reason)
             except (OSError, ValueError):
-                return _failure("sandbox_artifact_blocked", files)
+                return _failure(
+                    "sandbox_artifact_blocked", files, reason="unsafe_artifact"
+                )
     except (OSError, ValueError, TypeError, KeyError):
         return _failure("sandbox_unavailable", files)
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
