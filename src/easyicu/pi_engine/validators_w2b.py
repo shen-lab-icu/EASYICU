@@ -328,6 +328,7 @@ _EVENT_ISSUES = {
 
 
 _SOURCE_STATUS_FILE = "observation_semantics_audit.json"
+_SOURCE_AUDIT_ERRORS = (KeyError, OSError, ValueError, RecursionError)
 _SOURCE_STATUS = {
     "binary_event_presence": source_status.reconcile_binary_event_presence,
     "measurement_source_status": source_status.reconcile_measurement_source_status,
@@ -348,19 +349,14 @@ def _source_audits(ctx):
     audits = TypeAdapter(dict[str, dict[str, Any]]).validate_python(
         record["observation_semantics_audit"] if isinstance(record, dict) else None
     )
-    if "table_path" in record:  # Upgrade the original single-target receipt.
-        path = record["table_path"]
-        return {
-            canonical_json(
-                [
-                    path,
-                    strategy,
-                    {k: v for k, v in audit.items() if k.endswith("_column")},
-                ]
-            ): dict(audit, status_table=record["status_table"])
-            for strategy, audit in audits.items()
-        }
-    return audits
+    if "table_path" not in record:
+        return audits
+    upgraded = {}
+    for strategy, audit in audits.items():
+        columns = {k: v for k, v in audit.items() if k.endswith("_column")}
+        key = canonical_json([record["table_path"], strategy, columns])
+        upgraded[key] = dict(audit, status_table=record["status_table"])
+    return upgraded
 
 
 def _source_status(summary, ctx) -> ToolResult:
@@ -392,29 +388,22 @@ def _source_status(summary, ctx) -> ToolResult:
                     projected = ParquetFile(handle).read(columns=list(columns.values()))
             finally:
                 os.close(fd)
-        result = reconcile(
-            projected.to_pandas(ignore_metadata=True), **columns, **options
-        )
+        frame = projected.to_pandas(ignore_metadata=True)
+        result = reconcile(frame, **columns, **options)
     finally:
-        if ctx.private_dir is not None:
-            with (
-                _workspace_lock(ctx.private_dir),
-                AnchoredDirectory.open(ctx.private_dir) as directory,
-            ):
-                audits = _source_audits(ctx)
+        private = ctx.private_dir
+        if private is not None:
+            with _workspace_lock(private), AnchoredDirectory.open(private) as directory:
+                audits = {}
+                with suppress(*_SOURCE_AUDIT_ERRORS):
+                    audits = _source_audits(ctx)
                 key = canonical_json([path.as_posix(), strategy, columns])
-                if result is not None or key in audits:
-                    if result is None:
-                        audits.pop(key)
-                    else:
-                        status_table = json.loads(
-                            result.status_table.to_json(orient="records")
-                        )
-                        audits[key] = dict(result.audit, status_table=status_table)
-                    record = {"observation_semantics_audit": audits}
-                    directory.replace_bytes(
-                        _SOURCE_STATUS_FILE, json.dumps(record).encode()
-                    )
+                if result is not None:
+                    rows = json.loads(result.status_table.to_json(orient="records"))
+                    audits[key] = dict(result.audit, status_table=rows)
+                if result is not None or audits.pop(key, None) is not None:
+                    payload = json.dumps({"observation_semantics_audit": audits})
+                    directory.replace_bytes(_SOURCE_STATUS_FILE, payload.encode())
     counts = {
         re.sub(r"\W+", "_", row.source_status) + "_n": row.count
         for row in result.status_table.itertuples(index=False)
@@ -426,14 +415,7 @@ def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
     if params.summary.keys() & {"strategy", "table_path"}:
         try:
             return _source_status(params.summary, ctx)
-        except (
-            KeyError,
-            TypeError,
-            ValueError,
-            OSError,
-            RecursionError,
-            AuthorityFilesystemError,
-        ):
+        except (*_SOURCE_AUDIT_ERRORS, TypeError, AuthorityFilesystemError):
             return ToolResult(
                 status="error",
                 error_code="pe_source_status_contradiction",
@@ -1135,7 +1117,7 @@ def _record_inputs(name, ctx, notes):
     if name == "event_semantics" and ctx.private_dir is not None:
         try:
             audits = _source_audits(ctx)
-        except (KeyError, OSError, ValueError, RecursionError):
+        except _SOURCE_AUDIT_ERRORS:
             raise _MissingRecord(_MISSING_PRODUCERS[name]) from None
         if audits:
             return {"summary": {"observation_semantics_audit": audits}}

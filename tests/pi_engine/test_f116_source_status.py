@@ -106,10 +106,38 @@ def test_source_status_rejects_bad_input(context, strategy, path):
     assert result.get("error_code") == "pe_source_status_contradiction"
 
 
-@pytest.mark.parametrize("raw", ["{bad json", "[]"])
+@pytest.mark.parametrize(
+    "raw",
+    [
+        b"{bad json",
+        b"[]",
+        b"\xff",
+        b"",
+        b'{"observation_semantics_audit": {}, "observation_semantics_audit": {}}',
+        b'{"table_path":"tables/good.parquet","observation_semantics_audit":{"binary_event_presence":{}}}',
+    ],
+    ids=["truncated", "list", "non-utf8", "empty", "duplicate-key", "partial-legacy"],
+)
 def test_source_status_rejects_unreadable_records(context, raw):
-    (context.private_dir / "observation_semantics_audit.json").write_text(raw)
-    result = dispatch("pe_validators_event_semantics", {"from_records": True}, context)
+    (context.private_dir / "observation_semantics_audit.json").write_bytes(raw)
+    tool = "pe_validators_event_semantics"
+    result = dispatch(tool, {"from_records": True}, context)
     assert [item["code"] for item in result["data"]["findings"]] == [
         "validator_input_missing"
     ]
+
+    table_path = "tables/good.parquet"
+    rows = [(0, 0, None), (1, 1, 1)] * 20
+    pd.DataFrame(rows, columns=["c", "m", "r"]).to_parquet(
+        context.workspace / table_path
+    )
+    columns = dict(count_column="c", measured_column="m", representative_column="r")
+    summary = dict(
+        strategy="binary_event_presence", table_path=table_path, columns=columns
+    )
+    result = dispatch(tool, {"summary": summary}, context)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert result["data"] == {"event_present_n": 20, "event_absent_n": 20}
+    replay = dispatch(tool, {"from_records": True}, context)
+    assert replay["status"] == "ok" and replay["guard"] == "passed"
+    assert replay["data"]["findings"] == []
