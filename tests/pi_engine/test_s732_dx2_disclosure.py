@@ -203,3 +203,42 @@ def test_export_finding_adapter_preserves_sibling_guard_and_counts(ctx):  # noqa
             malformed, ctx, advisory=False, tool_name="pe_export_package"
         )
         assert json.dumps(checked) == json.dumps(guard.guard_output(malformed, ctx))
+
+
+@pytest.mark.parametrize("case", ["stub_repeat", "complete", "citation_flip"])
+def test_export_rechecks_draft_after_protocol_nudge(ctx, stub_pdf, case):  # noqa: F811
+    citations = [] if case == "citation_flip" else ["strobe_2007"]
+    assert record(ctx, citation_keys=citations).status == "ok"
+    stub_deliverables(ctx)
+    markdown = (
+        COMPLETE_MANUSCRIPT
+        + f"\n\n## Introduction\n{_PROSE}\n\n## Limitations\n{_PROSE}\n"
+    )
+    if case != "complete":
+        markdown = markdown.replace(_PROSE, "TBD.")
+    (ctx.workspace / results._MANUSCRIPT[0]).write_text(markdown, encoding="utf-8")
+    bibliography = ctx.workspace / "manuscript/references.bib"
+    if citations:
+        bibliography.write_text(
+            "@article{strobe_2007, title={Synthetic}}", encoding="utf-8"
+        )
+    first = dispatch("pe_export_package", {}, ctx)
+    if case == "citation_flip":
+        assert first["status"] != "ok"
+        assert record(ctx, citation_keys=["strobe_2007"]).status == "ok"
+        bibliography.write_text(
+            "@article{strobe_2007, title={Synthetic}}", encoding="utf-8"
+        )
+        first = dispatch("pe_export_package", {}, ctx)
+    assert first["data"].get("reason") == "protocol_missing"
+    second = dispatch("pe_export_package", {}, ctx)
+    if case == "complete":
+        assert second["status"] == "ok"
+        assert second["data"].get("reason") != "protocol_missing"
+    else:
+        assert second["status"] == "error"
+        assert second["error_code"] == "disclosure_incomplete"
+        assert any(
+            f["code"] == "manuscript_section_incomplete"
+            for f in second["data"]["findings"]
+        )

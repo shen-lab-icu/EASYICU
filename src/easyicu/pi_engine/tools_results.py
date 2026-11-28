@@ -1175,6 +1175,11 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
             feedback = _analysis_status(document, ctx)
+            if feedback.get("protocol") == "missing":
+                with suppress(OSError, ValueError, AttributeError):
+                    with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:
+                        if json.load(handle).get("protocol_nudged"):
+                            feedback["protocol_nudged"] = True
             sections = _sections(markdown)
             draft_export = (
                 not missing_bibliography
@@ -1218,10 +1223,6 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 return result
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             if feedback.get("protocol") == "missing":
-                with suppress(OSError, ValueError, AttributeError):
-                    with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:
-                        if json.load(handle).get("protocol_nudged"):
-                            feedback["protocol_nudged"] = True
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
                     feedback.update(analysis_status="not_completed", reason="protocol_missing",
                                     protocol_nudged=True)
