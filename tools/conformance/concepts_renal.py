@@ -2,6 +2,7 @@ from dataclasses import replace
 from pathlib import Path
 import pandas as pd
 from .core import ID, ConceptSpec, compare_tables, equal, hours, r10, reduce_window
+from .core import project_aki_stage
 
 KDIGO = "easyicu/scores/kdigo_aki.py"
 STAGES = {
@@ -44,14 +45,13 @@ def stage_reference(ctx, spec):
                 data = data.drop(columns=["urine_only_stage", "crrt_only_stage"])
         ctx.scratch[cache] = data
     return ctx.scratch[cache]["value"]
+
+
 def stage_kernel(ctx, spec, batch):
-    from easyicu.pi_engine.builder_aki import apply_aki_mode
     frame = load(ctx, "kdigo_aki", batch)
     if frame is None or frame.empty:
         return pd.Series(dtype=float)
-    frame = frame.rename(columns={"aki_stage_reference": "kdigo_aki"})
-    values, _ = apply_aki_mode(frame, spec.key, ID, "charttime", spec.missing_components)
-    return reduce_window(frame.assign(**{spec.key: values}), spec.key, spec.window, "max")
+    return project_aki_stage(frame, spec)
 def assessable(ctx, spec):
     return ctx.scratch["stage_reference", spec.key, spec.window]["seen"].fillna(False).astype(bool)
 def stage_diagnose(ctx, spec, ref, easy):

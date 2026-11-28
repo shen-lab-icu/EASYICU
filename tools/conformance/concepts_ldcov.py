@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 
-from tools.conformance import concepts_labs_vitals as base
 from tools.conformance.core import ConceptSpec
 
 LAB_COLUMNS = {
@@ -43,6 +42,8 @@ COLUMNS = LAB_COLUMNS | CHART_COLUMNS
 
 
 def measurement_reference(ctx, spec, table, column, *, stock, arterial):
+    from tools.conformance.concepts_labs_vitals import _query
+
     start = -6 if stock else 0
     operator = "<=" if stock else "<"
     link = "subject_id" if spec.key in LAB_COLUMNS else "stay_id"
@@ -57,19 +58,21 @@ def measurement_reference(ctx, spec, table, column, *, stock, arterial):
           {specimen}
         GROUP BY s.stay_id
     """
-    return base._query(ctx, sql)["value"]
+    return _query(ctx, sql)["value"]
 
 
 def reference(ctx, spec):
     table, column, stock_table = COLUMNS[spec.key]
     stock = spec.name.endswith("_stock")
     if stock and stock_table:
+        from tools.conformance.concepts_labs_vitals import _query
+
         sql = f"""
             SELECT r.stay_id, r.{column}_{spec.aggregation} AS value
             FROM mimiciv_derived.first_day_{stock_table} r
             JOIN ld3_ids USING (stay_id)
         """
-        return base._query(ctx, sql)["value"]
+        return _query(ctx, sql)["value"]
     return measurement_reference(
         ctx, spec, table, column, stock=stock, arterial=stock_table == "bg_art"
     )
@@ -221,15 +224,15 @@ def _witnessed(name, key):
 def diagnose(ctx, spec, ref, easy):
     if ctx.layer != "L2" or not _witnessed(spec.name, spec.key):
         return {}
+    from tools.conformance.concepts_labs_vitals import _explained, _linked, _query
+
     if "d4cov_replays" not in ctx.scratch:
-        # base._query supplies the cohort keys as a relation and defines icu/stays.
+        # _query supplies the cohort keys as a relation and defines icu/stays.
         replay = _REPLAY.removeprefix("\nWITH ").format(
-            labs=_LABS, linked=base._linked("SELECT * FROM labs")
+            labs=_LABS, linked=_linked("SELECT * FROM labs")
         )
         ctx.scratch["d4cov_replays"] = (
-            base._query(ctx, ", " + replay)
-            .reset_index()
-            .set_index(["concept", "stay_id"])
+            _query(ctx, ", " + replay).reset_index().set_index(["concept", "stay_id"])
         )
     column = {"min": "minimum", "max": "maximum"}[spec.aggregation]
     if spec.closed_end:
@@ -238,7 +241,7 @@ def diagnose(ctx, spec, ref, easy):
     alternate = replay.loc[
         replay.index.get_level_values("concept") == spec.key
     ].droplevel("concept")
-    mask = base._explained(
+    mask = _explained(
         ref.reindex(ctx.stays),
         easy.reindex(ctx.stays),
         alternate.reindex(ctx.stays),
