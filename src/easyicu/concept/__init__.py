@@ -36,6 +36,7 @@ from ..storage_layout import StorageIntegrityError
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
+from .lab_family_c import EXACT_GAP as _FAMILY_C_EXACT_GAP
 from .lab_family_c import GAP_CALLBACKS as _FAMILY_C_GAP_CALLBACKS
 from .lab_family_c import prepare_gap as _prepare_family_c_gap
 from .lab_family_c import source_table_loader as _family_c_source_loader
@@ -3225,6 +3226,15 @@ class ConceptResolver:
         for source in sources:
             if source.callback == "transform_fun(miiv_age)" and kwargs.get("raw_age"):
                 source = replace(source, callback=None)
+            hirid_analytes = None
+            if source.callback == _FAMILY_C_EXACT_GAP and config.name == "hirid":
+                hirid_analytes = {
+                    code: analyte
+                    for analyte in ("na", "cl", "bicar")
+                    for component in self.dictionary[analyte].for_data_source(config)
+                    for code in component.ids
+                }
+                source = replace(source, ids=list(hirid_analytes))
             _convert_unit_callback_for_duckdb = False  # 每个 source 重置
             use_duckdb_aggregation = False  # 每个 source 重置
             _sql_row_bounded_sum = False  # 每个 source 重置
@@ -4545,7 +4555,7 @@ class ConceptResolver:
             
             family_c_gap = source.callback in _FAMILY_C_GAP_CALLBACKS
             if family_c_gap:
-                frame = _prepare_family_c_gap(frame, source.callback)
+                frame = _prepare_family_c_gap(frame, source.callback, hirid_analytes)
 
             if (data_source.config.name == 'miiv' and source.table == 'labevents'
                     and 'stay_id' not in frame.columns):
@@ -6262,8 +6272,8 @@ class ConceptResolver:
             interval is not None and index_column and index_column in combined.columns
             and not is_win_tbl_target and not is_id_tbl_target
         )
-        if not _hourly_branch:
-            # The SQL row-bounded marker only informs the hourly bound step.
+        if not _hourly_branch and interval is not None:
+            # Discard internal flags for routes that skip the shared row bounds.
             combined = combined.drop(columns=[_SQL_ROW_BOUNDED_COLUMN, HOURLY_BOUNDED], errors="ignore")
         if _hourly_branch:
             # DEBUG
@@ -6654,6 +6664,7 @@ class ConceptResolver:
                         logger.info(f"win_tbl expand skipped for {concept_name} (using raw rows): {e}")
                     # Continue without expansion
             
+        if _hourly_branch or interval is None:
             # 🔧 FIX 2026-03-10: filter_bounds (min/max) BEFORE change_interval aggregation
             # R ricu load_concepts.num_cncpt actual flow:
             #   1. load_concepts(as_item(x)):
@@ -6725,6 +6736,7 @@ class ConceptResolver:
                     combined = combined.dropna(subset=[concept_name])
             combined = combined.drop(columns=[_SQL_ROW_BOUNDED_COLUMN, HOURLY_BOUNDED], errors="ignore")
 
+        if _hourly_branch:
             if _select_channels:
                 from .source_channel import select_preferred_channel
 
