@@ -132,6 +132,7 @@ def _coverage(ctx: ToolContext, keys: list[str]) -> dict[str, Literal["absent", 
 
 def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, primary: _Effect) -> _DatabaseResult:
     from .registry import dispatch
+    from .tools_data import ConceptColumn, _output_names
 
     source = bind_demo_source(database)
     if source is None:
@@ -165,6 +166,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
                                        concept_gaps=gaps)
             return _DatabaseResult(status="not_estimable", reason="guard_blocked" if built["guard"] == "blocked"
                                    else "table_build_failed", concept_gaps=gaps)
+        slots = [ConceptColumn(**c) for c in columns if isinstance(c, dict)]
+        keys.extend(_output_names(slots))
         for key, meta in built["data"].get("columns", {}).items():
             if key in keys and meta.get("non_missing") in {None, f"<{ctx.config.min_cell}"}:
                 gaps[key] = "missing_is_unknown"
@@ -191,11 +194,11 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             table_cols = spec.table().concepts
             secondary_keys = (primary_records.keys() | records.keys()) - {c.key for c in table_cols}
             cols = (*table_cols, *(e.outcome for e in (spec.endpoints or ())))
-            for c in cols:
-                reasons = diffs.get(c.key, ())
+            for c, name in zip(cols, _output_names(cols), strict=True):
+                reasons = diffs.get(name, diffs.get(c.key, ()))
                 definition_records = ()
                 if c in table_cols or c.key in secondary_keys:
-                    definition_records = (primary_records.get(c.key, {}), records.get(c.key, {}))
+                    definition_records = (primary_records.get(name, primary_records.get(c.key, {})), records.get(name, records.get(c.key, {})))
                 for record in definition_records:
                     if c.aggregation is not None and c.aggregation != record.get("aggregation"):
                         reasons = ("aggregation_mismatch", *reasons)
