@@ -40,9 +40,13 @@ CANARIES = (
 PRIVATE_NAME = "ABC-7182"
 SECOND_NAME = "SECOND-7182"
 MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
+ICU_UNITS = [
+    "Medical Intensive Care Unit (MICU)",
+    "Surgical Intensive Care Unit (SICU)",
+]
 
 
-def _source(path, extra=0, unused="", chart=False):
+def _source(path, extra=0, unused="", chart=False, unit_levels=()):
     path.mkdir(exist_ok=True)
     n = 43 + extra
     ids = [int(CANARIES[0]) + i for i in range(n)]
@@ -58,6 +62,13 @@ def _source(path, extra=0, unused="", chart=False):
         "icustays": dict(stays, intime=start, outtime=start + pd.Timedelta(days=2)),
         "admissions": dict(admission, dischtime=start + pd.Timedelta(days=3)),
     }
+    if unit_levels:
+        tables["icustays"]["first_careunit"] = [unit_levels[i % 2] for i in range(n)]
+        tables["services"] = dict(
+            hadm_id=ids,
+            transfertime=start,
+            curr_service=["MED" if i % 4 < 2 else "SURG" for i in range(n)],
+        )
     if chart:
         rows = []
         for item, hour, unit, level in (
@@ -107,7 +118,15 @@ def native(tmp_path, monkeypatch, request):
     monkeypatch.setenv("PYTHONPATH", str(site), prepend=os.pathsep)
     variant = getattr(request, "param", "")
     path = tmp_path / "original"
-    _source(path, chart=variant in ("trajectory", "first_per_hospitalization"))
+    units = {
+        "registered_units": ICU_UNITS,
+        "unregistered_units": [ICU_UNITS[0], CANARIES[3]],
+    }
+    _source(
+        path,
+        chart=variant in ("trajectory", "first_per_hospitalization"),
+        unit_levels=units.get(variant, ()),
+    )
     entry = dict(
         snapshot_id="synthetic",
         database="miiv",
@@ -235,6 +254,98 @@ def _json(path):
 def _expect_refusal(project, code, *args):
     replay = _rerun(project, *args)
     assert replay.returncode and replay.stderr.strip() == code
+
+
+@pytest.mark.parametrize(
+    ("native", "registered"),
+    [("registered_units", True), ("unregistered_units", False)],
+    indirect=["native"],
+)
+def test_portable_categorical_projection(tmp_path, native, registered):
+    ctx, _ = native
+    labels = ICU_UNITS if registered else [ICU_UNITS[0], CANARIES[3]]
+    call = read_analysis(ctx)["analyses"][0]
+    build = call["table"] | dict(
+        name="categorical",
+        concepts=[{"key": key} for key in ("age", "icu_unit_type", "adm")],
+    )
+    assert dispatch_recorded("pe_data_build_table", build, ctx)["status"] == "ok"
+    args = dict(
+        table_path="tables/categorical.parquet",
+        model=dict(
+            group_by="icu_unit_type",
+            group_levels=labels,
+            p_values_required=True,
+            variables=[
+                dict(column="age", test="welch_t_or_anova"),
+                dict(
+                    column="adm",
+                    summary="count_percent",
+                    levels=["med", "surg"],
+                    test="chi_square_with_fisher_exact_for_sparse_2x2",
+                ),
+            ],
+        ),
+    )
+    fit = dispatch_recorded("pe_methods_describe", args, ctx)
+    assert fit["status"] == "ok", fit.get("error_code")
+    tables = [t for t in fit["data"]["tables"] if t["id"] == "table_one"]
+    assert (
+        tables
+        and dispatch_recorded(
+            "pe_results_record",
+            dict(mode="replace", cohort_flow=[], tables=tables),
+            ctx,
+        )["status"]
+        == "ok"
+    )
+    if not registered:
+        result = _export(ctx)
+        assert result["status"] == "ok"
+        assert result["data"]["project_error_code"] == "project_privacy_blocked"
+        assert "deliverables/result_tables.json" in result["files"]
+        assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+        return
+
+    project = _unpack(tmp_path, ctx)
+    config = project / "config.toml"
+    config.write_text(CONFIG)
+    replay = _rerun(project)
+    assert replay.returncode == 0, replay.stderr
+    receipt = _json(project / "receipt.json")
+    assert (
+        canonical_sha256(_json(project / "aggregate.json"))
+        == receipt["aggregate_digest"]
+    )
+    assert "icu_unit_type@v1" in receipt["concept_definitions"][-1]
+    config.unlink()
+    path = project / "analysis/recipe.json"
+    recipe = _json(path)
+    model = recipe["calls"][-1][1]["model"]
+    assert model["group_levels"] == labels
+    assert model["variables"][1]["levels"] == ["med", "surg"]
+    for values, disallowed in (
+        (
+            model["group_levels"],
+            ["med", "Female", "true", "icu_unit_type", "", CANARIES[1]],
+        ),
+        (model["variables"][1]["levels"], [labels[0], "Female", CANARIES[2]]),
+    ):
+        original = values[0]
+        for value in disallowed:
+            values[0] = value
+            path.write_text(json.dumps(recipe))
+            _expect_refusal(project, "project_privacy_blocked")
+            assert not (project / "aggregate.json").exists()
+        values[0] = original
+    model["variables"][0]["column"] = "med"
+    path.write_text(json.dumps(recipe))
+    _expect_refusal(project, "project_privacy_blocked")
+    model["variables"][0]["column"] = "age"
+    recipe["calls"][-2:] = reversed(recipe["calls"][-2:])
+    for broken in ("null", "{", json.dumps(recipe)):
+        path.write_text(broken)
+        _expect_refusal(project, "project_invalid")
 
 
 @pytest.mark.parametrize("native", ["portable_names"], indirect=True)
