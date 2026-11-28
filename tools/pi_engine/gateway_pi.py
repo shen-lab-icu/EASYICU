@@ -18,6 +18,7 @@ from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.guard import _safe_files
 from provider_budget import ProviderBudget
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
@@ -396,12 +397,46 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
     return project(args)
 
 
-_BINARY_INPUT = re.compile(
-    r'"(?:image_?url|file_?(?:id|url|data)|image_?base64|inline_?data|(?:audio|video)_?url)"\s*:'
-    r'|"type"\s*:\s*"(?:input_|output_)?(?:image|file|audio|video|document|image_url|computer_screenshot)"'
-    r'|\bdata:[^,\s"]*,',
-    re.IGNORECASE,
+_RESPONSE_KEYS = """
+model input stream tools instructions metadata store max_output_tokens temperature
+service_tier tool_choice reasoning include prompt_cache_key prompt_cache_retention prompt_cache_options
+""".split()
+_TOOL_KEYS = {"type", "name", "description", "parameters", "strict"}
+_MEDIA = re.compile(
+    r"(?i)(?:input_|output_)?(?:image|file|attachment|audio|video|document)|inline_?data|media_?(?:url|type)|base64$|computer_screenshot$"
 )
+_MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]+"
+_DATA_URI = re.compile(
+    rf"(?ai)(?<![^\W_])data:\s*(?:{_MIME_TOKEN}/{_MIME_TOKEN})?"
+    rf'(?:\s*;\s*{_MIME_TOKEN}\s*=\s*(?:"(?:\\.|[^"\\])*"|{_MIME_TOKEN}))*'
+    r"(?:\s*;\s*base64)?\s*,"
+)
+_BASE64_BLOB = re.compile(
+    r"(?a)(?<![\w+/-])(?=[\w+/-]{24})(?:iVBORw0KGgo|/9j/|_9j_|JVBERi0|R0lGOD|UklGR|PHN2Z[w-z]|PD94bW[w-z])"
+)
+
+
+def _has_binary_input(value: Any, key: str = "") -> bool:
+    if isinstance(value, dict):
+        kind = value.get("type")
+        if kind == "file" and key == "artifact" and value.keys() == {"type", "name"}:
+            return _has_binary_input(value["name"]) or not _safe_files([value["name"]])
+        if isinstance(kind, str) and _MEDIA.match(kind.strip()):
+            return True
+        for name, item in value.items():
+            if key == "output" and name == "files" and _safe_files(item):
+                name = ""  # Still inspect the path strings for encoded content.
+            if _MEDIA.match(name.strip()) or _has_binary_input(item, name):
+                return True
+    elif isinstance(value, list):
+        return any(_has_binary_input(item) for item in value)
+    elif isinstance(value, str):
+        if _DATA_URI.search(value) or _BASE64_BLOB.search(value):
+            return True
+        if value.lstrip().startswith(("{", "[", '"')):
+            with suppress(json.JSONDecodeError):
+                return _has_binary_input(strict_json(value), key)
+    return False
 
 
 class _PiGatewayHandler(BaseHTTPRequestHandler):
@@ -480,7 +515,11 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(request, dict) or request.get("model") != gw.model or request.get("stream") is not True:
             self._send(400, "application/json", b'{"error":"invalid_model_request"}')
             return
-        if _BINARY_INPUT.search(json.dumps(request, ensure_ascii=False)):
+        tools = request.get("tools", [])
+        valid = isinstance(tools, list) and all(
+            isinstance(tool, dict) and tool.keys() <= _TOOL_KEYS for tool in tools
+        )
+        if not valid or request.keys() - _RESPONSE_KEYS or _has_binary_input(request):
             self._send(400, "application/json", b'{"error":"binary_input_refused"}')
             return
         model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools
