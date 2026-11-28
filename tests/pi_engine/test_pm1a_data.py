@@ -278,7 +278,7 @@ def test_build_reports_the_column_and_a_masked_cause_of_a_library_failure(tools_
     result = build(tools_data, context)
     assert result.status == "error" and result.error_code == "pe_column_unavailable"
     assert result.data["column"] == "synthetic_exposure"
-    assert result.data["cause"] == "RuntimeError: synthetic private detail #"
+    assert result.data["cause"] == "RuntimeError"
     assert "4242" not in result.model_dump_json()
 
 
@@ -292,7 +292,8 @@ def test_invalid_arguments_name_fields_without_echoing_values(context):
     assert result["status"] == "error" and result["error_code"] == "pe_invalid_arguments"
     fields = result["data"]["invalid_fields"]
     assert any(f.startswith("concepts[].window.start_hours:") for f in fields)
-    assert any(f.startswith("concepts[].window.start:") for f in fields)
+    assert "concepts[].window: Expected object or null. extra_forbidden" in fields
+    assert all(not f.startswith("concepts[].window.start:") for f in fields)
     assert "privatevalue" not in str(result)
 
 
@@ -317,9 +318,9 @@ def test_build_takes_the_declared_value_column_of_a_multi_column_producer(tools_
 
 
 @pytest.mark.parametrize(("raised", "expected"), [
-    (KeyError("Concept 'sep3_sofa1' not present in dictionary"), "KeyError: Concept 'sep3_sofa1' not present in dictionary"),
-    (RuntimeError("stay 30001234 failed at /home/user/private/run/x.parquet"), "RuntimeError: stay # failed at <path>"),
-    (ValueError("token 3f2a9c1e5b7d4a6f8e0c rejected; n=17"), "ValueError: token <id> rejected n=#"),
+    (KeyError("Concept 'sep3_sofa1' not present in dictionary"), "KeyError"),
+    (RuntimeError("stay 30001234 failed at /home/user/private/run/x.parquet"), "RuntimeError"),
+    (ValueError("token 3f2a9c1e5b7d4a6f8e0c rejected; n=17"), "ValueError"),
 ])
 def test_producer_errors_name_a_masked_cause(tools_data, raised, expected):
     try:
@@ -361,7 +362,7 @@ def test_cohort_failure_carries_a_masked_cause(tools_data, context, demo_stub, m
     monkeypatch.setattr(tools_data, "_select_stays", fail)
     result = build(tools_data, context)
     assert result.status == "error" and result.error_code == "pe_table_failed"
-    assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError: cohort # unreadable at <path>"}
+    assert result.data == {"error_class": "RuntimeError", "cause": "RuntimeError"}
 
 
 @pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu", "hirid", "ok", OTHER])
