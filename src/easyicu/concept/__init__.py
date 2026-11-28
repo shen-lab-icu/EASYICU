@@ -1485,6 +1485,8 @@ class ConceptResolver:
         if kwargs and (pins := kwargs.get("_definition_version_pins")):
             scope = (scope, pins)
         scope = (scope, "raw_age") if kwargs and kwargs.get("raw_age") else scope
+        if kwargs and kwargs.get("_native_source_channel"):
+            scope = (scope, "native_source_channel")
         if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).
@@ -8575,12 +8577,16 @@ class ConceptResolver:
 
             for name, table in sub_tables.items():
                 if not table.data.empty:
-                    table.data = aggregate_data(
+                    # Sibling callbacks can use different reducers on the same operand.
+                    reduced = copy.copy(table)
+                    reduced.data = aggregate_data(
                         table.data,
                         [*table.id_columns, table.index_column],
                         aggregate_mapping[name],
                         name,
                     )
+                    reduced.unit_column = None
+                    sub_tables[name] = reduced
 
         # Standardize time column names for eICU BEFORE passing to callbacks
         # eICU uses different time column names (labresultoffset, observationoffset, etc.)
