@@ -1,17 +1,24 @@
+import json
+
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import record_analysis
 from easyicu.pi_engine.registry import dispatch
 
 
-def probe(root, keys, db="miiv", table="synthetic"):
-    source, config = {"database": db}, EngineConfig(engine="pi")
-    ctx = ToolContext("s", "r", root, source, config, root / "guard.jsonl")
-    args = dict(strategy="availability", concepts=keys, table=table)
-    return dispatch(
-        "pe_data_sources", dict(args, databases=["eicu", "miiv", "sicdb"]), ctx
+def context(root, db):
+    source = {"database": db} if db else {}
+    return ToolContext(
+        "s", "r", root, source, EngineConfig(engine="pi"), root / "guard.jsonl"
     )
+
+
+def probe(root, keys, db="miiv", table="synthetic", dbs=("eicu", "miiv", "sicdb")):
+    args = dict(strategy="availability", concepts=keys, table=table, databases=dbs)
+    return dispatch("pe_data_sources", args, context(root, db))
 
 
 def test_matrix_and_structurally_blocked_probe(tmp_path):
@@ -53,10 +60,86 @@ def test_projected_presence_and_event_semantics(tmp_path, monkeypatch):
     journal = {"tables": {"tables/synthetic.parquet": build}}
     reader = "easyicu.pi_engine.tools_data.read_analysis"
     monkeypatch.setattr(reader, lambda _: journal)
-    assert probe(tmp_path, ["crea", "lact", "mech_vent"])["status"] == "error"
+    refusal = probe(tmp_path, ["crea", "lact", "mech_vent"])
+    assert refusal["status"] == "error"
+    assert refusal["summary"] == "Feasibility requires non-outcome concepts."
 
 
 def test_registered_outcome_probe_is_refused(tmp_path):
     result = probe(tmp_path, ["hospital_mortality"])
     assert result["status"] == "error"
     assert result["summary"] == "Feasibility requires non-outcome concepts."
+
+
+def write_table(root, frame, metadata=None):
+    path = root / "tables" / "synthetic.parquet"
+    path.parent.mkdir(exist_ok=True)
+    pq.write_table(pa.table(frame).replace_schema_metadata(metadata), path)
+
+
+@pytest.mark.parametrize(
+    "key,semantics,mode,expected",
+    [
+        ("vaso_ind", "positive_only_event", "as_recorded", (40, 30, False)),
+        ("kdigo_aki", "missing_is_unknown", None, (10, 10, True)),
+        ("vaso_ind", "positive_only_event", "assessable_negative", (10, 10, True)),
+    ],
+)
+def test_builder_absence_tags(tmp_path, key, semantics, mode, expected):
+    tags = {key: semantics}
+    if mode:
+        tags[key + "\0"] = mode
+    write_table(
+        tmp_path,
+        {"crea": [1.0] * 30 + [None] * 10, key: [True] * 10 + [None] * 30},
+        {b"easyicu.pi_engine.absence_semantics": json.dumps(tags).encode()},
+    )
+    result = probe(tmp_path, ["crea", key])
+    assert result["status"] == "ok"
+    cell = result["data"]["real_data_feasibility"]["miiv"][key]
+    presence = cell["presence"]
+    present, joint, applicable = expected
+    assert presence["n_present"] == present
+    assert presence["n_joint_complete"] == joint
+    assert cell["missingness_applicable"] is applicable
+
+
+@pytest.mark.parametrize("outcome", ["aki", "kdigo_aki", "aki_stage", "kdigo_stage"])
+def test_declared_outcome_alias_refused(tmp_path, monkeypatch, outcome):
+    write_table(tmp_path, {"kdigo_aki": [True] * 20 + [None] * 20})
+    record_analysis(
+        context(tmp_path, "miiv"),
+        "pe_data_build_table",
+        dict(name="synthetic", outcomes=[outcome]),
+        dict(status="ok", guard="passed", files=["tables/synthetic.parquet"]),
+    )
+    monkeypatch.setattr(pq, "ParquetFile", lambda *_: pytest.fail("Outcome read"))
+    result = probe(tmp_path, ["aki"])
+    assert result["status"] == "error"
+    assert result["summary"] == "Feasibility requires non-outcome concepts."
+
+
+def test_demo_inherits_schema(tmp_path):
+    result = probe(tmp_path, ["crea"], table=None, dbs=("miiv_demo",))
+    assert result["data"]["cross_database_feasibility"] == {"miiv_demo": "full"}
+
+
+@pytest.mark.parametrize(
+    "db,table,need",
+    [
+        ("miiv", "missing_tbl", "readable table"),
+        (None, "synthetic", "bound data source"),
+    ],
+)
+def test_table_probe_requires_binding_and_file(tmp_path, db, table, need):
+    result = probe(tmp_path, ["crea"], db=db, table=table)
+    assert result["status"] == "error"
+    assert result["summary"] == f"Feasibility requires a {need}."
+
+
+def test_projected_registered_alias(tmp_path):
+    write_table(tmp_path, {"aki": [True] * 20 + [None] * 20})
+    result = probe(tmp_path, ["aki"])
+    assert result["status"] == "ok"
+    presence = result["data"]["real_data_feasibility"]["miiv"]["kdigo_aki"]["presence"]
+    assert presence["n_present"] == 40

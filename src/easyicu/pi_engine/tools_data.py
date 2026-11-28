@@ -46,7 +46,6 @@ from easyicu.research_agent.acquisition.first_icu_stay import (
     derive_first_icu_stay_per_hospitalization,
 )
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
-from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent import concept_availability as avail
 from easyicu.research_agent.concept_availability import availability_source_snapshot
@@ -459,16 +458,34 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
 
 
 def _feasibility_frame(path, ctx, concepts):
-    build = read_analysis(ctx)["tables"].get(f"tables/{path.name}")
-    outcomes = BuildTableParams(**build).outcome_columns() if build else ()
-    if set(concepts).intersection(col.key for col in outcomes):
-        raise Refused("Feasibility requires non-outcome concepts.")
-    with AnchoredDirectory.open(path.parent) as folder:
-        with folder.open_regular(path.name) as handle:
+    builds = read_analysis(ctx)["tables"]
+    if not isinstance(builds, dict):
+        raise ValueError("Invalid build journal.")
+    key = f"tables/{path.name}"
+    if key in builds:
+        outcomes = BuildTableParams.model_validate(builds[key]).outcome_columns()
+        outcome_keys = {avail.normalize_concept_name(col.key) for col in outcomes}
+        if outcome_keys.intersection(concepts):
+            raise Refused("Feasibility requires non-outcome concepts.")
+    with SecureDirectory(path.parent) as folder:
+        fd = folder.open(path.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise OSError("Unsafe feasibility table.")
             parquet = pq.ParquetFile(handle)
-            metadata = parquet.schema_arrow.metadata or {}
-            frame = parquet.read(columns=concepts).to_pandas(ignore_metadata=True)
-    return frame, json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
+            schema = parquet.schema_arrow
+            metadata = schema.metadata or {}
+            tags = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
+            if not isinstance(tags, dict):
+                raise ValueError("Invalid table absence metadata.")
+            candidates = {
+                column
+                for concept in concepts
+                for column in avail._concept_column_candidates(concept)
+            }
+            columns = [name for name in schema.names if name in candidates]
+            return parquet.read(columns=columns).to_pandas(ignore_metadata=True), tags
 
 
 def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
@@ -481,18 +498,27 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
     if params.table:
         if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
             return _error("Feasibility requires non-outcome concepts.")
-        db = _profile(ctx).schema_database
+        source = ctx.source or {}
+        db = avail.normalize_database_name(str(source.get("database") or ""))
+        if db not in known:
+            return _error("Feasibility requires a bound data source.")
+        db = research_capability_profile(db).schema_database
         path = ctx.workspace / "tables" / f"{params.table}.parquet"
-        probes = avail.real_data_concept_feasibility(
-            keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
-        )
+        try:
+            probes = avail.real_data_concept_feasibility(
+                keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
+            )
+        except Refused as exc:
+            return _error(str(exc))
+        except (OSError, TypeError, ValueError, KeyError, pa.ArrowException):
+            return _error("Feasibility requires a readable table.")
         fields = {"denominator_n", "n_present", "n_joint_complete"}
         cells = {}
         for key, row in probes.items():
             counts = row.model_dump(include=fields)
             applicable = row.missingness_applicable
             cells[key] = dict(presence=counts, missingness_applicable=applicable)
-        data["real_data_feasibility"] = {bound_source_info(ctx.source)[0]: cells}
+        data["real_data_feasibility"] = {bound_source_info(source)[0]: cells}
     return ToolResult(status="ok", summary="Concept feasibility.", data=data)
 
 

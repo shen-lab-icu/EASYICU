@@ -382,7 +382,9 @@ def explain_concept_availability(
     db = normalize_database_name(database)
     requested = requested_concept or concept
     canonical = normalize_concept_name(concept)
-    return _explain_concept_availability_cached(canonical, db, str(requested))
+    schema = "miiv" if db == "miiv_demo" else db
+    cell = _explain_concept_availability_cached(canonical, schema, str(requested))
+    return cell.model_copy(update={"database": db}) if schema != db else cell
 
 
 def hypothesis_cross_database_feasibility(
@@ -515,7 +517,15 @@ def real_data_concept_feasibility(
 
     if callable(data_path):
         frame, tags = data_path(data_concepts)
-        event_default_false.difference_update(tags)
+        unknown = {
+            normalize_concept_name(key.removesuffix("\0"))
+            for key, semantics in tags.items()
+            if semantics == "assessable_negative"
+            or (not key.endswith("\0") and semantics != "positive_only_event")
+        }
+        event_default_false -= {
+            key for key in event_default_false if normalize_concept_name(key) in unknown
+        }
     else:
         frame = _read_prepared_frame(data_path)
     non_structural_blocked = [
