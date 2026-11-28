@@ -8889,6 +8889,24 @@ class ConceptResolver:
             logger.debug(f"🎯 Executing callback '{callback_name}' for concept '{concept_name}' with {len(sub_tables)} sub-tables")
 
         result = execute_concept_callback(callback_name, sub_tables, ctx)
+        validate_creatinine_keys = (
+            db_name == "mimic" and concept_name == "kdigo_creatinine_input"
+        )
+        rejected_rows = 0
+        if validate_creatinine_keys and not result.data.empty:
+            stay_key = "icustay_id"
+            stays = self._stay_table(data_source, "icustays", columns=[stay_key])
+            keys = result.data.reindex(columns=[stay_key, result.index_column])
+            clock = keys[result.index_column]
+            if pd.api.types.is_datetime64_any_dtype(clock):
+                finite_clock = clock.notna() & (not align_to_admission)
+            else:
+                numeric_clock = pd.to_numeric(clock, errors="coerce")
+                finite_clock = np.isfinite(numeric_clock).fillna(False)
+            valid = keys[stay_key].isin(stays[stay_key].dropna()) & finite_clock
+            rejected_rows = int((~valid).sum())
+            if rejected_rows:
+                result.data = result.data.loc[valid].copy()
         if callback_name in _PREAGGREGATED_CALLBACK_OUTPUTS:
             result._pre_aggregated = True
 
@@ -9157,6 +9175,18 @@ class ConceptResolver:
 
         # 🔧 NOTE: 不过滤负时间（入ICU前的数据），ricu 保留这些数据
 
+        if validate_creatinine_keys:
+            n_rows, present = _availability_table_stats(result, concept_name)
+            set_table_availability(
+                result,
+                ConceptAvailabilityRecord(
+                    concept=concept_name,
+                    database=db_name,
+                    reason="mapped_present" if present else "data_missing",
+                    n_rows=n_rows,
+                    n_rejected_rows=rejected_rows,
+                ),
+            )
         return result
 
     def _merge_partial_wide_result(
