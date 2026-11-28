@@ -266,7 +266,7 @@ def test_msm_primary_capability_names_its_actual_owner_and_analysis_ceiling():
 
 
 @pytest.mark.parametrize("changes", [
-    {"treatment_lags": []}, {"treatment_lags": [0]}, {"treatment_lags": [1, 1]},
+    {"treatment_lags": [0]}, {"treatment_lags": [1, 1]},
     {"confounder_lags": [1]}, {"confounder_lags": [1, 0]}, {"intervals": 1},
     {"treatment_lags": [3]}, {"ps_bounds": [0.8, 0.2]}, {"ps_bounds": [0, 1]},
     {"truncation_quantiles": [0.9, 0.1]}, {"interval_hours": 0},
@@ -280,6 +280,14 @@ def test_scientific_choices_are_closed_and_explicit(changes):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         specification(**changes)
+
+
+@pytest.mark.parametrize("baseline_columns", [[], ["baseline"]])
+def test_msm_accepts_no_treatment_history(baseline_columns):
+    # The numerator uses baseline covariates alone, or is marginal without them.
+    spec = specification(treatment_lags=[], baseline_columns=baseline_columns)
+    assert spec.treatment_lags == ()
+    assert spec.baseline_columns == tuple(baseline_columns)
 
 
 @pytest.mark.parametrize("defect,code", [
