@@ -8,12 +8,13 @@ well enough for the packaged concept dictionary.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..scores.urine_windows import assess_urine_windows, urine_evidence_columns
 from ..scores.urine_output import DAILY_COLUMNS, daily_volume_batch as _urine24_batch, rate_daily
 from .free_days import free_days_callback
+from .minute_resolution import minute_resolution_requested
 from .nephrotoxin_coexposure import vpt_coexposure_callback
 
 import logging
@@ -751,6 +752,8 @@ class ConceptCallbackContext:
     data_source: "ICUDataSourceProtocol"
     patient_ids: Optional[Iterable[object]]
     kwargs: Optional[Dict] = None  # Additional parameters for callbacks
+    component_interval: Optional[pd.Timedelta] = None
+    component_time_unit: str = "h"
     
     def __post_init__(self):
         """Initialize kwargs as empty dict if None."""
@@ -3380,8 +3383,10 @@ def _callback_delirium_tx_evidence(
     )
 
 
-def _expand_wintbl_to_hourly(vent_df, vent_id_cols, start_col, dur_col, time_col_name):
-    """Vectorized expansion of WinTbl vent_ind data to hourly time points.
+def _expand_wintbl_to_hourly(
+    vent_df, vent_id_cols, start_col, dur_col, time_col_name, *, interval_hours=1.0
+):
+    """Expand WinTbl vent_ind data onto hourly or explicitly requested cells.
     
     Replaces iterrows() loop with numpy vectorized operations.
     Each window covers cells overlapping [start, start + dur), with dur in
@@ -3408,7 +3413,7 @@ def _expand_wintbl_to_hourly(vent_df, vent_id_cols, start_col, dur_col, time_col
     work[time_col_name], work["_duration_hours"] = starts, durs
     result = expand_wintbl_vectorized(
         work, idx_col=time_col_name, dur_col="_duration_hours",
-        id_cols=list(vent_id_cols), value_columns=[], interval_hours=1.,
+        id_cols=list(vent_id_cols), value_columns=[], interval_hours=interval_hours,
     )
     result['vent_ind'] = True
     # Aggregate by id + time (any=True for overlapping windows)
@@ -9536,6 +9541,26 @@ def register_callback(name: str, func: CallbackFn) -> None:
 
     CALLBACK_REGISTRY[name] = func
 
+def _prepare_gcs_grid(tables, ctx, grid):
+    if ctx.component_time_unit != "min":
+        return tables, replace(ctx, interval=grid)
+
+    from .window_expansion import publish_inclusive_any_window
+
+    # LOCF compares numeric offsets directly. Keep those offsets in minutes.
+    ctx = replace(ctx, kwargs={**ctx.kwargs, "valid_win": ctx.kwargs.get("valid_win", 6.0) * 60})
+    airway = tables.get("ett_gcs")
+    if airway is None:
+        return tables, ctx
+    published = publish_inclusive_any_window(airway, "ett_gcs", grid / pd.Timedelta(hours=1))
+    if isinstance(published, ICUTable) and published.index_column:
+        idx = published.index_column
+        if pd.api.types.is_numeric_dtype(published.data[idx]):
+            cells = published.data.assign(**{idx: published.data[idx] * 60})
+            published = replace(published, data=cells, time_basis="icu_relative_minutes")
+    return {**tables, "ett_gcs": published}, ctx
+
+
 def execute_concept_callback(
     name: str,
     tables: Dict[str, ICUTable],
@@ -9546,7 +9571,21 @@ def execute_concept_callback(
     func = CALLBACK_REGISTRY.get(name)
     if func is None:
         raise NotImplementedError(f"Concept-level callback '{name}' not implemented.")
+    if ctx is not None and name in {"gcs", "sofa_resp", "supp_o2"}:
+        hour = pd.Timedelta(hours=1)
+        requested = pd.to_timedelta(ctx.component_interval or ctx.interval)
+        minute_grid = minute_resolution_requested(ctx.kwargs, requested)
+        subhour = requested is not None and requested < hour
+        if name == "gcs" and (subhour or ctx.component_time_unit == "min"):
+            tables, ctx = _prepare_gcs_grid(tables, ctx, requested if minute_grid else hour)
+        elif name != "gcs" and minute_grid and isinstance(vent := tables.get("vent_ind"), WinTbl):
+            ids, index = vent.id_vars, vent.index_var
+            points = _expand_wintbl_to_hourly(
+                vent.data, ids, index, vent.dur_var, index, interval_hours=requested / hour
+            )
+            tables = {**tables, "vent_ind": ICUTable(points, ids, index, "vent_ind")}
     return func(tables, ctx)
+
 
 # Note: _apply_convert_unit_post_agg was removed (dead code).
 # Unit conversion is now handled inline in DuckDB via CASE WHEN + regexp_matches

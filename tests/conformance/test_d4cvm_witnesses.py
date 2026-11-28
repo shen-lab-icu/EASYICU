@@ -5,6 +5,8 @@ import pytest
 from tools.conformance import concepts_cov_ldcvm as meds
 from tools.conformance.core import Context
 
+from tests.conformance.replay_fixtures import synthetic_context
+
 SPECS = {s.name: s for s in meds.CONCEPTS}
 
 
@@ -92,9 +94,27 @@ def test_abx(ctx):
 
 
 def test_scope():
-    assert SPECS["nsaid_24h"].diagnose is None
     assert SPECS["cisatracurium_24h"].diagnose is None
-    assert sum(1 + spec.l1 for spec in SPECS.values() if spec.diagnose) == 32
+    assert sum(1 + spec.l1 for spec in SPECS.values() if spec.diagnose) == 34
+
+
+@pytest.mark.parametrize("layer", ["L1", "L2"])
+def test_nsaid_dose_evidence_and_unknowns(tmp_path, layer):
+    with synthetic_context(tmp_path) as ctx:
+        ctx.layer = layer
+        spec = SPECS["nsaid_24h"]
+        ctx.db.execute("UPDATE mimiciv_hosp.emar_detail SET dose_given='0'")
+        ctx.db.execute(
+            "UPDATE mimiciv_icu.icustays SET outtime=intime+INTERVAL '90m' WHERE stay_id=1"
+        )
+        ctx.stays = pd.Index([1, 2, 3, 4, 99], name=ctx.stays.name)
+        ref = pd.Series([0, 0, 1, 1, 0], index=ctx.stays, dtype=float)
+        easy = pd.Series([None, None, 0, None, None], index=ctx.stays, dtype=float)
+        assert not meds._nsaid_evidence(ctx).eq(0).any()
+        masks = spec.diagnose(ctx, spec, ref, easy)
+        assert masks["nsaid_source_evidence"][1].tolist() == [False] * 5
+        expected = [layer == "L2", True, False, False, False]
+        assert masks["nsaid_unavailable_negative"][1].tolist() == expected
 
 
 def test_abx_prior_icu_onset(ctx):
@@ -108,6 +128,17 @@ def test_abx_prior_icu_onset(ctx):
     ctx.db.execute("UPDATE mimiciv_icu.icustays SET hadm_id='x' WHERE stay_id='prior'")
     ctx.scratch.clear()
     assert not mask(ctx, "abx_24h", 0, None, "abx_unavailable_negative")
+
+
+@pytest.mark.parametrize("layer", ["L1", "L2"])
+def test_abx_evidence_requires_observed_binary_comparators(ctx, layer, monkeypatch):
+    ctx.layer = layer
+    monkeypatch.setattr(
+        meds, "_abx_alternates", lambda *_: [pd.Series(True, index=ctx.stays)]
+    )
+    assert mask(ctx, "abx_24h", 0, 1, "abx_source_evidence")
+    for ref, easy in ((None, 1), (1, None), (0, 2), (2, 1)):
+        assert not mask(ctx, "abx_24h", ref, easy, "abx_source_evidence")
 
 
 @pytest.mark.parametrize(("start", "positive"), [("03:15", True), ("24:00", False)])

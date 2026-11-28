@@ -8,6 +8,7 @@ from dataclasses import replace
 
 import pytest
 
+from easyicu.pi_engine import validators_w2b
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.audits import manuscript_claims, nominal_groups, validators
@@ -608,3 +609,41 @@ def test_versioned_research_context(ctx, version):
           lambda: {"context": payload(True)}, lambda: {"context": payload(False)})
     assert manuscript_quality._physiologic_zero_open_items(parse_research_context(payload(True)))
     assert not manuscript_quality._physiologic_zero_open_items(parse_research_context(payload(False)))
+
+
+@pytest.mark.parametrize("adapter", sorted(validators_w2b._RECORD_ADAPTERS))
+def test_manual_adapter_schema_hints(ctx, adapter):
+    tool = f"pe_validators_{adapter}"
+    args = {"from_records": False}
+    spec = next(spec for spec in validators_w2b.TOOLS if spec.name == tool)
+    if adapter == "calibration_direction":
+        empty = dispatch(tool, args, ctx)
+        assert empty["status"] == "ok" and empty["data"]["not_applicable"] == "no_manuscript"
+        args["claims"] = "SaffronDiagnosticError"
+        required = {"claims"}
+    else:
+        legacy_schema = spec.params.__base__.model_json_schema()
+        required = set(legacy_schema["required"])
+    result = dispatch(tool, args, ctx)
+    assert (result["status"], result["error_code"], result["guard"]) == (
+        "error", "pe_invalid_arguments", "passed"
+    )
+    fields = result["data"]["invalid_fields"]
+    paths = {field.split(":")[0] for field in fields}
+    assert paths == ({"script_path"} if "script_path" in required else required)
+    assert all("Expected " in field for field in fields)
+    assert "SaffronDiagnosticError" not in json.dumps(result)
+
+
+def test_record_adapter_validation_keeps_internal_details_private(ctx, monkeypatch):
+    class PrivateRecord:
+        def __repr__(self):
+            return "SaffronDiagnosticError"
+
+    # Fault-inject at the artifact loader. The real adapter still validates its inputs.
+    monkeypatch.setattr(validators_w2b, "_record_inputs", lambda *_: {"context": PrivateRecord()})
+    result = dispatch("pe_validators_event_semantics", {"from_records": True}, ctx)
+    assert (result["status"], result["error_code"], result["guard"]) == (
+        "error", "pe_invalid_arguments", "passed"
+    )
+    assert result["data"] == {"error_class": "ValidationError"}

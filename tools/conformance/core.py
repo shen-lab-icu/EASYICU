@@ -10,6 +10,8 @@ from typing import Callable
 import numpy as np
 import pandas as pd
 
+from .call_origin import CallOriginError, ConformanceError, guard_calls
+
 ID = "stay_id"
 DATABASE = "miiv"
 CODEX = Path.home() / "workspace/claude-ws/_codex"
@@ -17,8 +19,6 @@ LANE = Path.home() / "workspace/claude-ws/_data/v6_97f508c6/s732h2/laneD"
 class ReleaseMismatch(Exception):
     pass
 
-class ConformanceError(Exception):
-    pass
 class NotEvaluable(Exception):
     pass
 def masked(fn):
@@ -56,6 +56,7 @@ class ConceptSpec:
     reference_source: str = ""
     conformance_status: str = ""
     difference_reason: str = ""
+    definition_versions: dict[str, str] | None = field(default=None, kw_only=True)
 
 @dataclass
 class Context:
@@ -88,9 +89,20 @@ class Context:
         if tables:
             return result
         return {k: unwrap(v) for k, v in result.items()}
+
+
+@guard_calls()
 def discover():
-    return [spec for file in sorted(Path(__file__).parent.glob("concepts_*.py"))
-            for spec in getattr(importlib.import_module(f"{__package__}.{file.stem}"), 'CONCEPTS', ())]
+    return [
+        spec
+        for file in sorted(Path(__file__).parent.glob("concepts_*.py"))
+        if not file.stem.startswith("concepts_d2_")
+        for spec in getattr(
+            importlib.import_module(f"{__package__}.{file.stem}"), "CONCEPTS", ()
+        )
+    ]
+
+
 def compare_tables(a, b, key=ID):
     if str(CODEX) not in sys.path:
         sys.path.insert(0, str(CODEX))
@@ -159,56 +171,88 @@ def reduce_window(item, key, window, aggregation, time_col=None):
     grouped = frame.groupby(ID, sort=False)[key]
     return grouped.sum(min_count=1) if aggregation == "sum" else grouped.agg(aggregation)
 
-def run_layers(ctx, spec, batch, results, errors):
-    from easyicu.pi_engine.tools_data import AKI_REFERENCE_VALUES, ConceptColumn, Window, _ColumnError, _load_column
+
+@guard_calls()
+def easyicu_arm(ctx, spec, batch, *, layer):
+    """Return the layer values and a cohort-indexed unknown mask."""
+    from easyicu.pi_engine.tools_data import (
+        AKI_REFERENCE_VALUES,
+        ConceptColumn,
+        Window,
+        _ColumnError,
+        _load_column,
+    )
+
+    if layer not in ("L1", "L2"):
+        raise ValueError("Expected L1 or L2")
     window = spec.window
     if window is not None and spec.closed_end:
         # Both generic reducers use a half-open interval over float hours.
         window = (window[0], np.nextafter(window[1], np.inf))
+    if layer == "L1":
+        if not spec.l1:
+            raise _ColumnError("Unavailable", code="harness_definition")
+        w = Window(start_hours=window[0], end_hours=window[1]) if window else None
+        if w is not None and spec.closed_end:
+            # Preserve the float64 comparison bound for float32 time columns.
+            w = w.model_copy(update={"end_hours": window[1]})
+        mode = spec.missing_components if spec.key in AKI_REFERENCE_VALUES else None
+        column = ConceptColumn(
+            key=spec.key,
+            window=w,
+            aggregation=spec.aggregation if w else None,
+            missing_components=mode,
+            definition_versions=spec.definition_versions,
+        )
+        try:
+            frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
+        except TypeError:
+            if spec.key != "ggt" or w is None:
+                raise
+            item = ctx.load([spec.key], batch, tables=True)[spec.key]
+            frame = unwrap(item)
+            dtype = frame.dtypes.get(getattr(item, "index_column", None))
+            if not frame.empty or getattr(dtype, "kind", None) not in ("m", "M"):
+                raise
+            values = reduce_window(item, spec.key, window, spec.aggregation)
+        else:
+            values = frame.set_index(ID, verify_integrity=True)[spec.key]
+    elif spec.kernel:
+        values = spec.kernel(ctx, spec, batch)
+    else:
+        versions = spec.definition_versions
+        pins = {"definition_versions": versions} if versions else {}
+        item = ctx.load([spec.key], batch, tables=True, **pins)[spec.key]
+        frame = unwrap(item)
+        value_col = (
+            spec.key if spec.key in frame else getattr(item, "value_column", None)
+        )
+        if value_col is None or value_col == getattr(item, "index_column", None):
+            raise KeyError
+        values = reduce_window(item, value_col, window, spec.aggregation)
+    return values, values.reindex(batch).isna()
+
+
+def project_aki_stage(frame, spec):
+    from easyicu.pi_engine.builder_aki import apply_aki_mode
+
+    frame = frame.rename(columns={"aki_stage_reference": "kdigo_aki"})
+    mode = spec.missing_components
+    frame[spec.key], _ = apply_aki_mode(frame, spec.key, ID, "charttime", mode)
+    return reduce_window(frame, spec.key, spec.window, "max")
+
+
+def run_layers(ctx, spec, batch, results, errors):
+    from easyicu.pi_engine.tools_data import _ColumnError
+
     for layer in results:
         try:
-            if layer == "L1":
-                if not spec.l1:
-                    raise _ColumnError("Unavailable", code="harness_definition")
-                w = Window(start_hours=window[0], end_hours=window[1]) if window else None
-                if w is not None and spec.closed_end:
-                    # Preserve the float64 comparison bound for float32 time columns.
-                    w = w.model_copy(update={"end_hours": window[1]})
-                mode = spec.missing_components if spec.key in AKI_REFERENCE_VALUES else None
-                column = ConceptColumn(key=spec.key, window=w, aggregation=spec.aggregation if w else None, missing_components=mode)
-                try:
-                    frame, _ = _load_column(column, DATABASE, ctx.source, ID, batch)
-                except TypeError:
-                    if spec.key != "ggt" or w is None:
-                        raise
-                    item = ctx.load([spec.key], batch, tables=True)[spec.key]
-                    frame = unwrap(item)
-                    time_col = getattr(item, "index_column", None)
-                    # The L1 adapter casts empty times to float, which pandas rejects for datetimelike dtypes.
-                    if (
-                        not frame.empty
-                        or time_col not in frame
-                        or not (
-                            pd.api.types.is_datetime64_any_dtype(frame[time_col])
-                            or pd.api.types.is_timedelta64_dtype(frame[time_col])
-                        )
-                    ):
-                        raise
-                    values = reduce_window(item, spec.key, window, spec.aggregation)
-                else:
-                    values = frame.set_index(ID, verify_integrity=True)[spec.key]
-            elif spec.kernel:
-                values = spec.kernel(ctx, spec, batch)
-            else:
-                item = ctx.load([spec.key], batch, tables=True)[spec.key]
-                frame = unwrap(item)
-                value_col = spec.key if spec.key in frame else getattr(item, "value_column", None)
-                if value_col is None or value_col == getattr(item, "index_column", None):
-                    raise KeyError
-                values = reduce_window(item, value_col, window, spec.aggregation)
+            values, _ = easyicu_arm(ctx, spec, batch, layer=layer)
             results[layer].append(pd.Series(values.array, index=values.index, name=values.name))
         except Exception as exc:
             reason = type(exc).__name__
+            if isinstance(exc, CallOriginError):
+                reason = str(exc)
             if isinstance(exc, _ColumnError):
                 code = exc.detail.get("code") or exc.detail.get("availability_reason")
                 allowed = {"harness_definition", "source_unavailable", "not_evaluable", "blocked",
@@ -294,6 +338,7 @@ def metrics(ref, easy, stays, spec, diagnostics=None, assessable=None):
                                 for a in levels(x, spec.categories).values()) if spec.confusion else ())
 
 @masked
+@guard_calls()
 def diagnose(ctx, spec, x, y):
     return spec.diagnose(ctx, spec, x, y) if spec.diagnose else None
 
@@ -302,9 +347,11 @@ def collect(ctx, specs, batches):
     prepared, rows = [], []
     for s in specs:
         try:
-            prepared.append((s, s.reference(ctx, s), {"L1": [], "L2": []}, {}))
+            ref = guard_calls()(s.reference)(ctx, s)
+            prepared.append((s, ref, {"L1": [], "L2": []}, {}))
         except Exception as exc:
-            prepared.append((s, None, {"L1": [], "L2": []}, {"reference": type(exc).__name__}))
+            cause = str(exc) if isinstance(exc, CallOriginError) else type(exc).__name__
+            prepared.append((s, None, {"L1": [], "L2": []}, {"reference": cause}))
     for batch in batches:
         ctx.scratch["batch_frames"] = {}
         for spec, _, results, errors in prepared:
@@ -323,7 +370,9 @@ def collect(ctx, specs, batches):
                     failures[f"reference:{errors['reference']}"] = len(ctx.stays)
                 if not failures:
                     x, y = (ref if left == "reference" else values[left]), values[right]
-                    assessment = spec.assessable(ctx, spec) if spec.assessable and left == "reference" else None
+                    assessment = None
+                    if spec.assessable and left == "reference":
+                        assessment = guard_calls()(spec.assessable)(ctx, spec)
                     row = metrics(x, y, ctx.stays, spec, diagnose(ctx, spec, x, y), assessment)
             except Exception as exc:
                 failures[str(exc) if isinstance(exc, ConformanceError) else type(exc).__name__] = len(ctx.stays)

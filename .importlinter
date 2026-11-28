@@ -67,3 +67,17 @@ source_modules =
     easyicu
 forbidden_modules =
     benchmarks
+
+[importlinter:contract:pi-engine-api-imports]
+name = PI engine API imports are confined to the data tool adapter
+type = forbidden
+source_modules =
+    easyicu.pi_engine
+forbidden_modules =
+    easyicu.api
+allow_indirect_imports = True
+ignore_imports =
+    easyicu.pi_engine.tools_data -> easyicu.api
+    easyicu.pi_engine.tools_data -> easyicu.api.concepts
+    # guardhard owns the definition_versions registry check. Revisit when the adapter exposes version lookup.
+    easyicu.pi_engine.guard -> easyicu.api.concepts
