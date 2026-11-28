@@ -1071,6 +1071,17 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             missing_bibliography = _empty_bibliography(ctx.workspace)
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
+            feedback = _analysis_status(document, ctx)
+            sections = _sections(markdown)
+            draft_export = (
+                not missing_bibliography
+                and feedback
+                == {"protocol": "missing", "analysis_status": "not_completed"}
+                and all(
+                    sections.get(key)
+                    for key in "Abstract Introduction Methods Results Discussion Limitations".split()
+                )
+            )
             audit_markdown = markdown
             labels = ("Background", "Methods", "Results", "Conclusions")
             for zh, en in zip(("背景", "方法", "结果", "结论"), labels, strict=True):
@@ -1080,8 +1091,9 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             findings = [
                 item
                 for item in _completeness(audit_markdown, _Completeness(), ctx)
+                if not draft_export or item["code"] != "manuscript_section_incomplete"
                 if item["location"] != f"{_MARKDOWN}#Conclusion"
-                or "Conclusion" in _sections(markdown)
+                or "Conclusion" in sections
             ]
             checklist = _Checklist(database=document.database)
             findings.extend(_checklist(markdown, checklist, ctx))
@@ -1101,7 +1113,6 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 result = _error("disclosure_incomplete", "Disclosure is incomplete.")
                 result.data["findings"] = findings
                 return result
-            feedback = _analysis_status(document, ctx)
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             if feedback.get("protocol") == "missing":
                 with suppress(OSError, ValueError, AttributeError):
@@ -1118,6 +1129,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             if findings:
                 feedback["disclosure_findings"] = findings
             _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({**feedback, "files": entries}))
+            if draft_export:
+                feedback.pop("disclosure_findings", None)
         except (*_IO_ERRORS, ValueError):
             return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
     summary = f"Package {feedback['analysis_status']}."
