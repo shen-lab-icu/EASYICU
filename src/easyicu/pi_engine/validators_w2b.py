@@ -91,8 +91,9 @@ from .guard import _identifier, safe_file_part
 from .validator_rules import read_rule
 from .validators import (
     _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finite_float, _finding, _manuscript_unavailable,
-    _read, _read_results, _results_unreadable, _unique_fields,
+    _read, _read_results, _results_unreadable,
 )
+from .validators import _unique_fields
 
 _CODE = "code/"
 _CONTEXT = "research_context"
