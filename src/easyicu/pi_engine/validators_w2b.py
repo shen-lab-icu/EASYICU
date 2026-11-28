@@ -15,6 +15,7 @@ import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from functools import partial
+from inspect import signature
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -44,7 +45,10 @@ from easyicu.research_agent.contracts.product_files import DeliveryRequest, Host
 from easyicu.research_agent.gates import figure_privacy, interval_method, method_compatibility, preflight, visual_qa
 from easyicu.research_agent.icu_rules import classify_variable
 from easyicu.research_agent.literature import LiteratureBundle
-from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.research_agent.authority.filesystem import (
+    AnchoredDirectory,
+    AuthorityFilesystemError,
+)
 from easyicu.research_agent.methods import source_status
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.population_spec import PopulationSpec
@@ -87,7 +91,7 @@ from .guard import _identifier, safe_file_part
 from .validator_rules import read_rule
 from .validators import (
     _BIB, _MANUSCRIPT, _PDF, _RESULTS, _Finding, _NoParams, _feedback, _finite_float, _finding, _manuscript_unavailable,
-    _read, _read_results, _results_unreadable,
+    _read, _read_results, _results_unreadable, _unique_fields,
 )
 
 _CODE = "code/"
@@ -330,10 +334,41 @@ _SOURCE_STATUS = {
 }
 
 
+def _source_audits(ctx):
+    try:
+        record = json.loads(
+            _read(ctx.private_dir, _SOURCE_STATUS_FILE),
+            object_pairs_hook=_unique_fields,
+            parse_float=_finite_float,
+            parse_constant=_finite_float,
+        )
+    except FileNotFoundError:
+        return {}
+    audits = TypeAdapter(dict[str, dict[str, Any]]).validate_python(
+        record["observation_semantics_audit"] if isinstance(record, dict) else None
+    )
+    if "table_path" in record:  # Upgrade the original single-target receipt.
+        path = record["table_path"]
+        return {
+            canonical_json(
+                [
+                    path,
+                    strategy,
+                    {k: v for k, v in audit.items() if k.endswith("_column")},
+                ]
+            ): dict(audit, status_table=record["status_table"])
+            for strategy, audit in audits.items()
+        }
+    return audits
+
+
 def _source_status(summary, ctx) -> ToolResult:
+    from .tools_results import _workspace_lock
+
     strategy = summary["strategy"]
     reconcile = _SOURCE_STATUS[strategy]
-    path = Path(_workspace_file(summary["table_path"], "tables", ".parquet"))
+    table_path = TypeAdapter(str).validate_python(summary["table_path"], strict=True)
+    path = Path(_workspace_file(table_path, "tables", ".parquet"))
     columns = TypeAdapter(dict[str, str]).validate_python(summary["columns"])
     if "minimum_time" in columns or any(map(_identifier, columns.values())):
         raise ValueError("Invalid source status columns.")
@@ -342,21 +377,43 @@ def _source_status(summary, ctx) -> ToolResult:
         options["minimum_time"] = TypeAdapter(FiniteFloat).validate_python(
             summary["minimum_time"]
         )
+    signature(reconcile).bind(None, **columns, **options)
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-    with SecureDirectory(ctx.workspace / path.parent) as directory:
-        with os.fdopen(directory.open(path.name, flags), "rb") as handle:
-            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
-                raise ValueError("Expected a regular table file.")
-            projected = ParquetFile(handle).read(columns=list(columns.values()))
-    result = reconcile(projected.to_pandas(ignore_metadata=True), **columns, **options)
-    if ctx.private_dir is not None:
-        record = {
-            "table_path": path.as_posix(),
-            "observation_semantics_audit": {strategy: result.audit},
-            "status_table": json.loads(result.status_table.to_json(orient="records")),
-        }
-        with AnchoredDirectory.open(ctx.private_dir) as directory:
-            directory.replace_bytes(_SOURCE_STATUS_FILE, json.dumps(record).encode())
+    result = None
+    try:
+        with SecureDirectory(ctx.workspace / path.parent) as directory:
+            fd = directory.open(path.name, flags)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Expected a private regular table file.")
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    projected = ParquetFile(handle).read(columns=list(columns.values()))
+            finally:
+                os.close(fd)
+        result = reconcile(
+            projected.to_pandas(ignore_metadata=True), **columns, **options
+        )
+    finally:
+        if ctx.private_dir is not None:
+            with (
+                _workspace_lock(ctx.private_dir),
+                AnchoredDirectory.open(ctx.private_dir) as directory,
+            ):
+                audits = _source_audits(ctx)
+                key = canonical_json([path.as_posix(), strategy, columns])
+                if result is not None or key in audits:
+                    if result is None:
+                        audits.pop(key)
+                    else:
+                        status_table = json.loads(
+                            result.status_table.to_json(orient="records")
+                        )
+                        audits[key] = dict(result.audit, status_table=status_table)
+                    record = {"observation_semantics_audit": audits}
+                    directory.replace_bytes(
+                        _SOURCE_STATUS_FILE, json.dumps(record).encode()
+                    )
     counts = {
         re.sub(r"\W+", "_", row.source_status) + "_n": row.count
         for row in result.status_table.itertuples(index=False)
@@ -365,10 +422,17 @@ def _source_status(summary, ctx) -> ToolResult:
 
 
 def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
-    if params.summary.get("strategy") in tuple(_SOURCE_STATUS):
+    if params.summary.keys() & {"strategy", "table_path"}:
         try:
             return _source_status(params.summary, ctx)
-        except (KeyError, TypeError, ValueError):
+        except (
+            KeyError,
+            TypeError,
+            ValueError,
+            OSError,
+            RecursionError,
+            AuthorityFilesystemError,
+        ):
             return ToolResult(
                 status="error",
                 error_code="pe_source_status_contradiction",
@@ -1068,8 +1132,12 @@ def _record_inputs(name, ctx, notes):
             )
         return {"audit": audit}
     if name == "event_semantics" and ctx.private_dir is not None:
-        with suppress(FileNotFoundError):
-            return {"summary": json.loads(_read(ctx.private_dir, _SOURCE_STATUS_FILE))}
+        try:
+            audits = _source_audits(ctx)
+        except (KeyError, OSError, ValueError, RecursionError):
+            raise _MissingRecord(_MISSING_PRODUCERS[name]) from None
+        if audits:
+            return {"summary": {"observation_semantics_audit": audits}}
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:

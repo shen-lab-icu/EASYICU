@@ -6,6 +6,13 @@ from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.workspace import EngineWorkspace
 
 
+@pytest.fixture
+def context(tmp_path):
+    return EngineWorkspace(tmp_path, "project", "study").create_run(
+        "session", "run", {"binding": "synthetic"}, EngineConfig(engine="pi")
+    )
+
+
 @pytest.mark.parametrize(
     ("strategy", "roles", "valid", "contradictions", "state"),
     [
@@ -33,11 +40,9 @@ from easyicu.pi_engine.workspace import EngineWorkspace
     ],
 )
 def test_reconcile_and_review_recorded_source_status(
-    tmp_path, strategy, roles, valid, contradictions, state
+    context, strategy, roles, valid, contradictions, state
 ):
-    ctx = EngineWorkspace(tmp_path, "project", "study").create_run(
-        "session", "run", {"binding": "synthetic"}, EngineConfig(engine="pi")
-    )
+    ctx = context
     tool = "pe_validators_event_semantics"
     table_path = "tables/synthetic.parquet"
     target = ctx.workspace / table_path
@@ -51,12 +56,14 @@ def test_reconcile_and_review_recorded_source_status(
     accepted = dispatch(tool, {"summary": summary}, ctx)
     assert accepted["status"] == "ok" and accepted["data"][state] == 20
     assert accepted["guard"] in {"passed", "redacted"}
-    for bad in contradictions:
-        pd.DataFrame([*valid, bad] * 20, columns=names).to_parquet(target)
-        rejected = dispatch(tool, {"summary": summary}, ctx)
-        assert rejected["status"] == "error"
-        assert rejected["error_code"] == "pe_source_status_contradiction"
-        assert rejected["data"] == {}
+    if len(names) == 2:
+        other = "tables/other.parquet"
+        pd.DataFrame({"c": [1] * 20}).to_parquet(ctx.workspace / other)
+        columns = dict(count_column="c", measured_column="c", representative_column="c")
+        extra = dict(
+            strategy="binary_event_presence", table_path=other, columns=columns
+        )
+        assert dispatch(tool, {"summary": extra}, ctx)["status"] == "ok"
 
     replay = dispatch(tool, {"from_records": True}, ctx)
     assert replay["status"] == "ok" and replay["guard"] == "passed"
@@ -64,3 +71,45 @@ def test_reconcile_and_review_recorded_source_status(
     expected = ["event_time_before_origin_reported"] if len(names) == 2 else []
     assert [item["code"] for item in findings] == expected
     assert all(item["severity"] == "warning" for item in findings)
+
+    for bad in contradictions:
+        pd.DataFrame([*valid, bad] * 20, columns=names).to_parquet(target)
+        rejected = dispatch(tool, {"summary": summary}, ctx)
+        assert rejected["status"] == "error"
+        assert rejected["error_code"] == "pe_source_status_contradiction"
+        assert rejected["data"] == {}
+        replay = dispatch(tool, {"from_records": True}, ctx)
+        expected = [] if len(names) == 2 else ["validator_input_missing"]
+        assert [item["code"] for item in replay["data"]["findings"]] == expected
+
+
+@pytest.mark.parametrize(
+    ("strategy", "path"),
+    [
+        ("", "tables/bad.parquet"),
+        (None, "tables/bad.parquet"),
+        ("binary_event_presnce", "tables/bad.parquet"),
+        ("binary_event_presence", 123),
+        ("binary_event_presence", "tables/nope.parquet"),
+        ("binary_event_presence", "tables/dir.parquet"),
+    ],
+)
+def test_source_status_rejects_bad_input(context, strategy, path):
+    (context.workspace / "tables/dir.parquet").mkdir()
+    target = context.workspace / "tables/bad.parquet"
+    pd.DataFrame({"c": [1], "m": [0], "r": [1]}).to_parquet(target)
+    columns = dict(count_column="c", measured_column="m", representative_column="r")
+    summary = dict(table_path=path, columns=columns)
+    if strategy != "":
+        summary["strategy"] = strategy
+    result = dispatch("pe_validators_event_semantics", {"summary": summary}, context)
+    assert result.get("error_code") == "pe_source_status_contradiction"
+
+
+@pytest.mark.parametrize("raw", ["{bad json", "[]"])
+def test_source_status_rejects_unreadable_records(context, raw):
+    (context.private_dir / "observation_semantics_audit.json").write_text(raw)
+    result = dispatch("pe_validators_event_semantics", {"from_records": True}, context)
+    assert [item["code"] for item in result["data"]["findings"]] == [
+        "validator_input_missing"
+    ]
