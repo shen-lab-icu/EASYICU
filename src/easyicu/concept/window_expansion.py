@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 
 from ..utils.thresholds import ge, le
+from .minute_resolution import grid_floor_index
 
 WinTblEndMode = Literal["raw", "floored_clamped"]
 
@@ -76,6 +77,10 @@ def clip_episode_windows(
     return out
 
 
+def _window_bin_floor(hours, step):
+    return grid_floor_index(hours, step) if step < 1 else np.floor(hours / step)
+
+
 def expand_wintbl_vectorized(
     data: pd.DataFrame,
     *,
@@ -114,11 +119,10 @@ def expand_wintbl_vectorized(
         raise ValueError(f"Unknown end_mode: {end_mode!r}")
     end = start + duration
     valid = np.isfinite(start) & np.isfinite(end) & (duration > 0) & (end > start)
-    start_aligned = np.floor(np.where(valid, start, 0) / interval_hours) * interval_hours
+    first_bin = _window_bin_floor(np.where(valid, start, 0), interval_hours)
     point_counts = np.where(
         valid,
-        np.ceil(np.where(valid, end, 0) / interval_hours)
-        - np.floor(np.where(valid, start, 0) / interval_hours),
+        -_window_bin_floor(-np.where(valid, end, 0), interval_hours) - first_bin,
         0,
     ).astype(np.int64)
     total = int(point_counts.sum())
@@ -129,7 +133,7 @@ def expand_wintbl_vectorized(
     offsets = np.arange(total) - np.repeat(
         np.concatenate(([0], np.cumsum(point_counts)[:-1])), point_counts
     )
-    times = start_aligned[row_indices] + offsets.astype(np.float64) * interval_hours
+    times = (first_bin[row_indices] + offsets) * interval_hours
 
     output: Dict[str, np.ndarray] = {idx_col: times}
     seen = {idx_col}
@@ -204,17 +208,17 @@ def expand_windows_inclusive_any(
         return empty
 
     raw_start, kind = _clock_hours(data[idx_col])
-    start = np.floor(raw_start / interval_hours) * interval_hours
+    first_bin = _window_bin_floor(raw_start, interval_hours)
     if dur_hours is None:
-        end = start
+        last_bin = first_bin
     else:
         # A missing duration stays NaN, so the finite mask below drops it.
         duration = pd.to_numeric(dur_hours, errors="coerce").to_numpy(dtype=np.float64)
-        end = np.floor((start + duration) / interval_hours) * interval_hours
+        last_bin = _window_bin_floor(first_bin * interval_hours + duration, interval_hours)
         if kind != "datetime":
-            end = np.where(end < 0, 0.0, end)
-    valid = np.isfinite(start) & np.isfinite(end) & (end >= start)
-    counts = np.where(valid, np.rint((np.where(valid, end, 0) - np.where(valid, start, 0)) / interval_hours) + 1, 0).astype(np.int64)
+            last_bin = np.where(last_bin < 0, 0.0, last_bin)
+    valid = np.isfinite(first_bin) & np.isfinite(last_bin) & (last_bin >= first_bin)
+    counts = (np.where(valid, last_bin, 0) - np.where(valid, first_bin, 0) + valid).astype(np.int64)
     total = int(counts.sum())
     values = data[value_col].astype("boolean").fillna(False).to_numpy(dtype=bool)
     if total == 0:
@@ -223,9 +227,9 @@ def expand_windows_inclusive_any(
         empty[value_col] = pd.Series([], dtype=bool)
         return pd.DataFrame(empty)[columns]
 
-    rows = np.repeat(np.arange(len(start)), counts)
+    rows = np.repeat(np.arange(len(first_bin)), counts)
     offsets = np.arange(total) - np.repeat(np.concatenate(([0], np.cumsum(counts)[:-1])), counts)
-    times = start[rows] + offsets.astype(np.float64) * interval_hours
+    times = (first_bin[rows] + offsets) * interval_hours
     out = {column: data[column].to_numpy()[rows] for column in id_cols}
     out[idx_col] = times
     out[value_col] = values[rows]
@@ -275,6 +279,8 @@ def publish_inclusive_any_window(table, concept_name: str, interval_hours: float
     from ..table import ICUTable
 
     frame, id_cols, index, dur = _window_parts(table)
+    if dur is None and getattr(table, "time_basis", None) == "icu_relative_minutes":
+        return table  # These cells were already published on the native join clock.
     if index is None or index not in frame.columns or concept_name not in frame.columns:
         return table
     id_cols = [column for column in id_cols if column in frame.columns]

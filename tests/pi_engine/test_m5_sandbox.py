@@ -69,9 +69,9 @@ def test_blocks_unstructured_or_unsafe_output(context, code, monkeypatch):
     # No synthetic value reaches the model, whatever the failure.
     assert not any(value in json.dumps(output) for value in ("3.71", "371", "4.49"))
     if code.startswith("raise"):
-        # A crash names only its exception class, so the agent can fix the script.
+        # Crash feedback is fixed even when stderr spells a real exception class.
         assert status == "passed" and output["error_code"] == "sandbox_failed"
-        assert output["data"] == {"error_class": "ValueError"}
+        assert output["data"] == {"error_class": "ScriptCrash"}
     else:
         assert status == "blocked" and output["error_code"] == "sandbox_output_rejected"
         reason = "unsafe_stream" if "file=sys.stderr" in code else "invalid_aggregate_shape"

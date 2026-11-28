@@ -443,7 +443,9 @@ def test_registry_toggle_and_invalid_fields(case, verb):
     assert unavailable["error_code"] == "pe_tool_unavailable"
     invalid = dispatch(name, {"unexpected": "never echo"}, ctx)
     assert invalid["error_code"] == "pe_invalid_arguments"
-    assert any(field.startswith("unexpected:") for field in invalid["data"]["invalid_fields"])
+    assert any(field.startswith("arguments:") and field.endswith("extra_forbidden")
+               for field in invalid["data"]["invalid_fields"])
+    assert "unexpected" not in str(invalid)
     assert not invalid["files"]
 
 
