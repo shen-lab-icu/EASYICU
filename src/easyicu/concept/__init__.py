@@ -3211,7 +3211,7 @@ class ConceptResolver:
         # Keep source timestamps through ranking and mixed-window union.
         preserve_source_clock = not align_to_admission and concept_name in {
             "miiv": ("crea",),
-            "mimic": ("po2", "fio2", "mech_vent"),
+            "mimic": ("crea", "po2", "fio2", "mech_vent"),
         }.get(config.name.removesuffix("_demo"), ())
         # A static concept (weight) selects its channel once per patient.
         _channel_per_stay = getattr(definition, "target", None) == "id_tbl"
