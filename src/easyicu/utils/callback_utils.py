@@ -3041,7 +3041,7 @@ def silent_as_numeric(x: Union[pd.Series, np.ndarray, Any]) -> Union[pd.Series, 
             return np.nan
 
 def eicu_extract_unit(x: Union[str, pd.Series]) -> Union[str, pd.Series]:
-    """Extract unit from eICU medication strings (R ricu eicu_extract_unit).
+    """Extract the terminal parenthesized unit from eICU medication strings.
     
     eICU often stores units in parentheses, like "Drug Name (mg/hr)".
     
@@ -3052,24 +3052,16 @@ def eicu_extract_unit(x: Union[str, pd.Series]) -> Union[str, pd.Series]:
         Extracted unit(s)
         
     Examples:
-        >>> eicu_extract_unit("Norepinephrine (mcg/kg/min)")
-        'mcg/kg/min'
+        >>> eicu_extract_unit("Vasopressin (maintenance) (units/min)")
+        'units/min'
         >>> eicu_extract_unit("Drug")
         nan
     """
+    suffix = r"\(([^()]+)\)$"
     if isinstance(x, pd.Series):
-        # Extract text within parentheses
-        units = x.str.extract(r'\(([^)]+)\)')[0]
-        # Return NaN for empty strings
-        units = units.replace('', np.nan)
-        return units
-    else:
-        # Single string
-        match = re.search(r'\(([^)]+)\)', str(x))
-        if match:
-            unit = match.group(1)
-            return unit if unit else np.nan
-        return np.nan
+        return x.str.extract(suffix, expand=False)
+    match = re.search(suffix, str(x))
+    return match.group(1) if match else np.nan
 
 def sub_trans(regex: str, repl: str) -> Callable:
     """Create a substitution transform function (R ricu sub_trans).
