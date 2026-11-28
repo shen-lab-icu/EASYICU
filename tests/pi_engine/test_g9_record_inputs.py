@@ -1,10 +1,12 @@
 import hashlib
 import json
-from dataclasses import asdict
+from dataclasses import asdict, replace
+from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
-from easyicu.pi_engine import tools_results
+from easyicu.pi_engine import receipts, tools_data, tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import read_builder_definitions, record_analysis
 from easyicu.pi_engine.registry import dispatch
@@ -208,6 +210,12 @@ def records(ctx):
         "manuscript/manuscript.md",
         "## Methods\n\nThe marker was defined as concentration above 8 mmol/L.\n",
     )
+    return context, fingerprint
+
+
+@pytest.fixture
+def population_records(ctx, records):
+    context, _ = records
     journal = json.loads((ctx.workspace / JOURNAL).read_text())
     variables = {
         v["name"]: {
@@ -218,7 +226,7 @@ def records(ctx):
     }
     attach_context(ctx, journal["builder_definitions"][0], variables, 100)
     write(ctx, JOURNAL, journal)
-    return context, fingerprint
+    return records
 
 
 def write_protocol(ctx, protocol):
@@ -293,7 +301,120 @@ def update_record(ctx, path, **updates):
     write(ctx, path, record | updates)
 
 
-def test_event_semantics(ctx, records):
+@pytest.mark.parametrize(
+    ("kind", "counts", "code"),
+    [
+        ("binary", (30, 70, 0), None),
+        ("binary", (None, 70, 0), "event_partition_incomplete"),
+        ("binary", (30, 60, 0), "event_partition_not_closed"),
+        ("binary", (30, 70, 1), "event_receipt_contradictory"),
+        ("time", (30, 70, 20, 10, 0), None),
+        ("time", (None, 70, 20, 10, 0), "conditional_time_partition_incomplete"),
+        ("time", (30, 60, 20, 10, 0), "conditional_time_denominator_not_closed"),
+        ("time", (30, 70, 20, 0, 0), "conditional_time_eligible_count_not_closed"),
+        ("time", (30, 70, 20, 10, 1), "event_absent_with_time"),
+        ("missingness", (), None),
+        ("temporal", (), "temporal_validity_blocked"),
+        ("ordinary", (), None),
+    ],
+)
+def test_event_semantics(ctx, kind, counts, code):
+    ctx = replace(ctx, private_dir=ctx.workspace)
+    summary = {}
+    if counts:
+        fields = {
+            "binary": "event_present_n event_absent_n invalid_pair_n",
+            "time": "eligible_event_n not_applicable_event_absent_n observed_event_time_n "
+            "missing_event_time_n contradictory_event_absent_with_time_n",
+        }
+        audit = dict(zip(fields[kind].split(), counts, strict=True), n_total=100)
+        audit["observation_semantics"] = (
+            "binary_event_presence" if kind == "binary" else "conditional_event_time"
+        )
+        summary["observation_semantics_audit"] = {"marker": audit}
+    if kind == "missingness":
+        summary["interpretation_class"] = "missingness_measurement_audit"
+    if kind == "temporal":
+        summary["temporal_validity_audit"] = {"status": "blocked"}
+    write(ctx, JOURNAL, {"builder_definitions": [{"path": TABLE}]})
+    write(ctx, "cohort_flow_synthetic.json", {"n_rows": 100, **summary})
+    expected = call(ctx, "event_semantics", {"summary": summary})
+    assert [item["code"] for item in expected] == ([code] if code else [])
+    result = dispatch("pe_validators_event_semantics", {"from_records": True}, ctx)
+    assert result["data"]["review_status"] == ("blocked" if code else "pass")
+    assert result["data"]["findings"] == expected
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["warning", "partial", "as_recorded", "frozen", "corrupt", "null", "kdigo_aki"]
+    + ["datetime64[ns]", "timedelta64[ns]", "boolean"],
+)
+def test_native_event_audit(ctx, monkeypatch, mode):
+    ctx.source["path"] = str(ctx.workspace)
+    ctx = replace(ctx, private_dir=ctx.workspace)
+    stays = list(range(24))
+    values = {"remifentanil": [True] * 13 + [False] * 11, "hr": [-1] + [None] * 23}
+    demo = SimpleNamespace(database="miiv")
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: demo)
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {}))
+
+    def load(col, *_, **_options):
+        return pd.DataFrame({"stay_id": stays, col.key: values[col.key]}), None
+
+    monkeypatch.setattr(tools_data, "_load_column", load)
+    args = {"name": "study", "concepts": [{"key": key} for key in values]}
+    args.update(event_time_status={"hr": "remifentanil"})
+    expected = None
+    window = dict(start_hours=0, end_hours=24)
+    if mode in {"partial", "as_recorded"}:
+        los = {"los_icu": pd.Series([2.0] * 23 + [0.5], index=stays)}
+        zero = pd.Series(0.0, index=stays)
+        monkeypatch.setattr(
+            tools_data, "_terminal_series", lambda k, *a, **kw: los.get(k, zero)
+        )
+        values["vaso_ind"] = [1.0] * 23 + [None]
+        concept = dict(key="vaso_ind", window=window, aggregation="max")
+        concept["absence"] = mode if mode == "as_recorded" else None
+        args.update(concepts=[concept], event_time_status={})
+    elif mode == "kdigo_aki":
+        args["concepts"][0] = dict(key=mode, window=window, aggregation="max")
+        args["event_time_status"]["hr"] = mode
+    elif mode in {"datetime64[ns]", "timedelta64[ns]", "boolean"}:
+        values["remifentanil"] = [1.0] * 12 + [0.0] * 12
+        values["hr"] = pd.Series([None, 1] + [None] * 22).astype(mode)
+        expected = "temporal_validity_blocked"
+    elif mode != "warning":
+        values.update(remifentanil=[0] * 24, hr=[5.0] * 24)
+        expected = "event_absent_with_time"
+    run = receipts.dispatch_recorded
+    values["age"] = [60] * 24
+    result = run("pe_data_build_table", args, ctx)
+    if mode == "kdigo_aki":
+        assert result["summary"].startswith("Bind distinct non-outcome")
+        return
+    if mode == "frozen":
+        spec = dict(idea_id="study", discovery_db="miiv", population={}, covariates=[])
+        spec.update(outcome=dict(key="remifentanil"), exposure=dict(key="hr"))
+        model = dict(outcome="remifentanil", covariates=["hr"])
+        args_model = dict(table_path="tables/study.parquet", model=model)
+        spec["method"] = dict(tool="pe_methods_logistic", arguments=args_model)
+        assert run("pe_spec_freeze", spec, ctx)["status"] == "ok"
+        aux = dict(name="aux", concepts=[dict(key="age")])
+        assert run("pe_data_build_table", aux, ctx)["status"] == "ok"
+    if mode in {"corrupt", "null"}:
+        file = JOURNAL if mode == "null" else "cohort_flow_study.json"
+        write(ctx, file, None if mode == "null" else "{bad")
+        expected = "validator_input_missing"
+    findings = call(ctx, "event_semantics", {"from_records": True})
+    if mode == "warning":
+        expected = "event_time_before_origin_reported"
+        assert len(findings) == 1 and findings[0]["severity"] == "warning"
+    assert [item["code"] for item in findings] == ([expected] if expected else [])
+
+
+def test_population_context_event_semantics(ctx, records):
+    ctx = replace(ctx, private_dir=ctx.workspace)
     journal = json.loads((ctx.workspace / JOURNAL).read_text())
     audit = {
         "marker": {
@@ -305,6 +426,11 @@ def test_event_semantics(ctx, records):
     }
     journal["builder_definitions"][0]["observation_semantics_audit"] = audit
     write(ctx, JOURNAL, journal)
+    write(
+        ctx,
+        "cohort_flow_synthetic.json",
+        {"n_rows": 100, "observation_semantics_audit": audit},
+    )
     expected = call(
         ctx, "event_semantics", {"summary": {"observation_semantics_audit": audit}}
     )
@@ -319,6 +445,27 @@ def test_physiologic_zeros(ctx, records):
     provenance = {"registered_exact_zero_counts": {"marker": "suppressed"}}
     journal["builder_definitions"][0].update(provenance)
     write(ctx, JOURNAL, journal)
+    context["cohort"]["provenance"] = provenance
+    expected = call(ctx, "physiologic_zeros", {"context": context})
+    assert [item["code"] for item in expected] == ["registered_physiologic_exact_zero"]
+    result = call(ctx, "physiologic_zeros", {"from_records": True})
+    assert [item["code"] for item in result] == ["validator_input_missing"]
+    assert "R3 aggregate audit (G4b)" in result[0]["message"]
+
+
+def test_population_context_physiologic_zeros(ctx, population_records):
+    ctx = replace(ctx, private_dir=ctx.workspace)
+    context, _ = population_records
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    provenance = {"registered_exact_zero_counts": {"marker": "suppressed"}}
+    journal["builder_definitions"][0].update(provenance)
+    write(ctx, JOURNAL, journal)
+    generation = journal["builder_definitions"][0]["population_context"]["generation"]
+    write(
+        ctx,
+        "cohort_flow_synthetic.json",
+        {"n_rows": 100, "population_context_generation": generation, **provenance},
+    )
     context["cohort"]["provenance"] = provenance
     expected = call(ctx, "physiologic_zeros", {"context": context})
     assert [item["code"] for item in expected] == ["registered_physiologic_exact_zero"]

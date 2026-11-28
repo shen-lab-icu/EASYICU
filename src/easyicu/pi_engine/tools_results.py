@@ -47,6 +47,7 @@ from easyicu.research_agent.reporting.manuscript_literature import (
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
+    manuscript_section_key,
     manuscript_section_specs,
 )
 from easyicu.research_agent.reporting.reporting_checklist import (
@@ -73,13 +74,8 @@ from .contracts import (
     ToolSpec,
 )
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text
-from .receipts import (
-    read_analysis,
-    read_builder_definitions,
-    read_population_context,
-    read_receipt,
-)
+from .guard import _identifier, _is_count, _normalize, _unique_pairs, _unsafe_text
+from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
 from .validators_w2 import _measure
@@ -90,6 +86,7 @@ _MARKDOWN = "manuscript/manuscript.md"
 _PDF = "manuscript/manuscript.pdf"
 _BIB = "manuscript/references.bib"
 _MANUSCRIPT = (_MARKDOWN, _PDF, _BIB)
+_SECTION_CHECKPOINT = "manuscript/sections.json"
 _EXPORT_RESULTS = "deliverables/result_tables.json"
 _EXPORT_RECEIPT = "receipts/deliverables.json"
 _ENDPOINT_STATES = ("delivered", "suppressed", "not_estimable", "substituted", "open")
@@ -115,9 +112,14 @@ _BIB_SKIP = re.compile(r"(?:%[^\n]*|\s)*")
 _BIB_DELIM = re.compile(r'\\\\|\\[{}"]|[{}()"]')
 _BIB_FIELD = re.compile(r"\s*([\w-]+)\s*=\s*")
 _BIB_PART = re.compile(r'[^\s,{}"=()#%]+')
-_BACKGROUND = re.compile(
-    r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S",
-    re.M | re.I,
+_BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S", re.M | re.I)
+_CLOSED_FENCE = re.compile(
+    r"(?m)^ {0,3}(?:(`{3,})[^`\n]*\n(?s:.*?)^ {0,3}\1`*"
+    r"|(~{3,})(?!~)[^\n]*\n(?s:.*?)^ {0,3}\2~*)[ \t]*$"
+)
+_REPAIR_BOUNDARY = re.compile(
+    r"(?m)^ {0,3}(?:#{1,2}(?=[ \t]|$)|`{3,}[^`\n]*$|~{3,}"
+    r"|(?!(?:#{1,6}|[-+*>])(?=[ \t]|$))\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*$)"
 )
 
 
@@ -155,15 +157,22 @@ class ManuscriptSections(BaseModel):
 
 class WriteManuscriptParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    sections: ManuscriptSections
-    citation_keys: list[str] = Field(
-        default_factory=list, description="Keys from the offline literature tool."
-    )
-    literature: LiteratureBundle | None = Field(
-        default=None, description="An existing reviewed literature bundle."
-    )
+    sections: ManuscriptSections | None = None
+    patch_sections: dict[str, str] | None = Field(default=None, min_length=1)
+    citation_keys: list[str] = Field(default_factory=list, description="Keys from the offline literature tool.")
+    literature: LiteratureBundle | None = Field(default=None, description="An existing reviewed literature bundle.")
     authors: list[str] = Field(default_factory=list)
     language: Literal["en", "zh"] = "en"
+
+
+class _SectionCheckpoint(WriteManuscriptParams):
+    sections: ManuscriptSections
+    patch_sections: None = None
+    rendered: ManuscriptSections
+
+    def model_post_init(self, __context: Any) -> None:
+        if any(not text.strip() for key, text in self.rendered if key != "conclusion"):
+            raise ValueError("Missing rendered manuscript section")
 
 
 class LiteratureSearchParams(BaseModel):
@@ -1185,7 +1194,49 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
 
 
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
+    patch = params.patch_sections
+    specs = {spec.key: spec for spec in manuscript_section_specs()}
+    if patch is not None and params.model_fields_set - {"patch_sections"}:
+        return _error("invalid_manuscript_patch", "Supply only patch_sections.")
+    if patch and "conclusions" in patch and "conclusion" not in patch:
+        patch = dict(patch)
+        patch["conclusion"] = patch.pop("conclusions")
+    if (params.sections is None) == (patch is None) or set(patch or ()) - specs.keys():
+        return _error("invalid_manuscript_patch", "Invalid draft or patch selection.")
+    repairs = {}
+    for key, raw in (patch or {}).items():
+        body = "\n".join(raw.splitlines()).strip()
+        first, _, rest = body.partition("\n")
+        if key == "title":
+            rendered = _ensure_section_heading(specs[key], body)
+            text = rendered.partition("\n")[0].strip("# \t")
+            scan = rest if first.startswith(("# ", "#\t")) else body
+            if first.startswith(("```", "~~~")):
+                scan = first
+        else:
+            heading = re.fullmatch(r"##[ \t]+(.+?)(?:[ \t]+#+)?", first)
+            if heading and manuscript_section_key(heading[1]) == key:
+                body = rest.strip()
+            scan = text = body
+            rendered = f"## {specs[key].section_name}\n\n{body}"
+        if len(raw.encode(errors="replace")) > 64_000 or not text:
+            return _error("invalid_manuscript_patch", "Invalid section repair prose.")
+        if _REPAIR_BOUNDARY.search(_CLOSED_FENCE.sub("\n", scan)):
+            return _error("invalid_manuscript_patch", "Invalid section repair prose.")
+        repairs[key] = rendered
+
     with _workspace_lock(ctx.workspace):
+        previous = {}
+        if patch:
+            try:
+                with _open_artifact(ctx.workspace, _SECTION_CHECKPOINT) as handle:
+                    snapshot = json.load(handle, object_pairs_hook=_unique_pairs)
+                saved = _SectionCheckpoint.model_validate(snapshot)
+                params, previous = saved, saved.rendered.model_dump()
+            except (*_IO_ERRORS, ValueError):
+                return _error(
+                    "invalid_section_checkpoint", "A valid draft is required."
+                )
         try:
             document = _read_results(ctx)
         except (*_IO_ERRORS, ValueError):
@@ -1194,16 +1245,22 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 "Record a valid aggregate results document before rendering.",
             )
         try:
-            prose = params.sections.model_dump()
-            sections = {
-                spec.key: _ensure_section_heading(spec, prose[spec.key])
-                for spec in manuscript_section_specs()
+            prose = params.sections.model_dump() | (patch or {})
+            selected = prose if patch is None else patch
+            sections = repairs or {
+                key: _ensure_section_heading(specs[key], prose[key]) for key in selected
             }
+            sections.update(
+                {key: value for key, value in previous.items() if key not in selected}
+            )
             coverage = _analysis_status(document, ctx)
             if gaps := _missing_primary_endpoints(prose, ctx):
                 coverage["missing_primary_endpoints"] = gaps
-            sections["methods"] += _recorded_methods(document, ctx, coverage)
-            if label := bound_source_info(ctx.source)[1]:
+            if "methods" in selected:
+                sections["methods"] += _recorded_methods(document, ctx, coverage)
+            if "limitations" in selected and (
+                label := bound_source_info(ctx.source)[1]
+            ):
                 sections["limitations"] += (
                     f"\n\nBound data source: {label}; generalizability is limited to this source."
                 )
@@ -1243,21 +1300,14 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                                     (figure.stem.replace("_", " "), name)
                                 )
                     tex_path = stage / "manuscript.tex"
-                    tex_path.write_text(
-                        scaffold_to_latex(
-                            markdown=markdown,
-                            title=title,
-                            authors=params.authors,
-                            bibliography=bibliography,
-                            inline_bibliography=True,
-                            tables=tables,
-                            figure_paths=pdf_figures,
-                            language=params.language,
-                            source_database=bound_source_info(ctx.source)[1]
-                            or document.database,
-                        ),
-                        encoding="utf-8",
+                    pdf_md = _CLOSED_FENCE.sub(
+                        lambda block: block[0].replace("\n#", "\n #"), markdown
                     )
+                    tex_path.write_text(scaffold_to_latex(
+                        markdown=pdf_md, title=title, authors=params.authors,
+                        bibliography=bibliography, inline_bibliography=True, tables=tables,
+                        figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
+                    ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
                     if not rendered.success:
                         message = (
@@ -1267,20 +1317,19 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         )
                         return _error("pdf_render_failed", message)
                     if rendered.pdf_path is None:
-                        return _error(
-                            "pdf_render_failed",
-                            "The PDF renderer did not produce an artifact.",
-                        )
-                    markdown_payload = (
-                        "\n\n".join(part for part in (markdown, exhibits) if part)
-                        + "\n"
-                    )
-                    payloads = (
-                        markdown_payload.encode("utf-8"),
-                        rendered.pdf_path.read_bytes(),
-                        bibtex.encode("utf-8"),
-                    )
-                    for relative, payload in zip(_MANUSCRIPT, payloads, strict=True):
+                        return _error("pdf_render_failed", "The PDF renderer did not produce an artifact.")
+                    markdown_payload = "\n\n".join(part for part in (markdown, exhibits) if part) + "\n"
+                    payloads = (markdown_payload.encode("utf-8"), rendered.pdf_path.read_bytes(), bibtex.encode("utf-8"))
+                    checkpoint = params.model_dump(mode="json")
+                    checkpoint.update(sections=prose, rendered=sections)
+                    artifacts = dict(zip(_MANUSCRIPT, payloads, strict=True))
+                    artifacts[_SECTION_CHECKPOINT] = _json_bytes(checkpoint)
+                    for relative in artifacts:
+                        with suppress(FileNotFoundError):
+                            info = directory.stat(PurePosixPath(relative).name)
+                            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                                raise ValueError("Invalid manuscript artifact target")
+                    for relative, payload in artifacts.items():
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")

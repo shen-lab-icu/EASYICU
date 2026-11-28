@@ -55,6 +55,7 @@ from easyicu.research_agent.gates import (
     preflight,
     visual_qa,
 )
+from easyicu.research_agent.icu_rules import classify_variable
 from easyicu.research_agent.literature import LiteratureBundle
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.population_spec import PopulationSpec
@@ -97,6 +98,7 @@ from easyicu.research_agent.schema import (
     RESEARCH_CONTEXT_SCHEMA_VERSION,
     AnalysisPlan,
     AnalysisStep,
+    ConceptDescriptor,
     EvidenceRecord,
     ReplicationDeviationReport,
     ResearchContext,
@@ -106,7 +108,12 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .builder_context import to_research_context
-from .receipts import read_analysis, read_builder_definitions, read_population_context
+from .receipts import (
+    private_flow,
+    read_analysis,
+    read_builder_definitions,
+    read_population_context,
+)
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
 from .guard import safe_file_part
@@ -466,9 +473,16 @@ def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
         _finding(issue.code, _EVENT_ISSUES[issue.code], fix, _SUMMARY)
         for issue in summary.issues
         if issue.code in _EVENT_ISSUES
+        and not (
+            issue.code == "observation_semantics_receipt_missing"
+            and params.summary.get("interpretation_class")
+            == "missingness_measurement_audit"
+        )
     ]
     codes = set()
-    for receipt in receipts:
+    audit = params.summary.get("population_context_audit")
+    additional = tuple(audit.values()) if isinstance(audit, dict) else ()
+    for receipt in (*receipts, *additional):
         if isinstance(receipt, dict):
             explicit = receipt.get("findings")
             if isinstance(explicit, list):
@@ -501,7 +515,10 @@ def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
                 severity="warning" if code == "event_timing_indeterminate" else "error",
             )
         )
-    return _feedback({f["code"]: f for f in findings}.values())
+    result = _feedback(list({f["code"]: f for f in findings}.values()))
+    blocking = any(finding["severity"] == "error" for finding in findings)
+    result.data["review_status"] = "blocked" if blocking else "pass"
+    return result
 
 
 def _zeros(params: _Context, _ctx: ToolContext, *, recorded=None) -> ToolResult:
@@ -1303,7 +1320,6 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
 
 
 _MISSING_PRODUCERS = {
-    "event_semantics": "R3 aggregate audit (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
     "target_trial": "typed population/context record (G4b)",
@@ -1317,6 +1333,7 @@ _AUDIT_SLOT = {
     "physiologic_zeros": "registered_exact_zero_counts",
 }
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
+    "event_semantics",
     "question_requirements",
     "typed_requirement",
     "aggregations",
@@ -1378,8 +1395,52 @@ class _ReplayError(Exception):
     pass
 
 
+def _record_context(build, question, protocol):
+    n = next(reversed((build.get("cohort_flow") or {}).values()), {}).get("n")
+    outcome = protocol.outcome.key
+    variables = []
+    for row in build["definitions"]:
+        key = row["key"]
+        if key == "population":
+            continue
+        col = row | build.get("columns", {}).get(key, {})
+        dtype = col.get("dtype", "unknown")
+        hint = classify_variable(key, dtype)
+        fields = ConceptDescriptor.model_fields.keys() & col.keys()
+        variable = {field: col[field] for field in fields}
+        if variable.get("is_ordinal"):
+            variable.setdefault("role", "ordinal_score")
+        for (
+            field
+        ) in "role is_ordinal ordinal_levels valid_range aggregation_default".split():
+            variable.setdefault(field, getattr(hint, field))
+        rules = row.get("rule_elements", {}).values()
+        description = " ".join(r["disclosure"] for r in rules if r["applied"])
+        variable.update(name=key, unit=col.get("unit") or col.get("units") or hint.unit)
+        variable.update(dtype=dtype, description=description)
+        if key == outcome:
+            variable["role"] = "outcome"
+        variables.append(variable)
+    return {
+        "research_question": question,
+        "cohort": {
+            "cohort_name": Path(build["path"]).stem,
+            "database": protocol.discovery_db,
+            "n_stays": n if isinstance(n, int) else 0,
+            "provenance": {
+                "recorded_n_stays": n,
+            },
+        },
+        "target_outcome": outcome,
+        "primary_exposure": protocol.exposure.key if protocol.exposure else None,
+        "variables": variables,
+    }
+
+
+
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
+    from .tools_results import _open_artifact
     from .tools_results import _FIGURE_AUDIT, WriteManuscriptParams, _literature_bundle
 
     if name in ("question_requirements", "typed_requirement"):
@@ -1475,22 +1536,46 @@ def _record_inputs(name, ctx, notes):
         protocol = latest_protocol(ctx)
     except FileNotFoundError:
         raise _MissingRecord(producer or "pe_spec_freeze") from None
-    table = (
-        protocol.method.arguments.get("table_path") if protocol else latest.get("path")
-    )
-    build = next((r for r in reversed(builds) if r["path"] == table), {})
+    if protocol is not None:
+        table = protocol.method.arguments.get("table_path")
+        latest = next((r for r in reversed(builds) if r.get("path") == table), {})
     if name in _AUDIT_SLOT:
-        typed = _need(build.get("population_context"), producer)
-        if read_population_context(ctx, table) != typed:
-            raise _MissingRecord(producer)
-        audit = _need(build.get(_AUDIT_SLOT[name]), producer)
-        if name == "event_semantics":
-            return {"summary": {"observation_semantics_audit": audit}}
-        return {"_audit": audit}
+        path = latest.get("path")
+        if isinstance(path, str) and path.strip() and not ctx.private_dir:
+            record = read_population_context(ctx, path)
+            if record:
+                audit = _need(latest.get(_AUDIT_SLOT[name]), producer)
+                if name == "event_semantics":
+                    return {"summary": {"observation_semantics_audit": audit}}
+                return {"_audit": audit}
+        if ctx.private_dir and isinstance(path, str) and path.strip():
+            filename = f"cohort_flow_{Path(path).stem}.json"
+            with _open_artifact(ctx.private_dir, filename) as handle:
+                flow = json.load(handle)
+                if (
+                    isinstance(flow, dict)
+                    and type(n := flow.get("n_rows")) is int
+                    and n >= 0
+                ):
+                    generation = flow.get("population_context_generation")
+                    record = read_population_context(ctx, path) if generation else None
+                    bound = record and record["generation"] == generation
+                    if name == "event_semantics":
+                        if not bound:
+                            flow.pop("population_context_audit", None)
+                        return {"summary": flow}
+                    if bound:
+                        return {"_audit": _need(flow.get(_AUDIT_SLOT[name]), producer)}
+        raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
-    record = _need(read_population_context(ctx, table), "pe_data_build_table")
+    build = _need(latest or None, producer or "pe_data_build_table")
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
-    context = to_research_context(record, Path(table), protocol, question)
+    record = read_population_context(ctx, table) if isinstance(table, str) else None
+    context = (
+        to_research_context(record, Path(table), protocol, question)
+        if record
+        else _record_context(build, question, protocol)
+    )
     if sensitivity:
         _need(protocol.sensitivity_variants, producer)
         columns = {variable["name"] for variable in context["variables"]}
@@ -1571,8 +1656,6 @@ def _tagged_rows(ctx, protocol, context, build, variants):
     exact = {}
     axes = {v.axis for v in protocol.sensitivity_variants}
     if ctx.private_dir and "missingness" in axes:
-        from .receipts import private_flow
-
         with suppress(OSError, ValueError):
             exact = private_flow(ctx.private_dir, Path(build["path"]).stem)
     n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
@@ -1712,11 +1795,23 @@ def _run_recorded(name, legacy, run, params, ctx):
             )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
-        except (OSError, ValueError, RecursionError):
+        except Exception as exc:
+            if name == "event_semantics":
+                return _feedback([_missing("R3 aggregate audit (G4b)")])
             if name == "calibration_direction":
-                return _feedback([_results_unreadable()])
+                if isinstance(exc, (OSError, ValueError, RecursionError)):
+                    return _feedback([_results_unreadable()])
             raise
-    typed = legacy.model_validate(args)
+    try:
+        typed = legacy.model_validate(args)
+    except ValidationError as exc:
+        if params.from_records:
+            raise
+        from .registry import _invalid_fields
+
+        return ToolResult(status="error", error_code="pe_invalid_arguments",
+                          summary="Tool arguments did not match the parameter schema; see invalid_fields.",
+                          data={"invalid_fields": _invalid_fields(exc, legacy.model_json_schema())})
     if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
     result = run(typed, ctx)

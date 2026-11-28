@@ -104,15 +104,6 @@ def records(ctx):
         "columns": {},
         "cohort_flow": {"eligible": {"n": "<10"}},
     }
-    variables = {
-        row["key"]: {
-            "dtype": "unknown",
-            "role": "other",
-            **{k: v for k, v in row.items() if k != "key"},
-        }
-        for row in build["definitions"][1:]
-    }
-    attach_context(ctx, build, variables)
     journal = {"tables": {TABLE: {}}, "builder_definitions": [build], "analyses": []}
     write(ctx, JOURNAL, journal)
     return protocol, journal
@@ -185,6 +176,47 @@ def test_unknown_citation_keeps_auditing_known_citations(ctx, monkeypatch):
 def test_projection_works_without_results_question_or_exact_count(
     ctx, records, monkeypatch
 ):
+    write(ctx, "code/check.py", "pass\n")
+    captured = []
+
+    def audit(_code, context, _step):
+        captured.append(context)
+        return []
+
+    monkeypatch.setattr(
+        validators_w2b.method_compatibility,
+        "detect_forbidden_pattern_usage",
+        audit,
+    )
+    assert (
+        codes(
+            ctx, "method_compatibility", from_records=True, script_path="code/check.py"
+        )
+        == []
+    )
+    (context,) = captured
+    assert context.cohort.provenance["recorded_n_stays"] == "<10"
+    assert context.primary_exposure == "signal"
+    assert context.variable("signal").unit_normalization == "exposure_group"
+    assert context.variable("score").is_ordinal
+    assert context.variable("score").ordinal_levels == [0, 1, 2]
+
+
+def test_population_context_projection_preserves_small_cell_suppression(
+    ctx, records, monkeypatch
+):
+    _, journal = records
+    (build,) = journal["builder_definitions"]
+    variables = {
+        row["key"]: {
+            "dtype": "unknown",
+            "role": "other",
+            **{k: v for k, v in row.items() if k != "key"},
+        }
+        for row in build["definitions"][1:]
+    }
+    attach_context(ctx, build, variables)
+    write(ctx, JOURNAL, journal)
     write(ctx, "code/check.py", "pass\n")
     captured = []
 
