@@ -115,9 +115,9 @@ def test_mech_vent_keeps_both_absolute_source_clocks_and_duration_units(source):
 @pytest.mark.parametrize("align", [True, False])
 def test_vent_ind_clips_procedure_windows_by_overlap(source, align):
     write, load = source("miiv")
-    write("procedureevents", [window(35, 39), window(-26, -22)])
+    write("procedureevents", [window(35, 39), window(-26, -22), window(3603 / 3600, 2)])
     result = load("vent_ind", align=align).sort_values("starttime")
-    assert result.starttime.tolist() == [-24, 35]
-    assert resolve_dur_var_hours(result).tolist() == pytest.approx([2, 1])
+    assert result.starttime.tolist() == pytest.approx([-24, 3603 / 3600, 35])
+    assert resolve_dur_var_hours(result).tolist() == pytest.approx([2, 3597 / 3600, 1])
     hourly = load("vent_ind", "1h", align=align)
-    assert sorted(hourly.starttime) == [-24, -23, 35]
+    assert sorted(hourly.starttime) == [-24, -23, 1, 35]
