@@ -20,7 +20,7 @@ DETAIL = [
 ]
 
 
-def _fixture(root, omit=None, *, bucketed=False):
+def _fixture(root, omit=None, *, bucketed=False, aspirin_only=False):
     administrations = [
         (0, "iBuPrOfEn 200 mg", " delayed administered ", "PO", ".5"),
         (1.5, "naproxen / esomeprazole", "Administered", "NG", "1"),
@@ -51,6 +51,11 @@ def _fixture(root, omit=None, *, bucketed=False):
         (30, "ibuprofen", "Administered", "PO", "1"),
         (7.5, "naproxen", "Partial Administered", "NG", "1"),
     ]
+    if aspirin_only:
+        administrations = [
+            (0, "ibuprofen", "Administered", "PO", "1"),
+            (32, "AsPiRiN 81 mg", "Administered", "PO", "1"),
+        ]
     rows, details = [], []
     orders = [
         (1, 4, "PO"),
@@ -132,6 +137,8 @@ def _fixture(root, omit=None, *, bucketed=False):
             }
         ),
     }
+    if aspirin_only:
+        tables["inputevents"] = tables["inputevents"].iloc[:0]
     if omit == "empty_emar":
         tables["emar"] = tables["emar"].iloc[:0]
     elif omit:
@@ -161,7 +168,12 @@ def _positive_hours(root):
 
 
 RELEASE_HOURS = {(21, 1), (21, 23)}
-DIRECT_HOURS = {(21, 0), (21, 2), (21, 4), (21, 5), (21, 7), (21, 20), (22, 0)}
+DIRECT_HOURS = {(21, 0), (21, 4), (21, 5), (21, 7), (21, 20), (22, 0)}
+
+
+def test_aspirin_only_stay_has_no_positive_nsaid_hour(tmp_path):
+    _fixture(tmp_path, aspirin_only=True)
+    assert _positive_hours(tmp_path) == {(21, 0)}
 
 
 @pytest.mark.parametrize("bucketed", [False, True])
