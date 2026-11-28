@@ -365,7 +365,7 @@ def cross_database_concept_availability(
         for db in dbs:
             cell = explain_concept_availability(
                 concept=canonical,
-                database=db,
+                database=db.removesuffix("_demo"),
                 requested_concept=requested,
             )
             per_db[db] = cell.model_dump(mode="json")
@@ -520,12 +520,14 @@ def real_data_concept_feasibility(
         unknown = {
             normalize_concept_name(key.removesuffix("\0"))
             for key, semantics in tags.items()
-            if semantics == "assessable_negative"
+            if (key.endswith("\0") and semantics == "assessable_negative")
             or (not key.endswith("\0") and semantics != "positive_only_event")
         }
-        event_default_false -= {
-            key for key in event_default_false if normalize_concept_name(key) in unknown
-        }
+        event_default_false.difference_update(
+            key
+            for key in tuple(event_default_false)
+            if normalize_concept_name(key) in unknown
+        )
     else:
         frame = _read_prepared_frame(data_path)
     non_structural_blocked = [

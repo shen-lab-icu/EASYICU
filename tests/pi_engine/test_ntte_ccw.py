@@ -9,7 +9,7 @@ import pytest
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ResultsDocument
 from easyicu.pi_engine.discovery_safeguards import _primary
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
-from easyicu.pi_engine.registry import catalog
+from easyicu.pi_engine.registry import catalog, dispatch
 from easyicu.pi_engine.tools_data import LANDMARK_HOURS_METADATA
 from easyicu.pi_engine.tools_results import _recorded_methods
 
@@ -169,3 +169,24 @@ def test_ccw_rare_binary_covariate(trial):
     pq.write_table(table.append_column("rare", flags), path)
     args["model"]["covariates"].append("rare")
     assert dispatch_recorded(TOOL, args, ctx)["error_code"] == "method_small_cell"
+
+
+@pytest.mark.parametrize("exit_hours", [[30.0], [26.0, 31.0, 37.0, 43.0]])
+def test_ccw_sparse_icu_exit(trial, exit_hours):
+    ctx, args = trial
+    path = ctx.workspace / args["table_path"]
+    table = pq.read_table(path)
+    frame = table.to_pandas().assign(exit_h=180.0)
+    selected = slice(30, 29 + len(exit_hours))
+    frame.loc[selected, "onset_h"], frame.loc[selected, "exit_h"] = np.nan, exit_hours
+    updated = pa.Table.from_pandas(frame).replace_schema_metadata(table.schema.metadata)
+    pq.write_table(updated, path)
+    result = dispatch(TOOL, args, ctx)
+    assert result["guard"] == "passed"
+    data = result["data"]
+    if len(exit_hours) == 1:
+        assert (result["status"], result["error_code"]) == ("error", "not_estimable")
+        assert data["reason"] == "separation"
+        assert "separation" in data["tte_methods"] and "estimates" not in data
+    else:
+        assert result["status"] == "ok" and "hour terms only" in data["tte_methods"]
