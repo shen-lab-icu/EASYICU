@@ -92,11 +92,15 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
     table = ctx.load([spec.key], stays, tables=True)[spec.key]
     frame = unwrap(table)
     if frame.empty:
-        return pd.Series(0, index=stays, dtype="int64")
+        return pd.Series(dtype=float, index=pd.Index([], name=ID))
+    frame = frame.assign(
+        **{spec.key: frame[spec.key].where(frame[spec.key].isin((0, 1)))}
+    )
+    clock = getattr(table, "index_column", None) or "charttime"
     if spec.name in _RX:
         if "ldcvm_los" not in ctx.scratch:
             ctx.scratch["ldcvm_los"] = _series(ctx, _LOS_SQL)
-        t = hours(frame[getattr(table, "index_column", None) or "charttime"])
+        t = hours(frame[clock])
         hi = (
             frame[ID]
             .map(ctx.scratch["ldcvm_los"])
@@ -104,8 +108,8 @@ def binary_kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
         )
         pos = frame.loc[t.ge(0) & t.lt(hi)].groupby(ID)[spec.key].max()
     else:
-        pos = reduce_window(table, spec.key, spec.window, "max")
-    return pos.reindex(stays).fillna(0).gt(0).astype("int64")
+        pos = reduce_window(frame, spec.key, spec.window, "max", clock)
+    return pos.astype(float)
 
 
 def _source(key, table):
@@ -294,6 +298,65 @@ def _abx_alternates(ctx, spec):
         yield first["rx_hourly"].lt(hi) | inputs
 
 
+def _nsaid_evidence(ctx):
+    """Project confirmed doses as one and leave all other roster entries unknown."""
+    if "ldcvm_nsaid" not in ctx.scratch:
+        route = (
+            r"(?:PO|NG|OG|PO/NG|PO/OG|NG/OG|ORAL|SL|G TUBE|J TUBE|PEG|"
+            r"IV(?:PB|P)?|INTRAVENOUS|IM|INTRAMUSCULAR)(?: +(?:DRIP|PUSH|PIGGYBACK|INFUSION|BOLUS))?"
+        )
+        frame = ctx.sql(
+            r"""
+            WITH detail AS (
+              SELECT i.stay_id, e.subject_id, e.emar_id, e.emar_seq, e.pharmacy_id,
+                     bool_or(regexp_full_match(upper(trim(d.route)), ?)) IS TRUE AS systemic
+              FROM mimiciv_hosp.emar e JOIN mimiciv_icu.icustays i USING (subject_id, hadm_id)
+              JOIN mimiciv_hosp.emar_detail d USING (subject_id, emar_id, emar_seq)
+              WHERE e.charttime >= i.intime AND e.charttime < i.outtime
+                AND e.charttime < i.intime + INTERVAL '24 hours'
+                AND regexp_matches(e.medication, ?)
+                AND lower(trim(e.event_txt)) IN ('administered', 'delayed administered',
+                    'partial administered', 'administered in other location', 'started', 'delayed started', 'restarted')
+              GROUP BY ALL
+              HAVING bool_or(d.parent_field_ordinal IS NOT NULL AND length(trim(d.dose_given)) <= 20
+                  AND regexp_full_match(trim(d.dose_given), '\+?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)')
+                  AND try_cast(trim(d.dose_given) AS DOUBLE) > 0)
+                AND bool_or(upper(trim(d.complete_dose_not_given)) IN ('Y', 'YES')) IS NOT TRUE
+                AND bool_or(trim(d.route) <> '' AND NOT regexp_full_match(upper(trim(d.route)), ?)) IS NOT TRUE
+            ), emar AS (
+              SELECT DISTINCT a.stay_id FROM detail a
+              WHERE a.systemic OR a.pharmacy_id IN (
+                SELECT p.pharmacy_id FROM mimiciv_hosp.prescriptions p
+                WHERE p.subject_id = a.subject_id AND p.pharmacy_id = a.pharmacy_id AND trim(p.route) <> ''
+                GROUP BY p.pharmacy_id HAVING bool_and(regexp_full_match(upper(trim(p.route)), ?))
+              )
+            ), inputs AS (
+              SELECT i.stay_id, bool_or(e.starttime < i.outtime) AS before_discharge
+              FROM mimiciv_icu.inputevents e JOIN mimiciv_icu.icustays i USING (stay_id)
+              WHERE e.itemid = ANY(?) AND lower(trim(coalesce(e.statusdescription, ''))) <> 'rewritten'
+                AND (e.amount > 0 OR e.rate > 0) AND e.starttime >= i.intime
+                AND e.starttime < i.intime + INTERVAL '24 hours'
+              GROUP BY i.stay_id
+            )
+            SELECT i.stay_id,
+                   CASE WHEN emar.stay_id IS NOT NULL OR inputs.stay_id IS NOT NULL THEN 1.0 END AS l1,
+                   CASE WHEN emar.stay_id IS NOT NULL OR inputs.before_discharge THEN 1.0 END AS l2
+            FROM mimiciv_icu.icustays i LEFT JOIN emar USING (stay_id) LEFT JOIN inputs USING (stay_id)
+            """,
+            [
+                route,
+                _source("nsaid", "emar")["regex"],
+                route,
+                route,
+                _item_codes(_source("nsaid", "inputevents")),
+            ],
+        )
+        if frame[ID].hasnans:
+            raise ValueError("Null NSAID reference roster key")
+        ctx.scratch["ldcvm_nsaid"] = frame.set_index(ID, verify_integrity=True)
+    return ctx.scratch["ldcvm_nsaid"][ctx.layer.lower()].astype(float)
+
+
 def _diagnose(ctx, spec, ref, easy):
     if ctx.layer not in ("L1", "L2") or (ctx.layer == "L1" and not spec.l1):
         return {}
@@ -301,14 +364,29 @@ def _diagnose(ctx, spec, ref, easy):
     mismatch = ~equal(ref, easy, spec)
     if not mismatch.any():
         return {}
+    if spec.key == "nsaid":
+        evidence = _nsaid_evidence(ctx)
+        positive = evidence.reindex(ctx.stays).eq(1)
+        on_roster = ctx.stays.isin(evidence.index)
+        owner = "definition:lane-d-analgesic-exposure"
+        return {
+            "nsaid_source_evidence": (
+                owner,
+                mismatch & ref.eq(0) & easy.eq(1) & positive,
+            ),
+            "nsaid_unavailable_negative": (
+                owner,
+                mismatch & ref.eq(0) & easy.isna() & on_roster & ~positive,
+            ),
+        }
     if spec.key == "abx":
         l1 = ctx.layer == "L1"
         source = pd.Series(False, index=ctx.stays)
         unavailable = source.copy()
         for signal in _abx_alternates(ctx, spec):
             alt = signal.astype(float)
-            observed = alt.mask(~signal) if l1 else alt
-            source |= mismatch & ~equal(ref, alt, spec) & equal(observed, easy, spec)
+            known = ref.isin((0, 1)) & easy.isin((0, 1))
+            source |= known & mismatch & ~equal(ref, alt, spec) & equal(alt, easy, spec)
             unavailable |= mismatch & l1 & ref.eq(0) & ~signal & easy.isna()
         owner = "definition:lane-d-antimicrobial-exposure"
         return {
@@ -387,7 +465,7 @@ def _build_specs() -> list[ConceptSpec]:
                 d,
                 ro,
                 w,
-                diagnose=_diagnose if k == "abx" else None,
+                diagnose=_diagnose,
                 l1=not o,
                 **bk,
             )

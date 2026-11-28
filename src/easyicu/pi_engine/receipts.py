@@ -277,6 +277,7 @@ def record_analysis(
         "pe_methods_competing_risks",
         "pe_methods_missing_data",
         "pe_methods_ipw_missing",
+        "pe_methods_multiple_testing",
     }
     if not figures and not (
         is_table
