@@ -14,9 +14,13 @@ from zipfile import ZipFile
 
 from packaging.version import Version
 
-from easyicu.concept.export_metadata import metadata_definition_for_concept
+from easyicu.concept.export_metadata import (
+    concept_declares_event_status,
+    metadata_definition_for_concept,
+)
 from easyicu.databases.profiles import get_database_profile
 from easyicu.official_demo_sources import SOURCES
+from easyicu.research_agent.acquisition.first_icu_stay import ICU_UNIT_TYPE_LEVELS
 from easyicu.webserver.export_producer_identity import native_export_producer_identity
 from easyicu.research_agent.canonical_json import canonical_json_bytes as encode
 from easyicu.research_agent.canonical_json import canonical_sha256 as digest
@@ -63,7 +67,7 @@ class Refusal(ValueError):
 
 def _definitions(build, database):
     aliases = data.COMPOSITE_CONCEPT_OUTPUT_SOURCES | data.CONCEPT_OUTPUT_LOAD_SOURCES
-    versions, notes = set(), []
+    versions, notes, levels = set(), [], {}
     heading = f"### tables/{build.name}.parquet ({build.population.index_stay})"
     for col in (*build.concepts, *build.outcome_columns(), *build.population.criteria):
         key = col.key
@@ -85,10 +89,17 @@ def _definitions(build, database):
         meta = metadata_definition_for_concept(key, "", {key: registered})
         options = data.registered_definition_versions(key, database)
         variant = options.get(effective.partition("@")[2], {})
+        if isinstance(col, data.ConceptColumn):
+            labels = meta.levels if effective == public_id else variant.get("levels")
+            if effective == "icu_unit_type@v1":
+                labels = labels or ICU_UNIT_TYPE_LEVELS.get(database)
+            if col.aggregation == "any" or concept_declares_event_status(key, meta):
+                labels = ("true", "false")
+            levels[key] = () if col.aggregation == "count" else labels or ()
         detail = variant.get("description") or meta.description or ""
         notes.append(f"- `{key}` (`{effective}`). {meta.units or ''} {detail}".rstrip())
         notes.extend(f"  - Effective input `{pin}`." for pin in pins.values())
-    return sorted(versions), "\n".join([heading, *notes])
+    return sorted(versions), "\n".join([heading, *notes]), levels
 
 
 def _estimate(row, minimum):
@@ -176,14 +187,18 @@ def _recipe(ctx, document, journal, database):
     return recipe, outputs, disclosures
 
 
-def _scan(value, schema, allowed, path=()):
+def _scan(value, schema, allowed, path=(), levels=None):
     if isinstance(value, (list, dict)):
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in items:
             if key == "declare" and item:
                 raise Refusal("project_privacy_blocked")
-            if key != "definition_versions":
-                _scan(item, schema, allowed, (*path, key))
+            if levels and key in ("group_levels", "levels", "reference_level"):
+                owner = "group_by" if key == "group_levels" else "column"
+                column = value.get(owner, value.get("name"))
+                _scan(item, schema, levels.get(column, ()), (*path, key))
+            elif key != "definition_versions":
+                _scan(item, schema, allowed, (*path, key), levels)
     elif guard._time_val(value):
         raise Refusal("project_privacy_blocked")
     elif isinstance(value, str) and value not in allowed:
@@ -209,24 +224,23 @@ def _preflight(recipe, config, database):
         typed = spec.params.model_validate(args)
         if args != typed.model_dump(mode="json", exclude_unset=True):
             raise ValueError
+        levels = tables.get(args.get("table_path"))
         if tool == _BUILD:
             if typed.name != f"t{len(notes) + 1}":
                 raise Refusal("project_privacy_blocked")
-            pins, text = _definitions(typed, database)
+            path = f"tables/{typed.name}.parquet"
+            pins, text, tables[path] = _definitions(typed, database)
             versions.append(pins)
             notes.append(text)
-            path = f"tables/{typed.name}.parquet"
             pending.add(path)
-            columns = (*typed.concepts, *typed.outcome_columns())
-            tables[path] = {col.key for col in columns}
-            allowed = tables[path] | {col.key for col in typed.population.criteria}
+            allowed = set(tables[path]) | {col.key for col in typed.population.criteria}
             allowed.update((typed.name, "assessable_negative"))
         else:
             path = args["table_path"]
-            allowed = tables[path] | {path, "Female", "Male", "true", "false"}
+            allowed = tables[path].keys() | {path}
             pending.discard(path)
             methods.add(i)
-        _scan(args, spec.params.model_json_schema(), allowed)
+        _scan(args, spec.params.model_json_schema(), allowed, levels=levels)
     if pending or not methods:
         raise ValueError
     for field in ("estimates", "tables"):

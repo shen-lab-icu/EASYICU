@@ -16,7 +16,9 @@ import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.reproducible_project import Refusal, _db, _preflight
 from easyicu.pi_engine.tools_data import input_hashes
+from easyicu.research_agent.acquisition import first_icu_stay
 from easyicu.research_agent.canonical_json import canonical_sha256
 from tests.pi_engine.test_w6_tools import ARGS
 
@@ -40,9 +42,17 @@ CANARIES = (
 PRIVATE_NAME = "ABC-7182"
 SECOND_NAME = "SECOND-7182"
 MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
+ICU_UNITS = [
+    "Medical Intensive Care Unit (MICU)",
+    "Surgical Intensive Care Unit (SICU)",
+]
+ADDITIONAL_ICU_UNITS = [
+    "Cardiac Vascular Intensive Care Unit (CVICU)",
+    "Coronary Care Unit (CCU)",
+]
 
 
-def _source(path, extra=0, unused="", chart=False):
+def _source(path, extra=0, unused="", chart=False, unit_levels=(), aki_any=False):
     path.mkdir(exist_ok=True)
     n = 43 + extra
     ids = [int(CANARIES[0]) + i for i in range(n)]
@@ -58,6 +68,13 @@ def _source(path, extra=0, unused="", chart=False):
         "icustays": dict(stays, intime=start, outtime=start + pd.Timedelta(days=2)),
         "admissions": dict(admission, dischtime=start + pd.Timedelta(days=3)),
     }
+    if unit_levels:
+        tables["icustays"]["first_careunit"] = [unit_levels[i % 2] for i in range(n)]
+        tables["services"] = dict(
+            hadm_id=ids,
+            transfertime=start,
+            curr_service=["MED" if i % 4 < 2 else "SURG" for i in range(n)],
+        )
     if chart:
         rows = []
         for item, hour, unit, level in (
@@ -65,6 +82,8 @@ def _source(path, extra=0, unused="", chart=False):
             (220052, 13, "mmHg", 75),
             (227290, 1, "", 0),
         ):
+            if aki_any and item != 220045:
+                continue
             values = [float(level + (20 if i % 2 else 0) + i % 3) for i in range(n)]
             rows.append(
                 pd.DataFrame(
@@ -87,6 +106,11 @@ def _source(path, extra=0, unused="", chart=False):
             valuenum=1.0,
             valueuom="mg/dL",
         )
+        if aki_any:
+            baseline = pd.DataFrame(tables["labevents"])
+            later = baseline.assign(charttime=start + pd.Timedelta(hours=12))
+            later.loc[later.index < n // 2, "valuenum"] = 3.0
+            tables["labevents"] = pd.concat([baseline, later])
     for name, columns in tables.items():
         pd.DataFrame(columns).to_parquet(path / f"{name}.parquet", index=False)
 
@@ -107,7 +131,17 @@ def native(tmp_path, monkeypatch, request):
     monkeypatch.setenv("PYTHONPATH", str(site), prepend=os.pathsep)
     variant = getattr(request, "param", "")
     path = tmp_path / "original"
-    _source(path, chart=variant in ("trajectory", "first_per_hospitalization"))
+    units = {
+        "registered_units": ICU_UNITS,
+        "additional_units": ADDITIONAL_ICU_UNITS,
+        "unregistered_units": [ICU_UNITS[0], CANARIES[3]],
+    }
+    _source(
+        path,
+        chart=variant in ("trajectory", "first_per_hospitalization", "aki_any"),
+        unit_levels=units.get(variant, ()),
+        aki_any=variant == "aki_any",
+    )
     entry = dict(
         snapshot_id="synthetic",
         database="miiv",
@@ -138,6 +172,16 @@ def native(tmp_path, monkeypatch, request):
     model = dict(
         group_by="sex", group_levels=["Female", "Male"], variables=[{"column": "age"}]
     )
+    if variant == "aki_any":
+        concepts.append(
+            dict(
+                key="kdigo_aki",
+                aggregation="any",
+                absence="as_recorded",
+                window=dict(start_hours=0, end_hours=24, clip={"end": "none"}),
+            )
+        )
+        model.update(group_by="kdigo_aki", group_levels=["false", "true"])
     method = "pe_methods_describe"
     if variant == "first":
         population["icu_stays"] = "first"
@@ -235,6 +279,156 @@ def _json(path):
 def _expect_refusal(project, code, *args):
     replay = _rerun(project, *args)
     assert replay.returncode and replay.stderr.strip() == code
+
+
+@pytest.mark.parametrize(
+    ("native", "registered", "labels"),
+    [
+        ("registered_units", True, ICU_UNITS),
+        ("unregistered_units", False, [ICU_UNITS[0], CANARIES[3]]),
+        ("additional_units", True, ADDITIONAL_ICU_UNITS),
+    ],
+    indirect=["native"],
+)
+def test_portable_categorical_projection(tmp_path, native, registered, labels):
+    ctx, _ = native
+    call = read_analysis(ctx)["analyses"][0]
+    build = call["table"] | dict(
+        name="categorical",
+        concepts=[{"key": key} for key in ("age", "icu_unit_type", "adm")],
+    )
+    assert dispatch_recorded("pe_data_build_table", build, ctx)["status"] == "ok"
+    args = dict(
+        table_path="tables/categorical.parquet",
+        model=dict(
+            group_by="icu_unit_type",
+            group_levels=labels,
+            p_values_required=True,
+            variables=[
+                dict(column="age", test="welch_t_or_anova"),
+                dict(
+                    column="adm",
+                    summary="count_percent",
+                    levels=["med", "surg"],
+                    test="chi_square_with_fisher_exact_for_sparse_2x2",
+                ),
+            ],
+        ),
+    )
+    fit = dispatch_recorded("pe_methods_describe", args, ctx)
+    assert fit["status"] == "ok", fit.get("error_code")
+    tables = [t for t in fit["data"]["tables"] if t["id"] == "table_one"]
+    assert (
+        tables
+        and dispatch_recorded(
+            "pe_results_record",
+            dict(mode="replace", cohort_flow=[], tables=tables),
+            ctx,
+        )["status"]
+        == "ok"
+    )
+    if not registered:
+        result = _export(ctx)
+        assert result["status"] == "ok"
+        assert result["data"]["project_error_code"] == "project_privacy_blocked"
+        assert "deliverables/result_tables.json" in result["files"]
+        assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+        return
+
+    project = _unpack(tmp_path, ctx)
+    config = project / "config.toml"
+    config.write_text(CONFIG)
+    replay = _rerun(project)
+    assert replay.returncode == 0, replay.stderr
+    receipt = _json(project / "receipt.json")
+    assert (
+        canonical_sha256(_json(project / "aggregate.json"))
+        == receipt["aggregate_digest"]
+    )
+    assert "icu_unit_type@v1" in receipt["concept_definitions"][-1]
+    config.unlink()
+    path = project / "analysis/recipe.json"
+    recipe = _json(path)
+    model = recipe["calls"][-1][1]["model"]
+    assert model["group_levels"] == labels
+    assert model["variables"][1]["levels"] == ["med", "surg"]
+    for values, disallowed in (
+        (
+            model["group_levels"],
+            ["med", "Female", "true", "icu_unit_type", "", CANARIES[1]],
+        ),
+        (model["variables"][1]["levels"], [labels[0], "Female", CANARIES[2]]),
+    ):
+        original = values[0]
+        for value in disallowed:
+            values[0] = value
+            path.write_text(json.dumps(recipe))
+            _expect_refusal(project, "project_privacy_blocked")
+            assert not (project / "aggregate.json").exists()
+        values[0] = original
+    model["variables"][0]["column"] = "med"
+    path.write_text(json.dumps(recipe))
+    _expect_refusal(project, "project_privacy_blocked")
+    model["variables"][0]["column"] = "age"
+    recipe["calls"][-2:] = reversed(recipe["calls"][-2:])
+    for broken in ("null", "{", json.dumps(recipe)):
+        path.write_text(broken)
+        _expect_refusal(project, "project_invalid")
+
+
+def _portable_recipe(build, method, model):
+    args = dict(table_path="tables/t1.parquet", model=model)
+    calls = [["pe_data_build_table", build], [f"pe_methods_{method}", args]]
+    return dict(calls=calls, estimates=[], tables=[])
+
+
+def test_portable_named_method_levels():
+    config = EngineConfig(engine="pi", disabled_tool_groups=("safeguards",))
+    build = dict(name="t1", concepts=[{"key": key} for key in ("age", "sex", "death")])
+    sex = dict(name="sex", levels=["Female", "Male"])
+    term = sex | dict(
+        role="exposure",
+        coding="binary",
+        reference_level="Female",
+        transform="treatment_contrast",
+    )
+    age = dict(name="age", role="covariate", coding="continuous", transform="identity")
+    ipw = dict(
+        outcome="death", exposure="sex", estimator="logistic", model_terms=[term, age]
+    )
+    variable = sex | dict(method="logistic")
+    imputation = dict(strategy="multiple_imputation", m=5, iterations=5, seed=42)
+    imputation.update(variables=[variable], auxiliaries=["sex"])
+    missing = dict(outcome="death", covariates=["age"], imputation=imputation)
+    for method, model, categorical in (
+        ("ipw_missing", ipw, term),
+        ("missing_data", missing, variable),
+    ):
+        recipe = _portable_recipe(build, method, model)
+        _preflight(recipe, config, "miiv")
+        categorical["levels"] = ["Female", "age"]
+        with pytest.raises(Refusal, match="project_privacy_blocked"):
+            _preflight(recipe, config, "miiv")
+
+
+def test_portable_unit_levels_follow_bound_source():
+    config = EngineConfig(engine="pi")
+    build = dict(name="t1", concepts=[{"key": key} for key in ("age", "icu_unit_type")])
+    model = dict(group_by="icu_unit_type", variables=[{"column": "age"}])
+    model["group_levels"] = ["Med-Surg ICU", "MICU"]
+    recipe = _portable_recipe(build, "describe", model)
+    _preflight(recipe, config, _db(" eicu_demo "))
+    for database, labels in first_icu_stay.ICU_UNIT_TYPE_LEVELS.items():
+        for left, right in zip(labels, (*labels[1:], labels[0])):
+            model["group_levels"] = [left, right]
+            _preflight(recipe, config, database)
+            with pytest.raises(Refusal, match="project_privacy_blocked"):
+                _preflight(recipe, config, "eicu" if database == "miiv" else "miiv")
+    window = dict(start_hours=0, end_hours=24)
+    build["concepts"][1] = dict(key="vent_mode", window=window, aggregation="count")
+    model.update(group_by="vent_mode", group_levels=["volume", "pressure"])
+    with pytest.raises(Refusal, match="project_privacy_blocked"):
+        _preflight(recipe, config, "miiv")
 
 
 @pytest.mark.parametrize("native", ["portable_names"], indirect=True)
@@ -411,7 +605,9 @@ def test_refuses_unprojected_delivery(native, age_min):
 
 
 @pytest.mark.parametrize(
-    "native", ["first", "first_per_hospitalization", "trajectory"], indirect=True
+    "native",
+    ["first", "first_per_hospitalization", "trajectory", "aki_any"],
+    indirect=True,
 )
 def test_registered_definition_disclosures(tmp_path, native, request):
     ctx, _ = native
@@ -425,7 +621,7 @@ def test_registered_definition_disclosures(tmp_path, native, request):
     elif variant == "first_per_hospitalization":
         assert f"({variant})" in notes and "crrt_mode_input@sha1-" in notes
         assert "kdigo_aki@" in notes
-    else:
+    elif variant == "trajectory":
         assert "/min" in notes
     assert all(pin in notes for pins in receipt["concept_definitions"] for pin in pins)
     (project / "config.toml").write_text(CONFIG)
