@@ -7282,6 +7282,26 @@ class ConceptResolver:
         Returns:
             DataFrame with time converted to hours since ICU admission
         """
+
+        if index_column == "__time":
+            # Ventilation windows pair these hours with the original absolute times.
+            # Carry row positions through both the admission join and episode clipping.
+            rows = pd.RangeIndex(len(data))
+            window_time = "_vent_window_time"
+            aligned = self._align_time_to_admission(
+                data.rename(columns={index_column: window_time}).assign(
+                    _vent_window_row=rows
+                ),
+                data_source,
+                id_columns,
+                window_time,
+                time_columns,
+                pre_admission_hours=pre_admission_hours,
+                keep_post_discharge=keep_post_discharge,
+                clip_icu_episode=clip_icu_episode,
+            )
+            hours = aligned.set_index("_vent_window_row")[window_time].reindex(rows)
+            return data.assign(**{index_column: hours.to_numpy()})
         from ..table.duration import (
             UNIT_HOURS,
             get_dur_var_unit,
