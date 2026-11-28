@@ -1610,13 +1610,24 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             ids = [] if database.removesuffix("_demo") == "hirid" else [id_col]
             grain = cohort.resolve_cohort_granularity(frame=table, id_columns=ids)
             n_patients = grain.n_patients
-            grouping = params.include_patient_key and group_raw_stays(source, database)
-            if grouping:
+            try:
+                grouping = group_raw_stays(source, database)
+            except (ValueError, OSError):
+                if params.include_patient_key:
+                    raise
+                grouping = None
+            if grouping is not None:
                 by_stay = grouping.frame.set_index("stay_id")["patient_key"]
-                table["patient_key"] = table[id_col].map(by_stay)
-                if table["patient_key"].isna().any():
-                    raise ValueError("Incomplete verified patient grouping.")
-                n_patients = int(table["patient_key"].nunique())
+                patient_keys = table[id_col].map(by_stay)
+                if patient_keys.isna().any():
+                    if params.include_patient_key:
+                        raise ValueError("Incomplete verified patient grouping.")
+                else:
+                    n_patients = int(patient_keys.nunique())
+                    if params.include_patient_key:
+                        table["patient_key"] = patient_keys
+            grouping = grouping if params.include_patient_key else None
+            record_identity = grouping is not None or grain.patient_identity_available
             identity = {
                 "analysis_unit": grain.analysis_unit,
                 "patient_identity_available": n_patients is not None,
@@ -1649,7 +1660,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "cohort_flow": exact,
                         "n_rows": len(table),
                         "non_missing": non_missing,
-                        **(exact_identity if n_patients is not None else {}),
+                        **(exact_identity if record_identity else {}),
                     },
                     private_dir=ctx.private_dir,
                 )

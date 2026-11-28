@@ -25,10 +25,12 @@ def build(builder_context, monkeypatch):  # noqa: F811
     demo = SimpleNamespace()
     patch(tools_data, "verified_public_demo_raw", lambda _: demo)
 
-    def run(db="eicu", **args):
+    def run(db="eicu", *, recorded=False, **args):
         ctx.source["database"] = demo.database = db
-        args.update(name="cohort", concepts=[{"key": "age"}])
-        return dispatch("pe_data_build_table", args, ctx)
+        args.setdefault("name", "cohort")
+        args.setdefault("concepts", [{"key": "age"}])
+        call = receipts.dispatch_recorded if recorded else dispatch
+        return call("pe_data_build_table", args, ctx)
 
     return run
 
@@ -45,6 +47,9 @@ def test_patient_grouping(build, tmp_path, case):
     result = build(include_patient_key=True)
     if case:
         assert result.get("error_code") == "pe_table_failed" and result["files"] == []
+        plain = build()
+        assert plain["status"] == "ok"
+        assert plain["data"]["patient_identity_available"] is False
         return
     data = result["data"]
     table = pd.read_parquet(tmp_path / data["path"], columns=["patient_key"])
@@ -63,6 +68,48 @@ def test_unavailable_identity(build, database, unit):
     data = result["data"]
     assert data["analysis_unit"] == unit and data["patient_identity_available"] is False
     assert data["n_patients"] == "unavailable (no patient identifier)"
+
+
+@pytest.mark.parametrize(
+    "case",
+    "float small empty gap absent corrupt bool datetime nested row".split(),
+)
+def test_builder_identity_receipts(build, builder_context, monkeypatch, tmp_path, case):  # noqa: F811
+    stays = [] if case == "empty" else list(range(26))
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {}))
+    group_size = 9 if case == "small" else 12
+    frame = pd.DataFrame(
+        {STAY: range(46), PID: [i % group_size if i < 26 else i for i in range(46)]}
+    )
+    if case == "float":
+        frame[STAY] = frame[STAY].astype(float)
+    elif case == "gap":
+        frame.loc[0, STAY] = 90
+    elif case in {"bool", "datetime"}:
+        frame[STAY] = True if case == "bool" else pd.to_datetime(frame[STAY])
+    elif case == "nested":
+        frame[STAY] = [[value, value] for value in frame[STAY]]
+    path = tmp_path / "patient.parquet"
+    if case == "corrupt":
+        path.write_bytes(b"PAR1")
+    elif case not in {"absent", "row"}:
+        frame.to_parquet(path)
+    result = build(db="hirid" if case == "row" else "eicu", recorded=True)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    data = result["data"]
+    counts = {"float": 10, "small": "<10", "empty": "<10"}
+    assert data["n_patients"] == counts.get(case, "unavailable (no patient identifier)")
+    assert data["patient_identity_available"] is (case in counts)
+    assert data["analysis_unit"] == ("row" if case == "row" else "icu_stay")
+    writer = receipts.RunReceipt(builder_context, {}, {"pe_data_build_table"})
+    writer.record_tool("pe_data_build_table", result)
+    journal = receipts.read_analysis(builder_context)["builder_definitions"][0]
+    run = receipts.read_receipt(tmp_path)["tools_called"][0]
+    fields = "path n_patients patient_identity_available analysis_unit n_rows".split()
+    for field in fields:
+        assert journal[field] == run[field] == data[field]
+    if case == "gap":
+        assert build(name="independent", concepts=[{"key": "weight"}])["status"] == "ok"
 
 
 @pytest.mark.parametrize("database", ["hirid", "nwicu"])

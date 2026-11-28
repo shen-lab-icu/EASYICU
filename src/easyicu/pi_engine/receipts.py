@@ -22,6 +22,12 @@ from .workspace import atomic_write, public_file
 RECEIPT_FILE = "receipts/run_receipt.json"
 _FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
+_BUILDER_IDENTITY_FIELDS = (
+    "analysis_unit",
+    "n_rows",
+    "patient_identity_available",
+    "n_patients",
+)
 
 
 def _utc_now() -> str:
@@ -141,6 +147,9 @@ class RunReceipt:
             if not self._last_tool_failed:
                 if call["tool"] == "pe_data_build_table":
                     data = result.get("data", {})
+                    for key in _BUILDER_IDENTITY_FIELDS:
+                        if key in data:
+                            call[key] = data[key]
                     semantics = data.get("absence_semantics")
                     if isinstance(semantics, dict):
                         call["absence_semantics"] = {
@@ -337,6 +346,11 @@ def record_analysis(
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
+                            **{
+                                key: data[key]
+                                for key in _BUILDER_IDENTITY_FIELDS
+                                if key in data
+                            },
                             **{k: data[k] for k in ("population_context",) if k in data},
                             **{
                                 key: data[key]
