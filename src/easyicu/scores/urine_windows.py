@@ -21,10 +21,7 @@ from easyicu.utils.thresholds import REL_EPS, ge, gt, lt
 
 from .urine_output import collection_intervals, collection_windows, window_availability
 
-from easyicu.urine_weight_linkage import (
-    resolve_keyed_unique_weights,
-    resolve_unkeyed_single_entity_weight,
-)
+from easyicu.urine_weight_linkage import attach_urine_weights
 
 WINDOWS = (6, 12, 24)
 
@@ -98,15 +95,7 @@ def assess_urine_windows(
         receipt_cols = [c for c in ('_urine_available_at', '_urine_gap_h') if c in urine]
         receipts = urine.groupby(ids + [time_column], as_index=False)[receipt_cols].max()
         data = data.merge(receipts, on=ids + [time_column], how='left', validate='one_to_one')
-    common_ids = [col for col in ids if col in weight.columns]
-    if common_ids and "weight" in weight.columns:
-        keyed = resolve_keyed_unique_weights(weight, id_columns=common_ids)
-        data = data.merge(keyed, on=common_ids, how="left", validate="many_to_one")
-    else:
-        resolution = resolve_unkeyed_single_entity_weight(
-            data, weight, urine_id_columns=ids
-        )
-        data["weight"] = resolution.weight if resolution.weight is not None else np.nan
+    data = attach_urine_weights(data, weight, ids, time_column)
     times = _hours(data[time_column])
     out = data[ids + [time_column]].copy()
     row_count = len(data)
