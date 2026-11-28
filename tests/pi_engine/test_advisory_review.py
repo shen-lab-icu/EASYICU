@@ -5,7 +5,7 @@ import pytest
 
 from easyicu.pi_engine import tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
+from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, read_receipt
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
 
@@ -135,9 +135,40 @@ def test_default_advisory_with_no_native_receipt(tmp_path, monkeypatch, receipt_
     )
     assert report["critiques"][1]["recommendation"] == "accept"
     assert "literature" in {c["topic"] for c in report["critiques"][2]["comments"]}
+    refs = {c["topic"]: c["evidence_refs"] for c in report["critiques"][2]["comments"]}
+    assert refs["reproducibility"] == ["engine_identity.json"]
+    assert refs["literature"] == ["manuscript/references.bib"]
 
 
 _TOOL = "pe_validators_manuscript_completeness"
+
+
+@pytest.mark.parametrize("corrupt_bib", [False, True])
+def test_recorded_review_preserves_sections(tmp_path, monkeypatch, corrupt_bib):
+    ctx, _ = _write(tmp_path, monkeypatch, case="standalone")
+    receipt = RunReceipt(ctx, {}, [_TOOL], [_TOOL])
+    manuscript = tmp_path / "manuscript"
+    (manuscript / "manuscript.md").write_text("# Title\n\n## Methods\nShort.\n")
+    sections = dispatch_recorded(_TOOL, {"strategy": "sections"}, ctx)
+    receipt.record_tool(_TOOL, sections)
+    findings = sections["data"]["findings"]
+    assert len(findings) == 5
+    assert {f["code"] for f in findings} == {"manuscript_section_incomplete"}
+    if corrupt_bib:
+        (manuscript / "references.bib").write_bytes(b"\xff\xfe@article{bad}\n")
+    reviews = []
+    for _ in range(2):
+        review = dispatch_recorded(_TOOL, {"strategy": "review"}, ctx)
+        receipt.record_tool(_TOOL, review)
+        reviews.append((review, read_receipt(tmp_path)["validator_findings"]))
+    for review, recorded_findings in reviews:
+        assert (review["status"], review["guard"]) == ("ok", "passed")
+        assert recorded_findings == findings
+        assert review["data"]["findings"] == []
+        report = review["data"]["advisory_review"]
+        assert report["aggregated_recommendation"] == "major_revision"
+        assert len(report["critiques"]) == 3
+        assert "literature" in report["critiques"]["methodologist"]["comments"]
 
 
 @pytest.mark.parametrize(
@@ -171,3 +202,4 @@ def test_review_unreadable_results_is_advisory(tmp_path, monkeypatch):
     result = dispatch(_TOOL, {"strategy": "review"}, ctx)
     assert (result["status"], result["guard"]) == ("ok", "passed")
     assert result["summary"] == "Recorded evidence could not be reviewed."
+    assert result["data"] == {"advisory_review": None, "findings": []}

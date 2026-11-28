@@ -655,7 +655,7 @@ def _manuscript_review(params: _ManuscriptReview, ctx: ToolContext) -> ToolResul
             data, strict=True, context={"min_cell": ctx.config.min_cell}
         )
         bibliography = False
-        with suppress(FileNotFoundError):
+        with suppress(FileNotFoundError, UnicodeDecodeError):
             valid, entries = tools_results._parse_bibtex(read(_BIB).decode("utf-8"))
             bibliography = valid and bool(entries)
         review = tools_results._advisory_review(
@@ -663,7 +663,9 @@ def _manuscript_review(params: _ManuscriptReview, ctx: ToolContext) -> ToolResul
         )
     except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
         return ToolResult(
-            status="ok", summary="Recorded evidence could not be reviewed."
+            status="ok",
+            summary="Recorded evidence could not be reviewed.",
+            data={"advisory_review": None, "findings": []},
         )
     report = review.model_dump(exclude={"counts"})
     report["critiques"] = {
@@ -673,7 +675,7 @@ def _manuscript_review(params: _ManuscriptReview, ctx: ToolContext) -> ToolResul
     return ToolResult(
         status="ok",
         summary="Reviewed recorded scientific evidence.",
-        data={"advisory_review": report},
+        data={"advisory_review": report, "findings": []},
     )
 
 

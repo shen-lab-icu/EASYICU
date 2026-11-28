@@ -166,9 +166,14 @@ class RunReceipt:
                             "bytes": path.stat().st_size,
                         }
             if guard != "blocked" and name in self._validators:
-                findings = result.get("data", {}).get("findings")
-                self._findings[name] = (
-                    [
+                data = result.get("data")
+                findings = (
+                    data.get("findings")
+                    if isinstance(data, Mapping) and "advisory_review" not in data
+                    else None
+                )
+                if isinstance(findings, list):
+                    self._findings[name] = [
                         {
                             k: item[k]
                             for k in _FINDING_FIELDS
@@ -177,9 +182,6 @@ class RunReceipt:
                         for item in findings
                         if isinstance(item, dict)
                     ]
-                    if isinstance(findings, list)
-                    else []
-                )
             self._write()
 
     def finish(self, status: str) -> None:
