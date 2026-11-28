@@ -387,6 +387,14 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
     return project(args)
 
 
+_BINARY_INPUT = re.compile(
+    r'"(?:image_?url|file_?(?:id|url|data)|image_?base64|inline_?data|(?:audio|video)_?url)"\s*:'
+    r'|"type"\s*:\s*"(?:input_|output_)?(?:image|file|audio|video|document|image_url|computer_screenshot)"'
+    r'|\bdata:[^,\s"]*,',
+    re.IGNORECASE,
+)
+
+
 class _PiGatewayHandler(BaseHTTPRequestHandler):
     server: PiGateway
 
@@ -462,6 +470,9 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         gw = self.server
         if not isinstance(request, dict) or request.get("model") != gw.model or request.get("stream") is not True:
             self._send(400, "application/json", b'{"error":"invalid_model_request"}')
+            return
+        if _BINARY_INPUT.search(json.dumps(request, ensure_ascii=False)):
+            self._send(400, "application/json", b'{"error":"binary_input_refused"}')
             return
         model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools
         if (selected := project_tools(request, model_tools, allow_subset=gw.config.subagents)) is None:

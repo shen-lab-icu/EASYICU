@@ -23,6 +23,7 @@ from uuid import uuid4
 
 import pandas as pd
 import pytest
+import requests
 
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
@@ -493,3 +494,30 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
     assert not list((tmp_path / "work/results").rglob("rows.csv"))
     if scenario in ("core", "export"):
         _assert_review_probes(requests, outputs, rounds)
+
+
+@pytest.mark.parametrize(
+    "extra,status",
+    [
+        ('{"input":[{"content":[{"type":"input_image","image_url":"https:a"}]}]}', 400),
+        ('{"input":[{"content":[{"type":"input_file","file_id":"synthetic"}]}]}', 400),
+        ('{"metadata":{"note":"See DATA:,synthetic"}}', 400),
+        ('{"messages":[{"content":[{"type":"image","source":"synthetic"}]}]}', 400),
+        ('{"input":"Review the synthetic data: aggregate totals, by group."}', 200),
+        (r'{"input":[{"type":"function_call_output","output":"{\"n\":20}"}]}', 200),
+    ],
+)
+def test_relay_http_media(monkeypatch, extra, status):
+    monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
+    from gateway_pi import _PiGatewayHandler as Handler, urlsplit
+
+    captured, body = [], dict(model=MODEL, stream=True, **json.loads(extra))
+    with _serve(_provider([], lambda *_: (), captured)) as provider:
+        with _serve(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as gateway:
+            gateway.model, gateway.stub, gateway.allowed_tools = MODEL, False, set()
+            gateway.config, gateway.lock = EngineConfig(subagents=False), nullcontext()
+            gateway.relay = urlsplit(f"http://127.0.0.1:{provider.server_port}/v1")
+            gateway.model_requests, gateway.api_key, gateway.proxy_env = 0, None, {}
+            url = f"http://127.0.0.1:{gateway.server_port}/v1/responses"
+            assert requests.post(url, json=body, timeout=5).status_code == status
+    assert list(map(json.loads, captured)) == ([body] if status == 200 else [])
