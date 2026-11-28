@@ -35,10 +35,17 @@ def mask(text: str, limit: int = 160) -> str:
 
 def exception_label(exc: BaseException) -> str:
     from easyicu.research_agent.methods.table_one import TableOneContractError
+    from easyicu.webserver.raw_source_authority import RawSourceAuthorityError
 
     cls = type(exc)
-    if cls is ValidationError or cls is TableOneContractError:
-        return "ValidationError" if cls is ValidationError else "TableOneContractError"
+    # Only reviewed repository classes may supply a provider-facing label.
+    for known, label in (
+        (RawSourceAuthorityError, "RawSourceAuthorityError"),
+        (TableOneContractError, "TableOneContractError"),
+        (ValidationError, "ValidationError"),
+    ):
+        if cls is known:
+            return label
     name = type.__getattribute__(cls, "__name__")
     return name if getattr(builtins, name, None) is cls else "Exception"
 

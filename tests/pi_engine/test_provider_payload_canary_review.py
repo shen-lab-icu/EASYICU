@@ -15,6 +15,7 @@ import pytest
 
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord
 from easyicu.pi_engine import builder_definitions, receipts, tools_data, tools_methods
+from easyicu.webserver.raw_source_authority import RawSourceAuthorityError
 from tests.support.node import run_node
 import test_provider_payload_canary as canary
 from test_provider_payload_canary_errors import (
@@ -113,9 +114,14 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
     elif case in {"dynamic_class", "spoofed_identity"}:
 
         def fail(**_):
-            raise type(
-                cell if case == "dynamic_class" else "RuntimeError", (ValueError,), {}
-            )(cell)
+            if case == "dynamic_class":
+                raise type(cell, (ValueError,), {})(cell)
+            lookalike = type(
+                RawSourceAuthorityError.__name__,
+                (RawSourceAuthorityError,),
+                {"__module__": RawSourceAuthorityError.__module__},
+            )
+            raise type("RuntimeError", (ValueError,), {})(cell) from lookalike(cell, cell)
 
         monkeypatch.setattr(tools_methods, "fit_estimator", fail)
         expected = {"cause": "Exception", "error_class": "Exception"}
