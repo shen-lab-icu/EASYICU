@@ -9,12 +9,33 @@ const HERE_FILE = fileURLToPath(import.meta.url);
 const modelId = process.env.PI_ENGINE_MODEL || "gpt-6-luna", thinkingLevel = process.env.PI_ENGINE_EFFORT || "medium";
 const cwd = process.cwd(), agentDir = "/runtime/home/pi";
 const BRIDGE_ERR = '{"status":"error","summary":"bridge_unavailable","data":{},"files":[],"guard":"blocked"}';
+delete process.env.EASYICU_PI_PLAN_DIGEST;
+const planAuthority = Symbol.for("easyicu.pi.planDigest"), frozenPlans = new Set();
+function bindFrozenPlan(text) {
+  let result;
+  try { result = JSON.parse(text); } catch { return text; }
+  const { sha256: frozen, plan_binding: binding } = result?.data ?? {};
+  if (!binding) return text;
+  delete result.data.plan_binding;
+  const sources = binding[1];
+  const hasDatabase = Array.isArray(sources) && sources.some(row => Array.isArray(row) && row[0] === "database" && typeof row[1] === "string" && row[1].trim());
+  if (result?.status !== "ok" || !["passed", "redacted"].includes(result.guard) || !binding[0] || !hasDatabase || typeof frozen !== "string" || !/^[0-9a-f]{64}$/.test(frozen)) return JSON.stringify(result);
+  const digest = createHash("sha256").update(JSON.stringify([binding[0], sources, frozen])).digest("hex");
+  // Retrying an older immutable freeze must leave the current plan in force.
+  if (!frozenPlans.has(digest)) Reflect.set(globalThis, planAuthority, digest);
+  frozenPlans.add(digest);
+  if (digest === Reflect.get(globalThis, planAuthority)) result.data.plan_digest = digest;
+  return JSON.stringify(result);
+}
 const callToolBridge = (name, args) => new Promise((resolve) => {
   const payload = JSON.stringify({ name, arguments: args ?? {} });
   const req = http.request({ socketPath: process.env.EASYICU_PI_GATEWAY_SOCK || "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
     const chunks = [];
     res.on("data", (c) => chunks.push(c));
-    res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    res.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      resolve(name === "pe_spec_freeze" ? bindFrozenPlan(text) : text);
+    });
     res.on("error", () => resolve(BRIDGE_ERR));
   });
   req.on("error", () => resolve(BRIDGE_ERR));
@@ -67,6 +88,8 @@ export default function registerBridgeExtension(pi) {
   const catalogPath = process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json";
   if (!fs.existsSync(catalogPath)) return;
   for (const e of matchRoleTools(JSON.parse(fs.readFileSync(catalogPath, "utf8")), process.env.EASYICU_PI_SUBAGENT_TOOLS)) {
+    // Freeze authority belongs to the research session that performs confirmation.
+    if (e.name === "pe_spec_freeze") continue;
     pi.registerTool({
       name: e.name, label: e.name, description: e.description || e.name,
       parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
@@ -112,11 +135,13 @@ const INCOMPLETE_NUDGE = "The exported package records the analysis as not compl
   + "Then record the result, rewrite the manuscript and export again. For each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code.";
 if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const tokenBudget = parseTokenBudget();
+  let freezing = Promise.resolve();
   const customTools = JSON.parse(fs.readFileSync(process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
     name: e.name, label: e.name, description: e.description || e.name,
     parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
     async execute(_callId, args) {
-      const text = await callToolBridge(e.name, args);
+      const invoke = () => callToolBridge(e.name, args);
+      const text = await (e.name === "pe_spec_freeze" ? (freezing = freezing.then(invoke, invoke)) : invoke());
     if (e.name === "pe_export_package") {
       let result;
       try {

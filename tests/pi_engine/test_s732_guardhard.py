@@ -19,6 +19,7 @@ _XA = f"{_XH}<rdf:Description xmlns:c='http://ex/' c:n='3' c:stay_id='12345' c:e
 _XC = f"{_XH}<rdf:Description xmlns:c='http://ex/' c:at-risk='3' c:stayId='12345' c:eventTime='12'/>{_XT}"
 _XS = f"{_XH}<rdf:Description xmlns:dc='http://purl.org/dc/elements/1.1/' xmlns:xmp='http://ns.adobe.com/xap/1.0/'><dc:description>n<xmp:CreateDate>2026-11-26T08:15:00Z</xmp:CreateDate>=3</dc:description></rdf:Description>{_XT}"
 _XOK = f"{_XH}<rdf:Description xmlns:xmp='http://ns.adobe.com/xap/1.0/' xmlns:pdf='http://ns.adobe.com/pdf/1.3/' xmlns:dc='http://purl.org/dc/elements/1.1/' xmp:CreateDate='2026-11-26T08:15:00Z' xmp:CreatorTool='Matplotlib' pdf:Producer='PyMuPDF' dc:format='application/pdf'/>{_XT}"
+_XL = f"{_XH}<rdf:Description xmlns:c='urn:test'><c:{{0}}>{{1}}</c:{{0}}></rdf:Description>{_XT}"
 _MD = {"creationDate": "stay_id=999001 n=3", "modDate": "2142-05-14"}
 _TB = [dict(id="tbl_2142-05-14", title="T", columns=["group", "n"], rows=[["A", 50]])]
 _OK = {"description": "Released 2024-05-14", "date_range": "2008-2019", "n": 50}
@@ -31,6 +32,13 @@ _DCN = "xmlns:dc='http://purl.org/dc/elements/1.1/'"
 _SM1 = "<metadata><x><y>n</y><y>=3</y></x></metadata>"
 _SM2 = f"<metadata><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date><x><y>n</y><y>=3</y></x></metadata>"
 _SMOK = f"<metadata><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date><dc:title {_DCN}>Aggregate n=120</dc:title></metadata>"
+_RDF = _XH.split(">", 1)[1]
+_RDF_LEAF = f"<metadata>{_RDF}<rdf:Description xmlns:c='urn:test'><c:n>3</c:n></rdf:Description></rdf:RDF></metadata>"
+_FAKE_META = f"<g><c:metadata xmlns:c='urn:evil'><dc:date {_DCN}>2142-05-14T08:15:00Z</dc:date></c:metadata></g>"
+_RDF_DATE = f"<metadata>{_RDF}<rdf:Description {_DCN} dc:date='2026-11-26T08:15:00Z'/></rdf:RDF></metadata>"
+_RDF_TYPE = f"<metadata>{_RDF}<rdf:Description rdf:resource='http://purl.org/dc/dcmitype/InteractiveResource'/></rdf:RDF></metadata>"
+_XSEQ = _XL.format("n", "<rdf:Seq><rdf:li>3</rdf:li></rdf:Seq>")
+_NAMED = {"kind": pymupdf.LINK_NAMED, "name": "stay_id_12345_n=3"}
 
 
 def _g(tmp, data, r=10, **kw):
@@ -80,6 +88,19 @@ def _ck(k, d):
         ({"description": "2024-05-14T8:15", "n": 50}, _B, _TS),
         ({"description": "2024-05-14, 08:15", "n": 50}, _B, _TS),
         ({"description": "2024-05-14 at 08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14@08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14-08:15", "n": 50}, _B, _TS),
+        ({"description": "08:15 on 2024-05-14", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14/08:15", "n": 50}, _B, _TS),
+        ({"description": "2024-05-14T1:10 matching", "n": 50}, _B, _TS),
+        ({"description": "Protocol 2024-05-14 (1:10 matching)", "n": 50}, _P, ""),
+        (
+            {"description": "Model v2 (1:10 matching), protocol 2024-05-14", "n": 50},
+            _P,
+            "",
+        ),
+        ({"description": "2024-05-14 (08:15)", "n": 50}, _B, _TS),
+        ({"description": "08:15:00 on 2024-05-14", "n": 50}, _B, _TS),
         ({"description": "2024-5-14", "n": 50}, _B, _TS),
         (
             {"description": "Propensity 1:10 matching, protocol 2024-05-14", "n": 50},
@@ -122,6 +143,25 @@ def test_safe_file_part_and_text_date():
         ("png", b"II*\x003\tpatients\x00", _S),
         ("png", b"II*\x00stay_id\t=\t12345\x00", _I),
         ("png", b"II*\x00Aggregate n=120\x00", set()),
+        ("png", b"II*\x00A\x00" + "n=3".encode("utf-16-le"), _S),
+        ("png", b"MM\x00*\x00A" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"MM\x00*\x00A\x00B" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"\x00A" + "n=3".encode("utf-16-be"), _S),
+        ("png", b"MM\x00*X" + "n=30".encode("utf-16-be"), set()),
+        ("pil", b"UNICODE\x00" + "In=3".encode("utf-16-le"), set()),
+        *(
+            (kind, prefix + s.encode(encoding), set())
+            for s in ("pts=12", "mid=1", "in=3", "min=3", "bin=5", "grid=1")
+            for kind, prefix, encoding in (
+                ("pil", b"UNICODE\x00", "utf-16-le"),
+                ("png", b"MM\x00*", "utf-16-be"),
+            )
+        ),
+        *(("png", s.encode("utf-16-be"), set()) for s in ("pts=12", "mid=1", "in=3")),
+        ("png", b"II*\x00n=\x0b3\x00", _S),
+        ("png", b"II*\x00n=\x0c3\x00", _S),
+        ("png", b"II*\x00A\x00" + "n=120".encode("utf-16-le"), set()),
+        ("png", "12 patients".encode("utf-16-be"), set()),
         ("pil", b"UNICODE\x00" + "n=3".encode("utf-16-le"), _S),
         ("pil", b"UNICODE\x00" + "Aggregate n=120".encode("utf-16-le"), set()),
         ("svg", _S0, _S),
@@ -140,6 +180,14 @@ def test_safe_file_part_and_text_date():
         ("svg", _SM2, _S),
         ("svg", f"<text><dc:date {_DCN}>2026-11-26T08:15:00Z</dc:date></text>", _T),
         ("svg", _SMOK, set()),
+        ("svg", _RDF_LEAF, _S),
+        ("svg", _FAKE_META, _T),
+        ("svg", _RDF_DATE, set()),
+        ("svg", _RDF_TYPE, set()),
+        ("svg", "<metadata><x xmlns:c='urn:test' c:n='3'/></metadata>", _S),
+        ("svg", "<metadata><x xmlns:c='urn:test' c:stay_id='12345'/></metadata>", _I),
+        ("svg", "<metadata><x xmlns:c='urn:test' c:n='120'/></metadata>", set()),
+        ("svg", f"<g><dc:date {_DCN}>2142-05-14T08:15:00Z</dc:date></g>", _T),
         ("svg", _S4, set()),
         ("pdf", (None, None, None, None, None), set()),
         ("pdf", (_MD, None, None, None, None), _I | _S | _T),
@@ -154,8 +202,20 @@ def test_safe_file_part_and_text_date():
         ("pdf", (None, None, _XS, None, None), _S),
         ("pdf", (None, ("Aggregate n=120", ""), _XO, None, None), set()),
         ("pdf", (None, None, _XOK, None, None), set()),
+        ("pdf", (None, None, _XL.format("n", 3), None, None), _S),
+        ("pdf", (None, None, _XSEQ, None, None), _S),
+        ("pdf", (None, None, _XL.format("stayId", 12345), None, None), _I),
+        ("pdf", (None, None, _XL.format("eventTime", 12), None, None), _T),
+        ("pdf", (None, None, _XL.format("n", 120), None, None), set()),
         ("pdf", (None, None, None, "https://ex/?stay_id=999001&n=3", None), _I | _S),
         ("pdf", (None, None, None, "https://ex/?n%3D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?3+patients", None), _S),
+        ("pdf", (None, None, None, "https://ex/?n%253D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?n%25253D3", None), _S),
+        ("pdf", (None, None, None, "https://ex/?3%252Bpatients", None), _S),
+        ("pdf", (None, None, None, _NAMED, None), _I | _S),
+        ("pdf", (None, None, None, "https://ex/?120+patients", None), set()),
+        ("pdf", (None, None, None, {"file": "stay_id_12345_n=3.pdf"}, None), _I | _S),
         (
             "pdf",
             (None, None, None, None, [[1, "stay_id=999001 n=3 2142-05-14", 1]]),
@@ -191,18 +251,38 @@ def test_figure_hardening(tmp_path, kind, spec, want):
             if xm:
                 d.set_xml_metadata(xm)
             if uri:
-                d[0].insert_link(
-                    {
-                        "from": pymupdf.Rect(0, 0, 20, 20),
-                        "kind": pymupdf.LINK_URI,
-                        "uri": uri,
-                    }
-                )
+                link = {"kind": pymupdf.LINK_URI, "uri": uri}
+                if isinstance(uri, dict):
+                    link = {"kind": pymupdf.LINK_LAUNCH, **uri}
+                d[0].insert_link({"from": pymupdf.Rect(0, 0, 20, 20), **link})
             if toc:
                 d.set_toc(toc)
             d.save(p)
     r = guard.scan_figure_file(p)
     assert (r == []) if not want else (want <= set(r))
+
+
+@pytest.mark.parametrize("r", [1, 10])
+@pytest.mark.parametrize("depth", [2, 3])
+def test_nested_and_single_row_complements(tmp_path, r, depth):
+    high = {"n": 95, "rate": 0.95}
+    table = dict(columns=["group", "n", "events"], rows=[["A", 95, 5]])
+    for n in (5, 20):
+        table["rows"][0][2] = n
+        a, b = {"n": n}, high
+        if depth == 3:
+            a, b = {"leaf": a}, {"leaf": b}
+        key = "sub1" if depth == 3 else "old"
+        strata = {"A": {"sub1": a}, "B": {key: b}}
+        payload = {"summary": {"n": 100}, "strata": strata, "table": table}
+        got = _g(tmp_path, payload, r)[0]["data"]
+        leaf = got["strata"]["B"][key]
+        rounded = 95 if r == 1 else 100
+        assert (leaf["leaf"] if depth == 3 else leaf) == (
+            {"n": "suppressed"} if n == 5 else dict(high, n=rounded)
+        )
+        row = ["A", "suppressed", "<10"] if n == 5 else ["A", rounded, n]
+        assert got["table"]["rows"] == [row]
 
 
 @pytest.mark.parametrize("r", [10, 1])
@@ -230,6 +310,73 @@ def test_complementary_suppression_and_strata(tmp_path, r):
         o, st = _g(tmp_path, {k: 100, "groups": gk}, r)
         ek = {"label": "B", k: "suppressed"}
         assert st == "redacted" and o["data"]["groups"][1] == ek
+
+
+def test_independent_strata_and_tables(tmp_path):
+    payload = {
+        "summary": {"n": 100},
+        "subgroup": {"rare": {"n": 5}, "common": {"n": 95}},
+    }
+    primary = {"exposed": {"n": 40, "rate": 0.25}, "unexposed": {"n": 60, "rate": 0.35}}
+    table = dict(
+        n=50, columns=["group", "n", "rate"], rows=[["X", 25, 0.2], ["Y", 25, 0.3]]
+    )
+    for name, section in (("primary", primary), ("clean_table", table)):
+        got = _g(tmp_path, payload | {name: section}, r=1)[0]["data"]
+        assert got[name] == section
+        assert got["subgroup"] == {"rare": {"n": "<10"}, "common": {"n": "suppressed"}}
+    clean = {"n": 50, "sub1": {"n": 25}, "sub2": {"n": 25}}
+    strata = {"A": {"n": 50, "sub1": {"n": 5}, "sub2": {"n": 45}}, "B": clean}
+    got = _g(tmp_path, {"summary": {"n": 100}, "strata": strata}, r=1)[0]["data"][
+        "strata"
+    ]
+    assert got["A"] == {"n": 50, "sub1": {"n": "<10"}, "sub2": {"n": "suppressed"}}
+    assert got["B"] == clean
+    wrapped = {"A": {"group": {"n": 5}}, "B": {"group": {"n": 95}}}
+    got = _g(tmp_path, {"summary": {"n": 100}, "strata": wrapped}, r=1)[0]["data"]
+    assert got["strata"]["B"]["group"]["n"] == "suppressed"
+
+
+def test_event_suppression_keeps_row_denominators(tmp_path):
+    table = dict(columns=["group", "n", "events"], rows=[["A", 500, 5], ["B", 500, 45]])
+    got = _g(tmp_path, {"summary": {"n": 1000}, "table": table})[0]["data"]
+    assert got["table"]["rows"] == [["A", 500, "<10"], ["B", 500, "suppressed"]]
+
+
+@pytest.mark.parametrize("r", [1, 10])
+@pytest.mark.parametrize(
+    "a,b,key",
+    [
+        (
+            {"meta": {"label": "a"}, "metrics": {"n": 5, "rate": 0.05}},
+            {"meta": {"label": "b"}, "metrics": {"n": 95, "rate": 0.95}},
+            "metrics",
+        ),
+        ({"sub1": {"n": 5}}, {"sub1": {"n": 50}, "sub2": {"n": 45}}, "sub1"),
+        (
+            {"sub1": {"n": 5}, "meta": {"label": "x"}},
+            {"sub1": {"n": 95, "rate": 0.95}},
+            "sub1",
+        ),
+    ],
+)
+def test_multichild_stratum_complements(tmp_path, r, a, b, key):
+    payload = {"summary": {"n": 100}, "strata": {"A": a, "B": b}}
+    got = _g(tmp_path, payload, r)[0]["data"]["strata"]
+    assert got["A"][key] == {"n": "<10"}
+    assert got["B"][key] == {"n": "suppressed"}
+
+
+def test_independent_single_child_sections(tmp_path):
+    primary = {"only": {"n": 40, "rate": 0.25}}
+    payload = {
+        "summary": {"n": 100},
+        "primary": primary,
+        "subgroup": {"rare": {"n": 5}},
+    }
+    got = _g(tmp_path, payload)[0]["data"]
+    assert got["primary"] == primary
+    assert got["subgroup"] == {"rare": {"n": "<10"}}
 
 
 @pytest.mark.parametrize("r", [10, 1])

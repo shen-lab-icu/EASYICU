@@ -72,8 +72,8 @@
     "definition_id": "angiotensin_ii_rate_max@v1"
   },
   "anion_gap": {
-    "concept_definition_digest": "8893d752217f",
-    "definition_id": "anion_gap@v1"
+    "concept_definition_digest": "df920019f34d",
+    "definition_id": "anion_gap@v2"
   },
   "apache_iv": {
     "concept_definition_digest": "abc7e05db659",
@@ -136,8 +136,8 @@
     "definition_id": "bili_dir@v1"
   },
   "bmi": {
-    "concept_definition_digest": "f0f0851f9016",
-    "definition_id": "bmi@v1"
+    "concept_definition_digest": "09bcadd15b50",
+    "definition_id": "bmi@v2"
   },
   "bnd": {
     "concept_definition_digest": "c8ce6226c7e8",
@@ -168,8 +168,8 @@
     "definition_id": "bun_raw@v1"
   },
   "ca": {
-    "concept_definition_digest": "0b90ebfde99a",
-    "definition_id": "ca@v1"
+    "concept_definition_digest": "371e120561e3",
+    "definition_id": "ca@v2"
   },
   "cai": {
     "concept_definition_digest": "e8d99302314d",
@@ -194,6 +194,14 @@
   "ci": {
     "concept_definition_digest": "27435ca8c365",
     "definition_id": "ci@v1"
+  },
+  "circ_event": {
+    "concept_definition_digest": "88a6526244c7",
+    "definition_id": "circ_event@v2"
+  },
+  "circ_failure": {
+    "concept_definition_digest": "88a6526244c7",
+    "definition_id": "circ_failure@v2"
   },
   "cisatracurium": {
     "concept_definition_digest": "1c03f9b6a5f0",
@@ -236,8 +244,8 @@
     "definition_id": "compliance@v1"
   },
   "corrected_calcium": {
-    "concept_definition_digest": "230938741757",
-    "definition_id": "corrected_calcium@v1"
+    "concept_definition_digest": "366ed738ce54",
+    "definition_id": "corrected_calcium@v2"
   },
   "cort": {
     "concept_definition_digest": "77d87d486c8e",
@@ -320,16 +328,16 @@
     "definition_id": "crystalloid_input_ml@v1"
   },
   "cvp": {
-    "concept_definition_digest": "6e90ae58d0a3",
-    "definition_id": "cvp@v1"
+    "concept_definition_digest": "2c8f581c517c",
+    "definition_id": "cvp@v2"
   },
   "cvp_qc": {
-    "concept_definition_digest": "370ef028efcc",
-    "definition_id": "cvp_qc@v1"
+    "concept_definition_digest": "53600a42118f",
+    "definition_id": "cvp_qc@v2"
   },
   "cvp_raw": {
-    "concept_definition_digest": "6a07d3d535bb",
-    "definition_id": "cvp_raw@v1"
+    "concept_definition_digest": "77e5c690cce8",
+    "definition_id": "cvp_raw@v2"
   },
   "d_dimer": {
     "concept_definition_digest": "99fa07f5fbb9",
@@ -348,8 +356,8 @@
     "definition_id": "dbp_nibp@v1"
   },
   "death": {
-    "concept_definition_digest": "2592e3728e85",
-    "definition_id": "death@v1"
+    "concept_definition_digest": "227beb99722c",
+    "definition_id": "death@v2"
   },
   "delirium_positive": {
     "concept_definition_digest": "0eea9fda726c",
@@ -392,20 +400,20 @@
     "definition_id": "diltiazem@v1"
   },
   "dobu60": {
-    "concept_definition_digest": "08e03468f764",
-    "definition_id": "dobu60@v1"
+    "concept_definition_digest": "541975537aba",
+    "definition_id": "dobu60@v2"
   },
   "dobu_dur": {
     "concept_definition_digest": "bdfb5ccec860",
     "definition_id": "dobu_dur@v1"
   },
   "dobu_rate": {
-    "concept_definition_digest": "b5defef270d8",
-    "definition_id": "dobu_rate@v1"
+    "concept_definition_digest": "de61f67ac7a5",
+    "definition_id": "dobu_rate@v2"
   },
   "dobu_rate_max": {
-    "concept_definition_digest": "5c74a63644b8",
-    "definition_id": "dobu_rate_max@v1"
+    "concept_definition_digest": "893b35d6e0de",
+    "definition_id": "dobu_rate_max@v2"
   },
   "dopa60": {
     "concept_definition_digest": "8a443485ead7",
@@ -428,8 +436,8 @@
     "definition_id": "driving_pres@v1"
   },
   "driving_pres_controlled": {
-    "concept_definition_digest": "6ac3f23f7bc7",
-    "definition_id": "driving_pres_controlled@v1"
+    "concept_definition_digest": "7ee70813506b",
+    "definition_id": "driving_pres_controlled@v2"
   },
   "ecmo": {
     "concept_definition_digest": "251ec88f28de",
@@ -464,8 +472,8 @@
     "definition_id": "egcs@v1"
   },
   "egfr": {
-    "concept_definition_digest": "3eaed40cdb4e",
-    "definition_id": "egfr@v1"
+    "concept_definition_digest": "703c71b50891",
+    "definition_id": "egfr@v2"
   },
   "enoxaparin": {
     "concept_definition_digest": "fba015b4acb2",
@@ -484,20 +492,20 @@
     "definition_id": "eos@v1"
   },
   "epi60": {
-    "concept_definition_digest": "ed765547c45e",
-    "definition_id": "epi60@v1"
+    "concept_definition_digest": "20f6f75f495e",
+    "definition_id": "epi60@v2"
   },
   "epi_dur": {
     "concept_definition_digest": "9bd38bedfcf5",
     "definition_id": "epi_dur@v1"
   },
   "epi_rate": {
-    "concept_definition_digest": "cf4dcbcbd029",
-    "definition_id": "epi_rate@v1"
+    "concept_definition_digest": "8a63196cb1bb",
+    "definition_id": "epi_rate@v2"
   },
   "epi_rate_max": {
-    "concept_definition_digest": "0f67f65b2ae5",
-    "definition_id": "epi_rate_max@v1"
+    "concept_definition_digest": "fb73cde5771d",
+    "definition_id": "epi_rate_max@v2"
   },
   "esketamine": {
     "concept_definition_digest": "83be9bc7b60e",
@@ -584,12 +592,12 @@
     "definition_id": "fio2_set@v1"
   },
   "fluid_balance": {
-    "concept_definition_digest": "814036aeb668",
-    "definition_id": "fluid_balance@v1"
+    "concept_definition_digest": "208b86f3398f",
+    "definition_id": "fluid_balance@v2"
   },
   "fluid_balance_cumulative": {
-    "concept_definition_digest": "f783549d1c01",
-    "definition_id": "fluid_balance_cumulative@v1"
+    "concept_definition_digest": "daa47093da55",
+    "definition_id": "fluid_balance_cumulative@v2"
   },
   "ft4": {
     "concept_definition_digest": "57c47ac621b0",
@@ -992,32 +1000,32 @@
     "definition_id": "nlr@v1"
   },
   "norepi60": {
-    "concept_definition_digest": "be18b7e2c73f",
-    "definition_id": "norepi60@v1"
+    "concept_definition_digest": "282c0d9f0a3c",
+    "definition_id": "norepi60@v2"
   },
   "norepi_dur": {
     "concept_definition_digest": "d5286a2a0839",
     "definition_id": "norepi_dur@v1"
   },
   "norepi_equiv": {
-    "concept_definition_digest": "6817d0ab7c66",
-    "definition_id": "norepi_equiv@v1"
+    "concept_definition_digest": "18d075baabf2",
+    "definition_id": "norepi_equiv@v2"
   },
   "norepi_order_dur": {
     "concept_definition_digest": "5114b2d7e608",
     "definition_id": "norepi_order_dur@v1"
   },
   "norepi_rate": {
-    "concept_definition_digest": "e2485c2b51a8",
-    "definition_id": "norepi_rate@v1"
+    "concept_definition_digest": "dbd74383d4da",
+    "definition_id": "norepi_rate@v2"
   },
   "norepi_rate_max": {
-    "concept_definition_digest": "3241c703273c",
-    "definition_id": "norepi_rate_max@v1"
+    "concept_definition_digest": "be11327d2a3d",
+    "definition_id": "norepi_rate_max@v2"
   },
   "nsaid": {
-    "concept_definition_digest": "93843683b11e",
-    "definition_id": "nsaid@v1"
+    "concept_definition_digest": "553e34d11487",
+    "definition_id": "nsaid@v2"
   },
   "ntprobnp": {
     "concept_definition_digest": "9b9ac7fb70eb",
@@ -1164,12 +1172,12 @@
     "definition_id": "phenytoin@v1"
   },
   "phn_rate": {
-    "concept_definition_digest": "59c6cb2c6959",
-    "definition_id": "phn_rate@v1"
+    "concept_definition_digest": "87a5aa514cf8",
+    "definition_id": "phn_rate@v2"
   },
   "phn_rate_max": {
-    "concept_definition_digest": "34b15d5242a6",
-    "definition_id": "phn_rate_max@v1"
+    "concept_definition_digest": "355ef2c8668a",
+    "definition_id": "phn_rate_max@v2"
   },
   "phos": {
     "concept_definition_digest": "26e9ccaa7ee0",
@@ -1252,8 +1260,8 @@
     "definition_id": "propofol@v1"
   },
   "propofol_rate": {
-    "concept_definition_digest": "228716fdf790",
-    "definition_id": "propofol_rate@v1"
+    "concept_definition_digest": "abd961909728",
+    "definition_id": "propofol_rate@v2"
   },
   "ps": {
     "concept_definition_digest": "730a5ba56a94",
@@ -1376,12 +1384,12 @@
     "definition_id": "sedated_gcs@v1"
   },
   "sep3": {
-    "concept_definition_digest": "4a337ed66153",
-    "definition_id": "sep3@2016"
+    "concept_definition_digest": "1e7d9c3c1ddd",
+    "definition_id": "sep3@2016-v2"
   },
   "sep3_sofa2": {
-    "concept_definition_digest": "cd2881c2225b",
-    "definition_id": "sep3_sofa2@2025-sensitivity-v1"
+    "concept_definition_digest": "d9bf76bea52b",
+    "definition_id": "sep3_sofa2@2025-sensitivity-v2"
   },
   "sex": {
     "concept_definition_digest": "7fe10384c094",
@@ -1400,16 +1408,16 @@
     "definition_id": "sirs@v1"
   },
   "sofa": {
-    "concept_definition_digest": "920e0fd20bc8",
-    "definition_id": "sofa@v1"
+    "concept_definition_digest": "993d4f29c989",
+    "definition_id": "sofa@v2"
   },
   "sofa2": {
-    "concept_definition_digest": "1e8c68abbddb",
-    "definition_id": "sofa2@2025"
+    "concept_definition_digest": "360d6bf8cdac",
+    "definition_id": "sofa2@2025-v2"
   },
   "sofa2_cardio": {
-    "concept_definition_digest": "7bf381caa127",
-    "definition_id": "sofa2_cardio@2025"
+    "concept_definition_digest": "5edc411d5b5e",
+    "definition_id": "sofa2_cardio@2025-v2"
   },
   "sofa2_cns": {
     "concept_definition_digest": "87be06425619",
@@ -1444,8 +1452,8 @@
     "definition_id": "sofa2_resp@2025"
   },
   "sofa_cardio": {
-    "concept_definition_digest": "5f4586c83788",
-    "definition_id": "sofa_cardio@v1"
+    "concept_definition_digest": "a39f0f2a200b",
+    "definition_id": "sofa_cardio@v2"
   },
   "sofa_cns": {
     "concept_definition_digest": "33483096f339",
@@ -1480,8 +1488,8 @@
     "definition_id": "supp_o2@v1"
   },
   "susp_inf": {
-    "concept_definition_digest": "d5a15c69e119",
-    "definition_id": "susp_inf@v1"
+    "concept_definition_digest": "dc0adb82eb1e",
+    "definition_id": "susp_inf@v2"
   },
   "svo2": {
     "concept_definition_digest": "2248ebcdf8d3",
@@ -1704,8 +1712,8 @@
     "definition_id": "vancomycin_piperacillin_tazobactam@v1"
   },
   "vaso_ind": {
-    "concept_definition_digest": "bd69048b3bad",
-    "definition_id": "vaso_ind@v1"
+    "concept_definition_digest": "780a8f18ffb2",
+    "definition_id": "vaso_ind@v2"
   },
   "vco2": {
     "concept_definition_digest": "722f210d9417",

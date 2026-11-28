@@ -1,3 +1,4 @@
+from dataclasses import replace
 from importlib import import_module
 import json
 import logging
@@ -9,7 +10,7 @@ import pandas as pd
 import pytest
 
 from easyicu.api.concepts import registered_definition_versions as pins
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
 from easyicu.table import ICUTable
 
 OTHER = pytest.param("bad", marks=pytest.mark.xfail(raises=AssertionError, strict=True))
@@ -233,17 +234,17 @@ def test_build_name_cannot_escape_workspace(tools_data, context):
 
 @pytest.mark.parametrize("database", ["miiv", "eicu"])
 def test_every_registered_definition_passes_the_output_guard(tools_data, context, database):
-    from easyicu.pi_engine.guard import guard_output
+    from easyicu.pi_engine.registry import dispatch
 
     profile = tools_data.research_capability_profile(database)
+    ctx = replace(context, source={**context.source, "database": database})
     blocked = []
     for key in sorted(tools_data.CONCEPT_DICTIONARY):
-        row = tools_data._definition_row(profile, key)
-        _, status = guard_output({"status": "ok", "summary": "", "data": {"concepts": {key: row}}}, context)
-        if status == "blocked":
+        result = dispatch("pe_concepts_search", {"query": key, "limit": 1}, ctx)
+        if result["guard"] == "blocked":
             blocked.append(key)
     assert blocked == []
-    assert tools_data._definition_row(profile, "sofa2")["definition_version"] == 2025
+    assert tools_data._definition_row(profile, "sofa2")["definition_version"] == "2025-v2"
 
 
 def test_build_names_the_column_and_owner_reason_for_a_timed_concept_without_window(tools_data, context, demo_stub):
@@ -366,6 +367,7 @@ def test_cohort_failure_carries_a_masked_cause(tools_data, context, demo_stub, m
 @pytest.mark.parametrize("source", ["miiv", "miiv_demo", "eicu", "hirid", "ok", OTHER])
 def test_concept_pin_discovery_matches_bound_source(context, source):
     from easyicu.concept.interval_nee import KEY as interval_nee
+    from easyicu.concept.mimic_ventilation import CHART_VENT_DEFINITION
     from easyicu.pi_engine.registry import dispatch
 
     status, source = (source, "miiv") if source in {"ok", "bad"} else (None, source)
@@ -375,7 +377,8 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
     keys = "kdigo_aki kdigo_creat kdigo_uo kdigo_creatinine_input kdigo_urine_input"
     expected = dict.fromkeys(keys.split(), kdigo)
     sep3 = None if source == "hirid" else "zero_baseline"
-    expected.update(sep3=sep3, age=None, norepi_equiv=nee)
+    expected.update(sep3=sep3, age="raw_anchor_age" if nee else None, norepi_equiv=nee)
+    expected["vent_ind"] = CHART_VENT_DEFINITION if source == "miiv" else None
     for key, variant in expected.items():
         result = dispatch("pe_concepts_get", {"key": key}, context)
         data = result["data"]
@@ -396,12 +399,40 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
         versions = data.get("definition_versions", {})
         param = data.get("definition_versions_parameter")
         if variant:
+            if key == "age":
+                assert "age_min and age_max" in versions[variant].pop("description")
             assert versions == {
                 variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}}
             }
             assert param == "ConceptColumn.definition_versions"
         else:
             assert not versions and param is None
+
+
+def test_registered_concept_handler_includes_versions(tools_data, context):
+    result = invoke(tools_data, "pe_concepts_get", context, key="sep3")
+    assert result.data["definition_versions"] == pins("sep3", "miiv")
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        None,
+        {"key": "sep3"},
+        {"database": "miiv"},
+        {"key": [], "database": "miiv"},
+        {"key": "sep3", "database": None},
+        {"key": " ", "database": "miiv"},
+    ],
+)
+def test_concept_handler_rejects_bad_reply(tools_data, context, monkeypatch, data):
+    from easyicu.pi_engine.registry import dispatch
+
+    reply = ToolResult.model_construct(status="ok", summary="Synthetic", data=data)
+    monkeypatch.setattr(tools_data, "_lookup_concept", lambda *_: reply)
+    result = dispatch("pe_concepts_get", {"key": "sep3"}, context)
+    assert result["status"] == "error"
+    assert result["error_code"] == "pe_invalid_concept_reply"
 
 
 def test_discovered_sepsis_pin_survives_the_pi_builder(

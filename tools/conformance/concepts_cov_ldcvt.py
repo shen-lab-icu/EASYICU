@@ -94,17 +94,16 @@ def _kernel(ctx, spec: ConceptSpec, stays) -> pd.Series:
     if sub.empty:
         return empty
     if spec.key in ("vent_start", "vent_end"):
-        m = sub[spec.key].fillna(False).astype(bool)
+        m = sub[spec.key].eq(True)
         fn = "min" if spec.key == "vent_start" else "max"
         return t[sub.index[m]].groupby(sub.loc[m, ID]).agg(fn).astype(float)
     if spec.key in ("rrt", "supp_o2"):
-        b = sub[spec.key].fillna(False).astype(bool)
-        return b.groupby(sub[ID]).any().astype(float)
+        return sub.groupby(ID)[spec.key].max().astype(float)
     sub = sub.dropna(subset=[spec.key])
     return sub.groupby(ID)[spec.key].agg(spec.aggregation).astype(float)
 
 
-# The alternate arm uses native points or independently assembled dependencies.
+# Alternate comparisons retain reference-side source and window evidence.
 _OWNERS = {
     "rrt": "lane-d-renal-support",
     "supp_o2": "lane-d-respiratory-support",
@@ -122,10 +121,6 @@ _GCS = {
     "egcs": (220739, 4, "gcs_eyes"),
     "mgcs": (223901, 6, "gcs_motor"),
     "vgcs": (223900, 5, "gcs_verbal"),
-}
-_COMPONENTS = {
-    "sirs": ("temp", "hr", "resp", "pco2", "wbc", "bnd"),
-    "supp_o2": ("vent_ind", "fio2", "o2_flow"),
 }
 
 
@@ -237,54 +232,48 @@ def _stock_replay(ctx, field, table, condition):
     return _q(ctx, _B.format(field, table, scope))
 
 
-def _rrt_alternate(ctx, spec):
-    from easyicu.concept.mimic_support import support_evidence
-    from easyicu.resources import registered_definition
-
-    chart = registered_definition("rrt").sources["miiv"][0]
-    rows = _source_rows(
-        ctx, "chartevents", chart.ids, "e.itemid, e.value, e.valuenum", "charttime"
+def _sirs_points(ctx, spec):
+    # Stock measurements retain the last observed value per criterion for 24 h.
+    fields = (
+        ("vitalsign", ID, "temperature", ""),
+        ("vitalsign", ID, "heart_rate", ""),
+        ("vitalsign", ID, "resp_rate", ""),
+        ("bg", "subject_id", "pco2", "AND e.specimen='ART.'"),
+        ("complete_blood_count", "subject_id", "wbc", ""),
+        ("blood_differential", "subject_id", "bands", ""),
     )
-    rows = support_evidence(rows, chart, "rrt")
-    points = pd.concat(
-        [rows[[ID, "t"]], _procedure_rows(ctx, "rrt")[[ID, "t"]]], ignore_index=True
-    )
-    closed = spec.name == "rrt_stock"
-    positive = points.loc[
-        points.t.between(*spec.window, inclusive="both" if closed else "left"), ID
+    reads = [
+        f"SELECT i.stay_id, floor(epoch(e.charttime-i.intime)/3600) t, "
+        f"'{col}' field, e.{col} AS measurement FROM _stays "
+        f"JOIN mimiciv_icu.icustays i USING (stay_id) JOIN mimiciv_derived.{table} e ON i.{link}=e.{link} "
+        f"WHERE e.{col} IS NOT NULL AND e.charttime BETWEEN i.intime - INTERVAL '30 hours' "
+        f"AND i.intime + INTERVAL '24 hours' {where}"
+        for table, link, col, where in fields
     ]
-    stock = (
-        _stock_replay(ctx, "MAX(t.dialysis_active)", "rrt", _STOCK_DAY)
-        if closed
-        else _q(ctx, SQL["rrt_24h"])
-    )
-    return pd.Series(1.0, index=pd.Index(positive.unique())), stock
-
-
-def _components(ctx, key):
-    from easyicu.concept.callbacks import _callback_sirs, _callback_supp_o2
-
-    callback = _callback_sirs if key == "sirs" else _callback_supp_o2
-    parts = []
-    for ids in _batches(ctx.stays):
-        tables = ctx.load(
-            list(_COMPONENTS[key]),
-            ids,
-            tables=True,
-            interval="1h",
-            aggregate=None if key == "sirs" else False,
+    ctx.db.register("_stays", pd.DataFrame({ID: ctx.stays}))
+    points = (
+        ctx.sql(" UNION ALL ".join(reads))
+        .pivot_table(
+            index=[ID, "t"], columns="field", values="measurement", aggfunc="median"
         )
-        item = callback(tables, None)
-        df = unwrap(item)
-        if not df.empty:
-            t = hours(df[item.index_column])
-            in_window = t.between(-6, 24)
-            parts.append(df.loc[in_window, [ID, key]].assign(t=t[in_window]))
-    return (
-        pd.concat(parts, ignore_index=True)
-        if parts
-        else pd.DataFrame(columns=[ID, key, "t"])
+        .reindex(columns=[col for _, _, col, _ in fields])
+        .reset_index()
     )
+    for col in points.columns[2:]:
+        seen = points.t.where(points[col].notna()).groupby(points[ID]).ffill()
+        points[col] = (
+            points[col].groupby(points[ID]).ffill().where(points.t - seen <= 24)
+        )
+    scope = points.t.between(
+        *spec.window, inclusive="both" if spec.name == "sirs_stock" else "left"
+    )
+    p = points.loc[scope]
+    score = (p.temperature.lt(36) | p.temperature.gt(38)).astype(int) + p.heart_rate.gt(
+        90
+    )
+    score += p.resp_rate.gt(20) | p.pco2.lt(32)
+    score += p.wbc.lt(4) | p.wbc.gt(12) | p.bands.gt(10)
+    return score.groupby(p[ID]).max()
 
 
 def _alternate(ctx, spec):
@@ -299,14 +288,40 @@ def _alternate(ctx, spec):
         )
         return replay if key == "icp" else (replay, None)
     if key == "rrt":
-        return _rrt_alternate(ctx, spec)
-    if key in _COMPONENTS:
-        rows = _cached(ctx, ("ldcvt_components", key), lambda: _components(ctx, key))
-        closed = spec.name == "sirs_stock"
-        rows = rows.loc[
-            rows.t.between(*spec.window, inclusive="both" if closed else "left")
-        ]
-        return rows.groupby(ID)[key].max().astype(float), None
+        from easyicu.concept.mimic_support import support_evidence
+        from easyicu.resources import registered_definition
+
+        chart = registered_definition("rrt").sources["miiv"][0]
+        rows = _source_rows(
+            ctx, "chartevents", chart.ids, "e.itemid, e.value, e.valuenum", "charttime"
+        )
+        rows = pd.concat(
+            [support_evidence(rows, chart, key), _procedure_rows(ctx, key)]
+        )
+        boundary = "both" if spec.name == "rrt_stock" else "left"
+        positive = rows.loc[
+            rows.t.between(*spec.window, inclusive=boundary), ID
+        ].unique()
+        stock = (
+            _stock_replay(ctx, "MAX(t.dialysis_active)", "rrt", _STOCK_DAY)
+            if spec.name == "rrt_stock"
+            else _q(ctx, SQL["rrt_24h"])
+        )
+        return pd.Series(1.0, index=positive), stock
+    if key == "sirs":
+        return _sirs_points(ctx, spec), None
+    if key == "supp_o2":
+        rows = _source_rows(
+            ctx,
+            "chartevents",
+            (223835, 223834),
+            "e.itemid, e.valuenum AS v",
+            "charttime",
+        )
+        threshold = rows.itemid.map({223835: 21, 223834: 0})
+        value = rows.v.where(rows.itemid.ne(223835) | rows.v.gt(1), rows.v * 100)
+        scoped = rows.t.between(*spec.window, inclusive="left") & value.gt(threshold)
+        return pd.Series(1.0, index=rows.loc[scoped, ID].unique()), None
     if key in ("vent_start", "vent_end"):
         rows = _procedure_rows(ctx, key)
         scope = (
@@ -327,28 +342,6 @@ def _alternate(ctx, spec):
         rows = rows.loc[rows.cm.between(10, 230)]
         stock = _stock_replay(ctx, "ROUND(AVG(t.height), 2)", "height", _STOCK_DAY)
         return rows.sort_values("t", kind="stable").groupby(ID).cm.first(), stock
-    from easyicu.concept.weight_strict import LB_TO_KG, select_strict_weight
-
-    rows = _source_rows(
-        ctx,
-        "chartevents",
-        (226512, 226531, 224639),
-        "e.itemid, e.valuenum",
-        "charttime",
-    )
-    channels = {226512: "admission", 226531: "admission_lbs"}
-    obs = rows.assign(
-        sid=rows[ID],
-        channel=rows.itemid.map(channels).fillna("fallback"),
-        rank=0,
-        time_h=rows.t,
-        kg=rows.valuenum.where(rows.itemid.ne(226531), rows.valuenum * LB_TO_KG),
-    )
-    replay = (
-        select_strict_weight(obs, pd.Series(ctx.stays))
-        .set_index("sid")
-        .weight_admit_strict
-    )
     condition = (
         "t.weight_type = 'admit' AND t.starttime <= i.intime + INTERVAL '24 hours'"
     )
@@ -357,7 +350,18 @@ def _alternate(ctx, spec):
         if spec.name.endswith("_stock")
         else _q(ctx, SQL["weight_admit_strict"])
     )
-    return replay, stock
+    rows = _source_rows(
+        ctx,
+        "chartevents",
+        (226512, 226531, 224639),
+        "e.itemid, e.valuenum",
+        "charttime",
+    )
+    kg = rows.valuenum.where(rows.itemid.ne(226531), rows.valuenum * 0.45359237)
+    priority = rows.itemid.map({226512: 0, 226531: 1}).fillna(3 - rows.t.lt(0))
+    clock = rows.t.where(priority.ne(2), -rows.t)
+    ranked = rows.assign(kg=kg, priority=priority, clock=clock).loc[kg.between(1, 500)]
+    return ranked.sort_values(["priority", "clock", "kg"]).groupby(ID).kg.first(), stock
 
 
 def _agrees(ref, easy, spec):
@@ -370,13 +374,16 @@ def _diagnose(ctx, spec, ref, easy):
         return {}
     x, y = ref.reindex(ctx.stays), easy.reindex(ctx.stays)
     alt, check_ref = _cached(
-        ctx, ("ldcvt_alternate", spec.name), lambda: _alternate(ctx, spec)
+        ctx, ("ldcvt_alternate", ctx.layer, spec.name), lambda: _alternate(ctx, spec)
     )
     candidates = alt if isinstance(alt, tuple) else (alt,)
     witness = pd.Series(False, index=ctx.stays)
     for candidate in candidates:
         candidate = candidate.reindex(ctx.stays)
         witness |= _agrees(candidate, y, spec) & ~_agrees(x, candidate, spec)
+        if spec.key in ("rrt", "sirs", "supp_o2", "weight_admit_strict"):
+            # An unknown output cannot establish the mechanism behind a positive reference.
+            witness &= candidate.notna() & y.notna()
         if spec.key in ("vent_start", "vent_end"):
             # An exact procedure replay can land on the grid boundary after float conversion.
             edge = (x - candidate).abs().sub(spec.grid_hour).abs().le(1e-9)

@@ -36,6 +36,9 @@ from ..storage_layout import StorageIntegrityError
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
+from .lab_family_c import GAP_CALLBACKS as _FAMILY_C_GAP_CALLBACKS
+from .lab_family_c import prepare_gap as _prepare_family_c_gap
+from .lab_family_c import source_table_loader as _family_c_source_loader
 from .mimic_ventilation import validate_chart_vent_definition, ventilation_episodes
 from .callbacks import ConceptCallbackContext, execute_concept_callback
 from .availability_signal import (
@@ -69,6 +72,8 @@ POST_DISCHARGE_OUTCOME_CONCEPTS = frozenset({"death"})
 # Rows of an SQL hourly SUM whose terms were bounded per value in SQL. ricu
 # bounds each value, then aggregates; the hourly total is not bounded again.
 _SQL_ROW_BOUNDED_COLUMN = "__easyicu_sql_row_bounded"
+# Scope of the approved computed-output bound fix (S3017).
+_BOUNDED_COMPUTED_OUTPUTS = frozenset({"norepi_equiv"})
 
 # 全局调试开关 - 设置为 False 可以减少输出
 DEBUG_MODE = False
@@ -1297,6 +1302,8 @@ class ConceptResolver:
                 values = coerce_declared_values(values, "logical")
             elif not materialize_missing:
                 continue
+            elif name in logical_names:
+                values = pd.Series(pd.NA, index=df.index, dtype="boolean")
             elif value_dtypes is not None and name in value_dtypes:
                 dtype = value_dtypes[name]
                 if pd.api.types.is_bool_dtype(dtype):
@@ -1477,6 +1484,7 @@ class ConceptResolver:
             scope = (scope, kwargs["vent_definition"])
         if kwargs and (pins := kwargs.get("_definition_version_pins")):
             scope = (scope, pins)
+        scope = (scope, "raw_age") if kwargs and kwargs.get("raw_age") else scope
         if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).
@@ -3217,6 +3225,8 @@ class ConceptResolver:
                 _block_duckdb_multi_numeric = False
 
         for source in sources:
+            if source.callback == "transform_fun(miiv_age)" and kwargs.get("raw_age"):
+                source = replace(source, callback=None)
             _convert_unit_callback_for_duckdb = False  # 每个 source 重置
             use_duckdb_aggregation = False  # 每个 source 重置
             _sql_row_bounded_sum = False  # 每个 source 重置
@@ -3776,6 +3786,7 @@ class ConceptResolver:
                             ) and use_duckdb_aggregation:
                                 _convert_unit_callback_for_duckdb = True
                     
+                    load_source_table = _family_c_source_loader(data_source.load_table, source.callback)
                     if use_duckdb_aggregation:
                         # 使用DuckDB层聚合
                         from ..datasource import load_bucketed_table_aggregated
@@ -4308,14 +4319,14 @@ class ConceptResolver:
                                 # No top-level Parquet set (a bucket root or a CSV):
                                 # this table is routed to the raw path, which
                                 # applies the same bounds and window.
-                                table = data_source.load_table(
+                                table = load_source_table(
                                     source.table,
                                     columns=extra_columns if extra_columns else None,
                                     filters=filters, verbose=verbose
                                 )
                                 frame = table.data.copy()
                         else:
-                            table = data_source.load_table(
+                            table = load_source_table(
                                 source.table,
                                 columns=extra_columns if extra_columns else None,
                                 filters=filters, verbose=verbose
@@ -4323,7 +4334,7 @@ class ConceptResolver:
                             frame = table.data.copy()
                     else:
                         # 原始加载路径
-                        table = data_source.load_table(
+                        table = load_source_table(
                             source.table, 
                             columns=extra_columns if extra_columns else None,
                             filters=filters, 
@@ -4534,6 +4545,10 @@ class ConceptResolver:
                     if DEBUG_MODE:
                         logger.warning(f"patients table join failed: {e}")
             
+            family_c_gap = source.callback in _FAMILY_C_GAP_CALLBACKS
+            if family_c_gap:
+                frame = _prepare_family_c_gap(frame, source.callback)
+
             if (data_source.config.name == 'miiv' and source.table == 'labevents'
                     and 'stay_id' not in frame.columns):
                 from ..datasource import attribute_miiv_labs
@@ -5189,7 +5204,7 @@ class ConceptResolver:
             
             # 标记回调是否已被应用，避免重复调用
             # 🚀 如果 convert_unit 已在 DuckDB 后置处理中应用，标记为已完成
-            callback_applied = _convert_unit_callback_for_duckdb
+            callback_applied = _convert_unit_callback_for_duckdb or family_c_gap
             
             if value_column not in frame.columns:
                 # 对于某些概念（如lgl_cncpt），value_column可能通过callback创建
@@ -6327,6 +6342,9 @@ class ConceptResolver:
                 
                 # 🔧 FIX 2025-02: When callback is aggregate_fun('sum', ...), use 'sum' aggregation
                 # in change_interval to preserve the sum semantics
+                if agg_method is None and any(src.callback in _FAMILY_C_GAP_CALLBACKS for src in sources):
+                    agg_method = "max"
+
                 if agg_method is None and sources:
                     for src in sources:
                         if src.callback:
@@ -6543,7 +6561,10 @@ class ConceptResolver:
                     point_rows = pd.DataFrame()
                     expansion_input = combined
                     if (
-                        concept_name in MIXED_POINT_WINDOW_CONCEPTS
+                (
+                    concept_name in MIXED_POINT_WINDOW_CONCEPTS
+                    or any(src.callback == "emar_nsaid_administration" for src in sources)
+                )
                         and end_col in combined.columns
                         and index_column in combined.columns
                     ):
@@ -8407,6 +8428,11 @@ class ConceptResolver:
                 f"Recursive concept '{concept_name}' requires a callback."
             )
 
+        if definition.callback == "vent_ind" and interval is not None:
+            hour = pd.Timedelta(hours=1)
+            if pd.to_timedelta(interval) < hour and not minute_resolution_requested(kwargs, interval):
+                interval = hour
+
         # Check for database-specific sub_concepts override
         db_name = data_source.config.name if hasattr(data_source, 'config') and hasattr(data_source.config, 'name') else ''
         sub_names = list(definition.sub_concepts)
@@ -8503,6 +8529,9 @@ class ConceptResolver:
         # 否则会返回 DataFrame 而不是 Dict[str, ICUTable]，导致后续处理失败
         # 🔥 优化：使用缓存以避免重复加载相同的子概念（如 fio2 被 pafi 和 safi 共享）
         # 缓存命中时会返回深拷贝，所以后续修改不会污染缓存
+        if db_name == "miiv" and concept_name == "driving_pres_controlled":
+            sub_names = []
+            kwargs = {**kwargs, "_driving_pressure_align": align_to_admission}
         sub_tables = self.load_concepts(
             sub_names,
             data_source,
@@ -8641,6 +8670,43 @@ class ConceptResolver:
                         grid=sub_interval,
                     )
         
+        callback_kwargs = kwargs
+        if (
+            concept_name == "fluid_balance"
+            and definition.callback == "fluid_balance_hourly"
+        ):
+            intake = sub_tables.get("total_input_ml")
+            urine = sub_tables.get("urine")
+            evaluated_empty = False
+            if (
+                intake is not None
+                and not intake.data.empty
+                and (urine is None or urine.data.empty)
+            ):
+                # An empty concept cache entry may have come from a missing source.
+                availability = _AvailabilityLoadContext(str(db_name))
+                urine = self._ensure_concept_loaded(
+                    "urine",
+                    data_source=data_source,
+                    aggregators=aggregate_mapping or {},
+                    patient_ids=patient_ids,
+                    verbose=verbose,
+                    interval=sub_interval,
+                    align_to_admission=align_to_admission,
+                    _skip_concept_cache=True,
+                    availability_context=availability,
+                    kwargs=sub_kwargs.copy(),
+                )
+                sub_tables["urine"] = urine
+                receipt = table_availability(urine, "urine")
+                evaluated_empty = (
+                    receipt is not None
+                    and receipt.reason == "data_missing"
+                    and bool(receipt.sources_defined)
+                    and not receipt.missing_tables
+                )
+            callback_kwargs = {**kwargs, "_evaluated_empty_urine": evaluated_empty}
+
         ctx = ConceptCallbackContext(
             concept_name=concept_name,
             target=definition.target,
@@ -8648,7 +8714,9 @@ class ConceptResolver:
             resolver=self,
             data_source=data_source,
             patient_ids=patient_ids,
-            kwargs=kwargs,  # Pass kwargs to callback context
+            kwargs=callback_kwargs,  # Pass kwargs to callback context
+            component_interval=sub_interval,
+            component_time_unit="min" if db_name in {"eicu", "eicu_demo"} and not align_to_admission else "h",
         )
 
         # Check for database-specific callback override
@@ -10684,6 +10752,25 @@ class ConceptResolver:
                             time_columns=[],
                         )
                         
+            # The separately registered interval-peak definition has its own route.
+            if (
+                concept_name in _BOUNDED_COMPUTED_OUTPUTS
+                and "norepi_equiv_definition" not in kwargs
+                and result is not None
+                and concept_name in result.data
+            ):
+                from .sicdb_sources import source_definition
+
+                effective = source_definition(definition, data_source.config.name)
+                values = result.data[concept_name]
+                outside = pd.Series(False, index=values.index)
+                if effective.minimum is not None:
+                    outside |= values.lt(effective.minimum).fillna(False)
+                if effective.maximum is not None:
+                    outside |= values.gt(effective.maximum).fillna(False)
+                if outside.any():
+                    result.data = result.data.loc[~outside]
+
         except Exception:
             with self._cache_lock:
                 self._get_inflight().discard(concept_name)

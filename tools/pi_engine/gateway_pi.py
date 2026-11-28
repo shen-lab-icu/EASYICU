@@ -276,6 +276,13 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             if (order := _CALL_ORDER.get()) is not None:
                 call["order"] = order
             if result.get("status") == "ok":
+                if name == "pe_spec_freeze":
+                    declared = self.stage.get("library_database", self.stage.get("db"))
+                    if declared or self.source_override is not None:
+                        source = sorted(
+                            (k, v) for k, v in ctx.source.items() if k != "path"
+                        )
+                        result["data"]["plan_binding"] = [ctx.run_id, source]
                 if name.startswith("pe_methods_") and (
                     estimates := result.get("data", {}).get("estimates")
                 ):
