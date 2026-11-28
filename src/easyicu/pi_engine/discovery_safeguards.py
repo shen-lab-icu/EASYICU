@@ -13,6 +13,7 @@ from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_v
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
+from easyicu.pi_engine.definition_variants import stated_definitions
 from easyicu.research_agent.planning import question_requirements as questions
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
@@ -31,6 +32,7 @@ from .errors import mask
 from .guard import guard_output, safe_file_part, _unsafe_text
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
+from .tools_data import _output_names
 from .tools_results import _workspace_lock
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
@@ -504,10 +506,19 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 _append(ctx, _LEDGER, deviation)
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
                                      "sha256": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
-    return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
-                      data={"sha256": sha256_bytes(canonical.encode()),
-                            "negative_control_status": "declared" if spec.negative_control else "not_declared"},
-                      files=[relative])
+    advice = stated_definitions(spec.question or "", spec.discovery_db)
+    return ToolResult(
+        status="ok",
+        summary="Saved the immutable discovery spec.",
+        data={
+            "sha256": sha256_bytes(canonical.encode()),
+            "negative_control_status": "declared"
+            if spec.negative_control
+            else "not_declared",
+            **({"advisories": advice} if advice else {}),
+        },
+        files=[relative],
+    )
 
 
 def _registered_spec(ctx, idea, receipts):
@@ -552,10 +563,12 @@ def _database(ctx):
         return None
 
 
-def _table_design(table: BuildTableParams):
+def _table_design(table: BuildTableParams, registered: frozenset[str] | None = None):
+    columns = [*table.concepts, *table.outcome_columns()]
     return {"population": table.population.model_dump(mode="json"),
-            "columns": {column.key: column.model_dump(mode="json", exclude={"key"})
-                        for column in (*table.concepts, *table.outcome_columns())}}
+            "columns": {name: column.model_dump(mode="json", exclude={"key"})
+                        for column, name in zip(columns, _output_names(columns), strict=True)
+            if registered is None or column.key in registered}}
 
 
 def _differences(expected, observed, prefix):
@@ -689,37 +702,24 @@ def _observe_build(args, ctx, dispatch):
         table = BuildTableParams.model_validate(args)
     except ValidationError:
         return dispatch("pe_data_build_table", args, ctx)
-    design = _table_design(table)
     registered = _registered_keys()
-    if design["columns"].keys() - registered:
+    design = _table_design(table, registered)
+    if len(design["columns"]) != len(table.concepts) + len(table.outcomes):
         design["extra_columns"] = True
-        design["columns"] = {
-            key: value for key, value in design["columns"].items() if key in registered
-        }
-    receipt = {
-        "event": "build",
-        "timestamp": _utc_now(),
-        "database": _database(ctx),
-        "path": _table_key(f"tables/{table.name}.parquet"),
-        "design": design,
-        "completed": False,
-    }
+    receipt = {"event": "build", "timestamp": _utc_now(), "database": _database(ctx),
+               "path": _table_key(f"tables/{table.name}.parquet"), "design": design, "completed": False}
     _append(ctx, _BINDINGS, receipt)
-
-    def project(public):
-        database = receipt["database"]
-        if not database or public["status"] != "ok" or latest_protocol(ctx):
-            return public
-        scaffold = _protocol_scaffold(table, database, registered)
-        data = {"protocol_status": "missing", "protocol_scaffold": scaffold}
-        _, guard = guard_output({"status": "ok", "data": data}, ctx)
-        if scaffold and guard == "passed":
-            return public | {"data": public["data"] | data}
-        return public
-
-    result = dispatch("pe_data_build_table", args, ctx, project=project)
+    result = dispatch("pe_data_build_table", args, ctx)
     if result["status"] == "ok":
         _append(ctx, _BINDINGS, receipt | {"completed": True})
+    database = receipt["database"]
+    if database and result["status"] == "ok" and not latest_protocol(ctx):
+        scaffold = _protocol_scaffold(table, database, registered)
+        if scaffold:
+            advice = {"protocol_status": "missing", "protocol_scaffold": scaffold}
+            checked, decision = guard_output({"status": "ok", "data": advice}, ctx)
+            if decision == "passed":
+                return result | {"protocol_advisory": checked["data"]}
     return result
 
 

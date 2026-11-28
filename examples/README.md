@@ -9,6 +9,8 @@ Use Python 3.11–3.12 with EasyICU installed. From a source checkout, run
 `pip install ".[webapp]"`; individual research examples document any additional
 optional dependencies. Development tools are not required to use an example.
 
+[Public-demo quickstart](../docs/quickstart.md) and [worked cases](cases/README.md).
+
 ## Start here — core Python API (no LLM key needed)
 
 | Script | What it shows |

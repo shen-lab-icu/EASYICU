@@ -131,8 +131,9 @@ def test_freeze_reports_invalid_field(ctx, path, value, field):
 def test_unfrozen_build_scaffold_round_trips_to_report(ctx, concepts):
     build = _build(ctx, concepts, "mort_28d" if concepts else "death")
     assert (build["status"], build["guard"]) == ("ok", "passed")
-    assert build["data"]["protocol_status"] == "missing"
-    scaffold = build["data"]["protocol_scaffold"]
+    # S2805/LB-6: the scaffold is guarded separately from the build summary.
+    assert build["protocol_advisory"]["protocol_status"] == "missing"
+    scaffold = build["protocol_advisory"]["protocol_scaffold"]
     assert dispatch("pe_spec_freeze", scaffold, ctx)["status"] == "ok"
     protocol = safeguards.latest_protocol(ctx)
     assert protocol is not None
@@ -191,8 +192,11 @@ def test_freeze_reports_duplicate_columns(ctx):
 
 def test_long_table_name_scaffolds_distinct_freezable_ideas(ctx):
     name = "cohort_analysis_sensitivity_table_for_icu_outcomes"
-    first = _build(ctx, ("age",), name=name)["data"]["protocol_scaffold"]
-    second = _build(ctx, ("age",), name=name + "_variant")["data"]["protocol_scaffold"]
+    # S2805/LB-6: the scaffold is guarded separately from the build summary.
+    first = _build(ctx, ("age",), name=name)["protocol_advisory"]["protocol_scaffold"]
+    second = _build(ctx, ("age",), name=name + "_variant")["protocol_advisory"][
+        "protocol_scaffold"
+    ]
     assert first["idea_id"] != second["idea_id"]
     for scaffold in (first, second):
         assert dispatch("pe_spec_freeze", scaffold, ctx)["status"] == "ok"
@@ -206,4 +210,7 @@ def test_other_build_paths_omit_scaffold(ctx, scenario):
         ctx = _context(ctx.workspace, disabled_tool_groups=("safeguards",))
     result = _build(ctx, ("age",), name="failed" if scenario == "failed" else "study")
     assert result["status"] == ("error" if scenario == "failed" else "ok")
-    assert {"protocol_status", "protocol_scaffold"}.isdisjoint(result["data"])
+    # S2805/LB-6: inspect the advisory field when present.
+    assert {"protocol_status", "protocol_scaffold"}.isdisjoint(
+        result.get("protocol_advisory", {})
+    )
