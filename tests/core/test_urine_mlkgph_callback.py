@@ -161,7 +161,7 @@ def test_urine_window_avg_one_hour_window_returns_per_row_ml_per_kg_per_hour():
     assert result["uo_1h"].tolist() == pytest.approx(expected)
 
 
-def test_urine_window_avg_drops_rows_without_weight():
+def test_urine_window_avg_keeps_coverage_without_weight():
     urine = pd.DataFrame(
         {
             "stay_id": [1, 2],
@@ -169,7 +169,6 @@ def test_urine_window_avg_drops_rows_without_weight():
             "urine": [50.0, 60.0],
         }
     )
-    # Patient 2 has no weight — should be filtered out.
     weight = pd.DataFrame({"stay_id": [1], "weight": [50.0]})
 
     result = _urine_window_avg(
@@ -180,8 +179,10 @@ def test_urine_window_avg_drops_rows_without_weight():
         interval=pd.Timedelta(hours=1),
     )
 
-    assert result["stay_id"].tolist() == [1]
-    assert result["uo_1h"].tolist() == pytest.approx([1.0])
+    assert result["stay_id"].tolist() == [1, 2]
+    assert result["uo_1h"].iloc[0] == pytest.approx(1.0)
+    assert pd.isna(result["uo_1h"].iloc[1])
+    assert result["uo_1h_covered_h"].tolist() == pytest.approx([1.0, 1.0])
 
 
 def test_urine_window_avg_supports_community_encounter_ids():

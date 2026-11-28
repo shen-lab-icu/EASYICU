@@ -489,7 +489,13 @@ def test_b5_descriptive_windows_are_exactly_the_previous_frames(clock, rate, rec
     actual = descriptive_windows(*args, **options)
     assert list(actual) == list(expected)
     for name in expected:
-        pd.testing.assert_frame_equal(actual[name], expected[name], check_exact=True)
+        retained = actual[name].stay_id.isin(expected[name].stay_id)
+        pd.testing.assert_frame_equal(
+            actual[name].loc[retained].reset_index(drop=True),
+            expected[name],
+            check_exact=True,
+        )
+        assert actual[name].loc[~retained, name].isna().all()
         assert actual[name].attrs == expected[name].attrs
     # The 12 h endpoint still contributes coverage, including in a 6 h window.
     assert actual["uo_6h"].loc[1, "uo_6h_covered_h"] == 6.
@@ -626,8 +632,13 @@ def test_b5_shared_descriptive_windows_respect_scope_and_eviction(monkeypatch, c
     elif change == "windows":
         windows = [(6, 1), (12, 6), (24, 12)]
     actual = urine_output.shared_descriptive_windows(urine, weight, windows, **options)
-    expected = previous.descriptive_windows(urine, weight, windows,
-                                             interval=options["interval"], source_is_rate=options["source_is_rate"])
+    expected = original(
+        urine,
+        weight,
+        windows,
+        interval=options["interval"],
+        source_is_rate=options["source_is_rate"],
+    )
     pd.testing.assert_frame_equal(actual["uo_6h"], expected["uo_6h"], check_exact=True)
     assert actual["uo_6h"].attrs == expected["uo_6h"].attrs
     assert len(calls) == 2

@@ -1224,19 +1224,35 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             if feedback.get("protocol") == "missing":
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
-                    feedback.update(analysis_status="not_completed", reason="protocol_missing",
-                                    protocol_nudged=True)
+                    feedback.update(
+                        analysis_status="not_completed",
+                        reason="protocol_missing",
+                        protocol_nudged=True,
+                    )
             if missing_bibliography:
                 if not feedback.get("protocol_nudged"):
                     feedback.pop("protocol", None)
-                feedback.update(analysis_status="not_completed", reason="empty_bibliography")
+                feedback.update(
+                    analysis_status="not_completed", reason="empty_bibliography"
+                )
             if findings:
-                feedback["disclosure_findings"] = findings
-            _write_artifact(ctx.workspace, _EXPORT_RECEIPT, _json_bytes({**feedback, "files": entries}))
+                feedback["disclosure_findings"] = {
+                    item["location"].partition("#")[2]: item
+                    | {"message": "Checklist item is open."}
+                    for item in findings
+                }
+            _write_artifact(
+                ctx.workspace,
+                _EXPORT_RECEIPT,
+                _json_bytes({**feedback, "files": entries}),
+            )
             if draft_export:
                 feedback.pop("disclosure_findings", None)
         except (*_IO_ERRORS, ValueError):
-            return _error("export_package_failed", "Could not package the current results and manuscript artifacts.")
+            return _error(
+                "export_package_failed",
+                "Could not package the current results and manuscript artifacts.",
+            )
     summary = f"Package {feedback['analysis_status']}."
     if reason := feedback.get("reason"):
         summary += f" {reason}."

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import builtins
 import re
+from typing import get_args
 
 from pydantic import ValidationError
+from pydantic_core import ErrorType
 
 _PATH = re.compile(r"(?:[A-Za-z]:)?[\\/][^\s'\"]*")
 _HEX_TOKEN = re.compile(r"\b[0-9a-fA-F]{12,}\b")
 _NUMBER = re.compile(r"(?<![A-Za-z_])[-+]?\d+(?:[.,]\d+)*(?![A-Za-z_])")
+_VALIDATION_TYPES = frozenset(get_args(ErrorType))
 
 
 def mask(text: str, limit: int = 160) -> str:
@@ -29,8 +33,24 @@ def mask(text: str, limit: int = 160) -> str:
     return re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text).strip()[:limit]
 
 
+def exception_label(exc: BaseException) -> str:
+    from easyicu.research_agent.methods.table_one import TableOneContractError
+    from easyicu.webserver.raw_source_authority import RawSourceAuthorityError
+
+    cls = type(exc)
+    # Only reviewed repository classes may supply a provider-facing label.
+    for known, label in (
+        (RawSourceAuthorityError, "RawSourceAuthorityError"),
+        (TableOneContractError, "TableOneContractError"),
+        (ValidationError, "ValidationError"),
+    ):
+        if cls is known:
+            return label
+    name = type.__getattribute__(cls, "__name__")
+    return name if getattr(builtins, name, None) is cls else "Exception"
+
+
 def masked_cause(exc: BaseException) -> str:
-    """First line of the innermost cause, masked, prefixed by its class."""
     seen, inner = set(), exc
     while (
         (nxt := inner.__cause__ or inner.__context__) is not None
@@ -39,31 +59,14 @@ def masked_cause(exc: BaseException) -> str:
     ):
         seen.add(id(inner))
         inner = nxt
-    reason = next(
-        (
-            value
-            for attr in ("reason", "code")
-            if isinstance((value := getattr(inner, attr, None)), str)
-            and re.fullmatch(r"[a-z][a-z0-9_]*", value)
-        ),
-        None,
-    )
-    text = mask(reason if reason is not None else (str(inner).splitlines() or [""])[0])
-    return f"{type(inner).__name__}: {text}" if text else type(inner).__name__
+    return exception_label(inner)
 
 
 def validation_fields(exc: BaseException) -> list[str] | None:
-    """Field locations and masked messages of a schema validation error; never the rejected input."""
     if not isinstance(exc, ValidationError):
         return None
+    errors = exc.errors(include_input=False, include_url=False, include_context=False)
     return [
-        f"{_mask_location('.'.join(str(part) for part in error['loc']))}: {mask(error['msg'], 200)}".strip()[
-            :200
-        ]
-        for error in exc.errors(include_input=False, include_url=False)
-    ][:12]
-
-
-def _mask_location(text: str) -> str:
-    text = _NUMBER.sub("#", _HEX_TOKEN.sub("<id>", _PATH.sub("<path>", text)))
-    return re.sub(r"[^A-Za-z0-9_ <>#'.:,()=-]", "", text)
+        kind if (kind := error["type"]) in _VALIDATION_TYPES else "validation_error"
+        for error in errors[:12]
+    ]

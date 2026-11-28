@@ -4,6 +4,7 @@ import re
 from collections.abc import Collection
 from typing import Literal, TypedDict, get_args
 
+from easyicu.concept.availability_signal import ConceptEvaluationReason
 from easyicu.concept.catalog import CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.definition_identity import resolve_definition_id
 from easyicu.concept.export_metadata import metadata_definition_for_concept
@@ -253,6 +254,7 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
     value_key = "aki_stage_reference" if key == "kdigo_aki" else key
     registered = registered_definition(value_key) if not population else None
     units = None if population else metadata_definition_for_concept(value_key, "", {value_key: registered}).units
+    reason_code = availability.reason_code if availability is not None else None
     record = {
         "key": key,
         "source_concept": None if population else CONCEPT_OUTPUT_LOAD_SOURCES.get(
@@ -272,7 +274,12 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
         "units": producer.get("units") or units or None,
         "population_rules": population_rules,
         "availability": None if availability is None else {
-            "status": availability.status, "reason": availability.reason_code or availability.reason,
+            "status": availability.status,
+            "reason": (
+                reason_code
+                if type(reason_code) is str and reason_code in get_args(ConceptEvaluationReason)
+                else availability.reason
+            ),
             **({"prior_window": availability.prior_window} if availability.prior_window is not None else {}),
         },
         **{field: producer[field] for field in

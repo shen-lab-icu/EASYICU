@@ -21,6 +21,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    GetPydanticSchema,
     StrictBool,
     StrictFloat,
     StrictInt,
@@ -29,6 +30,7 @@ from pydantic import (
     model_serializer,
     model_validator,
 )
+from pydantic import ValidationError
 
 from pydantic.json_schema import WithJsonSchema
 from scipy.stats import beta
@@ -57,8 +59,9 @@ from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTe
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
-from .errors import masked_cause, validation_fields
+from .errors import exception_label, masked_cause, validation_fields
 from .receipts import read_builder_definitions
+from .registry import _invalid_fields, _published_parameters
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
 from .tools_methods_tte import TTEParams, run_tte
@@ -102,9 +105,32 @@ class _AssessableSpec(_Spec):
 Model = TypeVar("Model", bound=_Spec)
 
 
+def _inline_assessable_model(schema, handler):
+    """Inline single-use schemas and compact equivalent nullable types."""
+    reference = handler(schema)
+    model = handler.resolve_ref_schema(reference)
+    fields = model.get("properties", {})
+    if "missing_exposure" not in fields:
+        return reference
+    if variables := fields.get("variables"):
+        variables["items"] = _published_parameters(
+            handler.resolve_ref_schema(variables["items"])
+        )
+        group_by = fields["group_by"]
+        column, _ = group_by.pop("anyOf")
+        group_by.update(column | {"type": ["string", "null"]})
+    return _published_parameters(model)
+
+
+_INLINE_MODEL = GetPydanticSchema(get_pydantic_json_schema=_inline_assessable_model)
+_DESCRIBE_LEVEL = Annotated[
+    Level, WithJsonSchema({"type": ["boolean", "integer", "number", "string"]})
+]
+
+
 class TableParams(_Spec, Generic[Model]):
     table_path: str = Field(description="<ws>-relative tables/ Parquet")
-    model: Model
+    model: Annotated[Model, _INLINE_MODEL]
 
 
 class _Grouped(_Spec):
@@ -116,7 +142,7 @@ class DescribeVariable(_Spec):
     test: TableOneTest = "none_descriptive_smd_only"
     column: Column
     summary: Literal["both", "mean_sd", "median_iqr", "count_percent"] = "both"
-    levels: list[Level] = Field(default_factory=list, max_length=20)
+    levels: list[_DESCRIBE_LEVEL] = Field(default_factory=list, max_length=20)
 
 
 class DescribeSpec(_AssessableSpec):
@@ -126,7 +152,7 @@ class DescribeSpec(_AssessableSpec):
     )
     ci_method: Literal["wilson", "jeffreys"] = Field(default_factory=lambda: "wilson")
     group_by: Column | None = Field(default_factory=lambda: None)
-    group_levels: list[Level] = Field(default_factory=list, max_length=12)
+    group_levels: list[_DESCRIBE_LEVEL] = Field(default_factory=list, max_length=12)
     p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
     missing_group: Literal["fail", "exclude_and_report"] = "fail"
@@ -137,7 +163,9 @@ class DescribeSpec(_AssessableSpec):
         if bool(self.group_by) != bool(levels) or len(levels) == 1:
             raise ValueError("Declare a group column and at least two levels.")
         # Match categorical comparison: integral floats equal integers, but booleans are distinct.
-        if len({(type(v) is bool, v) for v in levels}) != len(levels):
+        if self.strategy == "prevalence" and len(
+            {(type(v) is bool, v) for v in levels}
+        ) != len(levels):
             raise ValueError("Group levels must be distinct.")
         if self.strategy == "table_one":
             if not self.group_by:
@@ -355,7 +383,11 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
 
 def _complete(frame, columns):
     rows = frame.dropna(subset=columns).copy()
-    rows[columns] = rows[columns].apply(pd.to_numeric).astype(float)
+    for column in columns:
+        try:
+            rows[column] = pd.to_numeric(rows[column]).astype(float)
+        except (TypeError, ValueError):
+            raise _MethodError("Invalid type.", column=column, expected_dtype="numeric")
     if not np.isfinite(rows[columns].to_numpy()).all():
         raise _MethodError("The model requires finite numeric values.")
     return rows
@@ -565,6 +597,9 @@ def _describe(params, ctx):
         _closed(frame[item.column], levels[item.column], column=item.column)
     try:
         table = _table_one(frame, spec, group_levels, levels)
+    except ValidationError as exc:
+        fields = _invalid_fields(exc, TableOneSpec.model_json_schema(), indexed=True)
+        raise _MethodError("Invalid table design.", invalid_fields=fields) from None
     except TableOneContractError as exc:
         raise _MethodError("Table one rejected the declaration; see cause.", cause=masked_cause(exc)) from None
     return _describe_result(spec, table, ctx, missing_group)
@@ -1151,7 +1186,7 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
         return ToolResult(status="error", summary=str(exc), error_code="method_failed", data=exc.detail)
     except Exception as exc:
         # Library exceptions may embed private values: report the class only, so the agent can adapt the request.
-        data = {"error_class": type(exc).__name__, "cause": masked_cause(exc)}
+        data = {"error_class": exception_label(exc), "cause": masked_cause(exc)}
         if (fields := validation_fields(exc)) is not None:
             data["invalid_fields"] = fields
         return ToolResult(status="error", error_code="method_failed", data=data,

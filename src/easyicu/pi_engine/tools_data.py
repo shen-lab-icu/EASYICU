@@ -28,7 +28,7 @@ from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
 from easyicu.api.concepts import registered_definition_versions
-from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
+from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
 from easyicu.concept.merge_time_index import RELATIVE_HOURS
@@ -48,7 +48,9 @@ from easyicu.research_agent.acquisition.first_icu_stay import (
     derive_first_icu_stay_per_hospitalization,
 )
 from easyicu.research_agent.authority.care_unit_landmark import case_duration_landmark_risk_set
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
+from easyicu.research_agent import concept_availability as avail
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
 from easyicu.research_agent.research_context import cohort_granularity as cohort
@@ -67,6 +69,7 @@ from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
+from .errors import exception_label
 from .errors import masked_cause as _masked_cause
 from .definition_variants import record_pinned_definitions, stated_definitions
 from .guard import NO_PATIENT_COUNT, _count
@@ -279,6 +282,19 @@ def bind_snapshot(
 class SearchParams(EmptyParams):
     query: str = Field(min_length=1, max_length=120)
     limit: int = Field(default=10, ge=1, le=30)
+    strategy: Literal["search", "construct_answerability"] = "search"
+    database: str | None = Field(default=None, min_length=1, max_length=40)
+    table_path: str | None = Field(
+        default=None,
+        description="For construct answerability, a workspace Parquet under tables/.",
+    )
+
+
+class SourcesParams(EmptyParams):
+    strategy: Literal["bound", "availability"] = "bound"
+    concepts: list[str] = Field(default_factory=list, max_length=20)
+    databases: list[str] = Field(default_factory=list, max_length=20)
+    table: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,63}$")
 
 
 class GetParams(EmptyParams):
@@ -419,6 +435,7 @@ class BuildTableParams(EmptyParams):
     concepts: list[ConceptColumn] = Field(default_factory=list)
     outcomes: list[str | ConceptColumn] = Field(default_factory=list)
     missing_components: MissingComponents = "available_criteria"
+    event_time_status: dict[str, str] = Field(default_factory=dict)
     include_patient_key: bool = False
 
     def outcome_columns(self) -> list[ConceptColumn]:
@@ -463,6 +480,10 @@ def _profile(ctx: ToolContext) -> ResearchCapabilityProfile:
 
 
 def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
+    if isinstance(params, SourcesParams) and params.strategy == "availability":
+        return _source_feasibility(params, ctx)
+    if params.model_fields_set - {"strategy"}:
+        return _error("These inputs require the availability strategy.")
     profile = _profile(ctx)
     supplied_format = ctx.source.get("format")
     source_format = supplied_format if supplied_format in ("parquet", "csv", "csv.gz", "raw") else None
@@ -474,6 +495,56 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
             "available_databases": sorted(config.name for config in get_packaged_registry()),
         },
     )
+
+
+def _feasibility_frame(path, ctx, concepts):
+    build = read_analysis(ctx)["tables"].get(f"tables/{path.name}")
+    outcomes = BuildTableParams(**build).outcome_columns() if build else ()
+    normalize = avail.normalize_concept_name
+    if any(normalize(col.key) in concepts for col in outcomes):
+        raise Refused("Feasibility requires non-outcome concepts.")
+    with AnchoredDirectory.open(path.parent) as folder:
+        with folder.open_regular(path.name) as handle:
+            if os.fstat(handle.fileno()).st_nlink != 1:
+                raise OSError("private regular file required")
+            parquet = pq.ParquetFile(handle)
+            metadata = parquet.schema_arrow.metadata or {}
+            cols = [c for c in parquet.schema_arrow.names if normalize(c) in concepts]
+            frame = parquet.read(columns=cols).to_pandas(ignore_metadata=True)
+    return frame, json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
+
+
+def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
+    keys = list(map(avail.normalize_concept_name, params.concepts))
+    dbs = list(map(avail.normalize_database_name, params.databases))
+    known = {item.name for item in get_packaged_registry()}
+    if not keys or "" in keys or {db.removesuffix("_demo") for db in dbs} - known:
+        return _error("Select concepts and configured databases.")
+    data = avail.hypothesis_cross_database_feasibility(concepts=keys, databases=dbs)
+    if params.table:
+        if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
+            return _error("Feasibility requires non-outcome concepts.")
+        label = avail.normalize_database_name(bound_source_info(ctx.source)[0])
+        try:
+            db = label.removesuffix("_demo")
+            path = ctx.workspace / "tables" / f"{params.table}.parquet"
+            if db not in known or path.resolve() != path or not path.is_file():
+                return _error("Select a bound database and existing workspace table.")
+            probes = avail.real_data_concept_feasibility(
+                keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
+            )
+        except Refused as exc:
+            return _error(str(exc))
+        except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+            return _error("The workspace Parquet table could not be read.")
+        fields = {"denominator_n", "n_present", "n_joint_complete"}
+        cells = {}
+        for key, row in probes.items():
+            counts = row.model_dump(include=fields)
+            applicable = row.missingness_applicable
+            cells[key] = dict(presence=counts, missingness_applicable=applicable)
+        data["real_data_feasibility"] = {label: cells}
+    return ToolResult(status="ok", summary="Concept feasibility.", data=data)
 
 
 def _source_tables(profile: ResearchCapabilityProfile, key: str) -> list[str]:
@@ -520,7 +591,51 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
     }
 
 
+def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResult:
+    from easyicu.research_agent.discovery.idea_mining_construct_answerability import (
+        assess_research_construct,
+    )
+
+    raw = params.database or ctx.source.get("database")
+    db = avail.normalize_database_name(str(raw or "")).removesuffix("_demo")
+    if not db and (raw is not None or params.table_path is not None):
+        return _error("Select a database.")
+    available = None
+    if params.table_path is not None:
+        path = Path(params.table_path)
+        if (
+            path.parts[:1] != ("tables",)
+            or ".." in path.parts
+            or path.suffix != ".parquet"
+        ):
+            return _error("Select a workspace Parquet table under tables/.")
+        try:
+            with SecureDirectory(ctx.workspace / path.parent) as directory:
+                flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+                with os.fdopen(directory.open(path.name, flags), "rb") as handle:
+                    info = os.fstat(handle.fileno())
+                    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                        raise OSError("regular file required")
+                    available = pq.ParquetFile(handle).schema_arrow.names
+        except (OSError, ValueError, pa.ArrowException):
+            return _error("The workspace Parquet schema could not be read.")
+    result = assess_research_construct(
+        params.query,
+        database=db or None,
+        available_concepts=available,
+    )
+    return ToolResult(
+        status="ok", summary="Construct answerability.", data=result.to_dict()
+    )
+
+
 def _search(params: SearchParams, ctx: ToolContext) -> ToolResult:
+    if params.strategy == "construct_answerability":
+        if "limit" in params.model_fields_set:
+            return _error("Limit requires the search strategy.")
+        return _construct_answerability(params, ctx)
+    if params.model_fields_set & {"database", "table_path"}:
+        return _error("These inputs require the construct answerability strategy.")
     profile = _profile(ctx)
     query = params.query.strip().lower()
     registered = matching_concept_variants(query)
@@ -771,8 +886,10 @@ def _load_column(
     frame = item if isinstance(item, pd.DataFrame) else item.data
     record = availability.get(load_key) or table_availability(item, load_key)
     if record and (record.status == "blocked" or record.evaluation_status == "not_evaluable"):
-        raise _ColumnError("The producer could not evaluate the concept.",
-                           availability_reason=record.reason_code or record.reason)
+        reason = record.reason_code
+        if type(reason) is not str or reason not in get_args(ConceptEvaluationReason):
+            reason = "blocked" if record.status == "blocked" else "not_evaluable"
+        raise _ColumnError("The producer could not evaluate the concept.", availability_reason=reason)
     # Multi-column producers (kdigo_aki, kdigo_creat) declare which column carries the concept's value.
     value_col = getattr(item, "value_column", None) or load_key
     if key in AKI_REFERENCE_VALUES:
@@ -1232,6 +1349,50 @@ def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     return res
 
 
+def _observation_audit(table, columns, semantics, pairs):
+    audits = {}
+    event_kinds = {"positive_only_event", "explicit_negative"}
+    binary_aggregations = {None, "min", "max", "first", "last", "any"}
+    for col in columns:
+        key = col.key
+        if key in pairs.values() or (
+            col.aggregation in binary_aggregations
+            and semantics.get(key) in event_kinds
+            and table[key].notna().all()
+        ):
+            values = table[key]
+            audits[key] = dict(
+                observation_semantics="binary_event_presence",
+                n_total=len(table),
+                event_present_n=int(values.eq(1).sum()),
+                event_absent_n=int(values.eq(0).sum()),
+                invalid_pair_n=int((values.notna() & ~values.isin([0, 1])).sum()),
+            )
+    blocked = False
+    for key, status in pairs.items():
+        present, absent = table[status].eq(1), table[status].eq(0)
+        observed = table[key].notna()
+        time = pd.Series(np.nan, index=table.index)
+        kind = table[key].dtype.kind
+        if kind not in "bMm" and pd.api.types.infer_dtype(table[key]) != "boolean":
+            time = pd.to_numeric(table[key], errors="coerce")
+        blocked |= bool((observed & ~np.isfinite(time).fillna(False)).any())
+        audits[key] = dict(
+            observation_semantics="conditional_event_time",
+            n_total=len(table),
+            eligible_event_n=int(present.sum()),
+            not_applicable_event_absent_n=int(absent.sum()),
+            observed_event_time_n=int((present & observed).sum()),
+            missing_event_time_n=int((present & ~observed).sum()),
+            before_origin_n=int((present & np.isfinite(time) & time.lt(0)).sum()),
+            contradictory_event_absent_with_time_n=int((absent & observed).sum()),
+        )
+    if not audits:
+        return {}
+    temporal = {"status": "blocked" if blocked else "ok"}
+    return dict(observation_semantics_audit=audits, temporal_validity_audit=temporal)
+
+
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
@@ -1242,6 +1403,16 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
+    concepts = [
+        col
+        for col in params.concepts
+        if col.key not in terminal_outcomes | _FIXED_FOLLOWUP
+        and not (_is_stay_outcome(col.key) or _renal_outcome(col.key))
+    ]
+    eligible = {col.key for col in concepts}
+    pairs = params.event_time_status
+    if any(key == event or {key, event} - eligible for key, event in pairs.items()):
+        return _error("Bind distinct non-outcome concepts for event time and status.")
     hours = params.landmark_hours
     if hours is not None and any(
         hours >= endpoint.horizon_days * 24
@@ -1635,6 +1806,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 "patient_grouping": grouping.receipt if grouping else None,
             }
             non_missing = {key: int(table[key].count()) for key in keys}
+            audit = {}
+            if ctx.private_dir:
+                audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
             public.extend(
@@ -1656,6 +1830,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "cohort_flow": exact,
                         "n_rows": len(table),
                         "non_missing": non_missing,
+                        **audit,
                         **(exact_identity if n_patients is not None else {}),
                     },
                     private_dir=ctx.private_dir,
@@ -1667,7 +1842,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         # Library exceptions may embed private identifiers, paths or row counts: report the class only.
         return ToolResult(status="error", error_code="pe_table_failed",
                           summary="The cohort or a requested column could not be materialized.",
-                          data={"error_class": type(exc).__name__, "cause": _masked_cause(exc)})
+                          data={"error_class": exception_label(exc), "cause": _masked_cause(exc)})
 
     for key in keys:
         absence_semantics.pop(key + "\0", None)
@@ -1712,7 +1887,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_data_sources", "data", "Bound source and packaged databases.", EmptyParams, _sources),
+    ToolSpec("pe_data_sources", "data", "Bound source and packaged databases.", SourcesParams, _sources),
     ToolSpec("pe_concepts_search", "concepts", "Find registered concepts, scores and variants by text.", SearchParams, _search),
     ToolSpec("pe_concepts_get", "concepts", "Read an exact registered concept variant and its source mappings.", GetParams, _get),
     ToolSpec("pe_data_outcomes", "data", "List registered outcome definitions and database availability.", EmptyParams, _outcomes),

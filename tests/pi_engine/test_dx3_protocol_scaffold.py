@@ -164,8 +164,9 @@ def test_unregistered_key_is_rejected_without_echo(ctx):
     [
         ("tables/1bad.parquet", "invalid table name"),
         ("tables/bad.name.parquet", "invalid table name"),
-        (None, "Expected string. Field required"),
-        (False, "Expected string. Input should be a valid string"),
+        # S2805/LB-8: preserve the field and rejection using the tip's error types.
+        (None, "Expected string. missing"),
+        (False, "Expected string. string_type"),
     ],
 )
 def test_freeze_reports_table_path_reason(ctx, path, reason):
