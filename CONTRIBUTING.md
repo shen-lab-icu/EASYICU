@@ -78,3 +78,12 @@ the PR author as the only domain reviewer.
 
 Report suspected vulnerabilities through [`SECURITY.md`](SECURITY.md), using
 synthetic fixtures and redacted logs only.
+
+## Concept definitions
+
+Follow the [concept definition change process](docs/DEFINITION_CHANGE_PROCESS.md)
+for versioning, review, and changes to defaults.
+
+## Data flow
+
+See [Data flow](docs/DATA_FLOW.md).
