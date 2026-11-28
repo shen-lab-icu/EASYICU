@@ -214,6 +214,7 @@ interface SingleResult {
 	model?: string;
 	stopReason?: string;
 	errorMessage?: string;
+	errorCode?: "subagent_aborted" | "subagent_timeout" | "subagent_spawn_failed" | "subagent_malformed_output" | "subagent_guard_unverified";
 	terminationSignal?: NodeJS.Signals;
 	step?: number;
 }
@@ -241,20 +242,8 @@ function isFailedResult(result: SingleResult): boolean {
 }
 
 function getFailureEvidence(result: SingleResult): string {
-	const evidence: string[] = [];
-	const seen = new Set<string>();
-	const add = (label: string, value: string | undefined) => {
-		const text = value?.trim();
-		if (!text || seen.has(text)) return;
-		seen.add(text);
-		evidence.push(`${label}: ${text}`);
-	};
-
-	add("Error", result.errorMessage);
-	add("Signal", result.terminationSignal);
-	add("stderr", result.stderr);
-	add("Assistant output", getFinalOutput(result.messages));
-	return evidence.join("\n\n") || "(no output)";
+	const code = result.errorCode ?? (result.status === "aborted" ? "subagent_aborted" : "subagent_failed");
+	return `[${code}] Subagent ${code === "subagent_guard_unverified" ? "guard hook missing or unverified" : result.status}`;
 }
 
 function getFailureSummary(result: SingleResult): string {
@@ -401,6 +390,7 @@ function createUnstartedResult(
 	step: number | undefined,
 	status: "aborted" | "failed",
 	errorMessage?: string,
+	errorCode?: SingleResult["errorCode"],
 ): SingleResult {
 	return {
 		agent,
@@ -412,6 +402,7 @@ function createUnstartedResult(
 		stderr: "",
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 0 },
 		errorMessage,
+		errorCode,
 		step,
 	};
 }
@@ -427,8 +418,9 @@ async function runSingleAgent(
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	reviewState?: ReviewState,
 ): Promise<SingleResult> {
+	const abortCode = () => signal?.reason?.name === "TimeoutError" ? "subagent_timeout" : "subagent_aborted";
 	if (signal?.aborted) {
-		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting");
+		return createUnstartedResult(agentName, task, step, "aborted", "Subagent was aborted before starting", abortCode());
 	}
 
 	const effectiveCwd = resolvedAgent.cwd;
@@ -456,7 +448,7 @@ async function runSingleAgent(
 	try {
 		guardVerified = fs.statSync(guardExt).isFile() && createHash("sha256").update(fs.readFileSync(guardExt)).digest("hex") === "6c1881d5d6168db319e7aec0277950e1de4bdefcd6fa01d7ab0f92e36764c2d6";
 	} catch { /* An unreadable hook cannot authorize dispatch. */ }
-	if (!guardVerified) return createUnstartedResult(agentName, task, step, "failed", "Subagent guard hook missing or unverified");
+	if (!guardVerified) return createUnstartedResult(agentName, task, step, "failed", "Subagent guard hook missing or unverified", "subagent_guard_unverified");
 
 	const isAdvisory = REVIEW_ROLES.has(agentName);
 	let reviewRound = 0;
@@ -521,6 +513,7 @@ async function runSingleAgent(
 
 		if (signal?.aborted) {
 			currentResult.status = "aborted";
+			currentResult.errorCode = abortCode();
 			currentResult.errorMessage = "Subagent was aborted before starting";
 			return currentResult;
 		}
@@ -528,6 +521,7 @@ async function runSingleAgent(
 		args.push(`Task: ${task}`);
 		emitUpdate();
 		let wasAborted = false;
+		let malformedOutput = false;
 		const outcome = await new Promise<ProcessOutcome>((resolve) => {
 			const invocation = getPiInvocation(args);
 			let settled = false;
@@ -541,11 +535,19 @@ async function runSingleAgent(
 				let event: JsonAgentSessionEvent;
 				try {
 					event = JSON.parse(line) as JsonAgentSessionEvent;
+					if (typeof event?.type !== "string") throw new TypeError("Invalid child event");
 				} catch {
+					malformedOutput = true;
 					return;
 				}
 				if (event.type !== "message_end") return;
 				const eventMessage = event.message;
+				if (typeof eventMessage?.role !== "string" || (eventMessage.role === "assistant" &&
+					(!Array.isArray(eventMessage.content) || typeof eventMessage.usage?.cost?.total !== "number" || typeof (eventMessage.errorMessage ?? "") !== "string" ||
+						eventMessage.content.some((part) => typeof part?.type !== "string" || (part.type === "text" && typeof part.text !== "string"))))) {
+					malformedOutput = true;
+					return;
+				}
 				if (
 					eventMessage.role !== "user" &&
 					eventMessage.role !== "assistant" &&
@@ -638,9 +640,11 @@ async function runSingleAgent(
 
 		if (wasAborted) {
 			currentResult.status = "aborted";
+			currentResult.errorCode = abortCode();
 			currentResult.errorMessage ||= "Subagent was aborted";
 		} else if (outcome.spawnError) {
 			currentResult.status = "failed";
+			currentResult.errorCode = "subagent_spawn_failed";
 			currentResult.errorMessage = `Failed to spawn subagent: ${outcome.spawnError.message}`;
 		} else if (outcome.signal) {
 			currentResult.status = "failed";
@@ -653,7 +657,8 @@ async function runSingleAgent(
 		} else if (currentResult.stopReason === "error") {
 			currentResult.status = "failed";
 		} else {
-			currentResult.status = "completed";
+			currentResult.status = malformedOutput || !currentResult.messages.some((message) => message.role === "assistant") ? "failed" : "completed";
+			if (currentResult.status === "failed") currentResult.errorCode = "subagent_malformed_output";
 		}
 		if (isAdvisory && reviewRound > 0 && !wasAborted) {
 			const failed = isFailedResult(currentResult);
@@ -664,6 +669,8 @@ async function runSingleAgent(
 			if (failed) return advisoryTextResult(agentName, agent.source, task, step, `${agentName} produced advisory fallback; continuing without blocking.`);
 		}
 		return currentResult;
+	} catch {
+		return createUnstartedResult(agentName, task, step, "failed");
 	} finally {
 		if (tmpPromptPath) {
 			try {
@@ -945,11 +952,7 @@ export default function (pi: ExtensionAPI) {
 				const successCount = results.filter((r) => !isFailedResult(r)).length;
 				const summaries = results.map((r) => {
 					const output = truncateParallelOutput(getResultOutput(r));
-					const status =
-						isFailedResult(r) && r.stopReason && r.stopReason !== "end"
-							? `${r.status} (${r.stopReason})`
-							: r.status;
-					return `### [${r.agent}] ${status}\n\n${output}`;
+					return `### [${r.agent}] ${r.status}\n\n${output}`;
 				});
 				return {
 					content: [
@@ -981,7 +984,7 @@ export default function (pi: ExtensionAPI) {
 						content: [
 							{
 								type: "text",
-								text: truncateModelOutput(`Agent ${result.stopReason || result.status}: ${errorMsg}`),
+								text: truncateModelOutput(errorMsg),
 							},
 						],
 						details: makeDetails("single")([result]),

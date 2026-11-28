@@ -35,6 +35,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
+from easyicu.api.concepts import registered_definition_versions
 from easyicu.concept.availability_signal import (
     ConceptAvailabilityRecord,
     table_availability,
@@ -682,7 +683,7 @@ def _variants(key: str) -> list[str]:
     )
 
 
-def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
+def _lookup_concept(params: GetParams, ctx: ToolContext) -> ToolResult:
     profile = _profile(ctx)
     key = params.key.strip()
     with availability_source_snapshot(profile.schema_database):
@@ -699,6 +700,25 @@ def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
             "variants": _variants(key),
         },
     )
+
+
+def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
+    result = _lookup_concept(params, ctx)
+    if result.status == "error":
+        return result
+    data = result.data if isinstance(result.data, dict) else {}
+    key, database = data.get("key"), data.get("database")
+    if not all(isinstance(value, str) and value.strip() for value in (key, database)):
+        return ToolResult(
+            status="error",
+            error_code="pe_invalid_concept_reply",
+            summary="The concept lookup returned invalid metadata.",
+        )
+    versions = registered_definition_versions(key, database)
+    if versions and data.get("available"):
+        data["definition_versions"] = versions
+        data["definition_versions_parameter"] = "ConceptColumn.definition_versions"
+    return result
 
 
 def _outcomes(params: EmptyParams, ctx: ToolContext) -> ToolResult:
@@ -1591,7 +1611,19 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     hours = params.landmark_hours
-    if hours is not None and not 1 <= hours <= 72:
+    if hours is not None and any(
+        hours >= endpoint.horizon_days * 24
+        and {endpoint.event_concept, endpoint.followup_concept}.intersection(keys)
+        for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
+    ):
+        return ToolResult(
+            status="error",
+            error_code="pe_landmark_horizon",
+            summary="Choose a later endpoint or set landmark_hours before the outcome horizon.",
+        )
+    # The population-context record supports a narrower range than outcome landmarks.
+    population_context_supported = hours is None or 1 <= hours <= 72
+    if not population_context_supported and not outcomes:
         return _error("Use a landmark between 1 and 72 hours.")
     if (params.population.los_min_hours or 0) > (hours or 0):
         return ToolResult(
@@ -2204,9 +2236,13 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     )
     stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
     database = ctx.source["database"]
-    result.data.update(
-        builder_context_fields(database, params, result.data, stamp, event)
-    )
+    if population_context_supported:
+        result.data.update(
+            builder_context_fields(database, params, result.data, stamp, event)
+        )
+    else:
+        result.data.pop("observation_semantics_audit", None)
+        result.data.pop("registered_exact_zero_counts", None)
     return result
 
 

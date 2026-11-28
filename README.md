@@ -54,6 +54,7 @@ will not change the outcome. Ask for the analysis results only, or rephrase the 
 The official public demo databases (MIMIC-IV, MIMIC-III and eICU demos from
 PhysioNet) can be downloaded inside the app, so you can try every step before
 connecting your own data.
+Follow the [five-minute quickstart](docs/quickstart.md) to run the MIMIC-IV demo.
 
 **What stays local and what the model receives.** Extraction, review and
 analysis run on your computer, and patient-level rows stay there. When model

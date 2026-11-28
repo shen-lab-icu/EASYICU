@@ -41850,7 +41850,7 @@
       "sub_var": "medication",
       "val_var": "event_txt",
           "index_var": "charttime",
-      "regex": "(?i)(?:^|[^a-z0-9])(?:aspirin|bromfenac|celecoxib|diclofenac|diflunisal|etodolac|fenoprofen|flurbiprofen|ibuprofen|indomethacin|ketoprofen|mefenamic acid|meloxicam|nabumetone|naproxen|nepafenac|oxaprozin|piroxicam|sulindac|tolmetin|ketorolac|toradol)(?:$|[^a-z0-9])",
+      "regex": "(?i)(?:^|[^a-z0-9])(?:bromfenac|celecoxib|diclofenac|diflunisal|etodolac|fenoprofen|flurbiprofen|ibuprofen|indomethacin|ketoprofen|mefenamic acid|meloxicam|nabumetone|naproxen|nepafenac|oxaprozin|piroxicam|sulindac|tolmetin|ketorolac|toradol)(?:$|[^a-z0-9])",
       "extra_vars": [
         "event_txt",
         "emar_id",
