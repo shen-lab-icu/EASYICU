@@ -6844,6 +6844,16 @@ class ConceptResolver:
             lower = definition.minimum if definition.minimum is not None else -np.inf
             upper = definition.maximum if definition.maximum is not None else np.inf
             combined = combined[combined[concept_name].between(lower, upper)]
+
+        if is_id_tbl_target and concept_name == "weight":
+            # Validate converted kilograms before ranking sources and reducing the stay.
+            values = combined[concept_name]
+            if definition.minimum is not None:
+                values = values.mask(values.lt(definition.minimum))
+            if definition.maximum is not None:
+                values = values.mask(values.gt(definition.maximum))
+            combined[concept_name] = values
+
         if _select_channels:
             from .source_channel import RANK_COLUMN, select_preferred_channel
 
