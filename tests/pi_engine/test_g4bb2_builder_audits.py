@@ -331,3 +331,56 @@ def test_recorded_method_definitions_use_all_applied_disclosures(
 def test_repeated_windows_keep_each_audit_slot(build_events, key, field):
     result = build_events(repeat=key)
     assert len(result[field]) == 2
+
+
+@pytest.mark.parametrize(
+    ("hours", "outcome", "extra"),
+    [(0.5, "mort_28d", None), (73, "mort_28d", "rrt"), (73, "los_icu", "kdigo_aki")],
+)
+def test_outside_context_window_suppresses_definition_disclosure(
+    synthetic, monkeypatch, hours, outcome, extra
+):
+    fallback = tools_data._load_column
+
+    def load(column, database, source, id_col, selected, **kwargs):
+        if column.key not in {"rrt", "kdigo_aki"}:
+            return fallback(column, database, source, id_col, selected)
+        values = pd.DataFrame({id_col: selected, column.key: [1] * len(selected)})
+        if column.key == "rrt":
+            values.attrs["event_hours"] = pd.Series(2.0, index=selected)
+        else:
+            values.attrs["observed"] = pd.DataFrame(
+                {"creatinine": True, "urine": False, "rrt": False}, index=selected
+            )
+        return values, None
+
+    monkeypatch.setattr(tools_data, "_load_column", load)
+    concepts = [{"key": "age"}]
+    if extra:
+        column = {
+            "key": extra,
+            "window": {"start_hours": 0, "end_hours": 24},
+            "aggregation": "max",
+        }
+        if extra == "kdigo_aki":
+            column["missing_components"] = "available_criteria"
+        concepts.append(column)
+
+    data = call(
+        synthetic,
+        "data_build_table",
+        name="outside_context",
+        landmark_hours=hours,
+        concepts=concepts,
+        outcomes=[outcome],
+    )
+    assert "population_context" not in data
+    receipt = receipts.read_builder_definitions(synthetic)[0]
+    assert not {
+        "population_context",
+        "observation_semantics_audit",
+        "registered_exact_zero_counts",
+    } & receipt.keys()
+    for definitions in (data["definitions"], receipt["definitions"]):
+        assert definitions
+        assert all(not {"source_support", "timing"} & row.keys() for row in definitions)

@@ -2095,9 +2095,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     )
                 key, values = column.key, table[name]
                 first = owner.pop("event_hours", None)
-                if mode and mode != "coalesced":
+                if population_context_supported and mode and mode != "coalesced":
                     owner["source_support"] = "aki_criteria"
-                elif semantics in {"positive_only_event", "missing_is_unknown"}:
+                elif population_context_supported and semantics in {"positive_only_event", "missing_is_unknown"}:
                     owner["source_support"] = semantics
                     clock = table[id_col].map(first if first is not None else {})
                     if first is not None:
@@ -2112,7 +2112,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         ):
                             candidates.add(key)
                     event_audits[name] = _event_audit(values, clock, hours or 0, ctx)
-                elif values.dtype.kind in "iuf":
+                elif population_context_supported and values.dtype.kind in "iuf":
                     source_concept = CONCEPT_OUTPUT_LOAD_SOURCES.get(
                         key, COMPOSITE_CONCEPT_OUTPUT_SOURCES.get(key, key)
                     )
@@ -2160,7 +2160,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 rules["landmark"].update(
                     time_columns=time_columns, icu_death_time_kind=timing
                 )
-            event = _binding_event(ctx, params, relative.as_posix(), candidates)
+            event = (
+                _binding_event(ctx, params, relative.as_posix(), candidates)
+                if population_context_supported
+                else None
+            )
             non_missing = {key: int(table[key].count()) for key in keys}
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
