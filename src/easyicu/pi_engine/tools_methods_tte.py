@@ -69,7 +69,7 @@ class MSMSpec(TrialSpec):
     outcome: Column = Field(serialization_alias="outcome_column")
     confounder_history: tuple[Column, ...] = Field(min_length=1, max_length=24)
     baseline: tuple[Column, ...] = Field((), max_length=24, serialization_alias="baseline_columns")
-    treatment_lags: tuple[Lag, ...] = Field((1,), min_length=1, max_length=24)
+    treatment_lags: tuple[Lag, ...] = Field((1,), max_length=24)
     confounder_lags: tuple[tve.Lag, ...] = Field((0,), min_length=1, max_length=24)
     intervals: StrictInt = Field(ge=2, le=24)
     interval_hours: FiniteFloat = Field(gt=0)
@@ -233,7 +233,14 @@ def _msm(params, ctx):
     terms = [*model.baseline, *model.confounder_history]
     for _, panel in frame.groupby(model.period):
         m._check_binary_terms(panel, terms, ctx)
-    fit = fit_longitudinal_msm(frame, spec)
+    try:
+        fit = fit_longitudinal_msm(frame, spec)
+    except tve.GMethodError as exc:
+        raise m._MethodError(
+            "The declared method could not run on the workspace table; see data.",
+            error_class=m.exception_label(exc),
+            cause=exc.code,
+        ) from exc
     if fit.diagnostics["weight_ess"].min() < m._minimum(ctx):
         raise m._small_cell()
     count = partial(m._count, ctx=ctx)
