@@ -17,10 +17,7 @@ import pandas as pd
 from pandas.api.indexers import BaseIndexer
 
 from easyicu.utils.thresholds import ge, gt, le, lt
-from easyicu.urine_weight_linkage import (
-    resolve_keyed_unique_weights,
-    resolve_unkeyed_single_entity_weight,
-)
+from easyicu.urine_weight_linkage import attach_urine_weights
 
 
 DAILY_COLUMNS = [
@@ -152,7 +149,7 @@ def on_receipt_grid(hours):
     return np.round(np.asarray(hours, dtype=float) * RECEIPT_GRID_PER_H) / RECEIPT_GRID_PER_H
 
 
-def source_availability(frame, ids, time, interval):
+def source_availability(frame, ids, time, interval, *, defer_gaps=False):
     """Keep the latest contributing record time across hourly source pooling."""
     frame = frame.loc[frame.urine.notna()]
     receipts = frame[ids + [time]].copy()
@@ -167,8 +164,17 @@ def source_availability(frame, ids, time, interval):
     receipts = receipts.groupby(ids + [time], as_index=False).agg(
         {'_urine_available_at': 'max', '_urine_first_at': 'min', '_urine_chart_at': 'max'},
     )
-    receipts['_urine_gap_h'] = receipts['_urine_first_at'] - receipts.groupby(ids)['_urine_chart_at'].shift()
-    return receipts.drop(columns=['_urine_first_at', '_urine_chart_at'])
+    return receipts if defer_gaps else retained_source_gaps(receipts, ids, time)
+
+
+def retained_source_gaps(frame, ids, time):
+    """Measure gaps between the retained buckets' raw endpoints."""
+    endpoints = ["_urine_first_at", "_urine_chart_at"]
+    retained = frame.loc[frame[endpoints[0]].notna(), [*ids, time, *endpoints]]
+    retained = retained.sort_values([*ids, time])
+    previous = retained.groupby(ids, sort=False)[endpoints[1]].shift()
+    frame["_urine_gap_h"] = retained[endpoints[0]] - previous
+    return frame.drop(columns=endpoints)
 
 
 class _CollectionIndexer(BaseIndexer):
@@ -305,18 +311,7 @@ def descriptive_windows(
         receipt_cols = [c for c in ('_urine_available_at', '_urine_gap_h') if c in urine]
         receipts = urine.groupby(ids + [time_col], as_index=False)[receipt_cols].max()
         data = data.merge(receipts, on=ids + [time_col], how='left', validate='one_to_one')
-    common_ids = [c for c in ids if c in weight]
-    if common_ids and "weight" in weight:
-        keyed = resolve_keyed_unique_weights(weight, id_columns=common_ids)
-        data = data.merge(keyed, on=common_ids, how="left", validate="many_to_one")
-    else:
-        resolution = resolve_unkeyed_single_entity_weight(data, weight, urine_id_columns=ids)
-        data["weight"] = resolution.weight if resolution.weight is not None else np.nan
-    # Preserve the descriptive API's existing omission of unweighted stays
-    # whenever at least one stay has a usable weight.
-    weight_ok = pd.to_numeric(data.weight, errors="coerce").gt(0)
-    if weight_ok.any():
-        data = data.loc[weight_ok].reset_index(drop=True)
+    data = attach_urine_weights(data, weight, ids, time_col)
     width = pd.Timedelta(interval or pd.Timedelta(hours=1)).total_seconds() / 3600
     times = time_hours(data[time_col])
     # Fill positional arrays per stay, then publish each column once. Keep
