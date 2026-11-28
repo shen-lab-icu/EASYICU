@@ -2,6 +2,7 @@
 from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping
+from contextlib import suppress
 from contextvars import ContextVar
 from functools import cached_property
 import http.client
@@ -295,9 +296,8 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             else:  # Keep what the agent saw for diagnosis; the replay stays success-only.
                 self.failed_calls.append({**call, **{k: result.get(k) for k in ("error_code", "summary", "guard", "data")}})
             return result
-        except Exception as exc:
-            err = type(exc).__name__
-            return {"status": "error", "error_code": err, "summary": f"Tool dispatch failed ({err}).", "data": {}, "files": [], "guard": "blocked"}
+        except Exception:
+            return {"status": "error", "error_code": "pe_tool_failed", "summary": "Tool dispatch failed.", "data": {}, "files": [], "guard": "blocked"}
 
     @cached_property
     def source(self) -> dict[str, str]:
@@ -518,8 +518,14 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         if res is None or res.returncode != 0 or not res.stdout:
             gw.failure = "codex_bridge_failed"
             if res is not None and res.stderr:  # redacted tail only: long opaque strings and URL credentials removed
+                from easyicu.research_agent.authority import filesystem
                 tail = re.sub(rb"//[^@/\s]+@", b"//<cred>@", re.sub(rb"[A-Za-z0-9_\-\.=]{40,}", b"<redacted>", res.stderr[-2000:]))
-                (gw.run / "bridge" / "codex_bridge.stderr.tail").write_bytes(tail)
+                tail = tail.decode(errors="replace").encode()
+                with suppress(OSError, filesystem.AuthorityFilesystemError):
+                    private = gw.run / "private"
+                    private.mkdir(mode=0o700, exist_ok=True)
+                    with filesystem.AnchoredDirectory.open(private) as directory:
+                        directory.replace_bytes("codex_bridge.stderr.tail", tail)
             gw.audit(gw.event_sink, {"type": "provider.error", "timestamp": gw.utc_now(), "provider": "openai-codex", "code": None if res is None else res.returncode})
             self._send(502, "application/json", b'{"error":"codex_bridge_failed"}')
             return

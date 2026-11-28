@@ -283,7 +283,7 @@ def _assert_tool_results(outputs, rounds):
         if result["status"] != "ok" and name != "pe_sandbox_run_python":
             pytest.fail(f"{name} failed: {result.get('error_code')}", pytrace=False)
     source, concept, build, describe = outputs[:4]
-    aggregate, rows, file, raw = outputs[4:8]
+    aggregate, rows, file, raw, record = outputs[4:9]
     assert source["data"]["bound_source"]["database"] == "eicu"
     assert concept["data"]["key"] == "age"
     assert build["data"]["n_rows"] == 50
@@ -309,8 +309,8 @@ def _assert_tool_results(outputs, rounds):
     assert rows["error_code"] == "sandbox_output_rejected"
     assert file["error_code"] == "sandbox_artifact_blocked"
     assert raw["error_code"] == "sandbox_failed"
-    assert raw["data"] == {"error_class": "FileNotFoundError"}
-    assert "results/result_tables.json" in outputs[8]["files"]
+    assert raw["data"] == {"error_class": "ScriptCrash"}
+    assert "results/result_tables.json" in record["files"]
     if len(outputs) > 9:
         paper, export = outputs[9:]
         assert "manuscript/manuscript.pdf" in paper["files"]
