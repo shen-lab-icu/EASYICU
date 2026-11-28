@@ -374,9 +374,14 @@ def test_review_subagent_channels(mode, tmp_path, monkeypatch):
         "role": "assistant",
         "stopReason": "error",
         "errorMessage": error,
-        "usage": dict.fromkeys(
-            ("input", "output", "cacheRead", "cacheWrite", "totalTokens", "cost"), 0
-        ),
+        "usage": {
+            "input": 0,
+            "output": 0,
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "totalTokens": 0,
+            "cost": {"total": 0},
+        },
         "content": [{"type": "text", "text": partial}],
     }
     event = json.dumps({"type": "message_end", "message": message})
