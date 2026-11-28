@@ -346,9 +346,11 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             return
         usage = {"input_tokens": raw.get("input_tokens"), "output_tokens": raw.get("output_tokens"), "cached_input_tokens": (raw.get("input_tokens_details") or {}).get("cached_tokens", 0), "reasoning_output_tokens": (raw.get("output_tokens_details") or {}).get("reasoning_tokens", 0)}
         self.events.consume(json.dumps({"type": "provider.receipt", "model": self.model}))
-        before = self.events.total
         self.events.consume(json.dumps({"type": "turn.completed", "usage": usage}))
-        if (actual := self.events.total - before) > 0:
+        if (
+            all(type(tokens) is int and tokens >= 0 for tokens in usage.values())
+            and (actual := usage["input_tokens"] + usage["output_tokens"]) > 0
+        ):
             self.budget.remaining += reserved - actual
             if actual > reserved:
                 self.failure = "provider_usage_exceeded_reservation"
