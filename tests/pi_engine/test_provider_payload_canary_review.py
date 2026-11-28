@@ -304,19 +304,20 @@ def test_table_one_schema_hints(case, field, tmp_path, monkeypatch):
         assert all(value not in output for value in [*groups, *categories, CELL])
 
 
-def test_review_optional_window_empty_key(tmp_path, monkeypatch):
+@pytest.mark.parametrize("extra_key", ["", " ", "unowned-window-field"])
+def test_review_optional_window_extra_key(extra_key, tmp_path, monkeypatch):
     cell = "PaprikaRound3Canary"
     gateway = _setup_gateway(
         tmp_path, monkeypatch, {BUILD}, source={"database": "eicu"}
     )
-    args = {"concepts": [{"key": "age", "window": {"": cell}}]}
+    args = {"concepts": [{"key": "age", "window": {extra_key: cell}}]}
     with canary._serve(gateway):
         output = _dispatch(gateway, BUILD, args)
     result = json.loads(output)
     assert result["error_code"] == "pe_invalid_arguments" and cell not in output
+    assert result["guard"] == "passed"
     fields = result["data"]["invalid_fields"]
-    if "concepts[].window.: Expected null. extra_forbidden" in fields:
-        pytest.xfail("lane E backlog: empty key in an optional window path")
+    assert "concepts[].window.: Expected null. extra_forbidden" not in fields
     assert "concepts[].window: Expected object or null. extra_forbidden" in fields
 
 
