@@ -31,6 +31,7 @@ from easyicu.research_agent.reporting.manuscript_literature import verify_litera
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
+    manuscript_section_key,
     manuscript_section_specs,
 )
 from easyicu.research_agent.reporting.reporting_checklist import build_record_checklist, build_strobe_checklist
@@ -76,6 +77,14 @@ _BIB_DELIM = re.compile(r'\\\\|\\[{}"]|[{}()"]')
 _BIB_FIELD = re.compile(r'\s*([\w-]+)\s*=\s*')
 _BIB_PART = re.compile(r'[^\s,{}"=()#%]+')
 _BACKGROUND = re.compile(r"^##[ \t]+(?:Introduction|Background|引言|背景)[ \t]*\r?\n+\s*(?!#{1,2}\s)\S", re.M | re.I)
+_CLOSED_FENCE = re.compile(
+    r"(?m)^ {0,3}(?:(`{3,})[^`\n]*\n(?s:.*?)^ {0,3}\1`*"
+    r"|(~{3,})(?!~)[^\n]*\n(?s:.*?)^ {0,3}\2~*)[ \t]*$"
+)
+_REPAIR_BOUNDARY = re.compile(
+    r"(?m)^ {0,3}(?:#{1,2}(?=[ \t]|$)|`{3,}[^`\n]*$|~{3,}"
+    r"|(?!(?:#{1,6}|[-+*>])(?=[ \t]|$))\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*$)"
+)
 
 
 class RecordResultsParams(BaseModel):
@@ -117,7 +126,12 @@ class WriteManuscriptParams(BaseModel):
 
 class _SectionCheckpoint(WriteManuscriptParams):
     sections: ManuscriptSections
+    patch_sections: None = None
     rendered: ManuscriptSections
+
+    def model_post_init(self, __context: Any) -> None:
+        if any(not text.strip() for key, text in self.rendered if key != "conclusion"):
+            raise ValueError("Missing rendered manuscript section")
 
 
 class LiteratureSearchParams(BaseModel):
@@ -942,14 +956,34 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     patch = params.patch_sections
     specs = {spec.key: spec for spec in manuscript_section_specs()}
+    if patch is not None and params.model_fields_set - {"patch_sections"}:
+        return _error("invalid_manuscript_patch", "Supply only patch_sections.")
+    if patch and "conclusions" in patch and "conclusion" not in patch:
+        patch = dict(patch)
+        patch["conclusion"] = patch.pop("conclusions")
     if (params.sections is None) == (patch is None) or set(patch or ()) - specs.keys():
         return _error("invalid_manuscript_patch", "Invalid draft or patch selection.")
-    for key, body in (patch or {}).items():
-        heading, _, content = _ensure_section_heading(specs[key], body).partition("\n")
-        text = heading.removeprefix("# ") if key == "title" else content
-        repeated = re.search(r"(?m)^ {0,3}#{1,2}(?=[ \t]|$)", content)
-        if not text.strip() or repeated or len(body.encode(errors="replace")) > 64_000:
+    repairs = {}
+    for key, raw in (patch or {}).items():
+        body = "\n".join(raw.splitlines()).strip()
+        first, _, rest = body.partition("\n")
+        if key == "title":
+            rendered = _ensure_section_heading(specs[key], body)
+            text = rendered.partition("\n")[0].strip("# \t")
+            scan = rest if first.startswith(("# ", "#\t")) else body
+            if first.startswith(("```", "~~~")):
+                scan = first
+        else:
+            heading = re.fullmatch(r"##[ \t]+(.+?)(?:[ \t]+#+)?", first)
+            if heading and manuscript_section_key(heading[1]) == key:
+                body = rest.strip()
+            scan = text = body
+            rendered = f"## {specs[key].section_name}\n\n{body}"
+        if len(raw.encode(errors="replace")) > 64_000 or not text:
             return _error("invalid_manuscript_patch", "Invalid section repair prose.")
+        if _REPAIR_BOUNDARY.search(_CLOSED_FENCE.sub("\n", scan)):
+            return _error("invalid_manuscript_patch", "Invalid section repair prose.")
+        repairs[key] = rendered
 
     with _workspace_lock(ctx.workspace):
         previous = {}
@@ -970,7 +1004,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
         try:
             prose = params.sections.model_dump() | (patch or {})
             selected = prose if patch is None else patch
-            sections = {
+            sections = repairs or {
                 key: _ensure_section_heading(specs[key], prose[key]) for key in selected
             }
             sections.update(
@@ -1009,8 +1043,11 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                                 (stage / name).write_bytes(source.read())
                                 pdf_figures.append((figure.stem.replace("_", " "), name))
                     tex_path = stage / "manuscript.tex"
+                    pdf_md = _CLOSED_FENCE.sub(
+                        lambda block: block[0].replace("\n#", "\n #"), markdown
+                    )
                     tex_path.write_text(scaffold_to_latex(
-                        markdown=markdown, title=title, authors=params.authors,
+                        markdown=pdf_md, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
                         figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
