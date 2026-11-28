@@ -199,6 +199,7 @@ const RESEARCH_TOOL_NAMES = Object.freeze(
 const ALL_TOOL_NAMES = Object.freeze(TOOL_CATALOG.map((entry) => entry.name));
 
 const sessions = new Map();
+const planAuthority = Symbol.for("easyicu.pi.planDigest");
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
 globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
@@ -938,6 +939,8 @@ function hostTool(sessionId, definition, engineEntry = null) {
       }
       if (engineEntry) {
         researchContext?.finishTool(contextToken);
+        if (definition.name === "pe_spec_freeze" && ["passed", "redacted"].includes(result.guard) && result.data?.plan_digest)
+          (sessions.get(sessionId).frozenPlans ??= new Set()).add(result.data.plan_digest);
         return { content: [{ type: "text", text: JSON.stringify(result) }], details: { status: result.status, code: result.error_code || "pe_tool_result", summary: result.summary, owner: "easyicu.pi_engine" }, isError: result.status !== "ok" };
       }
       researchContext?.finishTool(contextToken,
@@ -1464,7 +1467,7 @@ async function createSession(params) {
       tool.definition.executionMode = "sequential";
       const execute = tool.definition.execute;
       tool.definition.execute = (...args) => {
-        const { runReceiptPath, boundDatabases } = sessions.get(externalId) ?? {};
+        const { runReceiptPath, boundDatabases, frozenPlans } = sessions.get(externalId) ?? {};
         if (args[1]?.confirm_point === "data_source" && !boundDatabases?.split(",").some(db => db.trim()))
           throw new Error("No database is authorized for this turn.");
         const bindings = {
@@ -1477,11 +1480,14 @@ async function createSession(params) {
           if (value === undefined) delete process.env[key];
           else process.env[key] = value;
         };
+        const previousPlan = globalThis[planAuthority];
         try {
+          globalThis[planAuthority] = [...(frozenPlans ?? [])].at(-1);
           for (const [key, value] of Object.entries(bindings)) setEnv(key, value);
           // The headless questionnaire accesses the environment synchronously.
           return execute(...args);
         } finally {
+          globalThis[planAuthority] = previousPlan;
           for (const [key, value] of previous) setEnv(key, value);
         }
       };
@@ -1676,6 +1682,7 @@ async function promptSession(requestId, params) {
     record.runPidsFile = "";
     record.runReceiptPath = "";
     record.boundDatabases = "";
+    delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
   }
@@ -1791,6 +1798,7 @@ async function regenerateSession(requestId, params) {
     record.runPidsFile = "";
     record.runReceiptPath = "";
     record.boundDatabases = "";
+    delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
   }
