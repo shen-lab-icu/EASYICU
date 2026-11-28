@@ -3208,6 +3208,11 @@ class ConceptResolver:
         from .source_channel import validate_sources as _validate_channel_sources
 
         _select_channels = _validate_channel_sources(definition, sources)
+        # Keep source timestamps through ranking and mixed-window union.
+        preserve_source_clock = not align_to_admission and concept_name in {
+            "miiv": ("crea",),
+            "mimic": ("po2", "fio2", "mech_vent"),
+        }.get(config.name.removesuffix("_demo"), ())
         # A static concept (weight) selects its channel once per patient.
         _channel_per_stay = getattr(definition, "target", None) == "id_tbl"
         if _select_channels:
@@ -3717,6 +3722,8 @@ class ConceptResolver:
                             source.params.get(_key)
                             for _key in ("excluded_statuses", "exclude_regex", "require_regex", "require_empty_var", "deduplicate_by", "source_item_columns", "specimen_status")
                         ):
+                            _can_inline_callback = False
+                        if preserve_source_clock:
                             _can_inline_callback = False
                         if signed_sum_bounds and interval is None:
                             # Preserve native timestamps when no grid is requested.
@@ -5418,6 +5425,7 @@ class ConceptResolver:
             db_name = data_source.config.name if hasattr(data_source, 'config') and hasattr(data_source.config, 'name') else ''
             if (
                 db_name in ['mimic', 'mimic_demo']
+                and not preserve_source_clock
                 and source_index_column
                 and source_index_column in frame.columns
                 and pd.api.types.is_datetime64_any_dtype(frame[source_index_column])
@@ -5923,7 +5931,7 @@ class ConceptResolver:
                 has_numeric = 'numeric' in col_types.values()
                 has_datetime = 'datetime' in col_types.values()
                 
-                if has_numeric and has_datetime:
+                if has_numeric and has_datetime and not preserve_source_clock:
                     if DEBUG_MODE:
                         print(f"   🔧 [MIMIC-III] 时间列类型不一致: {col_types}, 需要转换 datetime → numeric")
                     
@@ -5991,7 +5999,11 @@ class ConceptResolver:
             # relative-hour numerics and absolute datetimes. Converting the whole
             # object column with pd.to_datetime() would reinterpret numeric hours
             # as Unix epoch timestamps, producing huge negative relative times.
-            if 'charttime' in combined.columns and combined['charttime'].dtype == 'object':
+            if (
+                not preserve_source_clock
+                and 'charttime' in combined.columns
+                and combined['charttime'].dtype == 'object'
+            ):
                 raw_charttime = combined['charttime'].copy()
                 numeric_like_mask = raw_charttime.map(
                     lambda value: (
@@ -6942,6 +6954,11 @@ class ConceptResolver:
                 id_vars=id_columns,
                 index_var=index_column,
                 dur_var='dur_var',
+                dur_unit=(
+                    combined_dur_unit
+                    if preserve_source_clock and not get_dur_var_unit(combined)
+                    else None
+                ),
                 # The grid this table was loaded for. The raw cache compares it
                 # with each request; it is never derived from the rows.
                 interval=interval,

@@ -14,6 +14,7 @@
   See `docs/extraction_resource_strategy.md`, item 12.
 
 ### Fixes
+- Preserve absolute source clocks for MIMIC-IV eGFR and MIMIC-III P/F and ventilation windows, and clip MIMIC-IV ventilation durations by ICU overlap on unaligned requests (#742).
 
 - vancomycin_piperacillin_tazobactam is opt-in, as documented; it was erroneously in the default medications group (released v0.1.4 kept it in the opt-in diuretic_nephrotoxin module, so no public release exported it by default).
 
