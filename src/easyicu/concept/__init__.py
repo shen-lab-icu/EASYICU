@@ -6832,7 +6832,10 @@ class ConceptResolver:
                 combined = _floor_point_windows_to_interval(
                     combined, index_column, interval
                 )
-        
+        if kwargs.get("_native_source_channel"):
+            lower = definition.minimum if definition.minimum is not None else -np.inf
+            upper = definition.maximum if definition.maximum is not None else np.inf
+            combined = combined[combined[concept_name].between(lower, upper)]
         if _select_channels:
             from .source_channel import RANK_COLUMN, select_preferred_channel
 
@@ -6847,6 +6850,7 @@ class ConceptResolver:
                     maximum=definition.maximum,
                     time_in_hours=align_to_admission,
                     per_stay=_channel_per_stay,
+                    native_time=bool(kwargs.get("_native_source_channel")),
                 )
 
         native_urine_receipts = None
@@ -8522,7 +8526,15 @@ class ConceptResolver:
         # This is critical for vaso60-type concepts where interval="00:01:00" (1 minute)
         # ensures rate data is loaded at fine granularity before being aggregated by callback
         sub_interval = definition.interval if definition.interval is not None else interval
-        
+        native_pressure = sub_interval is None and definition.callback in {
+            "diastolic_shock_index",
+            "modified_shock_index",
+            "pulse_pressure",
+            "shock_index",
+        }
+        if native_pressure:
+            sub_kwargs["_native_source_channel"] = True
+
         # 🔥 CRITICAL: 内部递归调用必须使用 r_compatible=False
         # 否则会返回 DataFrame 而不是 Dict[str, ICUTable]，导致后续处理失败
         # 🔥 优化：使用缓存以避免重复加载相同的子概念（如 fio2 被 pafi 和 safi 共享）
@@ -8534,7 +8546,7 @@ class ConceptResolver:
             sub_names,
             data_source,
             merge=False,
-            aggregate=aggregate_mapping,
+            aggregate=False if native_pressure else aggregate_mapping,
             patient_ids=patient_ids,
             verbose=verbose,
             interval=sub_interval,  # Use concept's own interval (1min for vaso60 concepts)
@@ -8554,6 +8566,19 @@ class ConceptResolver:
         # 🔧 FIX 2026-03-10: Also handle WinTbl/TsTbl which don't inherit from ICUTable
         if isinstance(sub_tables, ICUTable) or (hasattr(sub_tables, 'data') and not isinstance(sub_tables, dict)):
             sub_tables = {sub_names[0]: sub_tables}
+
+        if native_pressure:
+            # Reduce coincident readings before the callback joins the operands.
+            from ..io.ts_utils import aggregate_data
+
+            for name, table in sub_tables.items():
+                if not table.data.empty:
+                    table.data = aggregate_data(
+                        table.data,
+                        [*table.id_columns, table.index_column],
+                        aggregate_mapping[name],
+                        name,
+                    )
 
         # Standardize time column names for eICU BEFORE passing to callbacks
         # eICU uses different time column names (labresultoffset, observationoffset, etc.)
