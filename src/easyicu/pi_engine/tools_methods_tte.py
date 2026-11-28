@@ -233,7 +233,14 @@ def _msm(params, ctx):
     terms = [*model.baseline, *model.confounder_history]
     for _, panel in frame.groupby(model.period):
         m._check_binary_terms(panel, terms, ctx)
-    fit = fit_longitudinal_msm(frame, spec)
+    try:
+        fit = fit_longitudinal_msm(frame, spec)
+    except tve.GMethodError as exc:
+        raise m._MethodError(
+            "The declared method could not run on the workspace table; see data.",
+            error_class=m.exception_label(exc),
+            cause=exc.code,
+        ) from exc
     if fit.diagnostics["weight_ess"].min() < m._minimum(ctx):
         raise m._small_cell()
     count = partial(m._count, ctx=ctx)
