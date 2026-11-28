@@ -9,12 +9,33 @@ const HERE_FILE = fileURLToPath(import.meta.url);
 const modelId = process.env.PI_ENGINE_MODEL || "gpt-6-luna", thinkingLevel = process.env.PI_ENGINE_EFFORT || "medium";
 const cwd = process.cwd(), agentDir = "/runtime/home/pi";
 const BRIDGE_ERR = '{"status":"error","summary":"bridge_unavailable","data":{},"files":[],"guard":"blocked"}';
+delete process.env.EASYICU_PI_PLAN_DIGEST;
+const planAuthority = Symbol.for("easyicu.pi.planDigest"), frozenPlans = new Set();
+function bindFrozenPlan(text) {
+  let result;
+  try { result = JSON.parse(text); } catch { return text; }
+  const { sha256: frozen, plan_binding: binding } = result?.data ?? {};
+  if (!binding) return text;
+  delete result.data.plan_binding;
+  const sources = binding[1];
+  const hasDatabase = Array.isArray(sources) && sources.some(row => Array.isArray(row) && row[0] === "database" && typeof row[1] === "string" && row[1].trim());
+  if (result?.status !== "ok" || !["passed", "redacted"].includes(result.guard) || !binding[0] || !hasDatabase || typeof frozen !== "string" || !/^[0-9a-f]{64}$/.test(frozen)) return JSON.stringify(result);
+  const digest = createHash("sha256").update(JSON.stringify([binding[0], sources, frozen])).digest("hex");
+  // Retrying an older immutable freeze must leave the current plan in force.
+  if (!frozenPlans.has(digest)) Reflect.set(globalThis, planAuthority, digest);
+  frozenPlans.add(digest);
+  if (digest === Reflect.get(globalThis, planAuthority)) result.data.plan_digest = digest;
+  return JSON.stringify(result);
+}
 const callToolBridge = (name, args) => new Promise((resolve) => {
   const payload = JSON.stringify({ name, arguments: args ?? {} });
   const req = http.request({ socketPath: process.env.EASYICU_PI_GATEWAY_SOCK || "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
     const chunks = [];
     res.on("data", (c) => chunks.push(c));
-    res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    res.on("end", () => {
+      const text = Buffer.concat(chunks).toString("utf8");
+      resolve(name === "pe_spec_freeze" ? bindFrozenPlan(text) : text);
+    });
     res.on("error", () => resolve(BRIDGE_ERR));
   });
   req.on("error", () => resolve(BRIDGE_ERR));
@@ -67,6 +88,8 @@ export default function registerBridgeExtension(pi) {
   const catalogPath = process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json";
   if (!fs.existsSync(catalogPath)) return;
   for (const e of matchRoleTools(JSON.parse(fs.readFileSync(catalogPath, "utf8")), process.env.EASYICU_PI_SUBAGENT_TOOLS)) {
+    // Freeze authority belongs to the research session that performs confirmation.
+    if (e.name === "pe_spec_freeze") continue;
     pi.registerTool({
       name: e.name, label: e.name, description: e.description || e.name,
       parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
@@ -74,18 +97,12 @@ export default function registerBridgeExtension(pi) {
     });
   }
 }
-// Thin equivalent of ShellBudgetGuard token budget (src/easyicu/webserver/pi_copilot/node_app/src/shell-budget.mjs:44,:66,:226; main.mjs:38,:1510).
 function parseTokenBudget() {
   const raw = process.env.EASYICU_PI_TOKEN_BUDGET;
   if (raw === undefined) return null;
   const budget = Number(raw);
   if (/\D/.test(raw) || !Number.isSafeInteger(budget) || budget <= 0) throw new Error("Invalid EASYICU_PI_TOKEN_BUDGET");
   return budget;
-}
-function sessionConsumedTokens(session) {
-  const total = session?.getSessionStats?.()?.tokens?.total;
-  if (Number.isFinite(total) && total >= 0) return total;
-  return (session?.messages ?? []).reduce((s, m) => s + (m?.role === "assistant" && Number.isFinite(m.usage?.totalTokens) ? m.usage.totalTokens : 0), 0);
 }
 function recordStopReason(reason, env = process.env) {
   const p = env.EASYICU_RUN_RECEIPT_PATH || (fs.existsSync("/runtime") ? "/runtime/receipts/run_receipt.json" : "");
@@ -112,11 +129,13 @@ const INCOMPLETE_NUDGE = "The exported package records the analysis as not compl
   + "Then record the result, rewrite the manuscript and export again. For each id in endpoints.open or endpoints.substituted, estimate it or record it not_estimable with a reason code.";
 if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const tokenBudget = parseTokenBudget();
+  let freezing = Promise.resolve();
   const customTools = JSON.parse(fs.readFileSync(process.env.EASYICU_PI_TOOL_CATALOG || "/pi_engine/tool_catalog.json", "utf8")).map((e) => ({
     name: e.name, label: e.name, description: e.description || e.name,
     parameters: e.parameters ?? e.inputSchema ?? e.input_schema ?? e.schema ?? { type: "object", properties: {} },
     async execute(_callId, args) {
-      const text = await callToolBridge(e.name, args);
+      const invoke = () => callToolBridge(e.name, args);
+      const text = await (e.name === "pe_spec_freeze" ? (freezing = freezing.then(invoke, invoke)) : invoke());
     if (e.name === "pe_export_package") {
       let result;
       try {
@@ -152,20 +171,12 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const extTools = resourceLoader.getExtensions().extensions.flatMap((e) => [...(e.tools?.keys() ?? [])]);
   const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
-      const budgetReached = () => tokenBudget !== null && sessionConsumedTokens(session) >= tokenBudget;
-  if (tokenBudget !== null) {
-    const stream = session.agent.streamFunction;
-    session.agent.streamFunction = (...args) => {
-      if (budgetReached()) throw new Error("budget_exhausted");
-      return stream(...args);
-    };
-  }
-  let input = fs.readFileSync(0, "utf8");
+    let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
-    if (exported) break;
-      if (budgetReached()) { recordStopReason("budget_exhausted"); break; }
+      if (exported) break;
       const last = session.messages.at(-1);
+      if (last?.stopReason === "error" && /\bbudget_exhausted\b/.test(last.errorMessage ?? "")) { recordStopReason("budget_exhausted"); break; }
       if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
       if (nudges >= MAX_NUDGES || Date.now() > deadline) { if (Date.now() > deadline) recordStopReason("wall_clock"); break; }
       input = incomplete ? INCOMPLETE_NUDGE : NUDGE;

@@ -1,0 +1,23 @@
+{
+  "options": {
+    "database": "miiv",
+    "aggregate": false,
+    "merge": false,
+    "r_compatible": false,
+    "parallel_workers": 1,
+    "concept_workers": 1,
+    "verbose": false,
+    "progress": false,
+    "align_to_admission": true
+  },
+  "L1": {
+    "mapped_auxiliary_sepsis": [[["sep3", "abx", "samp", "sofa"], "1h"]]
+  },
+  "L2": {
+    "urine_24h": [[["kdigo_urine_input"], "1h"], [["urine24"], "1h"]],
+    "uo_rt_6hr": [[["kdigo_uo"], "1h"], [["weight"], null]],
+    "uo_rt_12hr": [[["kdigo_uo"], "1h"], [["weight"], null]],
+    "uo_rt_24hr": [[["kdigo_uo"], "1h"], [["weight"], null]],
+    "vent_24h": [[["vent_ind"], null]]
+  }
+}
