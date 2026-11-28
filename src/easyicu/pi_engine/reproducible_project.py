@@ -14,10 +14,6 @@ from zipfile import ZipFile
 
 from packaging.version import Version
 
-from easyicu.api.concepts import (
-    registered_definition_versions,
-    resolve_definition_versions,
-)
 from easyicu.concept.export_metadata import metadata_definition_for_concept
 from easyicu.databases.profiles import get_database_profile
 from easyicu.official_demo_sources import SOURCES
@@ -75,17 +71,19 @@ def _definitions(build, database):
         if not public_id:
             raise Refusal(_VERSIONS)
         pins = dict(
-            resolve_definition_versions(getattr(col, "definition_versions", None))
+            data.api.concepts.resolve_definition_versions(
+                getattr(col, "definition_versions", None)
+            )
         )
         for concept, pin in pins.items():
-            options = registered_definition_versions(concept, database)
+            options = data.registered_definition_versions(concept, database)
             if pin.partition("@")[2] not in options:
                 raise Refusal(_VERSIONS)
         effective = pins.pop(public_id.partition("@")[0], public_id)
         versions.update((effective, *pins.values()))
         registered = data.registered_definition(key)
         meta = metadata_definition_for_concept(key, "", {key: registered})
-        options = registered_definition_versions(key, database)
+        options = data.registered_definition_versions(key, database)
         variant = options.get(effective.partition("@")[2], {})
         detail = variant.get("description") or meta.description or ""
         notes.append(f"- `{key}` (`{effective}`). {meta.units or ''} {detail}".rstrip())
