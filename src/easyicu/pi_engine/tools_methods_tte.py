@@ -13,7 +13,7 @@ from easyicu.research_agent.methods import clone_censor_weight_diagnostics as di
 from easyicu.research_agent.methods.msm import fit_longitudinal_msm
 
 from . import tools_w6_common as shared
-from .contracts import Estimate, ResultTable
+from .contracts import Estimate, ResultTable, ToolResult
 from .tools_data import LandmarkHours
 
 Column = TypeAliasType("Col", shared.Column)
@@ -147,7 +147,19 @@ def _clone_censor_weight(params, ctx):
     inputs.update(endpoint_observed=flag.astype(bool), group_ids=rows[group])
     inputs.update(covariates=rows[spec.covariates], covariate_names=spec.covariates)
     inputs["onset_window_hours"] = spec.onset_window_hours
-    fit = ccw.estimate_clone_censor_weight(ccw.trial_stays(stay_ids=rows[spec.stay_id], **inputs), timing)
+    stays = ccw.trial_stays(stay_ids=rows[spec.stay_id], **inputs)
+    try:
+        fit = ccw.estimate_clone_censor_weight(stays, timing)
+    except ccw.CloneCensorWeightError as exc:
+        if (exc.code, exc.cause) != ("ccw_weight_model_not_estimable", "separation"):
+            raise
+        methods = "Clone-censor weighting stopped for censoring model separation."
+        return ToolResult(
+            status="error",
+            error_code="not_estimable",
+            summary=methods,
+            data={"reason": "separation", "tte_methods": methods},
+        )
     weights = diagnostics.weight_summaries(fit)
     n = fit.eligible.n
     minimum = max(STOPS["min_events_per_arm"], m._minimum(ctx))
@@ -192,6 +204,8 @@ def _clone_censor_weight(params, ctx):
     tables.append(_table("ccw_weights", "Clone-censor weights", cols, weight_rows))
     text = f"{CCW}: initiate versus defer ({CCW_REFS}). Time zero hours: {zero:g}."
     text += " Stabilized, untruncated IPC weights with 1st/99th percentile truncation for sensitivity."
+    if fit.icu_exit_model_form == ccw.ICU_EXIT_MODEL_FORMS[2]:
+        text += " The sparse ICU-exit model used hour terms only."
     data = dict(time_zero_hours=zero, references=[CCW_REFS], evidence_ceiling=fit.evidence_ceiling)
     return m._result("Clone-censor weighting completed.", estimates, tables, tte_methods=text, **data)
 
