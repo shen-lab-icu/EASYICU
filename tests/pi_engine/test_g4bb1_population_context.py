@@ -249,6 +249,36 @@ def test_landmark_eligibility_caps(synthetic, monkeypatch):
     )
 
 
+@pytest.mark.parametrize(
+    ("outcome", "hours", "population"),
+    [
+        ("mort_28d", 28 * 24, {"los_min_hours": 24}),
+        ("followup_days_28d", 28 * 24 + 1, {"los_min_hours": 28 * 24 + 2}),
+        ("mort_28d", 28 * 24, {"los_max_hours": 24}),
+        ("followup_days_28d", 28 * 24, {"los_min_hours": 24, "los_max_hours": 48}),
+    ],
+)
+def test_recorded_landmark_horizon_precedes_stay_bounds(
+    synthetic, outcome, hours, population
+):
+    result = receipts.dispatch_recorded(
+        BUILD,
+        {
+            "name": "expired_horizon",
+            "concepts": [{"key": "age"}],
+            "outcomes": [outcome],
+            "landmark_hours": hours,
+            "population": population,
+        },
+        synthetic,
+    )
+    assert result["status"] == "error"
+    assert result["error_code"] == "pe_landmark_horizon"
+    assert result["guard"] == "passed"
+    assert not result["files"]
+    assert not (synthetic.workspace / "tables/expired_horizon.parquet").exists()
+
+
 def test_population_coverage_and_methods_provenance(synthetic, monkeypatch):
     def followup(table, *_):
         table["icu_followup_hours"] = 1.0
