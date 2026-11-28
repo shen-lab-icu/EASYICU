@@ -1,6 +1,6 @@
 # Default output comparison for ldbndrev
 
-Base `bfd201255511fae905af182713911c8572a2998c`. The product candidate is `41fffecb12093019331f5820b9c68e3b467ba27d`. The full MIMIC-IV and eICU comparisons use `load_concepts`, admission-aligned concept tables, `interval="1h"`, `merge=False`, and `r_compatible=False`. Native checks pass `interval=None` and `aggregate=False`. Both arms use the same request groups and input releases.
+The original review compares `bfd201255511fae905af182713911c8572a2998c` with `41fffecb12093019331f5820b9c68e3b467ba27d`. The S3029 cumulative fluid-balance row compares port base `3336181c2a3eb1a39ca91645efb7c7988ff3b2f9` with the port. The full MIMIC-IV and eICU comparisons use `load_concepts`, admission-aligned concept tables, `interval="1h"`, `merge=False`, and `r_compatible=False`. Native checks in the original review pass `interval=None` and `aggregate=False`. Within each comparison both arms use the same request groups and input releases.
 
 A digest binds the output schema and multiset of rows, including auxiliary columns. For each enforced concept, the candidate must equal the base after removal of precisely the rows outside the inclusive registered output range. Counts are floored to tens independently. `<10` denotes a nonzero count below ten during this replay. Zero denotes an empty change set.
 
@@ -13,7 +13,7 @@ A digest binds the output schema and multiset of rows, including auxiliary colum
 | `apache_iv_pred_hosp_mort` | Enforced | Unmapped | 0 / 0 / Y | — |
 | `driving_pres` | Metadata corrected | 0 / 0 / Y | 0 / 0 / Y | 0 |
 | `driving_pres_controlled` | Metadata corrected | 0 / 0 / Y | 0 / 0 / Y | 0 |
-| `fluid_balance_cumulative` | Held | 0 / 0 / Y | 0 / 0 / Y | — |
+| `fluid_balance_cumulative` | Metadata corrected (S3029) | 0 / 0 / Y | 0 / 0 / Y | 0 |
 | `height` | Enforced | 50 / 50 / N | 0 / 0 / Y | — |
 | `uo_6h` | Metadata corrected | 400 / 10 / N | 310 / 20 / N | 0 |
 | `uo_12h` | Metadata corrected | 400 / 10 / N | 310 / 20 / N | 0 |
@@ -66,5 +66,5 @@ The flags use the unrounded comparisons in each database. The absolute change is
 - All mapped direct enforcement cells match the base with only out-of-range rows removed. The metadata-only replay preserves the three urine-rate digests. The four other metadata corrections have equal hourly digests in the full product replay.
 - The five paired score digests reconcile with the individual base and HEAD receipts. The MIMIC-IV BMI pair confirms a nonzero change below ten rows and ten stays. All 26 inheritors have a flag outcome.
 - All 17 synthetic regressions pass on the candidate and fail on the pinned base. Four isolated mutations were caught. All 443 definition IDs are identical. The seven changed definition digests come from removing their unsupported metadata.
-- Early candidate receipts used a trial dictionary that also removed the cumulative fluid-balance bounds. The effective dictionaries differ only on that reviewed entry. No MIMIC-IV or eICU dependency consumes it. The MIMIC-IV trial produced hourly and native output digests equal to the base.
+- The original candidate receipts included a trial without cumulative fluid-balance bounds. S3029 adopts that registration correction on the port. The full hourly comparisons use the port base for both sources. No MIMIC-IV or eICU dependency consumes this concept.
 - The data work used guarded local Parquet reads and reported aggregates at r10. Every full-data step ran on the inherited cores under the unit RSS ceiling. The pinned base has no `tools/conformance/replay_selftest.py`.

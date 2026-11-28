@@ -25,6 +25,8 @@
 
 - S3020 registration corrections. Removed unsupported output limits from `driving_pres`, `driving_pres_controlled`, `uo_6h`, `uo_12h`, `uo_24h`, `urine24`, and `urine24_est`. The metadata edits contribute zero output changes. [BOUND_REVIEW.md](BOUND_REVIEW.md) · [DEF_DIFF_LDBNDREV.md](DEF_DIFF_LDBNDREV.md)
 
+- S3029 registration correction. Removed the unsupported min and max for `fluid_balance_cumulative`. MIMIC-IV and eICU hourly output digests are unchanged. [BOUND_REVIEW.md](BOUND_REVIEW.md) · [DEF_DIFF_LDBNDREV.md](DEF_DIFF_LDBNDREV.md)
+
 - `nsaid@v2` excludes aspirin from MIMIC-IV eMAR administration in place (S3025). Aspirin was wrongly included; the selector now matches the stated definition (non-aspirin COX inhibitors) and mimic-code `medication/nsaid.sql`. MIMIC-IV `nsaid_24h` positive stays: 16,190 → 2,430 (r10). The default hourly output changes 62,110 rows across 17,930 stays. Each `nsaid_24h` replay layer loses 13,760 positive stays (r10, `INHERITOR_FLAG`). [DEF_DIFF_LDNSAIDSEL.md](DEF_DIFF_LDNSAIDSEL.md)
 - `norepi_equiv` now enforces its registered inclusive 0–5 output bound after recursive dose calculation (S3017 ③). The default hourly fix removes 10 rows across fewer than 10 stays in MIMIC-IV and 60 rows across 10 stays in eICU (r10). The native counts match in MIMIC-IV and eICU. Hourly comparisons also remove 10 rows across 10 stays in HiRID and 20 rows across fewer than 10 stays in AUMC (r10). SICdb, MIMIC-IV Demo, and eICU Demo each have fewer than 10 rows and stays affected (zero verified removals). MIMIC-III is outside the CSV guard's comparison scope, and the MIMIC-III Demo has no local columnar install. [DEF_DIFF_LDNOREPIFIX.md](DEF_DIFF_LDNOREPIFIX.md)
 
