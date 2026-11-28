@@ -1700,8 +1700,10 @@ class ICUDataSource:
                         expected_cols.extend(defaults.time_vars)
                     
                     # 返回空DataFrame，避免抛出错误
-                    return pd.DataFrame(columns=expected_cols if expected_cols else ['index'])
-                
+                    return pd.DataFrame(
+                        columns=list(dict.fromkeys(expected_cols)) or ["index"]
+                    )
+
                 raise MissingTableSourceError(
                     f"No table source registered for '{table_name}' "
                     f"in data source '{self.config.name}'"
