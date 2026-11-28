@@ -37,6 +37,11 @@
   reviewed and repaired default digests match for all 17 urine outputs on both
   cohorts. Counts are for the default 1 h outputs and are floored to ten.
   See [DEF_DIFF_LDUOFIX3.md](DEF_DIFF_LDUOFIX3.md) for per-concept counts.
+- **Inherited coverage change from A (S3028).** With the urine windows now
+  independent of request composition, eICU `rrt_criteria` and `sofa2_renal`
+  gain non-missing hourly coverage: 4,576,970 to 4,612,090 rows (+0.76 pp,
+  +0.77% relative; `INHERITOR_FLAG`). This is the expected effect of removing
+  the defect; both score rules are unchanged.
 
 - `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
