@@ -91,6 +91,11 @@ _PREAGGREGATED_CALLBACK_OUTPUTS = frozenset(
     {"kdigo_aki", "kdigo_creatinine", "kdigo_uo"}
 )
 
+_MIMIC_SOURCE_CLOCK_OPERANDS = {
+    "miiv": frozenset({"crea"}),
+    "mimic": frozenset({"crea", "po2", "fio2", "mech_vent"}),
+}
+
 # 窗口/递归聚合方法的概念级覆盖 —— 单一声明式来源（REFACTOR 2026-06）。
 # 这些是 change_interval 在同一时间桶内聚合"最终概念值"时使用的标量方法，
 # 区别于概念字典里的 per-source `aggregate` 列表（后者是每个数据源各自的聚合）。
@@ -1485,7 +1490,9 @@ class ConceptResolver:
         if kwargs and (pins := kwargs.get("_definition_version_pins")):
             scope = (scope, pins)
         scope = (scope, "raw_age") if kwargs and kwargs.get("raw_age") else scope
-        if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
+        if kwargs and (clock := kwargs.get("_recursive_source_clock")):
+            scope = (scope, ("recursive_source_clock", clock))
+        if kwargs and kwargs.get("_preserve_sofa_score_grid", False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).
             return (scope, 'preserve_sofa_score_grid')
@@ -3211,10 +3218,19 @@ class ConceptResolver:
 
         _select_channels = _validate_channel_sources(definition, sources)
         # Keep source timestamps through ranking and mixed-window union.
-        preserve_source_clock = not align_to_admission and concept_name in {
-            "miiv": ("crea",),
-            "mimic": ("crea", "po2", "fio2", "mech_vent"),
-        }.get(config.name.removesuffix("_demo"), ())
+        source_name = config.name.removesuffix("_demo")
+        join_clock = kwargs.get("_recursive_source_clock")
+        preserve_source_clock = not align_to_admission and (
+            join_clock or concept_name in _MIMIC_SOURCE_CLOCK_OPERANDS.get(source_name, ())
+        )
+
+        def _normalize_join_clock(frame):
+            time = frame.get(index_column)
+            if join_clock == "admission" and pd.api.types.is_datetime64_any_dtype(time):
+                return self._align_time_to_admission(
+                    frame, data_source, id_columns, index_column, clip_icu_episode=False
+                )
+            return frame
         # A static concept (weight) selects its channel once per patient.
         _channel_per_stay = getattr(definition, "target", None) == "id_tbl"
         if _select_channels:
@@ -6755,6 +6771,7 @@ class ConceptResolver:
                 )
 
             # Create ICUTable temporarily to use change_interval
+            combined = _normalize_join_clock(combined)
             temp_table = ICUTable(
                 data=combined,
                 id_columns=id_columns,
@@ -6864,6 +6881,7 @@ class ConceptResolver:
                 )
 
         native_urine_receipts = None
+        combined = _normalize_join_clock(combined)
         if concept_name == 'urine' and interval is None and index_column:
             from ..scores.urine_output import source_availability
 
@@ -8544,7 +8562,13 @@ class ConceptResolver:
             aggregate_mapping = {name: False for name in sub_names}
 
         # Prepare kwargs for sub-concepts, allowing them to be optional
-        sub_kwargs = {**kwargs, '_allow_missing_concept': True}
+        sub_kwargs = {**kwargs, "_allow_missing_concept": True}
+        clock_operands = _MIMIC_SOURCE_CLOCK_OPERANDS.get(str(db_name).removesuffix("_demo"))
+        if not align_to_admission and clock_operands:
+            if clock_operands.intersection(sub_names) or concept_name == "supp_o2":
+                # Ventilation windows use admission-relative hours.
+                admission_clock = concept_name in {"supp_o2", "vent_ind"}
+                sub_kwargs["_recursive_source_clock"] = "admission" if admission_clock else True
         if definition.callback == "sofa_score":
             # Unknown respiratory assessments bound the full score's domain,
             # without contributing a respiratory score or truncating other organs.

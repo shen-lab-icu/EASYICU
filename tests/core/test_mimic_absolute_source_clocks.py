@@ -121,3 +121,52 @@ def test_vent_ind_clips_procedure_windows_by_overlap(source, align):
     assert resolve_dur_var_hours(result).tolist() == pytest.approx([2, 3597 / 3600, 1])
     hourly = load("vent_ind", "1h", align=align)
     assert sorted(hourly.starttime) == [-24, -23, 1, 35]
+
+
+@pytest.mark.parametrize("database", ["mimic", "miiv"])
+@pytest.mark.parametrize("align", [False, True])
+def test_bun_creatinine_ratio_on_off_hour_stays(source, database, align):
+    write, load = source(database)
+    write(
+        "labevents", [event(51006, 2.25, 30, "mg/dL"), event(50912, 2.25, 2, "mg/dL")]
+    )
+    chart_item = 791 if database == "mimic" else 220615
+    write("chartevents", [event(chart_item, 2.25, 4, "mg/dL")])
+
+    frame = load("bun_creatinine_ratio", "1h", align=align)
+
+    assert frame["bun_creatinine_ratio"].tolist() == pytest.approx([15])
+
+
+@pytest.mark.parametrize("align", [False, True])
+def test_fena_uses_one_clock_for_serum_and_urine(source, align):
+    write, load = source("mimic")
+    write(
+        "labevents",
+        [
+            event(50912, 2.25, 2, "mg/dL"),
+            event(50983, 2.25, 140, "mEq/L"),
+            event(51082, 2.25, 50, "mg/dL"),
+            event(51100, 2.25, 70, "mEq/L"),
+        ],
+    )
+    write("chartevents", [event(791, 2.25, 4, "mg/dL")])
+
+    frame = load("fena", "1h", align=align)
+
+    assert frame["fena"].dropna().tolist() == pytest.approx([2])
+    if not align:
+        matched = frame.loc[frame["fena"].notna(), "charttime"]
+        assert matched.tolist() == [ORIGIN.floor("h") + 2 * HOUR]
+
+
+@pytest.mark.parametrize("interval", [None, "1h"])
+def test_supp_o2_joins_fio2_to_unaligned_ventilation(source, interval):
+    write, load = source("mimic")
+    write("chartevents", [event(223835, 2, 40, "%")])
+    write("procedureevents_mv", [window(2, 4)])
+
+    frame = load("supp_o2", interval)
+
+    assert frame["supp_o2"].any()
+    assert frame["charttime"].between(2, 4).all()
