@@ -69,7 +69,7 @@ from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import masked_cause as _masked_cause
 from .definition_variants import record_pinned_definitions, stated_definitions
-from .guard import _count
+from .guard import NO_PATIENT_COUNT, _count
 from .guard import safe_text
 from .receipts import write_cohort_flow
 from .receipts import read_analysis
