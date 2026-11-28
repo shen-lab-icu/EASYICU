@@ -315,6 +315,22 @@ ICU_UNIT_TYPES = (
     "Mobile ICU", "Vent ICU", "Burn-Trauma ICU",
 )
 NON_ICU_UNIT_TYPES = ("SDU/Step down",)
+# Source vocabularies for the registered ICU unit type column. MIMIC-IV uses
+# the `icustays.first_careunit` names from its care-unit lookup (mimic-code #924).
+ICU_UNIT_TYPE_LEVELS = {
+    "eicu": (*ICU_UNIT_TYPES, *NON_ICU_UNIT_TYPES),
+    "miiv": (
+        "Cardiac Vascular Intensive Care Unit (CVICU)",
+        "Coronary Care Unit (CCU)",
+        "Medical Intensive Care Unit (MICU)",
+        "Medical/Surgical Intensive Care Unit (MICU/SICU)",
+        "Neuro Intermediate",
+        "Neuro Stepdown",
+        "Neuro Surgical Intensive Care Unit (Neuro SICU)",
+        "Surgical Intensive Care Unit (SICU)",
+        "Trauma SICU (TSICU)",
+    ),
+}
 SELECTION_POLICY = {
     "selection_rule": SELECTION_RULE,
     "missing_hospitalization_policy": "exclude_rows_with_receipt",

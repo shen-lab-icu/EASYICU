@@ -22,6 +22,7 @@ from easyicu.concept.export_metadata import concept_declares_event_status
 from easyicu.concept.export_metadata import metadata_definition_for_concept
 from easyicu.databases.profiles import get_database_profile
 from easyicu.official_demo_sources import SOURCES
+from easyicu.research_agent.acquisition.first_icu_stay import ICU_UNIT_TYPE_LEVELS
 from easyicu.webserver.export_producer_identity import native_export_producer_identity
 from easyicu.research_agent.canonical_json import canonical_json_bytes as encode
 from easyicu.research_agent.canonical_json import canonical_sha256 as digest
@@ -60,12 +61,6 @@ _FORBIDDEN_PATH = re.compile(
 _PROTOCOL_FIELDS = {"idea_id", "spec_hash", *contracts.ENDPOINT_LABELS}
 _VERSIONS = "definition_version_unavailable"
 _FROZEN = "project_frozen_protocol"
-_PINNED_LEVELS = {
-    ("icu_unit_type@v1", "miiv"): (
-        "Medical Intensive Care Unit (MICU)",
-        "Surgical Intensive Care Unit (SICU)",
-    ),
-}
 
 
 class Refusal(ValueError):
@@ -96,9 +91,11 @@ def _definitions(build, database):
         variant = options.get(effective.partition("@")[2], {})
         if isinstance(col, data.ConceptColumn):
             labels = meta.levels if effective == public_id else variant.get("levels")
-            levels[key] = labels or _PINNED_LEVELS.get((effective, database), ())
-            if concept_declares_event_status(key, meta):
-                levels[key] = (*levels[key], "true", "false")
+            if effective == "icu_unit_type@v1":
+                labels = labels or ICU_UNIT_TYPE_LEVELS.get(database)
+            if col.aggregation == "any" or concept_declares_event_status(key, meta):
+                labels = ("true", "false")
+            levels[key] = () if col.aggregation == "count" else labels or ()
         detail = variant.get("description") or meta.description or ""
         notes.append(f"- `{key}` (`{effective}`). {meta.units or ''} {detail}".rstrip())
         notes.extend(f"  - Effective input `{pin}`." for pin in pins.values())
@@ -196,8 +193,9 @@ def _scan(value, schema, allowed, path=(), levels=None):
         for key, item in items:
             if key == "declare" and item:
                 raise Refusal("project_privacy_blocked")
-            if levels is not None and key in ("group_levels", "levels"):
-                column = value["group_by" if key == "group_levels" else "column"]
+            if levels and key in ("group_levels", "levels", "reference_level"):
+                owner = "group_by" if key == "group_levels" else "column"
+                column = value.get(owner, value.get("name"))
                 _scan(item, schema, levels.get(column, ()), (*path, key))
             elif key != "definition_versions":
                 _scan(item, schema, allowed, (*path, key), levels)
