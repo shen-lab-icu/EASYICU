@@ -358,11 +358,6 @@ def test_review_degraded_availability_reason():
 
 
 @pytest.mark.requires_node
-@pytest.mark.xfail(
-    strict=True,
-    reason="lane B #149 subagent failure evidence",
-    raises=pytest.fail.Exception,
-)
 @pytest.mark.parametrize("mode", ["single", "tasks", "chain"])
 def test_review_subagent_channels(mode, tmp_path, monkeypatch):
     from tools.pi_engine.sandbox_pi import node_binary, pi_node_modules
@@ -426,7 +421,7 @@ def test_review_subagent_channels(mode, tmp_path, monkeypatch):
     leaked = [
         name
         for name, value in zip(("stderr", "error", "partial"), (stderr, error, partial))
-        if value.encode() in captured[0]
+        if any(value.encode() in body for body in captured)
     ]
     if leaked:
         pytest.fail(

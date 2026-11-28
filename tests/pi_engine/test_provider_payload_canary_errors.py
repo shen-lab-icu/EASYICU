@@ -269,9 +269,6 @@ def test_bridge_stderr_tail_is_private(tmp_path, monkeypatch, placement):
 
 
 @pytest.mark.requires_node
-@pytest.mark.xfail(
-    strict=True, reason="lane B #149 subagent stderr", raises=pytest.fail.Exception
-)
 def test_subagent_stderr_stays_out_of_provider_request(tmp_path, monkeypatch):
     from tools.pi_engine.sandbox_pi import node_binary, pi_node_modules
     from tools.pi_engine.stub_model_pi import fixture
@@ -317,7 +314,11 @@ def test_subagent_stderr_stays_out_of_provider_request(tmp_path, monkeypatch):
         with canary._serve(gateway):
             assert _request(gateway, output=result["text"])[0] == 200
     assert len(captured) == 1 and gateway.failure is None
-    if any(marker.encode() in captured[0] for marker in (path, TEXT, str(NUMBER))):
+    if any(
+        value.encode() in body
+        for body in captured
+        for value in (path, TEXT, str(NUMBER))
+    ):
         pytest.fail(
             "synthetic subagent stderr reached the provider request", pytrace=False
         )
