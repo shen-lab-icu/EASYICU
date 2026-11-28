@@ -2,7 +2,7 @@
   "finalized": true,
   "finalized_note": "2026-09-21 v6 数据基础已完成重建与质控：六库受影响模块均从原始数据刷新，全部 114 个 native-v2 模块由同一 clean runtime 97f508c6 重新发布。MIMIC-III/IV 住院死亡状态逐 stay 与原始 admissions 完全一致，death_time 的缺失性逐行一致，非缺失值仅有 float32 写出误差（最大分别 0.000115/0.000228 小时）。其余字典、临床合同、数据源与运行时修复均由候选包 provenance 和封存门禁绑定。",
   "locked_for_extraction_run": "full6_native_v6_clean_rebuild_97f508c6_20260921",
-  "concept_dict_sha256": "ad9c43e03e17b83f64b4b3625c9e70877f8fd432739c4f452863a51cf9afa6fa",
+  "concept_dict_sha256": "fda73b3145ba6c76a754e468cccea6695ff5a2290606c0dfe9f0b4d107f64b1b",
   "sofa2_dict_sha256": "ce24383cdf17b66db9aaf9239fd1972a69be25e5a372fe7578e4f42b92858caa",
   "total_concepts": 423,
   "new_this_round": [],
