@@ -80,6 +80,25 @@ def _events(database, config, concepts, p):
             table = source.get("table")
             if table in {None, "general", "admissions", "cases"}:
                 continue
+            if source.get("callback") == "family_c_exact_gap":
+                # HiRID uses the existing sodium, chloride and bicarbonate rows.
+                if database == "sic":
+                    # SICdb uses panel-specific codes. Give their draw its own offset.
+                    offset = (9 + p["stay"] % 4 * 3) * 3600
+                    for lab, value in ((686, 140.0), (683, 105.0), (666, 24.0)):
+                        rows[table].append(
+                            pd.DataFrame(
+                                {
+                                    "CaseID": p["stay"],
+                                    "PatientID": p["patient"],
+                                    "Offset": offset,
+                                    "LaboratoryID": lab,
+                                    "LaboratoryValue": value,
+                                    "LaboratoryType": 2296,
+                                }
+                            )
+                        )
+                continue
             ids = source.get("ids", [None])
             item = ids[0] if isinstance(ids, list) else ids
             # One real channel per mapping, including aliases sharing a channel.
