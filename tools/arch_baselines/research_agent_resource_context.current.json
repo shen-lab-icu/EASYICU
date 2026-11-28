@@ -3,16 +3,7 @@
     "source_digest_changes": [
       "src/easyicu/data/concept-dict.json"
     ],
-    "summary_changes": {
-      "max_planner_with_resources_bytes": {
-        "now": 63482,
-        "was": 63520
-      },
-      "max_planner_without_resources_bytes": {
-        "now": 59074,
-        "was": 59112
-      }
-    }
+    "summary_changes": {}
   },
   "baseline_history": [
     {
@@ -504,9 +495,16 @@
           "was": 59112
         }
       }
+    },
+    {
+      "reason": "Apply S3029 cumulative fluid balance registration correction",
+      "source_digest_changes": [
+        "src/easyicu/data/concept-dict.json"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "Port S3020 registered output bounds onto the current train",
+  "baseline_reason": "Apply S3029 cumulative fluid balance registration correction",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -517,7 +515,7 @@
   "scope": "offline_minimal_context_fixture_not_paper_input_authority",
   "source_sha256": {
     "src/easyicu/concept/loader.py": "0494b9b1decc5055de2beee32129289ebbfce438317067d5054eae081a8888f8",
-    "src/easyicu/data/concept-dict.json": "ac15a5598715471bfed64d09075f0c5f88f94d35270a2d079a3c4bf614a565ce",
+    "src/easyicu/data/concept-dict.json": "c4af9bcd1344036d024667298c24f7e2f2447c8f088c1a598591fb77be64f924",
     "src/easyicu/data/sic-case-duration-overlay.v1.json": "fa3106b181e1c624a268aeb6d393b78abd4a630c9bbd8c25f552c789a06c9c9b",
     "src/easyicu/data/sofa2-dict.json": "ce24383cdf17b66db9aaf9239fd1972a69be25e5a372fe7578e4f42b92858caa",
     "src/easyicu/research_agent/agents/core.py": "354d40e7e5e9073c5cd19b9eabf2ccf2b0ffebfc33edb22957661ea865dc36cf",

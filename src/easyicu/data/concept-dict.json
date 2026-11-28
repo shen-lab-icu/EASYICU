@@ -9743,8 +9743,6 @@
   "class_name": "rec_cncpt",
   "category": "output",
   "unit": "mL",
-  "min": -100000,
-  "max": 100000,
   "description": "cumulative fluid balance since ICU admission (hour 0); pre-admission fluid rows do not contribute to the baseline",
   "concepts": [
    "fluid_balance"
