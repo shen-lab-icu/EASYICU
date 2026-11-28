@@ -397,13 +397,13 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
     return project(args)
 
 
-_RESPONSE_KEYS = """
-model input stream tools instructions metadata store max_output_tokens temperature
-service_tier tool_choice reasoning include prompt_cache_key prompt_cache_retention prompt_cache_options
-""".split()
+_RESPONSE_KEYS = """model input stream tools instructions metadata store max_output_tokens
+temperature service_tier tool_choice reasoning include prompt_cache_key
+prompt_cache_retention prompt_cache_options""".split()
 _TOOL_KEYS = {"type", "name", "description", "parameters", "strict"}
+_TYPE_KEYS = {"type", "mimetype", "mime_type", "content_type", "contenttype"}
 _MEDIA = re.compile(
-    r"(?i)(?:input_|output_)?(?:image|file|attachment|audio|video|document)|inline_?data|media_?(?:url|type)|base64$|computer_screenshot$"
+    r"(?i)(?:input_|output_)?(?:image|file|attachment|audio|video|document)|inline_?data|media_?(?:url|type)|base64$|computer_screenshot$|application/(?:pdf|octet-stream)"
 )
 _MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]+"
 _DATA_URI = re.compile(
@@ -418,11 +418,9 @@ _BASE64_BLOB = re.compile(
 
 def _has_binary_input(value: Any, key: str = "") -> bool:
     if isinstance(value, dict):
-        kind = value.get("type")
-        if kind == "file" and key == "artifact" and value.keys() == {"type", "name"}:
-            return _has_binary_input(value["name"]) or not _safe_files([value["name"]])
-        if isinstance(kind, str) and _MEDIA.match(kind.strip()):
-            return True
+        if key == "artifact" and value.get("type") == "file" and len(value) == 2:
+            name = value.get("name")
+            return _has_binary_input(name) or not _safe_files([name])
         for name, item in value.items():
             if key == "output" and name == "files" and _safe_files(item):
                 name = ""  # Still inspect the path strings for encoded content.
@@ -431,6 +429,8 @@ def _has_binary_input(value: Any, key: str = "") -> bool:
     elif isinstance(value, list):
         return any(_has_binary_input(item) for item in value)
     elif isinstance(value, str):
+        if key.strip().lower() in _TYPE_KEYS and _MEDIA.match(value.strip()):
+            return True
         if _DATA_URI.search(value) or _BASE64_BLOB.search(value):
             return True
         if value.lstrip().startswith(("{", "[", '"')):

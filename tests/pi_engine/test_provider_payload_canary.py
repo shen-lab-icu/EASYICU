@@ -500,6 +500,9 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
 
 # Synthetic request envelopes and expected HTTP status from the review.
 _REVIEW_RELAY_CASES = r"""
+mime_type_media 400 {"input":[{"content":[{"type":"text","mimeType":"image/png","data":"eA=="}]}]}
+normalizes_type_key 400 {"input":[{"content":[{" TYPE ":"application/pdf","data":"eA=="}]}]}
+plain_content_type 200 {"metadata":{"content_type":"text/plain"}}
 prior_input_image_part 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC","mimeType":"image/png"}]}]}
 prior_input_file_part 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"file","data":"eA=="}]}]}
 prior_messages_image_url 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"messages":[{"role":"user","content":[{"type":"image_url","image_url":"https://example.invalid/plot.png"}]}]}
