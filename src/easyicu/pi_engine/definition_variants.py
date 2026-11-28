@@ -1,6 +1,5 @@
 import re
 
-from easyicu.api.concepts import registered_definition_versions
 
 _SOFA = ("zero baseline SOFA", "baseline SOFA of zero", "absolute SOFA ≥ 2")
 _KDIGO = ("mimic-code v3.0.1", "mimic-code")
@@ -32,6 +31,8 @@ def _words(text: str) -> str:
 
 
 def stated_definitions(question: str, source: str) -> dict[str, dict]:
+    from easyicu.pi_engine.tools_data import registered_definition_versions
+
     advice = {}
     for clause in re.split(_CLAUSES, question.lower()):
         positive = re.sub(rf"(?:^|,)[^,]*{_NEGATED}[^,]*|{_CONTRAST}[^,]*", ",", clause)
@@ -48,7 +49,7 @@ def stated_definitions(question: str, source: str) -> dict[str, dict]:
                 advice[entry["definition_id"]] = {
                     "code": "stated_definition",
                     "definition_id": entry["definition_id"],
-                    "definition_versions": entry["pin"],
+                    "stated_versions": entry["pin"],
                     "reference": refs[0],
                 }
     return advice

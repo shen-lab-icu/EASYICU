@@ -63,7 +63,7 @@ def test_freeze_advises_only_stated_definitions(synthetic, monkeypatch, question
     result = _freeze(ctx, {**_protocol(), "question": question})
     assert result["status"] == "ok"
     advice = result["data"].get("advisories", {})
-    pins = [row["definition_versions"] for row in advice.values()]
+    pins = [row["stated_versions"] for row in advice.values()]
     expected = pin if isinstance(pin, list) else [pin] if pin else []
     assert pins == expected
 
