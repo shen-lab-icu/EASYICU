@@ -17,7 +17,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import pandas as pd
 from pydantic import (
@@ -162,6 +162,10 @@ class _Calibration(_NoParams):
 
 class _Completeness(_NoParams):
     plan: AnalysisPlan | None = None
+
+
+class _ManuscriptReview(_Completeness):
+    strategy: Literal["sections", "review"] = "sections"
 
 
 class _Literature(_NoParams):
@@ -629,6 +633,48 @@ def _completeness(text: str, params: _Completeness, ctx: ToolContext) -> Iterato
             # Section names from these owner codes are fixed reporting labels.
             yield _finding("manuscript_section_incomplete", "A required section or structured abstract label lacks substantive prose.",
                            "Complete the required reporting section with evidence-backed prose.", f"{_MANUSCRIPT}#{item.section}")
+
+
+def _manuscript_review(params: _ManuscriptReview, ctx: ToolContext) -> ToolResult:
+    if params.strategy == "sections":
+        return _manuscript(_completeness, params, ctx)
+
+    from . import tools_results
+    from .validators import _MAX_TEXT_BYTES, _unique_fields
+
+    def read(path: str) -> bytes:
+        with tools_results._open_artifact(ctx.workspace, path) as handle:
+            data = handle.read(_MAX_TEXT_BYTES + 1)
+        if len(data) > _MAX_TEXT_BYTES:
+            raise ValueError("Oversized review evidence")
+        return data
+
+    try:
+        data = json.loads(read(_RESULTS), object_pairs_hook=_unique_fields)
+        document = tools_results.ResultsDocument.model_validate(
+            data, strict=True, context={"min_cell": ctx.config.min_cell}
+        )
+        bibliography = False
+        with suppress(FileNotFoundError):
+            valid, entries = tools_results._parse_bibtex(read(_BIB).decode("utf-8"))
+            bibliography = valid and bool(entries)
+        review = tools_results._advisory_review(
+            document, tools_results._analysis_status(document, ctx), ctx, bibliography
+        )
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return ToolResult(
+            status="ok", summary="Recorded evidence could not be reviewed."
+        )
+    report = review.model_dump(exclude={"counts"})
+    report["critiques"] = {
+        c["reviewer"]: {**c, "comments": {f["topic"]: f for f in c["comments"]}}
+        for c in report["critiques"]
+    }
+    return ToolResult(
+        status="ok",
+        summary="Reviewed recorded scientific evidence.",
+        data={"advisory_review": report},
+    )
 
 
 def _unknown_citation():
@@ -1313,7 +1359,12 @@ TOOLS = (
     _tool("calibration_direction", "Compare manuscript calibration direction with recorded estimates.", _Calibration, partial(_manuscript, _calibration)),
     _tool("sensitivity_counts", "Compare manuscript sensitivity counts with independent estimated variants.", _Panel, partial(_manuscript, _sensitivity)),
     _tool("reader_labels", "Review reader-facing labels and category definitions.", _Labels, partial(_manuscript, _reader_labels)),
-    _tool("manuscript_completeness", "Review manuscript sections and structured abstract completeness.", _Completeness, partial(_manuscript, _completeness)),
+    _tool(
+        "manuscript_completeness",
+        "Check sections and structured abstract completeness.",
+        _ManuscriptReview,
+        _manuscript_review,
+    ),
     _tool("literature_completeness", "Review citation keys and bibliographic integrity.", _Literature, partial(_manuscript, _literature)),
     _tool("reporting_checklist", "Review open items in the applicable reporting checklists.", _Checklist, partial(_manuscript, _checklist)),
     _tool("figure_privacy", "Review aggregate plot data and visible annotations for disclosure issues.", _FigurePrivacy, _figure_privacy),
