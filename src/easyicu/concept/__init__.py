@@ -532,6 +532,8 @@ def _build_availability_record(
         reason = "mapped_present"
         note = None
 
+    if dropped := getattr(getattr(table, "data", table), "attrs", {}).get("unparseable_urine_clocks"):
+        note = f"{note + ' ' if note else ''}Excluded {dropped} urine rows with unparseable clocks."
     return ConceptAvailabilityRecord(
         concept=concept_name,
         database=database,
@@ -3469,7 +3471,7 @@ class ConceptResolver:
                     tuple(sorted(patient_filter_in_filters.value))
                 )
             
-            cache_key = (source.table, patient_filter_key)
+            cache_key = (source.table, patient_filter_key, native_mimic_urine)
             
             # 跳过需要特殊处理表的缓存
             # labevents/admissions等需要subject_id→stay_id映射，缓存会保存映射前的数据导致patient过滤失效
@@ -3794,6 +3796,8 @@ class ConceptResolver:
                                 _convert_unit_callback_for_duckdb = True
                     
                     load_source_table = _family_c_source_loader(data_source.load_table, source.callback)
+                    if native_mimic_urine:
+                        load_source_table = functools.partial(load_source_table, _native_urine_clock=True)
                     if use_duckdb_aggregation:
                         # 使用DuckDB层聚合
                         from ..datasource import load_bucketed_table_aggregated
@@ -5912,7 +5916,8 @@ class ConceptResolver:
             mimic_time_cols = ['charttime', 'starttime', 'storetime', 'admittime', 'startdate', 'enddate']
             time_cols_in_data = [col for col in combined.columns if col in mimic_time_cols]
             
-            if len(time_cols_in_data) > 1:
+            # Native urine uses storetime only for availability.
+            if len(time_cols_in_data) > 1 and not native_mimic_urine:
                 if DEBUG_MODE:
                     print(f"   🔧 [MIMIC-III] 检测到多个时间列: {time_cols_in_data}, 需要统一")
                 
@@ -6873,6 +6878,7 @@ class ConceptResolver:
                     native_time=bool(kwargs.get("_native_source_channel")),
                 )
 
+        dropped_clocks = int(combined[index_column].isna().sum()) if native_mimic_urine and index_column else 0
         native_urine_receipts = None
         if concept_name == 'urine' and interval is None and index_column:
             from ..scores.urine_output import source_availability
@@ -6892,7 +6898,7 @@ class ConceptResolver:
                 from ..utils.exact_sum import exact_groupby_sum
 
                 combined = exact_groupby_sum(
-                    combined, keys, concept_name, min_count=1, dropna=False, sort=True
+                    combined, keys, concept_name, min_count=1, dropna=native_mimic_urine, sort=True
                 )
             combined = bound_signed_total(
                 combined, concept_name, definition.minimum, definition.maximum
@@ -6909,6 +6915,7 @@ class ConceptResolver:
             # only after attaching receipts, since distinct totals can share a minute.
             minutes = combined[index_column].to_numpy(dtype=float) * 60.0
             combined[index_column] = np.floor(np.nextafter(minutes, np.inf)) / 60.0
+            combined.attrs["unparseable_urine_clocks"] = dropped_clocks
         from ..concept_output_sources import SPECIMEN_STATUS_OUTPUT_COLUMNS
 
         if concept_name in SPECIMEN_STATUS_OUTPUT_COLUMNS:
@@ -10359,7 +10366,7 @@ class ConceptResolver:
         }
         if interval is None and cache_params["database"] in {"mimic", "mimic_demo"}:
             # Native derived concepts can also contain cached hourly-netted urine.
-            cache_params["native_signed_urine_clock"] = "net_before_projection"
+            cache_params["native_signed_urine_clock"] = "mixed_clock_net_before_projection"
         
         # Serialize and hash the parameters
         serialized = json.dumps(cache_params, sort_keys=True, default=str)

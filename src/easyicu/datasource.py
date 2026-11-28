@@ -812,6 +812,7 @@ class ICUDataSource:
         columns: Optional[Iterable[str]] = None,
         filters: Optional[Iterable[FilterSpec]] = None,
         verbose: bool = False,
+        _native_urine_clock: bool = False,
     ) -> ICUTable:
         """Load and wrap a table according to the stored configuration."""
         
@@ -1180,6 +1181,18 @@ class ICUDataSource:
                             numeric=numeric_count,
                             other=int(populated.sum()) - numeric_count,
                         )
+                if _native_urine_clock and column == "charttime" and not pd.api.types.is_datetime64_any_dtype(values):
+                    numeric = pd.to_numeric(values, errors="coerce")
+                    stays = self.load_table("icustays", columns=["icustay_id", "intime"]).data
+                    origin = frame.icustay_id.map(stays.set_index("icustay_id").intime)
+                    epoch = numeric.abs().between(1e10, pd.Timestamp.max.value // 1_000, inclusive="right")
+                    absolute = pd.to_datetime(numeric.where(epoch), unit="us", errors="coerce")
+                    dates = pd.to_datetime(values.mask(numeric.notna()), format="mixed", errors="coerce", utc=True)
+                    nanos = (numeric.where(numeric.abs().le(1e10)) * 3.6e12).round()
+                    offset = pd.to_timedelta(nanos.where(nanos.abs() < 2**63), unit="ns")
+                    relative = pd.Series(origin.to_numpy() + offset.to_numpy(), index=values.index)
+                    relative = relative.where(relative.ge(origin).eq(offset.ge(pd.Timedelta(0))))
+                    values = dates.dt.tz_localize(None).fillna(absolute).fillna(relative)
                 frame[column] = _coerce_datetime(values)
 
         # 🔧 FIX 2026-01-26: 支持 MIMIC-III 的 icustay_id
