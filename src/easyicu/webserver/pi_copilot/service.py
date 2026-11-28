@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+from csv import Error as CsvError
 import hashlib
 import hmac
 import json
@@ -20,9 +22,19 @@ from easyicu.extensions import (
     ExtensionRegistry,
     ExtensionRegistryError,
 )
-from easyicu.pi_engine import cancel as pi_engine_cancel, config as pi_engine_config, registry as pi_engine_registry
+from easyicu.pi_engine import (
+    cancel as pi_engine_cancel,
+    config as pi_engine_config,
+    registry as pi_engine_registry,
+)
 from easyicu.pi_engine.contracts import EngineConfig
-from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, read_receipt, sha256_file
+from easyicu.pi_engine.receipts import (
+    RECEIPT_FILE,
+    RunReceipt,
+    read_receipt,
+)
+from easyicu.pi_engine.sandbox import _scan_text
+from easyicu.pi_engine.tools_results import _open_artifact
 from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
 
 from easyicu.webserver import state_paths
@@ -43,7 +55,10 @@ from easyicu.webserver import (
 from easyicu.webserver.data_package_review import DataPackageReviewSnapshotStore
 from easyicu.webserver.host_action_contracts import host_action_id
 from easyicu.webserver.personal_preferences import PersonalPreferencesStore
-from easyicu.webserver.target_trial_setup import TARGET_TRIAL_COMPILE_SUBMITTED, TargetTrialSetupError
+from easyicu.webserver.target_trial_setup import (
+    TARGET_TRIAL_COMPILE_SUBMITTED,
+    TargetTrialSetupError,
+)
 from easyicu.webserver.research_launch_scientific import source_authority_export_path
 from easyicu.webserver.copilot_data_workbench import (
     CopilotDataWorkbenchError,
@@ -96,7 +111,8 @@ from .provider_config import (
 )
 from .resource_lifecycle import WebMemoryAdmission
 from .registered_source_offer import (
-    bind_offered_registered_source, registered_source_offer,
+    bind_offered_registered_source,
+    registered_source_offer,
     validate_recommended_source_confirmation,
 )
 from .source_recommendation import registered_sources_named_in_question
@@ -131,6 +147,7 @@ from .host_study_extraction import (
 )
 from .tools import extraction_workspace_resource
 from .workspace import ProjectWorkspace
+from .workspace_csv_download import CSV_FILENAME, MAX_CSV_BYTES
 from .workflow import (
     build_project_workflow_projection,
 )
@@ -286,7 +303,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
         self.gateway = gateway or PiGatewayClient()
         self.preferences = PersonalPreferencesStore(
-            None if store_path is None else self.store_path.with_name("personal_preferences.json")
+            None
+            if store_path is None
+            else self.store_path.with_name("personal_preferences.json")
         )
         self.provider_store = (
             provider_store
@@ -386,9 +405,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             records = self._read_records()
             opening = self._opening_sessions
             busy = len(self._busy_sessions)
-        referenced = [
-            row.pi_session_file for row in records if row.pi_session_file
-        ]
+        referenced = [row.pi_session_file for row in records if row.pi_session_file]
         storage = self.storage_maintenance.inventory(referenced).public_projection()
         gateway_status = getattr(self.gateway, "memory_status", None)
         api_gateway = (
@@ -431,9 +448,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     status_code=409,
                 )
             records = self._read_records()
-            referenced = [
-                row.pi_session_file for row in records if row.pi_session_file
-            ]
+            referenced = [row.pi_session_file for row in records if row.pi_session_file]
             if clean_action == "audit":
                 result: Dict[str, Any] = {
                     "status": "audited",
@@ -573,7 +588,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         return record
 
-    def _save_record(self, record: PiSessionRecord, *, model_change: bool = False) -> PiSessionRecord:
+    def _save_record(
+        self, record: PiSessionRecord, *, model_change: bool = False
+    ) -> PiSessionRecord:
         record.updated_at = utc_now()
         with self._lock:
             rows = []
@@ -582,13 +599,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     rows.append(row)
                 else:
                     if record.preferences != row.preferences:
-                        raise PiCopilotError("pi_session_preferences_frozen", "Conversation preferences are frozen.", status_code=409)
+                        raise PiCopilotError(
+                            "pi_session_preferences_frozen",
+                            "Conversation preferences are frozen.",
+                            status_code=409,
+                        )
                     # ``_note_research_job`` owns this field; a record read
                     # before its last note must not erase it.
                     record.latest_research_job = row.latest_research_job
                     if not model_change:
                         record.conversation_model = row.conversation_model
-                        record.conversation_connection_sha256 = row.conversation_connection_sha256
+                        record.conversation_connection_sha256 = (
+                            row.conversation_connection_sha256
+                        )
                     if row.credentialed_data_in_history:
                         record.credentialed_data_in_history = True
             rows.insert(0, record)
@@ -728,7 +751,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 run_type="full",
                 llm_provider=selected_provider,
                 external_llm_opt_in=bool(external_llm_opt_in),
-                ai_enabled=bool(current_settings.get("copilot_enabled", False) or current_settings.get("ai_enabled")),
+                ai_enabled=bool(
+                    current_settings.get("copilot_enabled", False)
+                    or current_settings.get("ai_enabled")
+                ),
                 language=str(current_settings.get("language") or "en"),
             )
         except provider_gate.ProviderGateError as exc:
@@ -770,7 +796,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "provider_connection_verified"
         ):
             blockers.append("provider_connection_unverified")
-        if not (current_settings.get("copilot_enabled", False) or current_settings.get("ai_enabled")):
+        if not (
+            current_settings.get("copilot_enabled", False)
+            or current_settings.get("ai_enabled")
+        ):
             blockers.append("easyicu_ai_opt_in_disabled")
         runtime_blockers = {
             "node_available",
@@ -782,7 +811,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "base_url_configured",
         }
         shell_ready = not runtime_blockers.intersection(blockers) and bool(
-            current_settings.get("copilot_enabled", False) or current_settings.get("ai_enabled")
+            current_settings.get("copilot_enabled", False)
+            or current_settings.get("ai_enabled")
         )
         if not blockers:
             runtime_state = "ready"
@@ -876,7 +906,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if self._busy_sessions:
                 raise declaration_error("busy", 409)
             apply_config = getattr(self.gateway, "apply_provider_config", None)
-            if not callable(apply_config) or getattr(self.gateway, "account_binding_sha256", ""):
+            if not callable(apply_config) or getattr(
+                self.gateway, "account_binding_sha256", ""
+            ):
                 raise declaration_error("gateway_unavailable", 409)
             state = self.provider_store.declare_data_handling(**declaration)
             apply_config(self.provider_store.resolved_config())
@@ -911,13 +943,23 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             model="catalog-discovery",
             api_transport=api_transport,
         )
-        models = [model for model in discover_provider_models(config) if is_conversation_model(model)]
+        models = [
+            model
+            for model in discover_provider_models(config)
+            if is_conversation_model(model)
+        ]
         selection = ModelSelection()
-        if stored and stored.conversation_connection_sha256() == config.conversation_connection_sha256():
+        if (
+            stored
+            and stored.conversation_connection_sha256()
+            == config.conversation_connection_sha256()
+        ):
             selection = ModelSelection(stored.model, stored.model_source)
         preset_model = PROVIDER_DEFAULT_MODELS.get(config.provider)
         if preset_model and selection.source != "user":
-            recommendation = ModelRecommendation(selection, preset_model if preset_model in models else None)
+            recommendation = ModelRecommendation(
+                selection, preset_model if preset_model in models else None
+            )
         else:
             recommendation = recommend_provider_model(config, models, selection)
         return {
@@ -938,9 +980,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if self._busy_sessions or not callable(apply_config) or not ai_enabled:
                 models = self.provider_store.discover_models()
                 current = self.provider_store.resolved_config()
-                recommendation = ModelRecommendation(ModelSelection(current.model, current.model_source))
+                recommendation = ModelRecommendation(
+                    ModelSelection(current.model, current.model_source)
+                )
             else:
-                models, recommendation, replacement = self.provider_store.refresh_model_catalog()
+                models, recommendation, replacement = (
+                    self.provider_store.refresh_model_catalog()
+                )
                 if replacement is not None:
                     apply_config(replacement)
         models = [model for model in models if is_conversation_model(model)]
@@ -990,8 +1036,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
         # Binding names a connection; only the run start path can authorize use.
         status = self.provider_store.public_status()
-        if not status.get("connection_verified") or not status.get("inference_verified"):
-            raise PiCopilotError("pi_provider_research_configuration_unverified", "Verify the provider connection first.")
+        if not status.get("connection_verified") or not status.get(
+            "inference_verified"
+        ):
+            raise PiCopilotError(
+                "pi_provider_research_configuration_unverified",
+                "Verify the provider connection first.",
+            )
         return ResearchProviderBinding(
             provider="openai",
             credential_source="pi_verified",
@@ -1051,13 +1102,17 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             except KeyError:
                 profile = None
         legacy_official_demo = bool(
-            profile is not None and profile.is_public and sources.is_official_demo_source(source)
+            profile is not None
+            and profile.is_public
+            and sources.is_official_demo_source(source)
         )
         # Release facts come from the registration: a bound official demo is
         # named as its release, never as the family's reference release.
         demo_release = ""
         if profile is not None and profile.is_public and not legacy_official_demo:
-            registered = sources.registered_source_identity(str(source.get("path") or ""))
+            registered = sources.registered_source_identity(
+                str(source.get("path") or "")
+            )
             row = registered.to_dict() if registered is not None else {}
             if row and sources.is_official_demo_source(row):
                 demo_release = sources.source_reader_label(row)
@@ -1065,14 +1120,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             source_id=str(source.get("source_id") or source.get("id") or "").strip()
             or None,
             label=str(
-                demo_release or (
-                    profile.display_name if profile is not None and not legacy_official_demo
+                demo_release
+                or (
+                    profile.display_name
+                    if profile is not None and not legacy_official_demo
                     else source.get("label") or ""
                 )
             ).strip()[:160]
             or None,
             database=database[:80] or None,
-            reference_release=None if legacy_official_demo or demo_release else str(
+            reference_release=None
+            if legacy_official_demo or demo_release
+            else str(
                 source.get("reference_release")
                 or (profile.reference_release if profile is not None else "")
             ).strip()[:80]
@@ -1121,8 +1180,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         return str(
             record.last_message_job_id
             or (
-                f"host_revision_{record.session_id}_"
-                f"{int(context.get('revision') or 0)}"
+                f"host_revision_{record.session_id}_{int(context.get('revision') or 0)}"
             )
         )
 
@@ -1294,7 +1352,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 )
             else:
                 initial = {
-                    "title": str(title or "EasyICU Copilot").strip()[:160] or "EasyICU Copilot",
+                    "title": str(title or "EasyICU Copilot").strip()[:160]
+                    or "EasyICU Copilot",
                     "current_stage": "study_setup",
                     "last_route": "guided",
                 }
@@ -1579,41 +1638,134 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     def _engine_config_for_session(self, record: PiSessionRecord) -> EngineConfig:
         if record.agent_mode != "research" or not record.project_id:
             return EngineConfig()
-        return pi_engine_config.session_config(EngineWorkspace(self.workspace_root, record.project_id, record.binding.study_context_id or ""), record.session_id)
+        return pi_engine_config.session_config(
+            EngineWorkspace(
+                self.workspace_root,
+                record.project_id,
+                record.binding.study_context_id or "",
+            ),
+            record.session_id,
+        )
+
     def _engine_study_workspace(self, project_id: str) -> EngineWorkspace:
         self._assert_project_initialized(project_id)
-        return EngineWorkspace(self.workspace_root, project_id, self.project_store.resolve(project_id) or "")
+        return EngineWorkspace(
+            self.workspace_root,
+            project_id,
+            self.project_store.resolve(project_id) or "",
+        )
+
     def get_engine_config(self, project_id: str) -> EngineConfig:
-        return pi_engine_config.study_config(self._engine_study_workspace(project_id), os.environ)
+        return pi_engine_config.study_config(
+            self._engine_study_workspace(project_id), os.environ
+        )
+
     def set_engine_config(self, project_id: str, config: EngineConfig) -> None:
-        pi_engine_config.save_config(self._engine_study_workspace(project_id).settings_file, config)
+        pi_engine_config.save_config(
+            self._engine_study_workspace(project_id).settings_file, config
+        )
+
     def list_engine_runs(self, project_id: str) -> list[dict[str, Any]]:
         pid = self._assert_project_initialized(project_id)
-        return sorted([{k: r[k] for k in ("run_id", "started", "ended", "status")} for run in run_directories(self.workspace_root, project_id=pid) if (r := read_receipt(run))], key=lambda item: item["started"], reverse=True)
+        return sorted(
+            [
+                {k: r[k] for k in ("run_id", "started", "ended", "status")}
+                for run in run_directories(self.workspace_root, project_id=pid)
+                if (r := read_receipt(run))
+            ],
+            key=lambda item: item["started"],
+            reverse=True,
+        )
+
     def engine_run_resource(self, run_id: str) -> tuple[Path, dict[str, Any]]:
         runs = list(run_directories(self.workspace_root, run_id=run_id))
         if len(runs) == 1 and (receipt := read_receipt(runs[0])):
             return runs[0], receipt
-        raise PiCopilotError("pi_run_not_found", "This PI engine run is unavailable.", status_code=404)
-    def engine_run_file(self, run_id: str, name: str) -> Path:
+        raise PiCopilotError(
+            "pi_run_not_found", "This PI engine run is unavailable.", status_code=404
+        )
+
+    def engine_run_file(self, run_id: str, name: str) -> tuple[Path, bytes]:
         run, receipt = self.engine_run_resource(run_id)
         path = public_file(run, name)
-        if path and (name == RECEIPT_FILE or any(item["path"] == name and sha256_file(path) == item["sha256"] for item in receipt["deliverables"])):
-            return path
-        raise PiCopilotError("pi_run_file_not_found", "This PI engine file is unavailable.", status_code=404)
+        published = receipt["deliverables"]
+        digests = {item["sha256"] for item in published if item["path"] == name}
+        if path and (name == RECEIPT_FILE or digests):
+            suffix = path.suffix.lower()
+            suffixes = ".json .csv .md .txt .svg .png .pdf .tex .bib .docx".split()
+            unsafe_name = suffix == ".csv" and not CSV_FILENAME.fullmatch(path.name)
+            if suffix not in suffixes or unsafe_name:
+                raise PiCopilotError(
+                    "pi_run_file_type_blocked",
+                    "This PI engine file type or name is unsupported.",
+                    status_code=422,
+                )
+            body = None
+            with suppress(OSError, ValueError, CsvError):
+                with _open_artifact(run, name) as handle:
+                    raw = handle.read(MAX_CSV_BYTES + 1)
+                if suffix == ".csv" and len(raw) <= MAX_CSV_BYTES:
+                    if b"\0" in raw or _scan_text(raw.decode("utf-8-sig"), suffix, 10):
+                        raw = None
+                body = raw
+            if body is not None and len(body) > MAX_CSV_BYTES:
+                raise PiCopilotError(
+                    "pi_run_file_too_large",
+                    "This PI engine file exceeds the download size limit.",
+                    status_code=413,
+                )
+            digest = hashlib.sha256(body).hexdigest() if body is not None else None
+            if digest is not None and (name == RECEIPT_FILE or digest in digests):
+                return path, body
+        raise PiCopilotError(
+            "pi_run_file_not_found",
+            "This PI engine file is unavailable.",
+            status_code=404,
+        )
+
     @staticmethod
     def _engine_session_params(config: EngineConfig) -> Dict[str, Any]:
         if config.engine != "pi":
             return {}
-        ext = Path(pi_engine_config.__file__).with_name("extensions") / "subagent" / "index.ts"
-        exts = [str(ext)] if ext.is_file() and "subagent" not in config.disabled_tools else []
+        ext = (
+            Path(pi_engine_config.__file__).with_name("extensions")
+            / "subagent"
+            / "index.ts"
+        )
+        exts = (
+            [str(ext)]
+            if ext.is_file() and "subagent" not in config.disabled_tools
+            else []
+        )
         confirm_points = ext.parent.parent / "confirm_points.ts"
         if "questionnaire" not in config.disabled_tools and confirm_points.is_file():
             exts.append(str(confirm_points))
-        return {"pi_engine": {"tools": pi_engine_registry.catalog(config), "skills": pi_engine_config.load_skills(config), "extensions": exts}}
-    def _start_engine_run(self, record: PiSessionRecord, run_id: str, config: EngineConfig, model: Mapping[str, str]) -> RunReceipt:
-        workspace = EngineWorkspace(self.workspace_root, str(record.project_id), record.binding.study_context_id or "")
-        bound = (self._bound_study_context(record) or {}).get("data_source") if record.data_source_authorization.status in {"confirmed", "legacy_confirmed"} else None
+        return {
+            "pi_engine": {
+                "tools": pi_engine_registry.catalog(config),
+                "skills": pi_engine_config.load_skills(config),
+                "extensions": exts,
+            }
+        }
+
+    def _start_engine_run(
+        self,
+        record: PiSessionRecord,
+        run_id: str,
+        config: EngineConfig,
+        model: Mapping[str, str],
+    ) -> RunReceipt:
+        workspace = EngineWorkspace(
+            self.workspace_root,
+            str(record.project_id),
+            record.binding.study_context_id or "",
+        )
+        bound = (
+            (self._bound_study_context(record) or {}).get("data_source")
+            if record.data_source_authorization.status
+            in {"confirmed", "legacy_confirmed"}
+            else None
+        )
         if isinstance(bound, Mapping) and bound.get("binding") == "evaluator_snapshot":
             raise PiCopilotError(
                 "evaluator_snapshot_hosted_refused",
@@ -1626,11 +1778,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "database": bound["database"],
                 "format": bound.get("format") or "auto",
             }
-            if isinstance(bound, Mapping) and bound.get("path") and bound.get("database")
+            if isinstance(bound, Mapping)
+            and bound.get("path")
+            and bound.get("database")
             else {}
         )
-        run, specs = workspace.create_run(record.session_id, run_id, source, config), pi_engine_registry.all_tools(config)
-        return RunReceipt(run, model, {s.name for s in specs}, {s.name for s in specs if s.group in {"validators", "numeric_audit"}})
+        run, specs = (
+            workspace.create_run(record.session_id, run_id, source, config),
+            pi_engine_registry.all_tools(config),
+        )
+        return RunReceipt(
+            run,
+            model,
+            {s.name for s in specs},
+            {s.name for s in specs if s.group in {"validators", "numeric_audit"}},
+        )
 
     def create_session(
         self,
@@ -1683,16 +1845,23 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             confirm_initialization=True,
         )
         preferences = self.preferences.read()
-        resolved_language = preferences.interface_language if language is None else ("zh" if language == "zh" else "en")
+        resolved_language = (
+            preferences.interface_language
+            if language is None
+            else ("zh" if language == "zh" else "en")
+        )
         # The effort level is the researcher's per-session choice (default
         # medium). Raw provider reasoning still never crosses the bridge: the
         # sidecar projects only reasoning markers and lifecycle times.
         resolved_thinking = resolve_thinking_level(thinking_level)
         session_id = f"pi_{secrets.token_hex(10)}"
-        engine_workspace = EngineWorkspace(self.workspace_root, clean_project_id, str(context["id"]))
+        engine_workspace = EngineWorkspace(
+            self.workspace_root, clean_project_id, str(context["id"])
+        )
         engine_config = (
             pi_engine_config.study_config(engine_workspace, os.environ)
-            if resolved_mode == "research" else EngineConfig()
+            if resolved_mode == "research"
+            else EngineConfig()
         )
         binding = self._binding_for_context(
             context,
@@ -1716,7 +1885,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 skills=extension_activation.skills,
                 mcp_servers=(),
             )
-        default_skills = self._freeze_default_skills(clean_project_id, extension_activation, resolved_mode)
+        default_skills = self._freeze_default_skills(
+            clean_project_id, extension_activation, resolved_mode
+        )
         state: Dict[str, Any] = {}
         record: Optional[PiSessionRecord] = None
         session_created = False
@@ -1754,7 +1925,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 draft_attached_skills=list(default_skills),
                 preferences=preferences,
                 research_provider=selected_model_connection,
-                conversation_connection_sha256=self._conversation_connection_sha256(conversation_gateway),
+                conversation_connection_sha256=self._conversation_connection_sha256(
+                    conversation_gateway
+                ),
                 binding=binding,
                 data_source_authorization=self._new_session_data_authorization(
                     context,
@@ -1762,7 +1935,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 ),
             )
             if engine_config.engine == "pi":
-                pi_engine_config.save_config(engine_workspace.session_settings(session_id), engine_config)
+                pi_engine_config.save_config(
+                    engine_workspace.session_settings(session_id), engine_config
+                )
             self._save_record(record)
         except Exception:
             if session_created:
@@ -1788,66 +1963,130 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
     def _conversation_model_catalog(self, record: PiSessionRecord) -> list[str]:
         if not record.uses_unified_model_connection:
-            raise PiCopilotError("pi_session_connection_unpinned", "This conversation has no saved model connection.", status_code=409)
+            raise PiCopilotError(
+                "pi_session_connection_unpinned",
+                "This conversation has no saved model connection.",
+                status_code=409,
+            )
         if record.research_provider.provider == "codex":
             from easyicu.webserver import codex_account_sessions
 
             try:
-                return [model for model in codex_account_sessions.discovered_models_for_binding(
-                    str(record.research_provider.account_session_sha256),
-                ) if is_conversation_model(model)]
+                return [
+                    model
+                    for model in codex_account_sessions.discovered_models_for_binding(
+                        str(record.research_provider.account_session_sha256),
+                    )
+                    if is_conversation_model(model)
+                ]
             except codex_account_sessions.CodexAccountSessionError as exc:
-                raise PiCopilotError(exc.code, "The saved account's models are unavailable.", status_code=409) from exc
+                raise PiCopilotError(
+                    exc.code,
+                    "The saved account's models are unavailable.",
+                    status_code=409,
+                ) from exc
         fingerprint = record.conversation_connection_sha256
         if not fingerprint:
-            raise PiCopilotError("pi_session_connection_unpinned", "This conversation has no saved model connection.", status_code=409)
+            raise PiCopilotError(
+                "pi_session_connection_unpinned",
+                "This conversation has no saved model connection.",
+                status_code=409,
+            )
         if fingerprint != self._conversation_connection_sha256(self.gateway):
-            raise PiCopilotError("pi_session_connection_changed", "The saved model connection has changed.", status_code=409)
+            raise PiCopilotError(
+                "pi_session_connection_changed",
+                "The saved model connection has changed.",
+                status_code=409,
+            )
         config = self.provider_store.conversation_config(
-            record.conversation_provider.model, connection_sha256=fingerprint,
+            record.conversation_provider.model,
+            connection_sha256=fingerprint,
         )
-        return [model for model in discover_provider_models(config) if is_conversation_model(model)]
+        return [
+            model
+            for model in discover_provider_models(config)
+            if is_conversation_model(model)
+        ]
 
-    def conversation_models(self, session_id: str, *, project_id: str) -> Dict[str, Any]:
+    def conversation_models(
+        self, session_id: str, *, project_id: str
+    ) -> Dict[str, Any]:
         with self._lock:
             record = self._scoped_record(session_id, project_id=project_id)
-            return {"models": self._conversation_model_catalog(record),
-                    "model_connection": record.conversation_provider.public_projection()}
+            return {
+                "models": self._conversation_model_catalog(record),
+                "model_connection": record.conversation_provider.public_projection(),
+            }
 
-    def set_conversation_model(self, session_id: str, *, project_id: str, model: str) -> Dict[str, Any]:
+    def set_conversation_model(
+        self, session_id: str, *, project_id: str, model: str
+    ) -> Dict[str, Any]:
         """Select future conversation turns without changing scientific authority."""
         from .tools import require_copilot_data_clearance
 
         with self._lock:
             record = self._scoped_record(session_id, project_id=project_id)
-            if session_id in self._busy_sessions or session_id in self._dispatching_followups or record.active_message_job_id:
-                raise PiCopilotError("pi_session_busy", "Wait for the current reply to finish before changing models.", status_code=409)
+            if (
+                session_id in self._busy_sessions
+                or session_id in self._dispatching_followups
+                or record.active_message_job_id
+            ):
+                raise PiCopilotError(
+                    "pi_session_busy",
+                    "Wait for the current reply to finish before changing models.",
+                    status_code=409,
+                )
             models = self._conversation_model_catalog(record)
             if model not in models:
-                raise PiCopilotError("pi_session_model_unavailable", "Choose a model discovered by this connection.", status_code=422)
+                raise PiCopilotError(
+                    "pi_session_model_unavailable",
+                    "Choose a model discovered by this connection.",
+                    status_code=422,
+                )
             state = self._ensure_open(record)
             if state.get("streaming"):
-                raise PiCopilotError("pi_session_busy", "Wait for the current reply to finish before changing models.", status_code=409)
+                raise PiCopilotError(
+                    "pi_session_busy",
+                    "Wait for the current reply to finish before changing models.",
+                    status_code=409,
+                )
             candidate = record.model_copy(update={"conversation_model": model})
-            require_copilot_data_clearance(ToolExecutionContext(
-                session=candidate, data_handling=self._data_handling_for_session(candidate),
-            ))
+            require_copilot_data_clearance(
+                ToolExecutionContext(
+                    session=candidate,
+                    data_handling=self._data_handling_for_session(candidate),
+                )
+            )
             previous = record.conversation_provider.model
             if previous != model:
                 state = self._conversation_gateway(record).request(
-                    "session.set_model", {"session_id": session_id, "model": model}, timeout=10,
+                    "session.set_model",
+                    {"session_id": session_id, "model": model},
+                    timeout=10,
                 )
                 self._save_record(candidate, model_change=True)
                 action_id = f"model_{secrets.token_hex(10)}"
                 self.replay_store.record_host_action(
-                    session_id=session_id, project_id=project_id, action_id=action_id,
-                    action_code="conversation_model_changed", status="done",
+                    session_id=session_id,
+                    project_id=project_id,
+                    action_id=action_id,
+                    action_code="conversation_model_changed",
+                    status="done",
                 )
                 self.replay_store.append_event(
-                    session_id=session_id, project_id=project_id, job_id=action_id,
-                    event={"type": "model_changed", "previous_model": previous, "model": model},
+                    session_id=session_id,
+                    project_id=project_id,
+                    job_id=action_id,
+                    event={
+                        "type": "model_changed",
+                        "previous_model": previous,
+                        "model": model,
+                    },
                 )
-            return {"ok": True, "session": self._public_session(candidate, gateway_state=state)}
+            return {
+                "ok": True,
+                "session": self._public_session(candidate, gateway_state=state),
+            }
 
     def _ensure_open(
         self,
@@ -1877,7 +2116,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             {
                 "session_id": record.session_id,
                 "session_file": record.pi_session_file,
-                **({"model": record.conversation_model} if record.conversation_model else {}),
+                **(
+                    {"model": record.conversation_model}
+                    if record.conversation_model
+                    else {}
+                ),
                 "thinking_level": resolve_thinking_level(record.thinking_level),
                 "agent_mode": record.agent_mode,
                 "language": record.language,
@@ -2114,7 +2357,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         return record
 
     def get_registered_source_offer(
-        self, session_id: str, *, project_id: str, database: str,
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        database: str,
     ) -> Dict[str, Any]:
         record = self._scoped_record(session_id, project_id=project_id)
         self.project_store.assert_matches(project_id, record.binding.study_context_id)
@@ -2142,7 +2389,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 status_code=409,
             )
         clean_action = str(action or "").strip()
-        from .demo_planning_source import ACTION as demo_planning_action, bind_demo_planning_source
+        from .demo_planning_source import (
+            ACTION as demo_planning_action,
+            bind_demo_planning_source,
+        )
 
         if clean_action not in {
             "reuse_project_source",
@@ -2161,19 +2411,27 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         if confirm_recommended_default and clean_action != "use_registered_source":
             raise PiCopilotError(
-                "pi_source_system_default_invalid", "Choose the current recommended registered export.",
+                "pi_source_system_default_invalid",
+                "Choose the current recommended registered export.",
                 status_code=422,
             )
-        if (clean_action != demo_planning_action and not confirm_recommended_default
-                and (expected_revision is not None or offer_sha256 is not None)):
+        if (
+            clean_action != demo_planning_action
+            and not confirm_recommended_default
+            and (expected_revision is not None or offer_sha256 is not None)
+        ):
             raise PiCopilotError(
                 "pi_data_source_offer_not_allowed",
-                "A planning-source offer belongs only to its displayed source choice.", status_code=422,
+                "A planning-source offer belongs only to its displayed source choice.",
+                status_code=422,
             )
-        if clean_action == demo_planning_action and (database is not None or source_id is not None):
+        if clean_action == demo_planning_action and (
+            database is not None or source_id is not None
+        ):
             raise PiCopilotError(
                 "pi_data_source_override_not_allowed",
-                "This choice uses only the official Demo source already bound to the study.", status_code=422,
+                "This choice uses only the official Demo source already bound to the study.",
+                status_code=422,
             )
         clean_database = str(database or "").strip()
         expected_database = None
@@ -2226,16 +2484,25 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if clean_action == "use_registered_source":
             if confirm_recommended_default:
                 validate_recommended_source_confirmation(
-                    record, database=clean_database, source_id=source_id,
-                    expected_revision=expected_revision, offer_sha256=offer_sha256,
+                    record,
+                    database=clean_database,
+                    source_id=source_id,
+                    expected_revision=expected_revision,
+                    offer_sha256=offer_sha256,
                 )
             context = bind_offered_registered_source(
-                record, context, database=clean_database, source_id=source_id,
+                record,
+                context,
+                database=clean_database,
+                source_id=source_id,
                 stale=self._stale_details(record),
             )
         elif clean_action == demo_planning_action:
             context = bind_demo_planning_source(
-                record, context, expected_revision=expected_revision, offer_sha256=offer_sha256,
+                record,
+                context,
+                expected_revision=expected_revision,
+                offer_sha256=offer_sha256,
                 stale=self._stale_details(record),
             )
 
@@ -2260,7 +2527,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 agent_mode=record.agent_mode,
             )
             self._save_record(record)
-            return {"ok": True, "session": self._public_session(record), "resource": None}
+            return {
+                "ok": True,
+                "session": self._public_session(record),
+                "resource": None,
+            }
 
         if clean_action in {"begin_local_selection", "begin_full_data_selection"}:
             extraction_scope = (
@@ -2296,12 +2567,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         if clean_action == "use_registered_source":
             self._confirm_bound_registered_source(
-                record, context, source, selected_source_id=source_id,
+                record,
+                context,
+                source,
+                selected_source_id=source_id,
                 confirm_recommended_default=confirm_recommended_default,
             )
-            return {"ok": True, "session": self._public_session(record), "resource": None}
+            return {
+                "ok": True,
+                "session": self._public_session(record),
+                "resource": None,
+            }
         if clean_action == demo_planning_action:
-            record.binding = self._binding_for_context(context, run_id=record.binding.run_id)
+            record.binding = self._binding_for_context(
+                context, run_id=record.binding.run_id
+            )
             confirmation_mode = "reuse_project_source"
             extraction_scope = "study_required"
         elif clean_action == "confirm_selected_source":
@@ -2360,51 +2640,83 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         }
 
     def _confirm_bound_registered_source(
-        self, record: PiSessionRecord, context: Mapping[str, Any],
-        source: PiSessionDataSourceReference, *, from_question: bool = False,
+        self,
+        record: PiSessionRecord,
+        context: Mapping[str, Any],
+        source: PiSessionDataSourceReference,
+        *,
+        from_question: bool = False,
         selected_source_id: Optional[str] = None,
         confirm_recommended_default: bool = False,
     ) -> None:
-        record.binding = self._binding_for_context(context, run_id=record.binding.run_id)
+        record.binding = self._binding_for_context(
+            context, run_id=record.binding.run_id
+        )
         default = record.data_source_authorization.question_source_default
         record.data_source_authorization = PiSessionDataSourceAuthorization(
-            status="confirmed", confirmation_mode=(
-                "resolved_from_question" if from_question else "select_registered_source"
-            ), extraction_scope="study_required", source=source, confirmed_at=utc_now(),
+            status="confirmed",
+            confirmation_mode=(
+                "resolved_from_question"
+                if from_question
+                else "select_registered_source"
+            ),
+            extraction_scope="study_required",
+            source=source,
+            confirmed_at=utc_now(),
             confirmation_source="system" if confirm_recommended_default else None,
             question_source_default=(
-                default if default and default.recommended_option_id == str(selected_source_id or "").strip()
+                default
+                if default
+                and default.recommended_option_id
+                == str(selected_source_id or "").strip()
                 else None
             ),
         )
         self._save_record(record)
 
-    def _resolve_question_data_source(self, record: PiSessionRecord, question: str) -> bool:
-        registry = sources.load_registry(planning_metadata_only=True, registered_only=True)
+    def _resolve_question_data_source(
+        self, record: PiSessionRecord, question: str
+    ) -> bool:
+        registry = sources.load_registry(
+            planning_metadata_only=True, registered_only=True
+        )
         context = self._bound_study_context(record)
         offer = registered_sources_named_in_question(registry, question, study=context)
         record.data_source_authorization = record.data_source_authorization.model_copy(
-            update={"question_source_choices": offer.choices, "question_source_default": offer.default},
+            update={
+                "question_source_choices": offer.choices,
+                "question_source_default": offer.default,
+            },
         )
         if len(offer.choices) != 1 or offer.default is not None:
             self._save_record(record)
             return False
         if not context:
             raise PiCopilotError(
-                "study_context_not_found", "The project study could not be loaded.", status_code=409,
+                "study_context_not_found",
+                "The project study could not be loaded.",
+                status_code=409,
             )
         choice = offer.choices[0]
         updated = bind_offered_registered_source(
-            record, context, database=choice.database, source_id=choice.source_id,
-            stale=self._stale_details(record), question=question, registry=registry,
+            record,
+            context,
+            database=choice.database,
+            source_id=choice.source_id,
+            stale=self._stale_details(record),
+            question=question,
+            registry=registry,
         )
         source = self._session_source_reference(updated)
         if source is None:
             raise PiCopilotError(
                 "pi_session_data_source_unavailable",
-                "The registered source could not be projected into session authority.", status_code=409,
+                "The registered source could not be projected into session authority.",
+                status_code=409,
             )
-        self._confirm_bound_registered_source(record, updated, source, from_question=True)
+        self._confirm_bound_registered_source(
+            record, updated, source, from_question=True
+        )
         return True
 
     @staticmethod
@@ -2634,21 +2946,28 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             return state["value"]
         # Read the running gateway's configuration, which apply_provider_config
         # updates atomically, rather than a possibly different saved endpoint.
-        return DataHandling(getattr(self.gateway, "environ", {}).get(
-            "EASYICU_PI_DATA_HANDLING", "unspecified",
-        )).value
+        return DataHandling(
+            getattr(self.gateway, "environ", {}).get(
+                "EASYICU_PI_DATA_HANDLING",
+                "unspecified",
+            )
+        ).value
 
     def followup_messages(self, session_id: str, *, project_id: str) -> Dict[str, Any]:
         self._scoped_record(session_id, project_id=project_id)
         return {"ok": True, "queue": self.followups.snapshot(session_id)}
 
-    def cancel_followup(self, session_id: str, *, project_id: str, item_id: str) -> Dict[str, Any]:
+    def cancel_followup(
+        self, session_id: str, *, project_id: str, item_id: str
+    ) -> Dict[str, Any]:
         self._scoped_record(session_id, project_id=project_id)
         with self._lock:
             self.followups.cancel(session_id, item_id)
         return self.followup_messages(session_id, project_id=project_id)
 
-    def _cancel_pending_followups(self, session_id: str, *, error: str = "user_cancelled") -> bool:
+    def _cancel_pending_followups(
+        self, session_id: str, *, error: str = "user_cancelled"
+    ) -> bool:
         try:
             self.followups.cancel(session_id, error=error)
             return True
@@ -2661,8 +2980,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         with self._lock:
             if session_id in self._dispatching_followups:
                 return
-        if not any(row.get("status") == "queued" for row in self.followups.snapshot(session_id)["items"]):
+        if not any(
+            row.get("status") == "queued"
+            for row in self.followups.snapshot(session_id)["items"]
+        ):
             return
+
         def after_terminal() -> None:
             # The completing message still consumes capacity inside its runner.
             # Wait for JobManager's terminal transition before submitting another.
@@ -2675,13 +2998,20 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 self._drain_followups(session_id)
             else:
                 self._cancel_pending_followups(session_id, error="previous_turn_failed")
-        threading.Thread(target=after_terminal, name="pi-followup-delivery", daemon=True).start()
+
+        threading.Thread(
+            target=after_terminal, name="pi-followup-delivery", daemon=True
+        ).start()
 
     def _drain_followups(self, session_id: str) -> None:
         # Reserve this session only. Opening Pi or refreshing provider credentials
         # can wait on I/O and must not hold the service-wide lock.
         with self._lock:
-            if self._closing.is_set() or session_id in self._busy_sessions or session_id in self._dispatching_followups:
+            if (
+                self._closing.is_set()
+                or session_id in self._busy_sessions
+                or session_id in self._dispatching_followups
+            ):
                 return
             token = object()
             self._dispatching_followups[session_id] = token
@@ -2689,18 +3019,42 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         try:
             while (item := self.followups.take(session_id)) is not None:
                 try:
-                    record = self._scoped_record(session_id, project_id=item["project_id"])
+                    record = self._scoped_record(
+                        session_id, project_id=item["project_id"]
+                    )
                     if record.binding.model_dump(mode="json") != item["binding"]:
-                        raise PiCopilotError("pi_followup_binding_changed", "Study state changed while this message was queued.", status_code=409)
+                        raise PiCopilotError(
+                            "pi_followup_binding_changed",
+                            "Study state changed while this message was queued.",
+                            status_code=409,
+                        )
                     child = record.latest_research_job
                     if child is not None and child.state == "running":
-                        raise PiCopilotError("pi_followup_research_running", "Wait for the research task before resending this message.", status_code=409)
-                    submitted = self.send_message(session_id, project_id=item["project_id"], message=item["message"], message_origin="typed", _followup_delivery=token)
+                        raise PiCopilotError(
+                            "pi_followup_research_running",
+                            "Wait for the research task before resending this message.",
+                            status_code=409,
+                        )
+                    submitted = self.send_message(
+                        session_id,
+                        project_id=item["project_id"],
+                        message=item["message"],
+                        message_origin="typed",
+                        _followup_delivery=token,
+                    )
                     submitted_job = jobs.MANAGER.get(submitted["job_id"])
-                    self.followups.update(item["id"], status="submitted", job_id=submitted["job_id"])
+                    self.followups.update(
+                        item["id"], status="submitted", job_id=submitted["job_id"]
+                    )
                     return
                 except Exception as exc:
-                    self.followups.update(item["id"], status="interrupted", error=str(getattr(exc, "code", "") or "pi_followup_delivery_failed"))
+                    self.followups.update(
+                        item["id"],
+                        status="interrupted",
+                        error=str(
+                            getattr(exc, "code", "") or "pi_followup_delivery_failed"
+                        ),
+                    )
         except PiCopilotError:
             # Storage failure quarantines the queue and remains visible there.
             return
@@ -2712,18 +3066,36 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 self._schedule_followups(session_id, submitted_job)
 
     def continue_reply(
-        self, session_id: str, *, project_id: str, source_error_entry_id: str,
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        source_error_entry_id: str,
     ) -> Dict[str, Any]:
         from .reply_continuation import continue_reply
 
-        return continue_reply(self, session_id, project_id=project_id, source_error_entry_id=source_error_entry_id)
+        return continue_reply(
+            self,
+            session_id,
+            project_id=project_id,
+            source_error_entry_id=source_error_entry_id,
+        )
 
     def retry_unstarted_reply(
-        self, session_id: str, *, project_id: str, source_error_entry_id: str,
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        source_error_entry_id: str,
     ) -> Dict[str, Any]:
         from .reply_continuation import retry_unstarted_reply
 
-        return retry_unstarted_reply(self, session_id, project_id=project_id, source_error_entry_id=source_error_entry_id)
+        return retry_unstarted_reply(
+            self,
+            session_id,
+            project_id=project_id,
+            source_error_entry_id=source_error_entry_id,
+        )
 
     def send_message(
         self,
@@ -2743,16 +3115,28 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         _followup_delivery: Optional[object] = None,
     ) -> Dict[str, Any]:
         with self._lock:
-            if session_id in self._dispatching_followups and self._dispatching_followups[session_id] is not _followup_delivery:
-                raise PiCopilotError("pi_session_busy", "This session is delivering a queued message.", status_code=409)
+            if (
+                session_id in self._dispatching_followups
+                and self._dispatching_followups[session_id] is not _followup_delivery
+            ):
+                raise PiCopilotError(
+                    "pi_session_busy",
+                    "This session is delivering a queued message.",
+                    status_code=409,
+                )
         record = self._scoped_record(session_id, project_id=project_id)
         opened_engine_config = self._engine_config_for_session(record)
         engine_config = opened_engine_config
         if record.agent_mode == "research":
             engine_workspace = EngineWorkspace(
-                self.workspace_root, project_id, record.binding.study_context_id or "",
+                self.workspace_root,
+                project_id,
+                record.binding.study_context_id or "",
             )
-            engine_config = pi_engine_config.load_config(engine_workspace.settings_file) or opened_engine_config
+            engine_config = (
+                pi_engine_config.load_config(engine_workspace.settings_file)
+                or opened_engine_config
+            )
         engine_pi = engine_config.engine == "pi"
         prepared_model = record.conversation_provider.model
         self._provider_gate(
@@ -2760,14 +3144,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             provider=record.research_provider.provider,
         )
         from .plan_revision_intent import (
-            exposure_arrangement_decision, is_analyse_both_reply, requested_candidate_run,
+            exposure_arrangement_decision,
+            is_analyse_both_reply,
+            requested_candidate_run,
         )
         from .tools import require_copilot_data_clearance
 
-        require_copilot_data_clearance(ToolExecutionContext(
-            session=record, data_handling=self._data_handling_for_session(record),
-            note_credentialed_history=lambda: self._note_credentialed_history(record.session_id),
-        ))
+        require_copilot_data_clearance(
+            ToolExecutionContext(
+                session=record,
+                data_handling=self._data_handling_for_session(record),
+                note_credentialed_history=lambda: self._note_credentialed_history(
+                    record.session_id
+                ),
+            )
+        )
         text = str(message or "").strip()
         if not text:
             raise PiCopilotError(
@@ -2781,26 +3172,59 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 details={"max_chars": MAX_MESSAGE_CHARS},
             )
         if not regenerate_user_entry_id and (mentions or record.draft_mentions):
-            self._validate_mentions(record, record.draft_mentions if mentions is None else mentions)
+            self._validate_mentions(
+                record, record.draft_mentions if mentions is None else mentions
+            )
         prepared_input = prepare_user_message(
             text,
             registered_sources=sources.load_registry().get("sources") or [],
         )
         provider_text = prepared_input.provider_message
         if queue_if_busy:
-            if message_origin != "typed" or allowed_actions or message_intent or idea_source or regenerate_user_entry_id or attached_skills or record.draft_attached_skills or mentions or record.draft_mentions:
-                raise PiCopilotError("pi_followup_plain_message_required", "Queue only a directly typed message without action grants or attachments.", status_code=400)
+            if (
+                message_origin != "typed"
+                or allowed_actions
+                or message_intent
+                or idea_source
+                or regenerate_user_entry_id
+                or attached_skills
+                or record.draft_attached_skills
+                or mentions
+                or record.draft_mentions
+            ):
+                raise PiCopilotError(
+                    "pi_followup_plain_message_required",
+                    "Queue only a directly typed message without action grants or attachments.",
+                    status_code=400,
+                )
             with self._lock:
                 if record.session_id in self._busy_sessions:
                     # Admission records text only, before any source mutation or
                     # inference. A queued approval cannot acquire future scope.
-                    if not engine_pi and (prepared_input.registered_source is not None
+                    if not engine_pi and (
+                        prepared_input.registered_source is not None
                         or explicitly_confirms_easyicu_registered_source(provider_text)
                         or is_analyse_both_reply(provider_text)
-                        or infer_explicit_turn_actions(provider_text)):
-                        raise PiCopilotError("pi_followup_action_requires_idle", "Send action or approval requests after the current reply finishes.", status_code=409)
-                    item = self.followups.enqueue(session_id=session_id, project_id=project_id, message=text, binding=record.binding.model_dump(mode="json"))
-                    return {"ok": True, "status": "queued", "session_id": session_id, "queue_item_id": item["id"], "queue": self.followups.snapshot(session_id)}
+                        or infer_explicit_turn_actions(provider_text)
+                    ):
+                        raise PiCopilotError(
+                            "pi_followup_action_requires_idle",
+                            "Send action or approval requests after the current reply finishes.",
+                            status_code=409,
+                        )
+                    item = self.followups.enqueue(
+                        session_id=session_id,
+                        project_id=project_id,
+                        message=text,
+                        binding=record.binding.model_dump(mode="json"),
+                    )
+                    return {
+                        "ok": True,
+                        "status": "queued",
+                        "session_id": session_id,
+                        "queue_item_id": item["id"],
+                        "queue": self.followups.snapshot(session_id),
+                    }
         stale = self._stale_details(record)
         if stale.get("stale"):
             raise PiCopilotError(
@@ -2824,7 +3248,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and _followup_delivery is None
             and prepared_input.registered_source is None
             and message_intent in {None, "implement_scientific_question"}
-            and infer_research_entry_intent(provider_text) in {"implement_scientific_question", "data_first_entry"}
+            and infer_research_entry_intent(provider_text)
+            in {"implement_scientific_question", "data_first_entry"}
         )
         if not engine_pi and prepared_input.registered_source is not None:
             record = self._bind_registered_source_from_message(
@@ -2838,7 +3263,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # The helper still requires an exact validated registry-path match.
         prior_authorization = record.data_source_authorization.model_dump(mode="json")
         if not engine_pi and not resolve_question_source:
-            self._confirm_registered_source_selected_in_turn(record, user_message=provider_text)
+            self._confirm_registered_source_selected_in_turn(
+                record, user_message=provider_text
+            )
         self._end_selection_superseded_in_turn(
             record,
             source_before=source_before_turn,
@@ -2852,7 +3279,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         requested_actions = frozenset(
             str(item).strip() for item in allowed_actions if str(item).strip()
         )
-        inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
+        inferred_actions = (
+            frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
+        )
         if message_origin == MODEL_OPTION_MESSAGE_ORIGIN:
             # The host marked this text as a clicked option the model wrote.
             # Text inference only proves what the model composed, not what
@@ -2864,8 +3293,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         # granted only from the backend inference so a tampered `full`-mode
         # client cannot pre-authorize a full run with chit-chat text.
         requested_actions = (
-            (requested_actions | inferred_actions)
-            - PRIVILEGED_ONE_SHOT_TURN_ACTIONS
+            (requested_actions | inferred_actions) - PRIVILEGED_ONE_SHOT_TURN_ACTIONS
         ) | (inferred_actions & PRIVILEGED_ONE_SHOT_TURN_ACTIONS)
         unknown_actions = sorted(requested_actions - ALLOWED_TURN_ACTIONS)
         if unknown_actions:
@@ -2882,7 +3310,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         exposure_decision = None
         exposure_confirmation = message_intent == "confirm_exposure_arrangement"
         typed_exposure_reply = (
-            not message_intent and message_origin == "typed" and _followup_delivery is None
+            not message_intent
+            and message_origin == "typed"
+            and _followup_delivery is None
             and is_analyse_both_reply(provider_text)
         )
         if (
@@ -2893,13 +3323,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 (not message_intent and message_origin == "typed")
                 or (exposure_confirmation and message_origin == "host_prompt")
             )
-            and ("provider_run" in inferred_actions or typed_exposure_reply or exposure_confirmation)
+            and (
+                "provider_run" in inferred_actions
+                or typed_exposure_reply
+                or exposure_confirmation
+            )
         ):
             candidate_workflow = build_project_workflow_projection(
                 study_context_id=record.binding.study_context_id,
             )
             revision_run_id = requested_candidate_run(
-                provider_text, message_origin=message_origin, projection=candidate_workflow,
+                provider_text,
+                message_origin=message_origin,
+                projection=candidate_workflow,
             )
             if revision_run_id:
                 message_intent = "request_candidate_plan_revision"
@@ -2907,10 +3343,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     # B29: the researcher's card choice is recorded once, as a
                     # typed decision the revised plan is judged on.
                     exposure_decision = exposure_arrangement_decision(
-                        provider_text, projection=candidate_workflow, source_run_id=revision_run_id,
+                        provider_text,
+                        projection=candidate_workflow,
+                        source_run_id=revision_run_id,
                         message_origin=message_origin,
                     )
-        host_exposure_replan = bool(exposure_decision and exposure_decision["option"] == "analyse_both")
+        host_exposure_replan = bool(
+            exposure_decision and exposure_decision["option"] == "analyse_both"
+        )
         if host_exposure_replan:
             requested_actions |= {"provider_run"}
         if exposure_confirmation and not revision_run_id:
@@ -2941,7 +3381,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if host_study_extraction:
                 message_intent = HOST_STUDY_EXTRACTION_INTENT
         opened_state = self._ensure_open(record)
-        if not engine_pi and record.agent_mode == "research" and not regenerate_user_entry_id and not message_intent:
+        if (
+            not engine_pi
+            and record.agent_mode == "research"
+            and not regenerate_user_entry_id
+            and not message_intent
+        ):
             workflow = build_project_workflow_projection(
                 study_context_id=record.binding.study_context_id,
             )
@@ -2989,8 +3434,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             }
             if (
                 regeneration_intent not in edited_regeneration_intents
-                and str(regenerate_target.get("message") or "").strip()
-                != provider_text
+                and str(regenerate_target.get("message") or "").strip() != provider_text
             ):
                 raise PiCopilotError(
                     "pi_regenerate_message_mismatch",
@@ -3007,29 +3451,58 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if unchanged_message:
                 # Read the original host metadata, not the retry request's
                 # claim about who wrote the text. Legacy turns have no proof.
-                message_origin = str(regenerate_target.get("message_origin") or "unknown")
-            inferred_actions = frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
+                message_origin = str(
+                    regenerate_target.get("message_origin") or "unknown"
+                )
+            inferred_actions = (
+                frozenset() if engine_pi else infer_explicit_turn_actions(provider_text)
+            )
             if message_origin != "typed":
                 inferred_actions = inferred_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS
-            requested_actions = (requested_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS) | (
-                inferred_actions & PRIVILEGED_ONE_SHOT_TURN_ACTIONS
-            )
+            requested_actions = (
+                requested_actions - PRIVILEGED_ONE_SHOT_TURN_ACTIONS
+            ) | (inferred_actions & PRIVILEGED_ONE_SHOT_TURN_ACTIONS)
         with self._lock:
-            if _followup_delivery is not None and self._dispatching_followups.get(record.session_id) is not _followup_delivery:
-                raise PiCopilotError("pi_followup_cancelled", "The queued message was cancelled before delivery.", status_code=409)
-            if (record.session_id in self._busy_sessions
-                or (record.session_id in self._dispatching_followups and self._dispatching_followups[record.session_id] is not _followup_delivery)):
+            if (
+                _followup_delivery is not None
+                and self._dispatching_followups.get(record.session_id)
+                is not _followup_delivery
+            ):
+                raise PiCopilotError(
+                    "pi_followup_cancelled",
+                    "The queued message was cancelled before delivery.",
+                    status_code=409,
+                )
+            if record.session_id in self._busy_sessions or (
+                record.session_id in self._dispatching_followups
+                and self._dispatching_followups[record.session_id]
+                is not _followup_delivery
+            ):
                 raise PiCopilotError(
                     "pi_session_busy",
                     "This EasyICU Copilot session already has an active message.",
                     status_code=409,
                 )
-            if self._get_record(session_id).conversation_provider.model != prepared_model:
-                raise PiCopilotError("pi_session_model_changed", "The conversation model changed. Send the message again.", status_code=409)
-            record.draft_attached_skills = self._get_record(session_id).draft_attached_skills
+            if (
+                self._get_record(session_id).conversation_provider.model
+                != prepared_model
+            ):
+                raise PiCopilotError(
+                    "pi_session_model_changed",
+                    "The conversation model changed. Send the message again.",
+                    status_code=409,
+                )
+            record.draft_attached_skills = self._get_record(
+                session_id
+            ).draft_attached_skills
             record.draft_mentions = self._get_record(session_id).draft_mentions
-            turn_skills, loaded_skills, turn_mentions, mention_context = self._prepare_attached_skills(
-                record, attached_skills, regenerate_target, mentions,
+            turn_skills, loaded_skills, turn_mentions, mention_context = (
+                self._prepare_attached_skills(
+                    record,
+                    attached_skills,
+                    regenerate_target,
+                    mentions,
+                )
             )
             self._busy_sessions.add(record.session_id)
 
@@ -3143,14 +3616,20 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     raise RuntimeError("pi_message_cancelled_before_delivery")
                 run_state = opened_state
                 if engine_config != opened_engine_config:
-                    session_settings = engine_workspace.session_settings(record.session_id)
+                    session_settings = engine_workspace.session_settings(
+                        record.session_id
+                    )
                     pi_engine_config.save_config(session_settings, engine_config)
                     try:
                         conversation_gateway.request(
-                            "session.dispose", {"session_id": record.session_id}, timeout=5,
+                            "session.dispose",
+                            {"session_id": record.session_id},
+                            timeout=5,
                         )
                     except Exception:
-                        pi_engine_config.save_config(session_settings, opened_engine_config)
+                        pi_engine_config.save_config(
+                            session_settings, opened_engine_config
+                        )
                         raise
                     run_state = self._ensure_open(record)
                 if regenerate_target is not None:
@@ -3160,27 +3639,39 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         turn_index=int(regenerate_target.get("turn_index") or 0),
                     )
                 wording_history = self.replay_store.question_wording_context(
-                    session_id=record.session_id, project_id=str(record.project_id),
+                    session_id=record.session_id,
+                    project_id=str(record.project_id),
                 )
                 wording_origin = message_origin or "unknown"
                 if regenerate_target is not None and unchanged_message:
-                    wording_origin = str(regenerate_target.get("message_origin") or "unknown")
-                if message_intent == "advance_after_data_source_confirmation" and not source_resolved_from_question:
+                    wording_origin = str(
+                        regenerate_target.get("message_origin") or "unknown"
+                    )
+                if (
+                    message_intent == "advance_after_data_source_confirmation"
+                    and not source_resolved_from_question
+                ):
                     wording_origin = "host_transition"
                 wording_turn = {
-                    "text": provider_text if wording_origin != "host_transition" else "",
+                    "text": provider_text
+                    if wording_origin != "host_transition"
+                    else "",
                     "message_origin": wording_origin,
                 }
                 active_tool_context.bind_question_wording_context(
                     [*wording_history["user_turns"], wording_turn],
                     wording_history["previous_reply"],
                 )
-                if not engine_pi and message_intent == "advance_after_data_source_confirmation":
+                if (
+                    not engine_pi
+                    and message_intent == "advance_after_data_source_confirmation"
+                ):
                     # The transition's own text is the host's. A quick answer
                     # may restate only the researcher's saved question.
                     active_tool_context.quick_question = (
                         self._transition_quick_question(active_tool_context)
-                        if regenerate_target is None else ""
+                        if regenerate_target is None
+                        else ""
                     )
                     active_tool_context.quick_question_offered = True
                 self.replay_store.start_turn(
@@ -3200,7 +3691,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         "allowed_actions": sorted(requested_actions),
                     }
                 )
-                method = "session.regenerate" if regenerate_target is not None else "session.prompt"
+                method = (
+                    "session.regenerate"
+                    if regenerate_target is not None
+                    else "session.prompt"
+                )
                 params = {
                     "session_id": record.session_id,
                     "message": provider_text,
@@ -3220,8 +3715,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     params["user_entry_id"] = str(regenerate_user_entry_id)
                     if regeneration_intent:
                         params["intent"] = str(regeneration_intent)
-                elif (not engine_pi and message_intent == "advance_after_data_source_confirmation"
-                      and active_tool_context.quick_question):
+                elif (
+                    not engine_pi
+                    and message_intent == "advance_after_data_source_confirmation"
+                    and active_tool_context.quick_question
+                ):
                     params["quick_question"] = active_tool_context.quick_question
                 require_copilot_data_clearance(active_tool_context)
                 if job.cancel_requested:
@@ -3229,20 +3727,41 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if engine_pi:
                     active_tool_context.assert_authority_fresh()
                     model = run_state.get("model")
-                    engine_receipt = self._start_engine_run(active_tool_context.session, job.id, engine_config, model if isinstance(model, Mapping) else {})
+                    engine_receipt = self._start_engine_run(
+                        active_tool_context.session,
+                        job.id,
+                        engine_config,
+                        model if isinstance(model, Mapping) else {},
+                    )
                     active_tool_context.pi_engine_receipt = engine_receipt
-                    params["run_pids_file"] = str(pi_engine_cancel.pids_file(engine_receipt.run.workspace))
-                    params["run_receipt_path"] = str(engine_receipt.run.workspace / RECEIPT_FILE)
+                    params["run_pids_file"] = str(
+                        pi_engine_cancel.pids_file(engine_receipt.run.workspace)
+                    )
+                    params["run_receipt_path"] = str(
+                        engine_receipt.run.workspace / RECEIPT_FILE
+                    )
                     params["bound_db"] = engine_receipt.run.source.get("database", "")
+
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
+
                         def _abort() -> None:
                             try:
-                                conversation_gateway.request("session.abort", {"session_id": record.session_id}, timeout=15)
+                                conversation_gateway.request(
+                                    "session.abort",
+                                    {"session_id": record.session_id},
+                                    timeout=15,
+                                )
                             except (OSError, PiCopilotError):
                                 pass
-                        pi_engine_cancel.cancel_run(engine_receipt.run.workspace, on_abort=_abort)
-                    unregister_engine_cancel = job.register_cancel_callback(cancel_engine_turn)
+
+                        pi_engine_cancel.cancel_run(
+                            engine_receipt.run.workspace, on_abort=_abort
+                        )
+
+                    unregister_engine_cancel = job.register_cancel_callback(
+                        cancel_engine_turn
+                    )
                 elif host_study_extraction:
                     params["host_receipt"] = submit_host_study_extraction(
                         active_tool_context,
@@ -3251,8 +3770,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     )
                 elif host_exposure_replan:
                     params["host_receipt"] = submit_host_turn_tool(
-                        "easyicu_request_replan", {"strategy": "fresh", "reason": "Apply the exposure arrangement."},
-                        active_tool_context, call_id=f"host-exposure-replan-{job.id}", emit=emit,
+                        "easyicu_request_replan",
+                        {
+                            "strategy": "fresh",
+                            "reason": "Apply the exposure arrangement.",
+                        },
+                        active_tool_context,
+                        call_id=f"host-exposure-replan-{job.id}",
+                        emit=emit,
                     )
                 if engine_pi and job.cancel_requested:
                     raise RuntimeError("pi_message_cancelled_before_delivery")
@@ -3264,8 +3789,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     tool_context=active_tool_context,
                 )
                 if not job.cancel_requested:
-                    self._finish_quick_reading_repair(active_tool_context, message_job_id=job.id)
-                if revision_run_id and not job.cancel_requested and not revision_receipt["submitted"]:
+                    self._finish_quick_reading_repair(
+                        active_tool_context, message_job_id=job.id
+                    )
+                if (
+                    revision_run_id
+                    and not job.cancel_requested
+                    and not revision_receipt["submitted"]
+                ):
                     raise RuntimeError("pi_plan_revision_not_submitted")
                 refreshed = self._get_record(record.session_id)
                 refreshed.pi_session_id = (
@@ -3275,7 +3806,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     str(state.get("session_file") or "") or refreshed.pi_session_file
                 )
                 if not engine_pi and not resolve_question_source:
-                    self._confirm_registered_source_selected_in_turn(refreshed, user_message=provider_text)
+                    self._confirm_registered_source_selected_in_turn(
+                        refreshed, user_message=provider_text
+                    )
                 self._end_selection_superseded_in_turn(
                     refreshed,
                     source_before=source_before_turn,
@@ -3309,10 +3842,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "cancelled" if job.cancel_requested else "done"
                 )
                 self._save_record(refreshed)
-                visible_reply = project_transcript([terminal_assistant]) if terminal_assistant else []
+                visible_reply = (
+                    project_transcript([terminal_assistant])
+                    if terminal_assistant
+                    else []
+                )
                 assistant_reply = "\n".join(
                     str(part.get("text") or "")
-                    for row in visible_reply for part in row.get("content", [])
+                    for row in visible_reply
+                    for part in row.get("content", [])
                     if isinstance(part, Mapping) and part.get("type") == "text"
                 )[:8192]
                 try:
@@ -3325,7 +3863,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     job_id=job.id,
                     status="cancelled" if job.cancel_requested else "done",
                     assistant_reply=assistant_reply,
-                    assistant_entry_id=str((terminal_assistant or {}).get("entry_id") or "") or None,
+                    assistant_entry_id=str(
+                        (terminal_assistant or {}).get("entry_id") or ""
+                    )
+                    or None,
                 )
                 engine_turn_status = "done"
                 return {
@@ -3349,7 +3890,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                             project_id=str(record.project_id),
                             job_id=job.id,
                             status=terminal.last_turn_status,
-                            assistant_entry_id=str((terminal_assistant or {}).get("entry_id") or "") or None,
+                            assistant_entry_id=str(
+                                (terminal_assistant or {}).get("entry_id") or ""
+                            )
+                            or None,
                         )
                 except PiCopilotError:
                     pass
@@ -3362,19 +3906,33 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if pending_retirement:
                     self._flush_pending_retirement(record.session_id)
                 if pending_retirement or job.cancel_requested:
-                    self._cancel_pending_followups(record.session_id, error="turn_stopped")
+                    self._cancel_pending_followups(
+                        record.session_id, error="turn_stopped"
+                    )
                 elif terminal.last_turn_status == "done":
                     self._schedule_followups(record.session_id, job)
                 else:
-                    self._cancel_pending_followups(record.session_id, error="previous_turn_failed")
+                    self._cancel_pending_followups(
+                        record.session_id, error="previous_turn_failed"
+                    )
                 if engine_receipt is not None:
                     pi_engine_cancel.clear_run(engine_receipt.run.workspace)
-                    engine_receipt.finish("cancelled" if job.cancel_requested else engine_turn_status)
+                    engine_receipt.finish(
+                        "cancelled" if job.cancel_requested else engine_turn_status
+                    )
 
         try:
             with self._lock:
-                if _followup_delivery is not None and self._dispatching_followups.get(record.session_id) is not _followup_delivery:
-                    raise PiCopilotError("pi_followup_cancelled", "The queued message was cancelled before submission.", status_code=409)
+                if (
+                    _followup_delivery is not None
+                    and self._dispatching_followups.get(record.session_id)
+                    is not _followup_delivery
+                ):
+                    raise PiCopilotError(
+                        "pi_followup_cancelled",
+                        "The queued message was cancelled before submission.",
+                        status_code=409,
+                    )
                 job = jobs.MANAGER.submit("pi-copilot-message", runner)
                 self._active_message_jobs[record.session_id] = job.id
         except jobs.JobCapacityError as exc:
@@ -3395,7 +3953,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             raise
         try:
             if resolve_question_source:
-                source_resolved_from_question = self._resolve_question_data_source(record, provider_text)
+                source_resolved_from_question = self._resolve_question_data_source(
+                    record, provider_text
+                )
                 if source_resolved_from_question:
                     message_intent = "advance_after_data_source_confirmation"
             if (
@@ -3406,16 +3966,26 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     record,
                     regenerate_target,
                 )
-            from easyicu.webserver.research_multi_actions import propose as propose_multi_database
+            from easyicu.webserver.research_multi_actions import (
+                propose as propose_multi_database,
+            )
 
             tool_context = ToolExecutionContext(
                 quick_answer_submit=lambda context, reading: self._submit_quick_answer(
-                    context, reading, message_job_id=job.id,
+                    context,
+                    reading,
+                    message_job_id=job.id,
                 ),
-                session=self._apply_turn_skills(record, turn_skills, turn_mentions).model_copy(deep=True),
+                session=self._apply_turn_skills(
+                    record, turn_skills, turn_mentions
+                ).model_copy(deep=True),
                 data_handling=self._data_handling_for_session(record),
-                note_credentialed_history=lambda: self._note_credentialed_history(record.session_id),
-                propose_multi_database=lambda request: propose_multi_database(self, request, _message_job_id=job.id),
+                note_credentialed_history=lambda: self._note_credentialed_history(
+                    record.session_id
+                ),
+                propose_multi_database=lambda request: propose_multi_database(
+                    self, request, _message_job_id=job.id
+                ),
                 confirm_plan_decision=lambda **kwargs: self.confirm_plan_decision(
                     record.session_id,
                     project_id=str(record.project_id or ""),
@@ -3473,16 +4043,26 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if job and job.get("recovered") is True and job.get("result_omitted") is True:
             record = self._get_record(session_id)
             replay = self.replay_store.snapshot(
-                session_id=session_id, project_id=str(record.project_id),
+                session_id=session_id,
+                project_id=str(record.project_id),
             )
-            archived = next((item for item in replay.get("child_jobs", [])
-                             if isinstance(item, Mapping)
-                             and item.get("job_id") == job.get("job_id")
-                             and item.get("result_omitted") is not True
-                             and item.get("status") in {"done", "failed", "cancelled"}), None)
+            archived = next(
+                (
+                    item
+                    for item in replay.get("child_jobs", [])
+                    if isinstance(item, Mapping)
+                    and item.get("job_id") == job.get("job_id")
+                    and item.get("result_omitted") is not True
+                    and item.get("status") in {"done", "failed", "cancelled"}
+                ),
+                None,
+            )
             if archived is not None:
                 job = archived
-            elif record.latest_research_job and record.latest_research_job.job_id == job.get("job_id"):
+            elif (
+                record.latest_research_job
+                and record.latest_research_job.job_id == job.get("job_id")
+            ):
                 if record.latest_research_job.state != "running":
                     return
                 stopped = record.latest_research_job
@@ -3706,7 +4286,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     ) -> ResearchProviderBinding:
         """The research model a host decision of this conversation runs on."""
 
-        self.host_action_session(session_id, project_id=project_id, study_context_id=study_context_id)
+        self.host_action_session(
+            session_id, project_id=project_id, study_context_id=study_context_id
+        )
         return self._scoped_record(session_id, project_id=project_id).research_provider
 
     @property
@@ -3728,11 +4310,17 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         self.host_action_session(
             session_id, project_id=project_id, study_context_id=study_context_id
         )
-        from .tools import _data_source_confirmation_block, require_copilot_data_clearance
+        from .tools import (
+            _data_source_confirmation_block,
+            require_copilot_data_clearance,
+        )
 
         context = ToolExecutionContext(
-            session=record, data_handling=self._data_handling_for_session(record),
-            note_credentialed_history=lambda: self._note_credentialed_history(record.session_id),
+            session=record,
+            data_handling=self._data_handling_for_session(record),
+            note_credentialed_history=lambda: self._note_credentialed_history(
+                record.session_id
+            ),
         )
         if _data_source_confirmation_block(context) is not None:
             raise PiCopilotError(
@@ -3743,11 +4331,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         require_copilot_data_clearance(context)
         try:
             return target_trial_card.compile_target_trial_proposal(
-                study_context_id, expected_revision=expected_revision,
+                study_context_id,
+                expected_revision=expected_revision,
                 proposal_sha256=proposal_sha256,
             )
         except TargetTrialSetupError as exc:
-            raise PiCopilotError(exc.code, str(exc), status_code=exc.status_code) from exc
+            raise PiCopilotError(
+                exc.code, str(exc), status_code=exc.status_code
+            ) from exc
 
     def approve_target_trial(
         self,
@@ -3811,7 +4402,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         ):
             child_id = str(turn.get("child_job_id") or "").strip()
             if child_id and turn.get("action_key") == action_key:
-                return {"child_job_id": child_id, "status": str(turn.get("status") or "")}
+                return {
+                    "child_job_id": child_id,
+                    "status": str(turn.get("status") or ""),
+                }
         return None
 
     def _record_host_action(
@@ -3863,7 +4457,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         action_id = host_action_id(record.session_id, action, key)
         child_status = str(child.status) if child is not None else "done"
-        status = child_status if child_status in {"done", "failed", "cancelled"} else "running"
+        status = (
+            child_status
+            if child_status in {"done", "failed", "cancelled"}
+            else "running"
+        )
         turn = self.replay_store.record_host_action(
             session_id=record.session_id,
             project_id=str(record.project_id),
@@ -4048,7 +4646,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     row.data_source_authorization.model_dump(mode="json")
                 ),
                 "research_provider": row.research_provider.public_projection(),
-                "model_connection": row.conversation_provider.public_projection() if row.uses_unified_model_connection else None,
+                "model_connection": row.conversation_provider.public_projection()
+                if row.uses_unified_model_connection
+                else None,
                 "created_at": row.created_at,
                 "updated_at": row.updated_at,
                 "last_message_job_id": row.last_message_job_id,
@@ -4069,8 +4669,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # scientific trace merely to render its left-rail label.
             public["history_turn_count"] = None if has_history else 0
             public["last_activity_at"] = str(
-                row.conversation_updated_at
-                or ("" if has_history else row.created_at)
+                row.conversation_updated_at or ("" if has_history else row.created_at)
             )
             sessions.append(public)
         return {
@@ -4185,13 +4784,20 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         """The reply and study jobs of a conversation that have not finished."""
 
         replay = self.replay_store.snapshot(
-            session_id=record.session_id, project_id=str(record.project_id),
+            session_id=record.session_id,
+            project_id=str(record.project_id),
         )
         candidates = {str(record.active_message_job_id or "")}
-        candidates.update(str(turn.get("child_job_id") or "") for turn in replay.get("turns", [])
-                          if isinstance(turn, Mapping))
-        candidates.update(str(row.get("job_id") or "") for row in replay.get("child_jobs", [])
-                          if isinstance(row, Mapping))
+        candidates.update(
+            str(turn.get("child_job_id") or "")
+            for turn in replay.get("turns", [])
+            if isinstance(turn, Mapping)
+        )
+        candidates.update(
+            str(row.get("job_id") or "")
+            for row in replay.get("child_jobs", [])
+            if isinstance(row, Mapping)
+        )
         active = []
         for job_id in sorted(candidates - {""}):
             job = jobs.MANAGER.get(job_id)
@@ -4200,7 +4806,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         return tuple(active)
 
     @staticmethod
-    def _require_deletable(record: PiSessionRecord, *, active_jobs: tuple[str, ...]) -> None:
+    def _require_deletable(
+        record: PiSessionRecord, *, active_jobs: tuple[str, ...]
+    ) -> None:
         if record.pinned_for_presentation:
             raise PiCopilotError(
                 "pi_session_pinned",
@@ -4311,9 +4919,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "The selected cohort option is not available for the current contract.",
                 status_code=409,
             )
-        canonical_digest = str(
-            selected.get("primary_cohort_contract_sha256") or ""
-        )
+        canonical_digest = str(selected.get("primary_cohort_contract_sha256") or "")
         if canonical_digest != str(primary_cohort_contract_sha256 or ""):
             raise PiCopilotError(
                 "cohort_eligibility_selection_scope_mismatch",
@@ -4413,8 +5019,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         }
 
     def confirm_primary_outcome(
-        self, session_id: str, *, project_id: str, expected_revision: int,
-        option_id: str = "", outcome_text: str = "",
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        expected_revision: int,
+        option_id: str = "",
+        outcome_text: str = "",
     ) -> Dict[str, Any]:
         """Apply a pre-plan outcome choice without a provider turn."""
         from .study_context_update import save_primary_outcome_confirmation
@@ -4423,24 +5034,34 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             record = self._scoped_record(session_id, project_id=project_id)
             study = self._bound_study_context(record)
             if (
-                study is None or study.get("active_job_id") or record.session_id in self._busy_sessions
+                study is None
+                or study.get("active_job_id")
+                or record.session_id in self._busy_sessions
                 or study.get("revision") != expected_revision
                 or record.binding.study_revision != expected_revision
             ):
                 raise PiCopilotError(
                     "study_primary_outcome_confirmation_stale",
-                    "Reload the current study setup before confirming the outcome.", status_code=409,
+                    "Reload the current study setup before confirming the outcome.",
+                    status_code=409,
                 )
             try:
-                updated = save_primary_outcome_confirmation(study, option_id=option_id, outcome_text=outcome_text)
+                updated = save_primary_outcome_confirmation(
+                    study, option_id=option_id, outcome_text=outcome_text
+                )
             except plan_decisions.PlanDecisionError as exc:
-                raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
+                raise PiCopilotError(
+                    exc.code, str(exc), status_code=409, details=exc.details
+                ) from exc
             except study_contexts.StudyContextError as exc:
                 raise PiCopilotError(
-                    str(exc.detail["error"]), "Reload the study before saving the primary outcome.",
+                    str(exc.detail["error"]),
+                    "Reload the study before saving the primary outcome.",
                     status_code=409,
                 ) from exc
-            record.binding = self._binding_for_context(updated, run_id=record.binding.run_id)
+            record.binding = self._binding_for_context(
+                updated, run_id=record.binding.run_id
+            )
             self._save_record(record)
         return {
             "ok": True,
@@ -4462,28 +5083,54 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     ) -> Dict[str, Any]:
         """Persist one host-rendered scientific choice without a provider turn."""
 
-        from .baseline_plan_decision import DECISION_CODE as BASELINE_DECISION, confirm_baseline_choice
-        from .deliverables_default import DECISION_CODE as DELIVERABLES_DEFAULT, deliverables_default_card
-        from .population_spec_review import POPULATION_DECISION, population_missing_policy_question
-        from .question_requirement_notes import PENDING_CHECK_PREFIX, confirm_pending_plan_check
+        from .baseline_plan_decision import (
+            DECISION_CODE as BASELINE_DECISION,
+            confirm_baseline_choice,
+        )
+        from .deliverables_default import (
+            DECISION_CODE as DELIVERABLES_DEFAULT,
+            deliverables_default_card,
+        )
+        from .population_spec_review import (
+            POPULATION_DECISION,
+            population_missing_policy_question,
+        )
+        from .question_requirement_notes import (
+            PENDING_CHECK_PREFIX,
+            confirm_pending_plan_check,
+        )
         from .survival_plan_decision import DECISION_CODE, pending_survival_decision
 
         clean_code = str(decision_code or "").strip()
         if clean_code == plan_decisions.TRAJECTORY_OWNER_DECISION:
             result = self.apply_agent_plan_configuration(
-                session_id, project_id=project_id, expected_revision=expected_revision, run_id=run_id,
+                session_id,
+                project_id=project_id,
+                expected_revision=expected_revision,
+                run_id=run_id,
                 confirm_recommended_default=confirm_recommended_default,
                 trajectory_selection=(option_id, card_sha256),
             )
             return {
-                **result, "status": "confirmed",
-                "decision_code": clean_code, "option_id": option_id,
-                "next_action": "replan" if result["next_action"] == "fresh_plan" else result["next_action"],
+                **result,
+                "status": "confirmed",
+                "decision_code": clean_code,
+                "option_id": option_id,
+                "next_action": "replan"
+                if result["next_action"] == "fresh_plan"
+                else result["next_action"],
             }
         pending_check = clean_code.startswith(PENDING_CHECK_PREFIX)
-        if confirm_recommended_default and not pending_check and clean_code not in {
-            POPULATION_DECISION, plan_decisions.ROSTER_ARRANGEMENT_DECISION, DELIVERABLES_DEFAULT,
-        }:
+        if (
+            confirm_recommended_default
+            and not pending_check
+            and clean_code
+            not in {
+                POPULATION_DECISION,
+                plan_decisions.ROSTER_ARRANGEMENT_DECISION,
+                DELIVERABLES_DEFAULT,
+            }
+        ):
             raise PiCopilotError(
                 "plan_decision_system_default_invalid",
                 "Select the current recommended exposure arrangement.",
@@ -4499,7 +5146,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         stale = self._stale_details(record)
         if stale.get("stale"):
             raise PiCopilotError(
-                "plan_decision_source_superseded" if clean_code in preplan_card_codes else "pi_session_authority_stale",
+                "plan_decision_source_superseded"
+                if clean_code in preplan_card_codes
+                else "pi_session_authority_stale",
                 "The StudyContext or reviewed plan changed before this option was selected.",
                 status_code=409,
                 details=stale,
@@ -4521,7 +5170,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         current_revision = int(context.get("revision") or 0)
         if int(expected_revision) != current_revision:
             raise PiCopilotError(
-                "plan_decision_source_superseded" if clean_code in preplan_card_codes else "plan_decision_revision_conflict",
+                "plan_decision_source_superseded"
+                if clean_code in preplan_card_codes
+                else "plan_decision_revision_conflict",
                 "The displayed plan choice is stale; reload the current review.",
                 status_code=409,
                 details={
@@ -4558,43 +5209,68 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             from easyicu.webserver.agent_pipeline_runs import pending_review
 
             with self._lock:
-                choice = deliverables_default_card(context, row, pending_review(bound_run_id) or {})
+                choice = deliverables_default_card(
+                    context, row, pending_review(bound_run_id) or {}
+                )
                 if choice is None or record.session_id in self._busy_sessions:
                     raise PiCopilotError(
-                        "plan_decision_source_superseded", "Reload the current deliverables recommendation.", status_code=409,
+                        "plan_decision_source_superseded",
+                        "Reload the current deliverables recommendation.",
+                        status_code=409,
                     )
                 card, selection = choice
                 coordinates = card["decision_context"]
                 if (
-                    option_id != coordinates["confirm_action"] or not card_sha256
+                    option_id != coordinates["confirm_action"]
+                    or not card_sha256
                     or not hmac.compare_digest(card_sha256, coordinates["card_sha256"])
                 ):
                     raise PiCopilotError(
-                        "plan_decision_card_mismatch", "Select the current deliverables recommendation.", status_code=409,
+                        "plan_decision_card_mismatch",
+                        "Select the current deliverables recommendation.",
+                        status_code=409,
                     )
                 try:
                     plan_review_progress.validate_choice_source(context, row)
                     updated = study_contexts.upsert_context(
-                        {"id": context_id, "plan_deliverables": selection.model_dump(mode="json")},
-                        active=False, expected_revision=current_revision, require_revision=True, lifecycle_write=False,
+                        {
+                            "id": context_id,
+                            "plan_deliverables": selection.model_dump(mode="json"),
+                        },
+                        active=False,
+                        expected_revision=current_revision,
+                        require_revision=True,
+                        lifecycle_write=False,
                         _server_plan_deliverables_write=True,
                     )
                     plan_review_progress.record_choice(
-                        before=context, after=updated, run=row, decision_code=clean_code,
-                        option_id=option_id, confirmation_source="system",
+                        before=context,
+                        after=updated,
+                        run=row,
+                        decision_code=clean_code,
+                        option_id=option_id,
+                        confirmation_source="system",
                     )
                 except plan_decisions.PlanDecisionError as exc:
-                    raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
+                    raise PiCopilotError(
+                        exc.code, str(exc), status_code=409, details=exc.details
+                    ) from exc
                 except study_contexts.StudyContextError as exc:
                     raise PiCopilotError(
                         str(exc.detail.get("error") or "plan_decision_update_blocked"),
-                        "The StudyContext owner rejected the deliverables selection.", status_code=409, details=exc.detail,
+                        "The StudyContext owner rejected the deliverables selection.",
+                        status_code=409,
+                        details=exc.detail,
                     ) from exc
                 record.binding = self._binding_for_context(updated, run_id=bound_run_id)
                 self._save_record(record)
                 return {
-                    "ok": True, "status": "confirmed", "code": "plan_decision_confirmed",
-                    "decision_code": clean_code, "option_id": option_id, "next_action": "replan",
+                    "ok": True,
+                    "status": "confirmed",
+                    "code": "plan_decision_confirmed",
+                    "decision_code": clean_code,
+                    "option_id": option_id,
+                    "next_action": "replan",
                     "confirmation_source": "system",
                 }
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
@@ -4602,30 +5278,51 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         payloads = payloads if isinstance(payloads, Mapping) else {}
         if pending_check:
             with self._lock:
-                if study_contexts.get_context(context_id) != context or record.session_id in self._busy_sessions:
+                if (
+                    study_contexts.get_context(context_id) != context
+                    or record.session_id in self._busy_sessions
+                ):
                     raise PiCopilotError(
-                        "plan_decision_revision_conflict", "Reload the current plan check.", status_code=409,
+                        "plan_decision_revision_conflict",
+                        "Reload the current plan check.",
+                        status_code=409,
                     )
                 try:
                     return confirm_pending_plan_check(
-                        context, row, payloads, clean_code, option_id, card_sha256,
+                        context,
+                        row,
+                        payloads,
+                        clean_code,
+                        option_id,
+                        card_sha256,
                         system=confirm_recommended_default,
                     )
                 except plan_decisions.PlanDecisionError as exc:
-                    raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
+                    raise PiCopilotError(
+                        exc.code, str(exc), status_code=409, details=exc.details
+                    ) from exc
         if clean_code == BASELINE_DECISION:
             try:
                 return confirm_baseline_choice(
-                    context, run=row, payloads=payloads, option_id=option_id, card_sha256=card_sha256,
+                    context,
+                    run=row,
+                    payloads=payloads,
+                    option_id=option_id,
+                    card_sha256=card_sha256,
                 )
             except plan_decisions.PlanDecisionError as exc:
-                raise PiCopilotError(exc.code, str(exc), status_code=409, details=exc.details) from exc
-        pending_decision = (
-            pending_survival_decision(context, payloads, wrapper_dir=Path(row["project_dir"]))
-            or plan_decisions.pending_capability_gap_decision(context, payloads)
+                raise PiCopilotError(
+                    exc.code, str(exc), status_code=409, details=exc.details
+                ) from exc
+        pending_decision = pending_survival_decision(
+            context, payloads, wrapper_dir=Path(row["project_dir"])
+        ) or plan_decisions.pending_capability_gap_decision(context, payloads)
+        roster_question = plan_decisions.pending_roster_arrangement_card(
+            context, payloads
         )
-        roster_question = plan_decisions.pending_roster_arrangement_card(context, payloads)
-        covariate_question = plan_decisions.pending_covariate_operationalization_card(context, payloads)
+        covariate_question = plan_decisions.pending_covariate_operationalization_card(
+            context, payloads
+        )
         population_question = None
         if clean_code == POPULATION_DECISION:
             from easyicu.webserver.agent_pipeline_runs import pending_review
@@ -4636,7 +5333,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 for item in live_review.get("requests") or ()
             ):
                 population_question = population_missing_policy_question(
-                    live_review.get("reviewed_population_spec"), study=context,
+                    live_review.get("reviewed_population_spec"),
+                    study=context,
                 )
         manifest = payloads.get("source_run_manifest.json")
         if (
@@ -4649,9 +5347,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "plan_decision_source_superseded",
                 (
                     "The capability-gap decision changed; reload its current card before choosing it."
-                    if clean_code == plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
+                    if clean_code
+                    == plan_decisions.CAPABILITY_GAP_CONFIRMATION_DECISION_CODE
                     else "The covariate operationalization decision changed; reload its current card before choosing it."
-                    if clean_code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
+                    if clean_code
+                    == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
                     else "The landmark decision changed; reload its current card before choosing it."
                 ),
                 status_code=409,
@@ -4662,7 +5362,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if isinstance(scientific_review, Mapping)
             else None
         )
-        authorized_codes = plan_decisions.review_finding_decision_codes(context, payloads)
+        authorized_codes = plan_decisions.review_finding_decision_codes(
+            context, payloads
+        )
         if pending_decision is not None:
             authorized_codes.add(pending_decision.decision_code)
         if roster_question is not None:
@@ -4674,10 +5376,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         reviewed_plan = payloads.get("agent_plan.json")
         timing_question = (
             plan_decisions.landmark_unavailable_timing_question(
-                context, reviewed_plan,
-                [str(item.get("code") or "") for item in findings or [] if isinstance(item, Mapping)],
+                context,
+                reviewed_plan,
+                [
+                    str(item.get("code") or "")
+                    for item in findings or []
+                    if isinstance(item, Mapping)
+                ],
             )
-            if isinstance(reviewed_plan, Mapping) else None
+            if isinstance(reviewed_plan, Mapping)
+            else None
         )
         if timing_question is not None:
             # The host hands this timing gap to the researcher (B2).
@@ -4710,7 +5418,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if pending_decision is not None
             else (
                 covariate_question.get("decision_context")
-                if unresolved_covariate_choice and isinstance(covariate_question, Mapping)
+                if unresolved_covariate_choice
+                and isinstance(covariate_question, Mapping)
                 else (
                     roster_question.get("decision_context")
                     if clean_code == plan_decisions.ROSTER_ARRANGEMENT_DECISION
@@ -4725,13 +5434,20 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             plan_review_progress.validate_choice_source(context, row)
             if confirm_recommended_default:
                 if clean_code == POPULATION_DECISION:
-                    if not selected_decision_card or option_id != selected_decision_card["confirm_action"]:
+                    if (
+                        not selected_decision_card
+                        or option_id != selected_decision_card["confirm_action"]
+                    ):
                         raise plan_decisions.PlanDecisionError(
-                            "plan_decision_system_default_invalid", "Select the current recommended missing-value policy.",
+                            "plan_decision_system_default_invalid",
+                            "Select the current recommended missing-value policy.",
                         )
                 else:
                     plan_decisions.system_roster_confirmation(
-                        clean_code, option_id, selected_decision_card, card_sha256,
+                        clean_code,
+                        option_id,
+                        selected_decision_card,
+                        card_sha256,
                     )
             compiled = plan_decisions.compile_plan_decision(
                 decision_code=clean_code,
@@ -4762,9 +5478,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 ),
             )
             plan_review_progress.record_choice(
-                before=context, after=updated, run=row,
-                decision_code=clean_code, option_id=option_id,
-                **({"confirmation_source": "system"} if confirm_recommended_default else {}),
+                before=context,
+                after=updated,
+                run=row,
+                decision_code=clean_code,
+                option_id=option_id,
+                **(
+                    {"confirmation_source": "system"}
+                    if confirm_recommended_default
+                    else {}
+                ),
             )
         except plan_decisions.PlanDecisionError as exc:
             raise PiCopilotError(
@@ -4785,22 +5508,26 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         remaining_decisions = [
             code
             for code in authorized_codes
-            if code != POPULATION_DECISION and (
-                plan_decisions.pending_covariate_operationalization_card(updated, payloads) is not None
+            if code != POPULATION_DECISION
+            and (
+                plan_decisions.pending_covariate_operationalization_card(
+                    updated, payloads
+                )
+                is not None
                 if code == plan_decisions.COVARIATE_OPERATIONALIZATION_DECISION
                 else not plan_decisions.decision_is_resolved(updated, code)
             )
         ]
-        next_action = (
-            "continue_review" if remaining_decisions else compiled.next_action
-        )
+        next_action = "continue_review" if remaining_decisions else compiled.next_action
         return {
             "ok": True,
             "status": "confirmed",
             "code": "plan_decision_confirmed",
             "decision_code": clean_code,
             "option_id": str(option_id or "").strip(),
-            **({"confirmation_source": "system"} if confirm_recommended_default else {}),
+            **(
+                {"confirmation_source": "system"} if confirm_recommended_default else {}
+            ),
             "study_context_id": context_id,
             "study_context_revision": int(updated.get("revision") or 0),
             "display_label": {
@@ -4812,8 +5539,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         }
 
     def accept_population_inclusion(
-        self, session_id: str, *, project_id: str, expected_revision: int,
-        run_id: str, proposal_sha256: str, criterion_id: str,
+        self,
+        session_id: str,
+        *,
+        project_id: str,
+        expected_revision: int,
+        run_id: str,
+        proposal_sha256: str,
+        criterion_id: str,
     ) -> Dict[str, Any]:
         """Record one explicit omission choice, leaving full-plan review pending."""
         from easyicu.webserver import agent_pipeline_runs
@@ -4821,31 +5554,47 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
         record = self._scoped_record(session_id, project_id=project_id)
         study = study_contexts.get_context(str(record.binding.study_context_id or ""))
-        if self._stale_details(record).get("stale") or study is None or (
-            study.get("revision") != expected_revision
-            or record.binding.study_revision != expected_revision
-            or record.binding.run_id != run_id
-            or study.get("active_job_id")
+        if (
+            self._stale_details(record).get("stale")
+            or study is None
+            or (
+                study.get("revision") != expected_revision
+                or record.binding.study_revision != expected_revision
+                or record.binding.run_id != run_id
+                or study.get("active_job_id")
+            )
         ):
             raise PiCopilotError(
                 "population_acceptance_binding_conflict",
-                "The study or run changed before this population choice.", status_code=409,
+                "The study or run changed before this population choice.",
+                status_code=409,
             )
-        proposal = current_population_acceptance(study, agent_pipeline_runs.pending_review(run_id) or {})
+        proposal = current_population_acceptance(
+            study, agent_pipeline_runs.pending_review(run_id) or {}
+        )
         if proposal is None or not hmac.compare_digest(
-            str(proposal.get("proposal_sha256") or ""), proposal_sha256,
+            str(proposal.get("proposal_sha256") or ""),
+            proposal_sha256,
         ):
             raise PiCopilotError(
                 "population_acceptance_proposal_unavailable",
-                "Reload the current population review before accepting this omission.", status_code=409,
+                "Reload the current population review before accepting this omission.",
+                status_code=409,
             )
         try:
             save_criterion(proposal, criterion_id=criterion_id, session_id=session_id)
         except ValueError as exc:
-            raise PiCopilotError("population_acceptance_conflict", str(exc), status_code=409) from exc
-        return {"ok": True, "code": "population_inclusion_accepted", "criterion_id": criterion_id,
-                "run_id": run_id, "study_context_revision": expected_revision,
-                "next_action": "review_complete_plan"}
+            raise PiCopilotError(
+                "population_acceptance_conflict", str(exc), status_code=409
+            ) from exc
+        return {
+            "ok": True,
+            "code": "population_inclusion_accepted",
+            "criterion_id": criterion_id,
+            "run_id": run_id,
+            "study_context_revision": expected_revision,
+            "next_action": "review_complete_plan",
+        }
 
     def apply_population_preparation(
         self,
@@ -4986,9 +5735,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if trajectory_selection is not None:
             authorization = record.data_source_authorization
             if authorization.status in {"pending", "selection_in_progress"}:
-                action = "confirm_selected_source" if authorization.status == "selection_in_progress" else (
-                    "reuse_project_source" if authorization.reason == "project_source_confirmation_required"
-                    else "begin_local_selection"
+                action = (
+                    "confirm_selected_source"
+                    if authorization.status == "selection_in_progress"
+                    else (
+                        "reuse_project_source"
+                        if authorization.reason
+                        == "project_source_confirmation_required"
+                        else "begin_local_selection"
+                    )
                 )
                 raise PiCopilotError(
                     "pi_session_data_source_confirmation_required",
@@ -5014,8 +5769,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         review = agent_runs.read_run_review(str(row.get("project_dir") or ""))
         payloads = review.get("artifact_payloads")
         payloads = payloads if isinstance(payloads, Mapping) else {}
-        if trajectory_selection is None and plan_review_progress.planned_on_compiled_configuration(
-            context, row, compiled_source_run_id=plan_review_progress.recorded_compiled_source_run_id(review),
+        if (
+            trajectory_selection is None
+            and plan_review_progress.planned_on_compiled_configuration(
+                context,
+                row,
+                compiled_source_run_id=plan_review_progress.recorded_compiled_source_run_id(
+                    review
+                ),
+            )
         ):
             raise PiCopilotError(
                 "agent_plan_configuration_already_applied",
@@ -5028,7 +5790,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "agent_plan_configuration_loop_stopped",
                 "This plan's execution settings were already applied twice without a new plan; request changes or generate a fresh plan.",
                 status_code=409,
-                details=plan_review_progress.compile_lineage_state(context, row, review),
+                details=plan_review_progress.compile_lineage_state(
+                    context, row, review
+                ),
             )
         facts, runtime_codes = plan_decisions.runtime_configuration_review(payloads)
         agent_plan = payloads.get("agent_plan.json")
@@ -5067,7 +5831,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             from easyicu.webserver import agent_pipeline_runs
 
             pending = agent_pipeline_runs.pending_review(bound_run_id)
-            groups = pending.get("exposure_group_labels") if isinstance(pending, Mapping) else None
+            groups = (
+                pending.get("exposure_group_labels")
+                if isinstance(pending, Mapping)
+                else None
+            )
             compiled = plan_decisions.compile_agent_plan_configuration(
                 study=context,
                 agent_plan=agent_plan,
@@ -5078,16 +5846,26 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 exposure_groups=groups if isinstance(groups, list) else None,
             )
             card = plan_decisions.trajectory_runtime_card(
-                study=context, run=row, payloads=payloads, compiled=compiled,
+                study=context,
+                run=row,
+                payloads=payloads,
+                compiled=compiled,
             )
-            if trajectory_selection is not None or card is not None or confirm_recommended_default:
+            if (
+                trajectory_selection is not None
+                or card is not None
+                or confirm_recommended_default
+            ):
                 option, digest = trajectory_selection or ("", None)
                 if (
-                    card is None or option != card["recommended_option_id"]
-                    or not digest or not hmac.compare_digest(digest, card["card_sha256"])
+                    card is None
+                    or option != card["recommended_option_id"]
+                    or not digest
+                    or not hmac.compare_digest(digest, card["card_sha256"])
                 ):
                     raise plan_decisions.PlanDecisionError(
-                        "plan_decision_card_mismatch", "Confirm the current fixed-window trajectory option.",
+                        "plan_decision_card_mismatch",
+                        "Confirm the current fixed-window trajectory option.",
                     )
             updated = study_contexts.upsert_context(
                 {"id": context_id, **compiled.patch},
@@ -5101,7 +5879,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 run=row,
                 decision_code=plan_review_progress.AGENT_PLAN_CONFIGURATION_CHOICE[0],
                 option_id=plan_review_progress.AGENT_PLAN_CONFIGURATION_CHOICE[1],
-                **({"confirmation_source": "system"} if confirm_recommended_default else {}),
+                **(
+                    {"confirmation_source": "system"}
+                    if confirm_recommended_default
+                    else {}
+                ),
             )
         except plan_decisions.PlanDecisionError as exc:
             raise PiCopilotError(
@@ -5113,8 +5895,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         except study_contexts.StudyContextError as exc:
             raise PiCopilotError(
                 str(
-                    exc.detail.get("error")
-                    or "agent_plan_configuration_update_blocked"
+                    exc.detail.get("error") or "agent_plan_configuration_update_blocked"
                 ),
                 "The StudyContext owner rejected the Agent plan projection.",
                 status_code=409,
@@ -5124,11 +5905,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         self._save_record(record)
         from .demo_planning_source import raw_choice_needs_reconfirmation
 
-        source_reconfirmation = trajectory_selection is not None and raw_choice_needs_reconfirmation(updated)
+        source_reconfirmation = (
+            trajectory_selection is not None
+            and raw_choice_needs_reconfirmation(updated)
+        )
         return {
             "ok": True,
             "status": "compiled",
-            **({"confirmation_source": "system"} if confirm_recommended_default else {}),
+            **(
+                {"confirmation_source": "system"} if confirm_recommended_default else {}
+            ),
             "code": "agent_plan_configuration_compiled",
             "study_context_id": context_id,
             "study_context_revision": int(updated.get("revision") or 0),
@@ -5213,48 +5999,75 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         }
 
     def begin_workspace_runtime_qa(
-        self, *, project_id: str, relative_file: str, checked_sha256: str,
+        self,
+        *,
+        project_id: str,
+        relative_file: str,
+        checked_sha256: str,
     ) -> Dict[str, Any]:
         from .workspace_runtime_qa import contract_from_html
 
         artifact = self.get_workspace_preview(
-            project_id=project_id, relative_file=relative_file,
+            project_id=project_id,
+            relative_file=relative_file,
             checked_sha256=checked_sha256,
         )["artifact"]
         return self.runtime_qa.begin(
-            project_id, artifact["file"], artifact["checked_sha256"],
+            project_id,
+            artifact["file"],
+            artifact["checked_sha256"],
             contract_from_html(artifact["text"]),
         )
 
     def get_workspace_runtime_qa(
-        self, *, project_id: str, relative_file: str, checked_sha256: str,
+        self,
+        *,
+        project_id: str,
+        relative_file: str,
+        checked_sha256: str,
     ) -> Dict[str, Any]:
         from .workspace_runtime_qa import contract_preflight_receipt
 
         artifact = self.get_workspace_preview(
-            project_id=project_id, relative_file=relative_file,
+            project_id=project_id,
+            relative_file=relative_file,
             checked_sha256=checked_sha256,
         )["artifact"]
-        observed = self.runtime_qa.read(project_id, artifact["file"], artifact["checked_sha256"])
-        preflight = contract_preflight_receipt(artifact["text"], artifact["checked_sha256"], observed=observed)
+        observed = self.runtime_qa.read(
+            project_id, artifact["file"], artifact["checked_sha256"]
+        )
+        preflight = contract_preflight_receipt(
+            artifact["text"], artifact["checked_sha256"], observed=observed
+        )
         if preflight is not None:
             return preflight
         return observed
 
     def record_workspace_runtime_qa(
-        self, *, project_id: str, relative_file: str, checked_sha256: str,
-        nonce: str, report: Any,
+        self,
+        *,
+        project_id: str,
+        relative_file: str,
+        checked_sha256: str,
+        nonce: str,
+        report: Any,
     ) -> Dict[str, Any]:
         artifact = self.get_workspace_preview(
-            project_id=project_id, relative_file=relative_file,
+            project_id=project_id,
+            relative_file=relative_file,
             checked_sha256=checked_sha256,
         )["artifact"]
         result = self.runtime_qa.record(
-            project_id, artifact["file"], artifact["checked_sha256"], nonce, report,
+            project_id,
+            artifact["file"],
+            artifact["checked_sha256"],
+            nonce,
+            report,
         )
         # A concurrent edit invalidates the read-back as well as future reads.
         self.get_workspace_preview(
-            project_id=project_id, relative_file=relative_file,
+            project_id=project_id,
+            relative_file=relative_file,
             checked_sha256=checked_sha256,
         )
         return result
@@ -5447,9 +6260,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         except CopilotDataWorkbenchError as exc:
             status_code = (
-                404
-                if exc.code == "copilot_data_workbench_snapshot_not_found"
-                else 409
+                404 if exc.code == "copilot_data_workbench_snapshot_not_found" else 409
             )
             raise PiCopilotError(
                 exc.code,
@@ -5490,7 +6301,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "The research project has no bound StudyContext.",
                 status_code=404,
             )
-        source = study.get("data_source") if isinstance(study.get("data_source"), Mapping) else {}
+        source = (
+            study.get("data_source")
+            if isinstance(study.get("data_source"), Mapping)
+            else {}
+        )
         source_path = str(source.get("path") or "").strip()
         if not source_path:
             raise PiCopilotError(
@@ -5508,10 +6323,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             try:
                 row = self._research_run_row(clean, run_id)
                 wrapper = Path(str(row.get("project_dir") or "")).resolve()
-                plan_path = (wrapper / "pipeline" / run_id / "analysis_plan.json").resolve()
+                plan_path = (
+                    wrapper / "pipeline" / run_id / "analysis_plan.json"
+                ).resolve()
                 if plan_path.parent.parent == (wrapper / "pipeline").resolve():
                     plan = json.loads(plan_path.read_text(encoding="utf-8"))
-                    candidates = ((plan.get("design_selection") or {}).get("candidates") or [])
+                    candidates = (plan.get("design_selection") or {}).get(
+                        "candidates"
+                    ) or []
                     selected = next(
                         (
                             candidate
@@ -5537,12 +6356,20 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         and immutable_input.is_file()
                     ):
                         materialized_analysis_path = immutable_input
-            except (OSError, ValueError, TypeError, json.JSONDecodeError, PiCopilotError):
+            except (
+                OSError,
+                ValueError,
+                TypeError,
+                json.JSONDecodeError,
+                PiCopilotError,
+            ):
                 requested_variables = []
                 materialized_analysis_path = None
 
         description = dataio.describe_export_source(source_path)
-        files = [row for row in (description.get("files") or []) if isinstance(row, Mapping)]
+        files = [
+            row for row in (description.get("files") or []) if isinstance(row, Mapping)
+        ]
         suffixes = ("_maximum", "_minimum", "_median", "_mean", "_max", "_min")
         identifier_columns = {
             "stay_id",
@@ -5859,7 +6686,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             "governance": preview["governance"],
         }
         return {
-            "content": json.dumps(exported, ensure_ascii=False, indent=2).encode("utf-8"),
+            "content": json.dumps(exported, ensure_ascii=False, indent=2).encode(
+                "utf-8"
+            ),
             "media_type": "application/json",
         }
 
@@ -5886,7 +6715,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # id differs from the wrapper id. Resolve it only through the
             # authorized wrapper, its study identity, audit and registry.
             binding = run_step_trace.failed_literature_preview_binding(
-                Path(project_dir), wrapper_run_id=clean_run,
+                Path(project_dir),
+                wrapper_run_id=clean_run,
                 study_id=str(row.get("study_id") or ""),
             )
             if binding is not None:
@@ -5911,14 +6741,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         if clean_evidence == "preplan_literature_bundle":
             checked = loaded.get("payload") or {}
-            if (not isinstance(checked, Mapping) or checked.get("kind") != "log"
-                    or checked.get("producer") != "hypothesis_blueprint"
-                    or checked.get("generation_mode") != "deterministic_skill"
-                    or checked.get("renderer") not in {"literature_cards", "metadata"}):
+            if (
+                not isinstance(checked, Mapping)
+                or checked.get("kind") != "log"
+                or checked.get("producer") != "hypothesis_blueprint"
+                or checked.get("generation_mode") != "deterministic_skill"
+                or checked.get("renderer") not in {"literature_cards", "metadata"}
+            ):
                 raise PiCopilotError(
                     "pi_research_evidence_literature_binding_invalid",
                     "The registered literature changed or is not a supported candidate preview.",
-                    status_code=409, details={"evidence_id": clean_evidence},
+                    status_code=409,
+                    details={"evidence_id": clean_evidence},
                 )
         privacy_scan = loaded.get("privacy_scan") or {}
         if not privacy_scan.get("passed"):
@@ -6094,7 +6928,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         }
 
     def _replay_jobs_with_literature(
-        self, record: PiSessionRecord, replay: Mapping[str, Any],
+        self,
+        record: PiSessionRecord,
+        replay: Mapping[str, Any],
     ) -> list[Dict[str, Any]]:
         """Add current, bounded facts to failed jobs without rewriting replay.
 
@@ -6105,7 +6941,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         source_jobs = replay.get("child_jobs")
         if not isinstance(source_jobs, list):
             return []
-        jobs_out = [project_archived_job_stop(job) for job in source_jobs if isinstance(job, Mapping)]
+        jobs_out = [
+            project_archived_job_stop(job)
+            for job in source_jobs
+            if isinstance(job, Mapping)
+        ]
         candidates: list[tuple[Dict[str, Any], Dict[str, Any]]] = []
         for job in jobs_out:
             if job.get("kind") != "agent-run" or job.get("status") != "failed":
@@ -6113,9 +6953,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             progress = job.get("progress")
             if not isinstance(progress, list):
                 continue
-            job["progress"] = [dict(row) if isinstance(row, Mapping) else row for row in progress]
-            literature = [row for row in job["progress"]
-                          if isinstance(row, dict) and row.get("action") == "literature_build"]
+            job["progress"] = [
+                dict(row) if isinstance(row, Mapping) else row for row in progress
+            ]
+            literature = [
+                row
+                for row in job["progress"]
+                if isinstance(row, dict) and row.get("action") == "literature_build"
+            ]
             for event in literature:
                 # A previously displayed fact is not current after evidence
                 # changes or disappears; recheck it on every replay.
@@ -6146,7 +6991,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             try:
                 wrapper = RunDirectory.create(root, study_id, job_id).path
                 facts = run_step_trace.failed_replay_literature_facts(
-                    wrapper, wrapper_run_id=f"run_{job_id}", study_id=study_id,
+                    wrapper,
+                    wrapper_run_id=f"run_{job_id}",
+                    study_id=study_id,
                     pipeline_run_id=str(event.get("run_id") or ""),
                     event_timestamp=str(event.get("timestamp") or ""),
                 )
@@ -6239,12 +7086,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 and state.get("quick_answer_offer_retry_available") is True
             ),
             "prior_failed_attempts": (
-                self.replay_store.prior_failed_attempts(session_id=record.session_id, project_id=str(record.project_id))
-                if include_replay and record.agent_mode == "workspace" else []
+                self.replay_store.prior_failed_attempts(
+                    session_id=record.session_id, project_id=str(record.project_id)
+                )
+                if include_replay and record.agent_mode == "workspace"
+                else []
             ),
-            "quick_answers": self._quick_attachments(record, replay_turns) if include_replay else [],
+            "quick_answers": self._quick_attachments(record, replay_turns)
+            if include_replay
+            else [],
             # Mined ideas await the researcher's choice: no automatic plan.
-            "idea_exploration_open": include_replay and self._idea_exploration_open(record, replay_turns),
+            "idea_exploration_open": include_replay
+            and self._idea_exploration_open(record, replay_turns),
             "transcript_page": (
                 dict(state.get("transcript_page") or {})
                 if isinstance(state.get("transcript_page"), Mapping)
@@ -6285,11 +7138,26 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 else []
             ),
             "last_turn_allowed_actions": list(record.last_turn_allowed_actions),
-            "default_attached_skills": [ref.model_dump(mode="json", exclude_none=True) for ref in record.default_attached_skills],
-            "draft_attached_skills": [ref.model_dump(mode="json", exclude_none=True) for ref in record.draft_attached_skills],
-            "last_attached_skills": [ref.model_dump(mode="json", exclude_none=True) for ref in record.last_attached_skills],
-            "draft_mentions": [ref.model_dump(mode="json", exclude_none=True) for ref in record.draft_mentions],
-            "last_mentions": [ref.model_dump(mode="json", exclude_none=True) for ref in record.last_mentions],
+            "default_attached_skills": [
+                ref.model_dump(mode="json", exclude_none=True)
+                for ref in record.default_attached_skills
+            ],
+            "draft_attached_skills": [
+                ref.model_dump(mode="json", exclude_none=True)
+                for ref in record.draft_attached_skills
+            ],
+            "last_attached_skills": [
+                ref.model_dump(mode="json", exclude_none=True)
+                for ref in record.last_attached_skills
+            ],
+            "draft_mentions": [
+                ref.model_dump(mode="json", exclude_none=True)
+                for ref in record.draft_mentions
+            ],
+            "last_mentions": [
+                ref.model_dump(mode="json", exclude_none=True)
+                for ref in record.last_mentions
+            ],
             "last_turn_events": list(latest_replay_turn.get("events") or []),
             "conversation_replay": replay,
             "archived_child_jobs": self._replay_jobs_with_literature(record, replay),
@@ -6369,8 +7237,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 )
                 continue
             terminal_status = "interrupted"
-            if (child is not None and child.status in {"done", "failed", "cancelled"}
-                    and child.snapshot().get("interrupted") is not True):
+            if (
+                child is not None
+                and child.status in {"done", "failed", "cancelled"}
+                and child.snapshot().get("interrupted") is not True
+            ):
                 terminal_status = child.status
             self.replay_store.finish_host_actions_for_child_job(
                 session_id=record.session_id,

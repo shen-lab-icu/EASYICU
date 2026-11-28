@@ -72,6 +72,8 @@ POST_DISCHARGE_OUTCOME_CONCEPTS = frozenset({"death"})
 # Rows of an SQL hourly SUM whose terms were bounded per value in SQL. ricu
 # bounds each value, then aggregates; the hourly total is not bounded again.
 _SQL_ROW_BOUNDED_COLUMN = "__easyicu_sql_row_bounded"
+# Scope of the approved computed-output bound fix (S3017).
+_BOUNDED_COMPUTED_OUTPUTS = frozenset({"norepi_equiv"})
 
 # 全局调试开关 - 设置为 False 可以减少输出
 DEBUG_MODE = False
@@ -8426,6 +8428,11 @@ class ConceptResolver:
                 f"Recursive concept '{concept_name}' requires a callback."
             )
 
+        if definition.callback == "vent_ind" and interval is not None:
+            hour = pd.Timedelta(hours=1)
+            if pd.to_timedelta(interval) < hour and not minute_resolution_requested(kwargs, interval):
+                interval = hour
+
         # Check for database-specific sub_concepts override
         db_name = data_source.config.name if hasattr(data_source, 'config') and hasattr(data_source.config, 'name') else ''
         sub_names = list(definition.sub_concepts)
@@ -8708,6 +8715,8 @@ class ConceptResolver:
             data_source=data_source,
             patient_ids=patient_ids,
             kwargs=callback_kwargs,  # Pass kwargs to callback context
+            component_interval=sub_interval,
+            component_time_unit="min" if db_name in {"eicu", "eicu_demo"} and not align_to_admission else "h",
         )
 
         # Check for database-specific callback override
@@ -10743,6 +10752,25 @@ class ConceptResolver:
                             time_columns=[],
                         )
                         
+            # The separately registered interval-peak definition has its own route.
+            if (
+                concept_name in _BOUNDED_COMPUTED_OUTPUTS
+                and "norepi_equiv_definition" not in kwargs
+                and result is not None
+                and concept_name in result.data
+            ):
+                from .sicdb_sources import source_definition
+
+                effective = source_definition(definition, data_source.config.name)
+                values = result.data[concept_name]
+                outside = pd.Series(False, index=values.index)
+                if effective.minimum is not None:
+                    outside |= values.lt(effective.minimum).fillna(False)
+                if effective.maximum is not None:
+                    outside |= values.gt(effective.maximum).fillna(False)
+                if outside.any():
+                    result.data = result.data.loc[~outside]
+
         except Exception:
             with self._cache_lock:
                 self._get_inflight().discard(concept_name)
