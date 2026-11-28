@@ -5097,19 +5097,28 @@ def _callback_vent_ind(
         series = frame[column]
         if pd.api.types.is_numeric_dtype(series):
             return pd.to_numeric(series, errors="coerce")
-        if not hasattr(ctx, "resolver") or not hasattr(ctx.resolver, "_align_time_to_admission"):
+        if not hasattr(ctx, "resolver") or not hasattr(
+            ctx.resolver, "_align_time_to_admission"
+        ):
             return pd.Series(np.nan, index=series.index)
         if not id_columns:
             return pd.Series(np.nan, index=series.index)
         helper = frame[list(id_columns) + [column]].copy()
         helper = helper.rename(columns={column: "__time"})
+        # Alignment can reset the index and drop windows outside the ICU episode.
+        rows = pd.RangeIndex(len(frame))
+        helper["__vent_row"] = rows
         aligned = ctx.resolver._align_time_to_admission(  # type: ignore[attr-defined]
             helper,
             ctx.data_source,
             list(id_columns),
             "__time",
         )
-        return aligned["__time"]
+        return (
+            aligned.set_index("__vent_row")["__time"]
+            .reindex(rows)
+            .set_axis(series.index)
+        )
 
     def _coerce_time(series: pd.Series):
         if pd.api.types.is_datetime64_any_dtype(series):
