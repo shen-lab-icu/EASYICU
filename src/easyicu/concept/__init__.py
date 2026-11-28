@@ -8428,6 +8428,11 @@ class ConceptResolver:
                 f"Recursive concept '{concept_name}' requires a callback."
             )
 
+        if definition.callback == "vent_ind" and interval is not None:
+            hour = pd.Timedelta(hours=1)
+            if pd.to_timedelta(interval) < hour and not minute_resolution_requested(kwargs, interval):
+                interval = hour
+
         # Check for database-specific sub_concepts override
         db_name = data_source.config.name if hasattr(data_source, 'config') and hasattr(data_source.config, 'name') else ''
         sub_names = list(definition.sub_concepts)
@@ -8710,6 +8715,8 @@ class ConceptResolver:
             data_source=data_source,
             patient_ids=patient_ids,
             kwargs=callback_kwargs,  # Pass kwargs to callback context
+            component_interval=sub_interval,
+            component_time_unit="min" if db_name in {"eicu", "eicu_demo"} and not align_to_admission else "h",
         )
 
         # Check for database-specific callback override
