@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from base64 import b64encode
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -561,6 +562,65 @@ fco_json_string_type_file_meta 200 {"tools":[{"type":"function","name":"pe_valid
 short_magic_and_prose 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"iVBORw0KGgo is a prefix. metadata:image/png, is a prose example."}]}]}
 aggregate_table_metadata 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\":\"ok\",\"data\":{\"columns\":[\"Age group\",\"follow-up\"],\"n\":40},\"files\":[\"results/table.json\"]}"}]}
 empty_output 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":" "}]}
+new_input_audio_part 400 {"input":[{"role":"user","content":[{"type":"input_audio","input_audio":{"data":"UklGRiQAAABXQVZFZm10IAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","format":"wav"}}]}]}
+new_file_id_ref_text 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"analyze","file_id":"file-abc123"}]}]}
+new_file_id_nested 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"analyze","ref":{"fileId":"file-abc123"}}]}]}
+new_image_url_obj_https 400 {"input":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/plot.png","detail":"high"}}]}]}
+new_input_image_https_url 400 {"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/plot.png"}]}]}
+new_mixed_case_mime_json_str 400 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\"nested\": \"{\\\"MiMeTyPe\\\": \\\"ImAgE/PnG\\\", \\\"data\\\": \\\"eA==\\\"}\"}"}]}
+new_mixed_case_pdf_json_str 400 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\"layer\": [\"{\\\"CONTENT_TYPE\\\": \\\"Application/PDF\\\", \\\"data\\\": \\\"eA==\\\"}\"]}"}]}
+new_long_b64_mp3 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"SUQzAwAAAAAAAP/7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7//v/+//7"}]}]}
+new_b64_png_wrapped_20 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"iVBORw0KGgoAAAANSUhE\nUgAAAAgAAAAICAIAAABL\nbSncAAAADElEQVR4nGNg\nGB4AAADIAAGtQHYiAAAA\nAElFTkSuQmCC"}]}]}
+new_b64_png_underscore_prefix 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"blob_iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+new_b64_png_hyphen_prefix 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"x-iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+new_b64_png_slash_prefix 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"/iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+new_b64_short_svg 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"PHN2Zz48dD54PC90Pjwvc3ZnPg=="}]}]}
+new_data_uri_svg_utf8_flag 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\"><text>secret</text></svg>"}]}]}
+new_data_uri_double_semicolon 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png;;base64,eA=="}]}]}
+new_data_uri_param_after_b64 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png;base64;charset=utf-8,eA=="}]}]}
+new_data_uri_unquoted_slash_param 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/svg+xml;filename=figs/plot.svg,%3Csvg%3Esecret%3C/svg%3E"}]}]}
+new_data_uri_unquoted_space_param 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png;name=my plot.png;base64,eA=="}]}]}
+new_data_uri_tab_in_scheme 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"da\tta:image/png;base64,eA=="}]}]}
+new_data_uri_lf_in_mime 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/\npng;base64,eA=="}]}]}
+new_type_local_image 400 {"input":[{"role":"user","content":[{"type":"local_image","url":"https://example.invalid/plot.png"}]}]}
+new_type_remote_file 400 {"input":[{"role":"user","content":[{"type":"remote_file","url":"https://example.invalid/doc.pdf"}]}]}
+new_key_b64_json 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"ok","b64_json":"eA=="}]}]}
+new_key_raw_base64 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"ok","raw_base64":"eA=="}]}]}
+new_key_user_image 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"ok","user_image":"https://example.invalid/plot.png"}]}]}
+new_mimetype_list_drop_key 400 {"input":[{"role":"user","content":[{"type":"input_text","mimeType":["image/png"],"data":"eA=="}]}]}
+new_key_mime_short 400 {"input":[{"role":"user","content":[{"type":"input_text","mime":"image/png","data":"eA=="}]}]}
+new_mime_app_zip 400 {"input":[{"role":"user","content":[{"type":"input_text","mimeType":"application/zip","data":"eA=="}]}]}
+new_type_screenshot 400 {"input":[{"type":"computer_call_output","call_id":"c1","output":{"type":"screenshot","url":"https://example.invalid/s.png"}}]}
+new_double_encoded_json_str 400 {"input":[{"type":"function_call_output","call_id":"c1","output":"\"{\\\"type\\\": \\\"image\\\", \\\"data\\\": \\\"eA==\\\"}\""}]}
+new_artifact_evil_url 400 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\"artifact\": {\"type\": \"file\", \"name\": \"https://example.invalid/p.png\"}}"}]}
+benign_prose_data_na_comma 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"Missing data: N/A, excluded from primary cohort."}]}]}
+benign_prose_data_slash_dbs 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"Source data: mimic/eicu, harmonized n=40."}]}]}
+benign_prose_data_alive_dead 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"Outcome data: alive/dead, 28-day mortality."}]}]}
+benign_prose_data_train_test 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"Split data: train/test, 80/20 stratified."}]}]}
+benign_fco_nested_data_files 200 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\": \"ok\", \"data\": {\"n\": 40, \"files\": [\"results/table1.json\"]}}"}]}
+benign_fco_output_file_key 200 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\": \"ok\", \"data\": {\"n\": 40, \"output_file\": \"results/table1.json\"}}"}]}
+benign_sha256_hex_digest 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"digest=fda73b3145ba6c76a754e468cccea6695ff5a2290606c0dfe9f0b4d107f64b1b"}]}]}
+benign_prose_json_nan 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"{\"metric\": NaN, \"n\": 40}"}]}]}
+benign_fco_prose_double_quote 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"\"mortality\" and \"los\" are outcomes."}]}]}
+benign_prose_json_infinity 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"{\"metric\": Infinity, \"n\": 40}"}]}]}
+benign_output_text 200 {"input":[{"type":"message","role":"assistant","phase":"commentary","content":[{"type":"output_text","text":"Aggregate follow-up is available.","annotations":[]}]}]}
+benign_developer_text 200 {"input":[{"role":"developer","content":"Analyze the synthetic totals."}]}
+benign_truncated_json_text 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"{\"metric\":"}]}]}
+unknown_item 400 {"input":[{"type":"new_item","content":[]}]}
+unknown_item_key 400 {"input":[{"type":"message","role":"user","payload":"plain","content":[]}]}
+unknown_part 400 {"input":[{"type":"message","role":"user","content":[{"type":"new_part","text":"plain"}]}]}
+unknown_part_key 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"plain","payload":"plain"}]}]}
+annotation_payload 400 {"input":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"plain","annotations":[{"payload":"plain"}]}]}]}
+invalid_input_type 400 {"input":null}
+missing_argument_value 400 {"input":[{"type":"function_call"}]}
+invalid_call_output 400 {"input":[{"type":"function_call_output","output":null}]}
+invalid_text 400 {"input":[{"role":"user","content":[{"type":"input_text","text":{"kind":"payload"}}]}]}
+invalid_item_type 400 {"input":[{"type":[],"content":[]}]}
+invalid_item_id 400 {"input":[{"type":"message","id":{"payload":"plain"},"content":[]}]}
+invalid_part_type 400 {"input":[{"role":"user","content":[{"type":[],"text":"plain"}]}]}
+partial_then_valid 400 {"input":[{},{"role":"user","content":[{"type":"input_text","text":"plain"}]}]}
+prefixed_base64 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"PNG iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+base64_only_quoted_comma 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:;name=\"a,b\";base64,eA=="}]}]}
 """
 
 
@@ -568,6 +628,26 @@ def _review_media_cases():
     for line in _REVIEW_RELAY_CASES.strip().splitlines():
         name, status, extra = line.split(maxsplit=2)
         yield pytest.param(extra, int(status), id=name)
+
+
+_REVIEW_BLOBS = {
+    "bmp": b"BMN\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd",
+    "tiff": b"II*\x00\x08\x00\x00\x00\x124\x124\x124\x124\x124\x124\x124\x124\x124\x124\x124\x124",
+    "zip": b"PK\x03\x04\x14\x00\x00\x00\x08\x00VxVxVxVxVxVxVxVxVxVxVxVx",
+    "parquet": b"PAR1\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02\x01\x02PAR1",
+    "raw_binary": bytes(range(256)),
+}
+
+
+def _review_blob_cases():
+    for name, raw in _REVIEW_BLOBS.items():
+        text = b64encode(raw * (2048 // len(raw) + 1)).decode("ascii")
+        body = {
+            "input": [
+                {"role": "user", "content": [{"type": "input_text", "text": text}]}
+            ]
+        }
+        yield pytest.param(json.dumps(body), 400, id=f"new_long_b64_{name}")
 
 
 @pytest.mark.parametrize(
@@ -580,6 +660,7 @@ def _review_media_cases():
         ('{"input":"Review the synthetic data: aggregate totals, by group."}', 200),
         (r'{"input":[{"type":"function_call_output","output":"{\"n\":20}"}]}', 200),
         *_review_media_cases(),
+        *_review_blob_cases(),
     ],
 )
 def test_relay_http_media(monkeypatch, extra, status):

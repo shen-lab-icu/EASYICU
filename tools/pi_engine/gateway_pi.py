@@ -397,23 +397,26 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
     return project(args)
 
 
-_RESPONSE_KEYS = """model input stream tools instructions metadata store max_output_tokens
+_RESPONSE_KEYS = """model input stream tools metadata store max_output_tokens
 temperature service_tier tool_choice reasoning include prompt_cache_key
 prompt_cache_retention prompt_cache_options""".split()
 _TOOL_KEYS = {"type", "name", "description", "parameters", "strict"}
 _TYPE_KEYS = {"type", "mimetype", "mime_type", "content_type", "contenttype"}
-_MEDIA = re.compile(
-    r"(?i)(?:input_|output_)?(?:image|file|attachment|audio|video|document)|inline_?data|media_?(?:url|type)|base64$|computer_screenshot$|application/(?:pdf|octet-stream)"
-)
 _MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]+"
+_MIME = rf"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]+)/{_MIME_TOKEN}"
 _DATA_URI = re.compile(
-    rf"(?ai)(?<![^\W_])data:\s*(?:{_MIME_TOKEN}/{_MIME_TOKEN})?"
-    rf'(?:\s*;\s*{_MIME_TOKEN}\s*=\s*(?:"(?:\\.|[^"\\])*"|{_MIME_TOKEN}))*'
-    r"(?:\s*;\s*base64)?\s*,"
+    rf'''(?ai)(?<![^\W_])data:(?:,|\s*{_MIME}\s*(?:;[^,]*)?,|(?:[^,"]|"[^"]*")*?;\s*base64\s*(?:;[^,]*)?,)'''
 )
 _BASE64_BLOB = re.compile(
-    r"(?a)(?<![\w+/-])(?=[\w+/-]{24})(?:iVBORw0KGgo|/9j/|_9j_|JVBERi0|R0lGOD|UklGR|PHN2Z[w-z]|PD94bW[w-z])"
+    r"(?a)(?<![A-Za-z0-9+])(?=[\w+/-]{24})(?:iVBORw0KGgo|/9j/|_9j_|JVBERi0|R0lGOD|UklGR|PHN2Z[w-z]|PD94bW[w-z]|SUQz)"
 )
+_LONG_BLOB = re.compile(rf"{_BASE64_BLOB.pattern}|[A-Za-z0-9+/_-]{{256,}}")
+_INPUT_FIELDS = {
+    "message": "content role id status phase",
+    "function_call": "arguments call_id id name status",
+    "function_call_output": "output call_id id status",
+}
+_PART_FIELDS = dict.fromkeys(("input_text", "output_text"), "text annotations")
 
 
 def _has_binary_input(value: Any, key: str = "") -> bool:
@@ -422,21 +425,38 @@ def _has_binary_input(value: Any, key: str = "") -> bool:
             name = value.get("name")
             return _has_binary_input(name) or not _safe_files([name])
         for name, item in value.items():
-            if key == "output" and name == "files" and _safe_files(item):
+            if name == "files" and _safe_files(item):
                 name = ""  # Still inspect the path strings for encoded content.
-            if _MEDIA.match(name.strip()) or _has_binary_input(item, name):
+            if name in {"type", "files"} or _has_binary_input(item, name):
                 return True
     elif isinstance(value, list):
-        return any(_has_binary_input(item) for item in value)
+        return any(_has_binary_input(item, key) for item in value)
     elif isinstance(value, str):
-        if key.strip().lower() in _TYPE_KEYS and _MEDIA.match(value.strip()):
+        if key.lower() in _TYPE_KEYS and re.fullmatch(_MIME, value, re.A | re.I):
             return True
-        if _DATA_URI.search(value) or _BASE64_BLOB.search(value):
+        normalized = value.translate({9: None, 10: None, 13: None})
+        if _DATA_URI.search(normalized) or _BASE64_BLOB.search("".join(value.split())):
             return True
         if value.lstrip().startswith(("{", "[", '"')):
+            unique = import_s2432("collect").no_duplicate_keys
             with suppress(json.JSONDecodeError):
-                return _has_binary_input(strict_json(value), key)
+                decoded = json.loads(value, object_pairs_hook=unique)
+                return _has_binary_input(decoded, key)
+        return any(re.search(r"[^a-fA-F0-9]", m[0]) for m in _LONG_BLOB.finditer(value))
     return False
+
+
+def _text_item(item: Any, shapes=_INPUT_FIELDS) -> bool:
+    kind = str(item.get("type", "message")) if isinstance(item, dict) else ""
+    if kind not in shapes or item.get("annotations", []) != []:
+        return False
+    field, *extra = shapes[kind].split()
+    allowed = {k for k in extra if k == "annotations" or isinstance(item.get(k), str)}
+    if item.keys() - {*allowed, "type", field}:
+        return False
+    if isinstance(value := item.get(field), list) and field == "content":
+        return all(_text_item(part, _PART_FIELDS) for part in value)
+    return isinstance(value, str) and not _has_binary_input(value)
 
 
 class _PiGatewayHandler(BaseHTTPRequestHandler):
@@ -519,7 +539,11 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         valid = isinstance(tools, list) and all(
             isinstance(tool, dict) and tool.keys() <= _TOOL_KEYS for tool in tools
         )
-        if not valid or request.keys() - _RESPONSE_KEYS or _has_binary_input(request):
+        if isinstance(items := request.get("input", []), str):
+            items = [{"content": items}]
+        valid &= isinstance(items, list) and all(map(_text_item, items))
+        valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
+        if not valid or request.keys() - _RESPONSE_KEYS:
             self._send(400, "application/json", b'{"error":"binary_input_refused"}')
             return
         model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools
