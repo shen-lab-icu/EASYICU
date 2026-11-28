@@ -3174,6 +3174,11 @@ class ConceptResolver:
         signed_sum_bounds = any(
             source.callback == "mimic_urine_output" for source in sources
         )
+        native_mimic_urine = (
+            signed_sum_bounds
+            and interval is None
+            and config.name in {"mimic", "mimic_demo"}
+        )
         if signed_sum_bounds:
             signed_aggregator = self._coerce_final_aggregator(aggregator)
             if signed_aggregator in (None, "auto"):
@@ -5446,7 +5451,9 @@ class ConceptResolver:
                         rel_seconds = (time_values - frame['intime']).dt.total_seconds()
                         exact_hours = rel_seconds / 3600.0
                         rel_minutes = np.floor(rel_seconds / 60.0)
-                        frame[source_index_column] = rel_minutes / 60.0
+                        frame[source_index_column] = (
+                            exact_hours if native_mimic_urine else rel_minutes / 60.0
+                        )
                         if '_urine_availability_lag_h' in frame:
                             # Minute clock for values (ricu; the source stamps are whole
                             # minutes), but availability may not precede the source record:
@@ -6042,10 +6049,17 @@ class ConceptResolver:
                                 if hasattr(converted['charttime_abs'].dt, 'tz') and converted['charttime_abs'].dt.tz is not None:
                                     converted['charttime_abs'] = converted['charttime_abs'].dt.tz_localize(None)
                                 converted = converted.merge(icu_intime, on='icustay_id', how='left')
-                                rel_minutes = np.floor(
-                                    (converted['charttime_abs'] - converted['intime']).dt.total_seconds() / 60.0
-                                )
-                                combined.loc[remaining_mask, 'charttime'] = rel_minutes / 60.0
+                                rel_seconds = (
+                                    converted['charttime_abs'] - converted['intime']
+                                ).dt.total_seconds()
+                                if native_mimic_urine:
+                                    combined.loc[remaining_mask, 'charttime'] = (
+                                        rel_seconds / 3600.0
+                                    ).to_numpy()
+                                else:
+                                    combined.loc[remaining_mask, 'charttime'] = (
+                                        np.floor(rel_seconds / 60.0) / 60.0
+                                    )
                         except StorageIntegrityError:
                             raise
                         except Exception as e:
@@ -6082,9 +6096,9 @@ class ConceptResolver:
                             # epoch value is microseconds-since-epoch (mimic shifted dates ~2100-2200)
                             conv['abs'] = pd.to_datetime(_ct[_epoch_mask].astype('int64'), unit='us', errors='coerce')
                             conv = conv.merge(icu_intime, on='icustay_id', how='left')
-                            rel_hours = np.floor(
-                                (conv['abs'] - conv['intime']).dt.total_seconds() / 3600.0
-                            )
+                            rel_hours = (conv['abs'] - conv['intime']).dt.total_seconds() / 3600.0
+                            if not native_mimic_urine:
+                                rel_hours = np.floor(rel_hours)
                             combined.loc[_epoch_mask, 'charttime'] = rel_hours.values
                     except StorageIntegrityError:
                         raise
@@ -6876,6 +6890,11 @@ class ConceptResolver:
 
         if native_urine_receipts is not None:
             combined = combined.merge(native_urine_receipts, on=[*id_columns, index_column], how='left', validate='many_to_one')
+        if native_mimic_urine and index_column in combined:
+            # Net on the full-precision native clock. Project to relative minutes
+            # only after attaching receipts, since distinct totals can share a minute.
+            minutes = combined[index_column].to_numpy(dtype=float) * 60.0
+            combined[index_column] = np.floor(np.nextafter(minutes, np.inf)) / 60.0
         from ..concept_output_sources import SPECIMEN_STATUS_OUTPUT_COLUMNS
 
         if concept_name in SPECIMEN_STATUS_OUTPUT_COLUMNS:
@@ -10284,6 +10303,9 @@ class ConceptResolver:
             "dictionary_signature": self.dictionary_signature,
             "schema_version": self.cache_schema_version,
         }
+        if interval is None and cache_params["database"] in {"mimic", "mimic_demo"}:
+            # Native derived concepts can also contain cached hourly-netted urine.
+            cache_params["native_signed_urine_clock"] = "net_before_projection"
         
         # Serialize and hash the parameters
         serialized = json.dumps(cache_params, sort_keys=True, default=str)
