@@ -31,3 +31,4 @@ def test_import_linter_contains_each_reviewed_boundary() -> None:
     assert "Authority must not import agent implementations" in policy
     assert "Core data modules must not import the webserver" in policy
     assert "Production package must not import benchmark fixtures" in policy
+    assert "[importlinter:contract:pi-engine-api-imports]" in policy

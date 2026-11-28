@@ -8,12 +8,13 @@ well enough for the packaged concept dictionary.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..scores.urine_windows import assess_urine_windows, urine_evidence_columns
 from ..scores.urine_output import DAILY_COLUMNS, daily_volume_batch as _urine24_batch, rate_daily
 from .free_days import free_days_callback
+from .minute_resolution import minute_resolution_requested
 from .nephrotoxin_coexposure import vpt_coexposure_callback
 
 import logging
@@ -751,6 +752,8 @@ class ConceptCallbackContext:
     data_source: "ICUDataSourceProtocol"
     patient_ids: Optional[Iterable[object]]
     kwargs: Optional[Dict] = None  # Additional parameters for callbacks
+    component_interval: Optional[pd.Timedelta] = None
+    component_time_unit: str = "h"
     
     def __post_init__(self):
         """Initialize kwargs as empty dict if None."""
@@ -3380,8 +3383,10 @@ def _callback_delirium_tx_evidence(
     )
 
 
-def _expand_wintbl_to_hourly(vent_df, vent_id_cols, start_col, dur_col, time_col_name):
-    """Vectorized expansion of WinTbl vent_ind data to hourly time points.
+def _expand_wintbl_to_hourly(
+    vent_df, vent_id_cols, start_col, dur_col, time_col_name, *, interval_hours=1.0
+):
+    """Expand WinTbl vent_ind data onto hourly or explicitly requested cells.
     
     Replaces iterrows() loop with numpy vectorized operations.
     Each window covers cells overlapping [start, start + dur), with dur in
@@ -3408,7 +3413,7 @@ def _expand_wintbl_to_hourly(vent_df, vent_id_cols, start_col, dur_col, time_col
     work[time_col_name], work["_duration_hours"] = starts, durs
     result = expand_wintbl_vectorized(
         work, idx_col=time_col_name, dur_col="_duration_hours",
-        id_cols=list(vent_id_cols), value_columns=[], interval_hours=1.,
+        id_cols=list(vent_id_cols), value_columns=[], interval_hours=interval_hours,
     )
     result['vent_ind'] = True
     # Aggregate by id + time (any=True for overlapping windows)
@@ -8161,6 +8166,106 @@ def _callback_driving_pressure_controlled(
     rows. A same-hour join loses almost everything where mode is charted sparsely
     (verified: MIMIC-IV 0% same-hour vs 92% after LOCF).
     """
+    if "_driving_pressure_align" in ctx.kwargs:
+        from ..datasource import FilterOp, FilterSpec
+        from .fio2_set import _read_settings_input
+
+        source, key = ctx.data_source, ctx.concept_name
+        stay = source.config.id_configs["icustay"].id
+        time = "charttime"
+        keys = [stay, time]
+        plateau, peep, pip = 224696, 220339, 224695
+        mode_items = (223849, 229314, 227577)
+        hour = pd.Timedelta(hours=1)
+        types = {stay: "int64", time: "float64", key: "float64"}
+        empty = ICUTable(pd.DataFrame(columns=types).astype(types), [stay], time, key)
+        filters = [FilterSpec("itemid", FilterOp.IN, (plateau, peep, pip, *mode_items))]
+        if ctx.patient_ids is not None:
+            ids = ctx.resolver._expand_patient_ids(ctx.patient_ids, stay, source, False)
+            selected = ids.get(stay, []) if ids else []
+            if len(selected) == 0:
+                return empty
+            filters.append(FilterSpec(stay, FilterOp.IN, selected))
+        columns = [*keys, "itemid", "value", "valuenum", "valueuom"]
+        chart = _read_settings_input(source, "chartevents", columns, filters)
+        if chart is None or chart.empty:
+            return empty
+        chart[time] = pd.to_datetime(chart[time], errors="coerce")
+        chart = chart.dropna(subset=keys).reset_index(drop=True)
+
+        is_mode = chart.itemid.isin(mode_items)
+        modes = chart.loc[is_mode, keys].copy()
+        mode_map = _load_vent_mode_map()["miiv"]
+        labels = chart.loc[is_mode, "value"].astype("string").str.strip()
+        special = chart.loc[is_mode, "itemid"].eq(227577)
+        modes["mode"] = ""
+        for mask, mapping in ((special, "map_227577"), (~special, "map")):
+            allowed = [
+                k for k, v in mode_map[mapping].items() if v.get("seq") == "controlled"
+            ]
+            accepted = mask & labels.isin(allowed)
+            modes.loc[accepted[accepted].index, "mode"] = labels[
+                accepted[accepted].index
+            ]
+        modes = modes.groupby(keys)["mode"].agg(["min", "max"]).reset_index()
+        modes["mode"] = modes["min"].where(modes["min"].eq(modes["max"]), "")
+        stay_modes = modes.groupby(stay)
+        changed = modes["mode"].ne(stay_modes["mode"].shift(fill_value=""))
+        modes["episode"] = (changed | stay_modes[time].diff().gt(hour)).cumsum()
+
+        pressure = chart.loc[~is_mode].copy()
+        values = pd.to_numeric(pressure.valuenum, errors="coerce")
+        units = pressure.valueuom.astype("string").fillna("").str.lower()
+        units = units.str.replace(" ", "")
+        values = values.where(units.ne("mbar"), values * 1.019716)
+        valid = (pressure.itemid.ne(plateau) | values.between(1, 100)) & units.isin(
+            ("", "cmh2o", "cmh₂o", "mbar")
+        )
+        pressure["value"] = values.where(valid)
+        bounds = pressure.groupby([*keys, "itemid"])["value"].agg(["min", "max"])
+        values = bounds["min"].where(bounds["min"].eq(bounds["max"]))
+        conflicts = bounds["min"].notna() & bounds["min"].ne(bounds["max"])
+        conflicts = conflicts.unstack("itemid", fill_value=False).reindex(
+            columns=[peep, pip], fill_value=False
+        )
+        pressure = values.unstack("itemid").reindex(columns=[plateau, peep, pip])
+        pressure = pressure.join(conflicts.add_suffix("_conflict")).reset_index()
+        pressure = pressure.sort_values(time)
+        modes = modes[[*keys, "mode", "episode"]].sort_values(time)
+        paired = pd.merge_asof(pressure, modes, by=stay, on=time, tolerance=hour)
+        paired = paired.loc[paired["mode"].fillna("").ne("")].copy()
+        for component, limit in ((peep, 40), (pip, 100)):
+            conflict = paired[f"{component}_conflict"]
+            carry_group = conflict.groupby(paired.episode).cumsum()
+            observed = paired[[component, time]].where(
+                paired[component].between(0, limit)
+            )
+            previous = observed.groupby([paired.episode, carry_group]).ffill()
+            fresh = paired[time].sub(previous[time]).le(hour)
+            paired[component] = previous[component].where(fresh)
+
+        difference = paired[plateau].sub(paired[peep])
+        pip_ok = paired[pip].isna() | paired[plateau].le(paired[pip] + 1)
+        conflict_free = ~(paired[f"{peep}_conflict"] | paired[f"{pip}_conflict"])
+        valid = difference.gt(0) & difference.le(60) & pip_ok & conflict_free
+        result = paired.loc[valid, keys].assign(**{key: difference[valid]})
+        if result.empty:
+            return empty
+        if ctx.kwargs["_driving_pressure_align"]:
+            pre = ctx.resolver._pre_admission_hours_from_kwargs(ctx.kwargs)
+            result = ctx.resolver._align_time_to_admission(
+                result,
+                source,
+                [stay],
+                time,
+                pre_admission_hours=pre,
+            )
+            result[time] = np.floor(result[time])
+        else:
+            result[time] = result[time].dt.floor("h")
+        result = result.groupby(keys, as_index=False)[key].max()
+        return ICUTable(result, [stay], time, key)
+
     def _df(t):
         if t is None:
             return None
@@ -8787,8 +8892,10 @@ def _callback_fluid_balance_hourly(
 
     # Symmetric: a balance needs BOTH sides. urine missing -> input - 0 = +input
     # (the mirror artifact of input missing -> 0 - urine = -urine). Refuse both.
-    _input_missing = _tbl_missing(input_tbl) or _tbl_missing(urine_tbl)
-    if _input_missing:
+    empty_urine = _tbl_missing(urine_tbl)
+    if _tbl_missing(input_tbl) or (
+        empty_urine and not ctx.kwargs.get("_evaluated_empty_urine")
+    ):
         import logging as _logging
         _gid = ref_tbl.id_columns[0] if ref_tbl.id_columns else "stay_id"
         _logging.getLogger("easyicu.concept").warning(
@@ -8856,7 +8963,11 @@ def _callback_fluid_balance_hourly(
         return df[[id_col, "charttime", val_name]].copy()
 
     input_df = to_df(input_tbl, "input_ml")
-    urine_df = to_df(urine_tbl, "urine_ml")
+    urine_df = (
+        input_df[[id_col, "charttime"]].iloc[:0].assign(urine_ml=0.0)
+        if empty_urine
+        else to_df(urine_tbl, "urine_ml")
+    )
     other_df = to_df(other_tbl, "other_ml")
     time_col = "charttime"  # canonical post-rename
 
@@ -9165,7 +9276,9 @@ def _callback_egfr(tables, ctx):
 
     crea = pd.to_numeric(base["crea"], errors="coerce")
     age = pd.to_numeric(base["age"], errors="coerce")
-    female = base["sex"].astype(str).str.strip().str.lower().str.startswith("f")
+    sex = base["sex"].astype("string").str.strip().str.casefold()
+    female = sex.isin(("f", "female"))
+    valid_sex = female | sex.isin(("m", "male"))
     kappa = np.where(female, 0.7, 0.9)
     alpha = np.where(female, -0.241, -0.302)
     ratio = crea / kappa
@@ -9178,7 +9291,7 @@ def _callback_egfr(tables, ctx):
     )
     keep = id_cols + ([idx] if idx else [])
     out = base[keep].copy()
-    out["egfr"] = egfr
+    out["egfr"] = np.where(valid_sex, egfr, np.nan)
     out = out.replace([np.inf, -np.inf], np.nan).dropna(subset=["egfr"])
     # eGFR is derived (CKD-EPI 2021), so its plausibility bounds are decimal
     # thresholds on a computed value: both inclusive, decided with the helpers
@@ -9428,6 +9541,26 @@ def register_callback(name: str, func: CallbackFn) -> None:
 
     CALLBACK_REGISTRY[name] = func
 
+def _prepare_gcs_grid(tables, ctx, grid):
+    if ctx.component_time_unit != "min":
+        return tables, replace(ctx, interval=grid)
+
+    from .window_expansion import publish_inclusive_any_window
+
+    # LOCF compares numeric offsets directly. Keep those offsets in minutes.
+    ctx = replace(ctx, kwargs={**ctx.kwargs, "valid_win": ctx.kwargs.get("valid_win", 6.0) * 60})
+    airway = tables.get("ett_gcs")
+    if airway is None:
+        return tables, ctx
+    published = publish_inclusive_any_window(airway, "ett_gcs", grid / pd.Timedelta(hours=1))
+    if isinstance(published, ICUTable) and published.index_column:
+        idx = published.index_column
+        if pd.api.types.is_numeric_dtype(published.data[idx]):
+            cells = published.data.assign(**{idx: published.data[idx] * 60})
+            published = replace(published, data=cells, time_basis="icu_relative_minutes")
+    return {**tables, "ett_gcs": published}, ctx
+
+
 def execute_concept_callback(
     name: str,
     tables: Dict[str, ICUTable],
@@ -9438,7 +9571,21 @@ def execute_concept_callback(
     func = CALLBACK_REGISTRY.get(name)
     if func is None:
         raise NotImplementedError(f"Concept-level callback '{name}' not implemented.")
+    if ctx is not None and name in {"gcs", "sofa_resp", "supp_o2"}:
+        hour = pd.Timedelta(hours=1)
+        requested = pd.to_timedelta(ctx.component_interval or ctx.interval)
+        minute_grid = minute_resolution_requested(ctx.kwargs, requested)
+        subhour = requested is not None and requested < hour
+        if name == "gcs" and (subhour or ctx.component_time_unit == "min"):
+            tables, ctx = _prepare_gcs_grid(tables, ctx, requested if minute_grid else hour)
+        elif name != "gcs" and minute_grid and isinstance(vent := tables.get("vent_ind"), WinTbl):
+            ids, index = vent.id_vars, vent.index_var
+            points = _expand_wintbl_to_hourly(
+                vent.data, ids, index, vent.dur_var, index, interval_hours=requested / hour
+            )
+            tables = {**tables, "vent_ind": ICUTable(points, ids, index, "vent_ind")}
     return func(tables, ctx)
+
 
 # Note: _apply_convert_unit_post_agg was removed (dead code).
 # Unit conversion is now handled inline in DuckDB via CASE WHEN + regexp_matches

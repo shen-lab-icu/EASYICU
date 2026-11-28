@@ -28,6 +28,7 @@ from .concepts import (
     MAX_WINDOW_EXPANSION_POINTS,
     SOFA_FIXED_CHUNK_SIZE,
     WindowExpansionError,
+    _check_ventilation_pin_source,
     _compress_dtypes as _compress_dtypes,
     _database_profile_or_default as _database_profile_or_default,
     _expand_public_numeric_win_tbl_output as _expand_public_numeric_win_tbl_output,
@@ -228,6 +229,7 @@ def load_concept_cached(
     from collections.abc import Mapping
 
     versions = kwargs.get("definition_versions")
+    _check_ventilation_pin_source(versions, source, data_path)
     if isinstance(versions, Mapping) and versions.get("sep3") == "zero_baseline":
         from .concepts import _check_sep3_baseline_mix
 

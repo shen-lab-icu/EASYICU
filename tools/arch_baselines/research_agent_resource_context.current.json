@@ -2,7 +2,7 @@
   "baseline_change_summary": {
     "source_digest_changes": [
       "src/easyicu/data/concept-dict.json",
-      "src/easyicu/resources.py"
+      "src/easyicu/data/sofa2-dict.json"
     ],
     "summary_changes": {}
   },
@@ -472,9 +472,17 @@
         "src/easyicu/resources.py"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "Refresh current Canonical9 source hashes for the S2941 INT18 definitions.",
+      "source_digest_changes": [
+        "src/easyicu/data/concept-dict.json",
+        "src/easyicu/data/sofa2-dict.json"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "AUDIT16 dictionary reseal and chart ventilation description (S2788, S2801)",
+  "baseline_reason": "Refresh current Canonical9 source hashes for the S2941 INT18 definitions.",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -485,9 +493,9 @@
   "scope": "offline_minimal_context_fixture_not_paper_input_authority",
   "source_sha256": {
     "src/easyicu/concept/loader.py": "0494b9b1decc5055de2beee32129289ebbfce438317067d5054eae081a8888f8",
-    "src/easyicu/data/concept-dict.json": "44dd6380c5658fe0b9b51082bf504fdb70426e57135703ca239b921e86521cc4",
+    "src/easyicu/data/concept-dict.json": "fda73b3145ba6c76a754e468cccea6695ff5a2290606c0dfe9f0b4d107f64b1b",
     "src/easyicu/data/sic-case-duration-overlay.v1.json": "fa3106b181e1c624a268aeb6d393b78abd4a630c9bbd8c25f552c789a06c9c9b",
-    "src/easyicu/data/sofa2-dict.json": "a0d1c96da76cb64bef07b96c268497d3506ef116cde0f2700aa8ab11aeceadcf",
+    "src/easyicu/data/sofa2-dict.json": "ce24383cdf17b66db9aaf9239fd1972a69be25e5a372fe7578e4f42b92858caa",
     "src/easyicu/research_agent/agents/core.py": "354d40e7e5e9073c5cd19b9eabf2ccf2b0ffebfc33edb22957661ea865dc36cf",
     "src/easyicu/research_agent/agents/plan_payload.py": "aad4b7206bbe99dd170e2663c1d4d3054e2843cad0e7e384348ae9f2fcb0308e",
     "src/easyicu/research_agent/agents/planner.py": "6285224ad0ffbbb1b7927a41c6f64d7adf2fe57a6a6c6344006082bdfa9caf34",
