@@ -27,6 +27,7 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter, 
 from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
+from easyicu.api.concepts import registered_definition_versions
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
@@ -550,7 +551,7 @@ def _variants(key: str) -> list[str]:
     )
 
 
-def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
+def _lookup_concept(params: GetParams, ctx: ToolContext) -> ToolResult:
     profile = _profile(ctx)
     key = params.key.strip()
     with availability_source_snapshot(profile.schema_database):
@@ -565,6 +566,25 @@ def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
             "variants": _variants(key),
         },
     )
+
+
+def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
+    result = _lookup_concept(params, ctx)
+    if result.status == "error":
+        return result
+    data = result.data if isinstance(result.data, dict) else {}
+    key, database = data.get("key"), data.get("database")
+    if not all(isinstance(value, str) and value.strip() for value in (key, database)):
+        return ToolResult(
+            status="error",
+            error_code="pe_invalid_concept_reply",
+            summary="The concept lookup returned invalid metadata.",
+        )
+    versions = registered_definition_versions(key, database)
+    if versions and data.get("available"):
+        data["definition_versions"] = versions
+        data["definition_versions_parameter"] = "ConceptColumn.definition_versions"
+    return result
 
 
 def _outcomes(params: EmptyParams, ctx: ToolContext) -> ToolResult:
