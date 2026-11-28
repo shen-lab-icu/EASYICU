@@ -477,21 +477,45 @@ def test_hirid_legacy_hourly_bounds_preserve_coverage_before_active_time_mean(tm
             for infusion, begin, dose in [(7, 0., ceiling * .5 * 60 * 80),
                                            (8, 2., ceiling * 2 * 60 * 80)]
             for t, dose in [(begin, 0.), (begin + .25, dose)]]
-    root = hirid_source_root(tmp_path, 'pharma', rows)
-    weight = pd.read_parquet(root / 'observations/1.parquet').iloc[[0]].copy()
-    weight = weight.assign(patientid=1, variableid=10000400, value=80.)
-    weight['datetime'] = pd.read_parquet(root / 'general.parquet').iloc[0].admissiontime
-    weight.to_parquet(root / 'observations/1.parquet', index=False)
+
+    def make_source(path, dose_scale):
+        dose_rows = [dict(row, givendose=row["givendose"] * dose_scale) for row in rows]
+        root = hirid_source_root(path, "pharma", dose_rows)
+        weight = pd.read_parquet(root / "observations/1.parquet").iloc[[0]].copy()
+        weight = weight.assign(patientid=1, variableid=10000400, value=80.0)
+        weight["datetime"] = (
+            pd.read_parquet(root / "general.parquet").iloc[0].admissiontime
+        )
+        weight.to_parquet(root / "observations/1.parquet", index=False)
+        return root
+
+    patient_ids = {'patientid': [1]}
+    root = make_source(tmp_path / "above_bound", 1.0)
     with collect_bounds_drops() as drops:
-        result = hirid_load(root, ['norepi_rate', 'norepi_rate_max', 'norepi_equiv'], patient_ids={'patientid': [1]})
+        result = hirid_load(
+            root,
+            ["norepi_rate", "norepi_rate_max", "norepi_equiv"],
+            patient_ids=patient_ids,
+        )
     assert drops['norepi_rate']['pharma']['dropped_values'] == 1
-    for name, data in result.items():
+    assert result["norepi_equiv"].empty
+    for name in ("norepi_rate", "norepi_rate_max"):
+        data = result[name]
         values = data.dropna(subset=[name])
         assert not values.empty
         clock = next(c for c in ('charttime', 'givenat', 'datetime') if c in values)
         assert values[clock].tolist() == [0.]
         assert values[name].tolist() == pytest.approx([ceiling * 2])
         assert not any(c.startswith('_dose_') for c in data)
+
+    retained = hirid_load(
+        make_source(tmp_path / "at_bound", 0.5),
+        ["norepi_equiv"],
+        patient_ids=patient_ids,
+    )["norepi_equiv"]
+    clock = next(c for c in ("charttime", "givenat", "datetime") if c in retained)
+    assert retained[clock].tolist() == [0.0]
+    assert retained["norepi_equiv"].tolist() == pytest.approx([ceiling])
 
 
 def test_eicu_units_legacy_hourly_median_bounds_do_not_erase_active_dose(tmp_path):

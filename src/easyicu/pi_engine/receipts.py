@@ -277,6 +277,7 @@ def record_analysis(
         "pe_methods_competing_risks",
         "pe_methods_missing_data",
         "pe_methods_ipw_missing",
+        "pe_methods_multiple_testing",
     }
     if not figures and not (
         is_table
@@ -312,6 +313,10 @@ def record_analysis(
             typed = spec.params.model_validate(arguments).model_dump(
                 mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
             )
+            model = typed.get("model", {})
+            if is_describe and model.get("strategy") == "table_one":
+                model.pop("strategy")
+                model.pop("ci_method")
             if is_describe and not typed["model"]["p_values_required"]:
                 typed["model"].pop("p_values_required")
                 for variable in typed["model"]["variables"]:
@@ -387,6 +392,7 @@ def record_analysis(
                         **{
                             key: result["data"][key]
                             for key in ("matching", "weighting", "balance_summary")
+                            + ("assessable_subset", "ci_method")
                             if key in result["data"]
                         },
                         **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),

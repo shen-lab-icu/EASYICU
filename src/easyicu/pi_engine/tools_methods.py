@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from functools import partial
 import json
 import math
@@ -17,9 +18,20 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 from pydantic import (
-    BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
-    StringConstraints, model_validator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+    model_serializer,
+    model_validator,
 )
+
+from pydantic.json_schema import WithJsonSchema
+from scipy.stats import beta
 
 from easyicu.research_agent.execution.runners.landmark_categorical_association_executor import (
     landmark_eligibility_mask,
@@ -31,6 +43,7 @@ from easyicu.research_agent.execution.runners.trajectory_stability_executor impo
 from easyicu.research_agent.figures.base import km_estimate
 from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
 from easyicu.research_agent.contracts.table_one import table_one_frame_findings
+from easyicu.research_agent.methods.ordered_trends import wilson_interval
 from easyicu.research_agent.methods.patient_cluster_survival import (
     bind_groups, clustered_ph_test, cox_fit_arguments, fit_landmark_cox, groups_for,
 )
@@ -70,6 +83,22 @@ class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+MissingExposure = Literal["fail", "assessable_complete_case"]
+CompactMissingExposure = Annotated[MissingExposure, WithJsonSchema({"type": "string"})]
+_ASSESSABLE_DISCLOSURE = ContextVar("assessable_subset", default=None)
+
+
+class _AssessableSpec(_Spec):
+    missing_exposure: CompactMissingExposure = Field(default_factory=lambda: "fail")
+
+    @model_serializer(mode="wrap")
+    def _dump_options(self, handler):
+        payload = handler(self)
+        if self.missing_exposure == "fail":
+            payload.pop("missing_exposure", None)
+        return payload
+
+
 Model = TypeVar("Model", bound=_Spec)
 
 
@@ -90,10 +119,32 @@ class DescribeVariable(_Spec):
     levels: list[Level] = Field(default_factory=list, max_length=20)
 
 
-class DescribeSpec(_Grouped):
+class DescribeSpec(_AssessableSpec):
+    missing_exposure: MissingExposure = Field(default_factory=lambda: "fail")
+    strategy: Literal["table_one", "prevalence"] = Field(
+        default_factory=lambda: "table_one"
+    )
+    ci_method: Literal["wilson", "jeffreys"] = Field(default_factory=lambda: "wilson")
+    group_by: Column | None = Field(default_factory=lambda: None)
+    group_levels: list[Level] = Field(default_factory=list, max_length=12)
     p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
     missing_group: Literal["fail", "exclude_and_report"] = "fail"
+
+    @model_validator(mode="after")
+    def _grouping(self):
+        levels = self.group_levels
+        if bool(self.group_by) != bool(levels) or len(levels) == 1:
+            raise ValueError("Declare a group column and at least two levels.")
+        # Match categorical comparison: integral floats equal integers, but booleans are distinct.
+        if len({(type(v) is bool, v) for v in levels}) != len(levels):
+            raise ValueError("Group levels must be distinct.")
+        if self.strategy == "table_one":
+            if not self.group_by:
+                raise ValueError("Table one requires a group column and levels.")
+            if (self.missing_exposure, self.ci_method) != ("fail", "wilson"):
+                raise ValueError("Table one requires default exposure and CI options.")
+        return self
 
 
 class _SurvivalGrid(_Grouped):
@@ -129,7 +180,7 @@ class _RiskSetSpec(_Spec):
     )
 
 
-class CoxSpec(_RiskSetSpec):
+class CoxSpec(_RiskSetSpec, _AssessableSpec):
     duration: Column
     event: Column
     covariates: Covariates
@@ -139,7 +190,7 @@ class CoxSpec(_RiskSetSpec):
     )
 
 
-class RegressionSpec(_Spec):
+class RegressionSpec(_AssessableSpec):
     outcome: Column
     covariates: Covariates
 
@@ -208,6 +259,10 @@ def _count(n, ctx):
     return ((int(n) + step // 2) // step) * step
 
 
+def _optional_count(n, ctx):
+    return _count(n, ctx) if n >= _minimum(ctx) else None
+
+
 def _small_cell():
     return _SmallCellError("The analysis has insufficient support for disclosure.")
 
@@ -257,14 +312,44 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
     except OSError:
         raise _MethodError("The workspace Parquet table could not be opened.") from None
 
-    if not isinstance(getattr(params, "model", None), DescribeSpec):
+    model = getattr(params, "model", None)
+    unassessable = {}
+    if not (isinstance(model, DescribeSpec) and model.strategy == "table_one"):
         for column in columns:
             kind = semantics.get(column)
-            if kind == "positive_only_event" and frame[column].isna().any():
+            if kind == "positive_only_event" and (
+                missing := int(frame[column].isna().sum())
+            ):
+                mode = semantics.get(column + "\x00")
+                eligible = mode == "assessable_negative" and isinstance(
+                    model, _AssessableSpec
+                )
+                if eligible and model.missing_exposure == "assessable_complete_case":
+                    unassessable[column] = missing
+                    continue
                 message = "Unknowns remain; restrict to assessable stays or window."
                 if semantics.get(column + "\0") == "as_recorded":
                     message = 'Unknowns. Rebuild with absence: "assessable_negative".'
+                if eligible:
+                    message += " Opt in with missing_exposure=assessable_complete_case."
                 raise _AbsenceError(message, column=column, kind=kind)
+    if unassessable:
+        total = len(frame)
+        frame = frame.dropna(subset=list(unassessable))
+        if not _supported(len(frame), ctx):
+            raise _small_cell()
+        count = partial(_optional_count, ctx=ctx)
+        excluded_n = count(total - len(frame))
+        subset = dict(
+            policy=model.missing_exposure,
+            columns=list(unassessable),
+            # The total can reveal a small excluded count alongside the denominator.
+            total_n=count(total) if excluded_n is not None else None,
+            excluded_unassessable_n=excluded_n,
+            assessable_n=count(len(frame)),
+            unassessable_by_column={col: count(n) for col, n in unassessable.items()},
+        )
+        _ASSESSABLE_DISCLOSURE.set(subset)
     return (frame, origin) if return_origin else frame
 
 
@@ -410,13 +495,63 @@ def _counts_plot(ctx, method, rows):
     return [_figure(ctx, method, lambda ax: ax.bar(labels, counts), ylabel="Rounded count")]
 
 
+def _prevalence_ci(k, n, method):
+    if method == "wilson":
+        ci = wilson_interval(k, n, alpha=0.05)
+        return _interval(ci.estimate, ci.ci_low, ci.ci_high)
+    lo, hi = beta.ppf([0.025, 0.975], k + 0.5, n - k + 0.5)
+    return _interval(k / n, float(lo) if k else 0.0, float(hi) if k < n else 1.0)
+
+
+def _prevalence(spec, frame, variables, missing_group, ctx):
+    count = partial(_optional_count, ctx=ctx)
+    groups = [("Overall", frame)]
+    if by := spec.group_by:
+        labels = _group_labels(frame[by], spec.group_levels)
+        names = (f"group_{i}" for i in range(1, len(spec.group_levels) + 1))
+        groups = ((name, frame.loc[labels.eq(name)]) for name in names)
+    estimates, rows, groups_n = [], [], []
+    for group, subset in groups:
+        groups_n.append([group, count(len(subset))])
+        for variable in variables:
+            series = subset[variable].dropna()
+            n, k = len(series), _binary(series)
+            safe = _supported(n, ctx, k)
+            denom, events = count(n), count(k) if safe else None
+            estimate = Estimate(
+                id=f"prevalence_{len(estimates) + 1}",
+                label=f"{variable} ({group})",
+                measure="proportion",
+                method=f"binomial_{spec.ci_method}",
+                **(_prevalence_ci(k, n, spec.ci_method) if safe else {}),
+                n=denom if safe else None,
+                events=events,
+                supported=safe,
+                unsupported_reason=None if safe else "small_cell",
+            )
+            estimates.append(estimate)
+            rows.append([variable, group, denom, events, count(len(subset) - n)])
+    if not any(item.supported for item in estimates):
+        raise _small_cell()
+    cols = ["variable", "group", "n", "events", "missing_n"]
+    table = ResultTable(id="prevalence", title="Prevalence", columns=cols, rows=rows)
+    tables = [table, _group_table(groups_n, events=False)]
+    if missing_group:
+        tables.append(_EXCLUDED_ROWS(rows=[["missing_group", count(missing_group)]]))
+    return _result("Prevalence estimated.", estimates, tables, ci_method=spec.ci_method)
+
+
 def _describe(params, ctx):
     spec = params.model
-    frame = _read(params, ctx, [spec.group_by, *(item.column for item in spec.variables)])
-    missing_group = int(frame[spec.group_by].isna().sum())
+    variables = [item.column for item in spec.variables]
+    by = spec.group_by
+    frame = _read(params, ctx, ([by] if by else []) + variables)
+    missing_group = int(frame[by].isna().sum()) if by else 0
     if missing_group and spec.missing_group == "fail":
         raise _MethodError("The grouping column has missing values; set missing_group to exclude_and_report to "
                            "describe rows with a known group, or restrict the table first.", column=spec.group_by)
+    if spec.strategy == "prevalence":
+        return _prevalence(spec, frame, variables, missing_group, ctx)
     group_levels = _declared_levels(frame[spec.group_by], spec.group_levels, column=spec.group_by)
     _closed(frame[spec.group_by], group_levels, column=spec.group_by)
     levels = {}
@@ -972,12 +1107,27 @@ def _trajectory(params, ctx):
     )
 
 
+_EXCLUDED_ROWS = partial(
+    ResultTable, id="excluded_rows", title="Excluded rows", columns=["reason", "n"]
+)
+
+
 def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResult:
+    token = _ASSESSABLE_DISCLOSURE.set(None)
     try:
         if ctx.config.round_to < 10 or ctx.config.round_to % 10:
             raise _MethodError("Count rounding must use a positive multiple of ten.")
         with warnings.catch_warnings(record=True):
             result = run(params, ctx)
+        if result.status == "ok" and (subset := _ASSESSABLE_DISCLOSURE.get()):
+            result.data["assessable_subset"] = subset
+            n = subset["excluded_unassessable_n"]
+            tables = result.data["tables"]
+            excluded = {t["id"]: t["rows"] for t in tables}
+            if "excluded_rows" not in excluded:
+                tables.append(_EXCLUDED_ROWS(rows=[["unassessable", n]]).model_dump())
+            else:
+                excluded["excluded_rows"].append(["unassessable", n])
         if result.status == "ok" and verb:
             from .advisories import study_advisories
 
@@ -1006,6 +1156,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
             data["invalid_fields"] = fields
         return ToolResult(status="error", error_code="method_failed", data=data,
                           summary="The declared method could not run on the workspace table; see data.")
+    finally:
+        _ASSESSABLE_DISCLOSURE.reset(token)
 
 
 def _tool(verb, description, params, run):
@@ -1014,7 +1166,7 @@ def _tool(verb, description, params, run):
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    _tool("describe", "Grouped Table 1.", TableParams[DescribeSpec], _describe),
+    _tool("describe", "Table one or prevalence.", TableParams[DescribeSpec], _describe),
     _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
     _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test. "
           "Accepts admission or landmark tables.", TableParams[CoxSpec], _cox),

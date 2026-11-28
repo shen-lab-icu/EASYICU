@@ -46,7 +46,9 @@ def test_documented_first_call_shapes_dispatch(tmp_path, monkeypatch):
     spec |= dict(endpoints=[ep | {"outcome": {"key": "o"}}])
     spec |= dict(sensitivity_variants=[{"id": "s1", "axis": "timing", "change": "a"}])
     assert d("pe_spec_freeze", spec, ctx)["status"] == "ok"
-    bad = d("pe_spec_freeze", spec | {"covariates": ["c"]}, ctx)
+    compact = spec | {"covariates": ["c"]}
+    assert d("pe_spec_freeze", compact, ctx)["status"] == "ok"
+    bad = d("pe_spec_freeze", spec | {"covariates": [None]}, ctx)
     assert bad["error_code"] == "pe_invalid_arguments"
     assert any("covariates[]" in m for m in bad["data"]["invalid_fields"])
     assert d("pe_results_record", {"question": "Q", "database": "m"}, ctx)["status"]

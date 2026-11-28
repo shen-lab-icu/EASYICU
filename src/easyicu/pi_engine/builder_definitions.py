@@ -195,6 +195,7 @@ _OPTIONAL = frozenset(
         "rule_elements",
         "definition_id",
         "clinical_contract",
+        "definition_references",
     }
 )
 _ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")

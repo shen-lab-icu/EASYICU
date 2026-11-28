@@ -13,16 +13,23 @@ from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_v
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
+from easyicu.pi_engine.definition_variants import stated_definitions
 from easyicu.research_agent.planning import question_requirements as questions
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
 from easyicu.research_agent.methods.multiple_testing import _benjamini_hochberg
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
+from easyicu.concept_output_sources import (
+    COMPOSITE_CONCEPT_OUTPUT_SOURCES,
+    CONCEPT_OUTPUT_LOAD_SOURCES,
+)
 from easyicu.resources import registered_derived_outcome_ids, registered_variant_ids
 from easyicu.runtime.platform_compat import secure_directory_tree
 
+from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
-from .guard import safe_file_part, _unsafe_text
+from .errors import mask
+from .guard import guard_output, safe_file_part, _unsafe_text
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_data import _output_names
@@ -143,6 +150,19 @@ class Spec(Idea):
     sensitivity_variants: list[SensitivityVariant] | None = None
     amends: IdeaKey | None = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_covariates(cls, value: object) -> object:
+        if isinstance(value, dict) and isinstance(
+            columns := value.get("covariates"), list
+        ):
+            return value | {
+                "covariates": [
+                    {"key": item} if isinstance(item, str) else item for item in columns
+                ]
+            }
+        return value
+
     @model_validator(mode="after")
     def endpoint_bindings(self) -> Spec:
         endpoints = self.endpoints or []
@@ -250,25 +270,56 @@ def _methods(ctx):
     return {tool.name: tool.params for tool in all_tools(config) if tool.group == "methods"}
 
 
-def _error(code: str, summary: str) -> ToolResult:
-    return ToolResult(status="error", error_code=code, summary=summary)
+def _error(
+    code: str, summary: str, data: dict[str, JsonValue] | None = None
+) -> ToolResult:
+    return ToolResult(status="error", error_code=code, summary=summary, data=data or {})
+
+
+def _spec_error(*fields: str) -> ToolResult:
+    data = {"invalid_fields": list(fields)}
+    return _error("invalid_discovery_spec", "Check the discovery spec.", data)
+
+
+def _registered_keys() -> set[str]:
+    return set().union(
+        registered_variant_ids(),
+        registered_derived_outcome_ids(),
+        AKI_REFERENCE_VALUES,
+        COMPOSITE_CONCEPT_OUTPUT_SOURCES,
+        CONCEPT_OUTPUT_LOAD_SOURCES,
+    )
+
+
+def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
+    keys = {"outcome.key": spec.outcome.key}
+    if spec.exposure:
+        keys["exposure.key"] = spec.exposure.key
+    for i, column in enumerate(spec.covariates):
+        keys[f"covariates[{i}].key"] = column.key
+    errors = []
+    if spec.negative_control:
+        key = spec.negative_control.outcome.key
+        keys["negative_control.outcome.key"] = key
+        if key in {c.key for c in design.concepts}:
+            errors.append("negative_control.outcome.key: duplicate analysis column")
+    if protocol := spec.target_trial:
+        for i, key in enumerate(protocol.treatment.concepts):
+            keys[f"target_trial.treatment.concepts[{i}]"] = key
+        keys["target_trial.outcome.endpoint"] = protocol.outcome.endpoint
+    for i, endpoint in enumerate(spec.endpoints or ()):
+        keys[f"endpoints[{i}].outcome.key"] = endpoint.outcome.key
+        if endpoint.exposure is not None:
+            keys[f"endpoints[{i}].exposure"] = endpoint.exposure
+    roster = _registered_keys()
+    for field, key in keys.items():
+        if key not in roster or _unsafe_text(key):
+            errors.append(f"{field}: expected a registered concept key")
+    return errors
 
 
 def _registered(spec: Spec, design: BuildTableParams) -> bool:
-    keys = {column.key for column in design.concepts}
-    if spec.negative_control:
-        key = spec.negative_control.outcome.key
-        if key in keys:
-            return False
-        keys.add(key)
-    if protocol := spec.target_trial:
-        keys.update((*protocol.treatment.concepts, protocol.outcome.endpoint))
-    for endpoint in spec.endpoints or ():
-        keys.add(endpoint.outcome.key)
-        if endpoint.exposure is not None:
-            keys.add(endpoint.exposure)
-    registered = registered_variant_ids() | registered_derived_outcome_ids()
-    return keys <= registered and not any(map(_unsafe_text, keys))
+    return not _registration_errors(spec, design)
 
 
 def _endpoint(model):
@@ -288,7 +339,7 @@ def _build_question_record(
     question, requirements = spec.question, spec.requirements
     if question is None or not requirements:
         raise ValueError("Requirements need a protocol question.")
-    roster = registered_variant_ids() | registered_derived_outcome_ids()
+    roster = _registered_keys()
     if questions.question_requirement_problems(
         requirements, question=question, roster=roster, named=()
     ):
@@ -335,15 +386,53 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
     from .workspace import atomic_write
 
     try:
+        field = "idea_id"
         relative = _spec_path(spec.idea_id)
+        field = "discovery_db"
         spec.discovery_db = _db(spec.discovery_db)
         methods = _methods(ctx)
-        for endpoint in spec.endpoints or ():
+        for i, endpoint in enumerate(spec.endpoints or ()):
             if endpoint.method_tool and endpoint.method_tool not in methods:
-                raise ValueError
-        params = methods[spec.method.tool].model_validate(spec.method.arguments)
+                return _spec_error(f"endpoints[{i}].method_tool: unknown tool")
+        method = methods.get(spec.method.tool)
+        if method is None:
+            return _spec_error("method.tool: expected a registered method tool")
+        arguments = spec.method.arguments
+        if spec.method.tool == "pe_methods_describe":
+            model = arguments.get("model")
+            if isinstance(model, dict) and isinstance(
+                variables := model.get("variables"), list
+            ):
+                model["variables"] = [
+                    {"column": v} if isinstance(v, str) else v for v in variables
+                ]
+        try:
+            params = method.model_validate(arguments)
+        except ValidationError as exc:
+            from .registry import _invalid_fields
+
+            fields = []
+            details = _invalid_fields(exc, method.model_json_schema())
+            for error, detail in zip(exc.errors(include_input=False), details):
+                field = "method.arguments: invalid value"
+                if error["type"] == "extra_forbidden":
+                    field = "method.arguments: unexpected field"
+                elif not _unsafe_text(detail):
+                    field = mask(f"method.arguments.{detail}")
+                fields.append(field)
+            return _spec_error(*fields)
         spec.method.arguments = params.model_dump(mode="json")
-        table = spec.table()
+        field = "method.arguments.table_path"
+        try:
+            table = spec.table()
+        except ValidationError as exc:
+            error = exc.errors(include_input=False)[0]
+            if error["loc"] == ("name",):
+                return _spec_error(f"{field}: invalid table name")
+            if error["loc"] == () and error["type"] == "value_error":
+                return _spec_error("covariates: use distinct analysis columns")
+            raise
+        field = "method.arguments.model"
         model = spec.method.arguments["model"]
         columns = {column.key for column in table.concepts}
         bound = _endpoint(model) == spec.outcome.key
@@ -364,19 +453,28 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             if column := model.get(role):
                 model_covariates.add(column)
         if not model_covariates <= columns or any(map(_unsafe_text, model_covariates)):
-            raise ValueError("Invalid model covariates")
-        if not (_registered(spec, table) and bound and exposure == exposure_key):
-            raise ValueError("Bind the registered exposure and outcome to the method roles.")
+            return _spec_error("method.arguments.model: undeclared column")
+        if not _registered(spec, table):
+            return _spec_error(*_registration_errors(spec, table))
+        if not bound or exposure != exposure_key:
+            return _spec_error("method.arguments.model: bind exposure and outcome")
         payload = spec._frozen_payload()
         if spec.requirements is not None:
+            field = "requirements"
             inputs = {spec.outcome.key, *model_covariates}
             inputs.update((exposure_key,) if exposure_key else ())
             payload["_question_record"] = _build_question_record(
                 spec, payload, inputs | described if variables is not None else inputs
             )
         canonical = canonical_json(payload)
-    except (KeyError, TypeError, ValueError):
-        return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
+    except (KeyError, TypeError, ValueError) as exc:
+        reason = (
+            mask(str(exc))
+            if field == "requirements" and not isinstance(exc, ValidationError)
+            else "invalid or unsupported value"
+        )
+        return _spec_error(f"{field}: {reason}")
+
     with _workspace_lock(ctx.workspace):
         try:
             previous = _read(ctx.workspace, relative)
@@ -408,10 +506,19 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 _append(ctx, _LEDGER, deviation)
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
                                      "sha256": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
-    return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
-                      data={"sha256": sha256_bytes(canonical.encode()),
-                            "negative_control_status": "declared" if spec.negative_control else "not_declared"},
-                      files=[relative])
+    advice = stated_definitions(spec.question or "", spec.discovery_db)
+    return ToolResult(
+        status="ok",
+        summary="Saved the immutable discovery spec.",
+        data={
+            "sha256": sha256_bytes(canonical.encode()),
+            "negative_control_status": "declared"
+            if spec.negative_control
+            else "not_declared",
+            **({"advisories": advice} if advice else {}),
+        },
+        files=[relative],
+    )
 
 
 def _registered_spec(ctx, idea, receipts):
@@ -554,12 +661,48 @@ def _table_key(path):
     return sha256_bytes(path.encode()) if isinstance(path, str) else None
 
 
+def _protocol_scaffold(
+    table: BuildTableParams, database: str, roster: set[str]
+) -> dict:
+    columns = [c.key for c in table.concepts if c.key in roster]
+    outcomes = [c.key for c in table.outcome_columns() if c.key in roster]
+    if not (outcomes or columns):
+        return {}
+    outcome = outcomes[0] if outcomes else columns.pop()
+    exposure = columns.pop(0) if columns else None
+    path = f"tables/{table.name}.parquet"
+    if exposure:
+        tool = "pe_methods_linear"
+        model = {"outcome": outcome, "covariates": [exposure, *columns[:39]]}
+    else:
+        tool = "pe_methods_describe"
+        model = {
+            "variables": [outcome],
+            "group_by": outcome,
+            "group_levels": ["false", "true"],
+        }
+    idea = table.name
+    if len(idea) > 48:
+        digest = sha256_bytes(idea.encode())[:16]
+        idea = "table-" + digest.translate(str.maketrans("0123456789", "ghijklmnop"))
+    return {
+        "idea_id": idea,
+        "discovery_db": database,
+        "kind": "discovery" if exposure else "descriptive",
+        "population": table.population.model_dump(mode="json", exclude_defaults=True),
+        "exposure": {"key": exposure} if exposure else None,
+        "outcome": {"key": outcome},
+        "covariates": columns[:39],
+        "method": {"tool": tool, "arguments": {"table_path": path, "model": model}},
+    }
+
+
 def _observe_build(args, ctx, dispatch):
     try:
         table = BuildTableParams.model_validate(args)
     except ValidationError:
         return dispatch("pe_data_build_table", args, ctx)
-    registered = registered_variant_ids() | registered_derived_outcome_ids()
+    registered = _registered_keys()
     design = _table_design(table, registered)
     if len(design["columns"]) != len(table.concepts) + len(table.outcomes):
         design["extra_columns"] = True
@@ -569,6 +712,14 @@ def _observe_build(args, ctx, dispatch):
     result = dispatch("pe_data_build_table", args, ctx)
     if result["status"] == "ok":
         _append(ctx, _BINDINGS, receipt | {"completed": True})
+    database = receipt["database"]
+    if database and result["status"] == "ok" and not latest_protocol(ctx):
+        scaffold = _protocol_scaffold(table, database, registered)
+        if scaffold:
+            advice = {"protocol_status": "missing", "protocol_scaffold": scaffold}
+            checked, decision = guard_output({"status": "ok", "data": advice}, ctx)
+            if decision == "passed":
+                return result | {"protocol_advisory": checked["data"]}
     return result
 
 
