@@ -121,7 +121,9 @@ def test_review_input_at_provider(case, tool, tmp_path, monkeypatch):
                 (RawSourceAuthorityError,),
                 {"__module__": RawSourceAuthorityError.__module__},
             )
-            raise type("RuntimeError", (ValueError,), {})(cell) from lookalike(cell, cell)
+            raise type("RuntimeError", (ValueError,), {})(cell) from lookalike(
+                cell, cell
+            )
 
         monkeypatch.setattr(tools_methods, "fit_estimator", fail)
         expected = {"cause": "Exception", "error_class": "Exception"}
