@@ -133,7 +133,10 @@ def test_aumc_duration_fails_closed_without_continuous_flag() -> None:
         _apply_aumc(frame)
 
 
-def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> None:
+@pytest.mark.parametrize("boundary_start", [0, 181])
+def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain(
+    boundary_start: int,
+) -> None:
     source = ConceptSource.from_mapping(
         {
             "regex": "(?i)^epi",
@@ -146,7 +149,7 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> Non
     frame = pd.DataFrame(
         {
             "patientunitstayid": [1, 2, 2, 3, 3, 4, 4],
-            "infusionoffset": [60, 0, 300, 0, 360, 0, 240],
+            "infusionoffset": [60, boundary_start, boundary_start + 300, 0, 301, 0, 240],
             "epi_dur": [1.0] * 7,
         }
     )
@@ -158,7 +161,8 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> Non
     assert np.isnan(singleton["epi_dur"].iloc[0])
 
     exact_boundary = result[result["patientunitstayid"] == 2]
-    assert exact_boundary["epi_dur"].tolist() == [5.0]
+    assert exact_boundary["infusionoffset"].tolist() == [boundary_start]
+    assert exact_boundary["epi_dur"].tolist() == pytest.approx([5.0])
 
     split_singletons = result[result["patientunitstayid"] == 3]
     assert len(split_singletons) == 2

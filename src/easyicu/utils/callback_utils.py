@@ -908,7 +908,8 @@ def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
     Gaps over the explicit limit break episodes; a final positive singleton
     remains unknown duration. Offsets are source minutes, durations are hours.
     """
-    gap_hours = pd.Timedelta(gap_length).total_seconds() / 3600.
+    gap_limit = pd.Timedelta(gap_length)
+    hour = pd.Timedelta(hours=1)
 
     def _callback(data, val_col="value", index_var=None, id_cols=None,
                   group_col="__grp", **kwargs):
@@ -919,8 +920,12 @@ def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
             return pd.DataFrame(columns=columns)
         work = data.copy()
         numeric = pd.api.types.is_numeric_dtype(work[index])
-        work["__time"] = (pd.to_numeric(work[index], errors="coerce") / 60. if numeric
-                          else pd.to_datetime(work[index]).astype("int64") / 3.6e12)
+        if numeric:
+            work["__time"] = pd.to_timedelta(work[index], unit="min")
+        else:
+            work["__time"] = pd.to_datetime(work[index], utc=True) - pd.Timestamp(
+                0, tz="UTC"
+            )
         work["__positive"] = pd.to_numeric(work[val_col], errors="coerce").gt(0)
         keys = ids + (["drugname"] if "drugname" in work else [])
         work = work.dropna(subset=["__time"]).sort_values(keys + ["__time"], kind="stable")
@@ -929,14 +934,15 @@ def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
         gap = nxt - work.__time
         previous_positive = group["__positive"].shift(fill_value=False)
         previous_time = group["__time"].shift()
-        new = ~previous_positive | work.__time.sub(previous_time).gt(gap_hours)
+        new = ~previous_positive | work.__time.sub(previous_time).gt(gap_limit)
         work[group_col] = new.groupby([work[c] for c in keys], dropna=False).cumsum()
-        work["__end"] = nxt.where(gap.gt(0) & gap.le(gap_hours))
+        work["__end"] = nxt.where(gap.gt(pd.Timedelta(0)) & gap.le(gap_limit))
         positive = work.loc[work.__positive]
         out = positive.groupby(keys + [group_col], as_index=False, dropna=False).agg(
             **{index: (index, "min"), "__start": ("__time", "min"), "__stop": ("__end", "max")},
         )
-        out[val_col] = out.__stop - out.__start
+        # Preserve the published floating-hour rounding after grouping on timedeltas.
+        out[val_col] = out.__stop / hour - out.__start / hour
         return out[columns]
 
     return _callback
