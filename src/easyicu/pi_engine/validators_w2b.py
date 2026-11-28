@@ -76,7 +76,7 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from .receipts import read_analysis, read_builder_definitions
+from .receipts import private_flow, read_analysis, read_builder_definitions
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
 from .guard import safe_file_part
@@ -305,7 +305,6 @@ def _interval(_text: str, tree: ast.Module, _params: _Script) -> Iterator[_Findi
 
 
 _EVENT_ISSUES = {
-    "observation_semantics_receipt_missing": "The missingness audit has no observation-semantics receipt.",
     "event_partition_incomplete": "The receipt lacks a complete event-presence partition.",
     "event_partition_not_closed": "The present and absent event counts do not reconcile.",
     "event_receipt_contradictory": "The event-presence receipt contains contradictory records.",
@@ -337,7 +336,10 @@ def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
     ):
         findings.append(_finding("event_time_before_origin_reported", "Some reported event times precede the declared origin.",
                                  "Resolve their eligibility against the recorded origin and protocol.", _SUMMARY, severity="warning"))
-    return _feedback(findings)
+    result = _feedback(findings)
+    blocking = any(finding["severity"] == "error" for finding in findings)
+    result.data["review_status"] = "blocked" if blocking else "pass"
+    return result
 
 
 def _zeros(params: _Context, _ctx: ToolContext) -> ToolResult:
@@ -864,7 +866,6 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
 
 
 _MISSING_PRODUCERS = {
-    "event_semantics": "R3 aggregate audit (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
     "target_trial": "typed population/context record (G4b)",
@@ -874,6 +875,7 @@ _MISSING_PRODUCERS = {
 }
 _QUESTION_PRODUCER = "typed question/requirement record (G2/G7)"
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
+    "event_semantics",
     "question_requirements",
     "typed_requirement",
     "aggregations",
@@ -979,6 +981,7 @@ class _ReplayError(Exception):
 
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
+    from .tools_results import _open_artifact
     from .tools_results import _FIGURE_AUDIT, WriteManuscriptParams, _literature_bundle
 
     if name in ("question_requirements", "typed_requirement"):
@@ -1064,13 +1067,21 @@ def _record_inputs(name, ctx, notes):
     try:
         protocol = latest_protocol(ctx)
     except FileNotFoundError:
-        protocol = None
+        raise _MissingRecord(producer or "pe_spec_freeze") from None
+    if protocol is not None:
+        table = protocol.method.arguments.get("table_path")
+        latest = next((r for r in reversed(builds) if r.get("path") == table), {})
+    if name == "event_semantics":
+        path = latest.get("path")
+        if ctx.private_dir and isinstance(path, str) and path.strip():
+            filename = f"cohort_flow_{Path(path).stem}.json"
+            with _open_artifact(ctx.private_dir, filename) as handle:
+                flow = json.load(handle)
+                if type((n := flow["n_rows"])) is int and n >= 0:
+                    return {"summary": flow}
+        raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
-    table = protocol.method.arguments.get("table_path")
-    build = _need(
-        next((r for r in reversed(builds) if r["path"] == table), None),
-        producer or "pe_data_build_table",
-    )
+    build = _need(latest or None, producer or "pe_data_build_table")
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     context = _record_context(build, question, protocol)
     if sensitivity:
@@ -1143,8 +1154,6 @@ def _tagged_rows(ctx, protocol, context, build, variants):
     exact = {}
     axes = {v.axis for v in protocol.sensitivity_variants}
     if ctx.private_dir and "missingness" in axes:
-        from .receipts import private_flow
-
         with suppress(OSError, ValueError):
             exact = private_flow(ctx.private_dir, Path(build["path"]).stem)
     n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
@@ -1252,11 +1261,23 @@ def _run_recorded(name, legacy, run, params, ctx):
             )
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
-        except (OSError, ValueError, RecursionError):
+        except Exception as exc:
+            if name == "event_semantics":
+                return _feedback([_missing("R3 aggregate audit (G4b)")])
             if name == "calibration_direction":
-                return _feedback([_results_unreadable()])
+                if isinstance(exc, (OSError, ValueError, RecursionError)):
+                    return _feedback([_results_unreadable()])
             raise
-    typed = legacy.model_validate(args)
+    try:
+        typed = legacy.model_validate(args)
+    except ValidationError as exc:
+        if params.from_records:
+            raise
+        from .registry import _invalid_fields
+
+        return ToolResult(status="error", error_code="pe_invalid_arguments",
+                          summary="Tool arguments did not match the parameter schema; see invalid_fields.",
+                          data={"invalid_fields": _invalid_fields(exc, legacy.model_json_schema())})
     if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
     result = run(typed, ctx)
