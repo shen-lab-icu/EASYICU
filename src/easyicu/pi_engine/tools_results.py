@@ -141,6 +141,33 @@ class ExportPackageParams(BaseModel):
     interval_metadata: dict[str, IntervalMetadata] = Field(default_factory=dict)
 
 
+_Reviewer = Literal["statistician", "clinician", "methodologist"]
+_Recommendation = Literal["accept", "minor_revision", "major_revision", "reject"]
+_ADVISORY_REVIEW = "receipts/advisory_review.json"
+
+
+class ReviewComment(BaseModel):
+    reviewer: _Reviewer
+    severity: Literal["info", "minor", "major", "reject"]
+    topic: str
+    message: str
+    evidence_refs: list[str]
+
+
+class PerspectiveCritique(BaseModel):
+    reviewer: _Reviewer
+    recommendation: _Recommendation = "accept"
+    comments: list[ReviewComment] = Field(default_factory=list)
+
+
+class AdvisoryReview(BaseModel):
+    schema_version: Literal[1] = 1
+    advisory_only: Literal[True] = True
+    aggregated_recommendation: _Recommendation
+    counts: dict[str, int]
+    critiques: list[PerspectiveCritique]
+
+
 def _error(code: str, message: str) -> ToolResult:
     return ToolResult(status="error", summary=message, error_code=code)
 
@@ -711,6 +738,15 @@ def _render_design(protocol, coverage, document: ToolContext, ctx: ToolContext) 
     return "\n".join(lines) or "Design not recorded."
 
 
+def _engine_identity(ctx: ToolContext, receipt: dict) -> dict:
+    identity = receipt.get("engine_identity")
+    if not isinstance(identity, dict) or not identity:
+        artifact = _open_artifact(ctx.workspace, "engine_identity.json")
+        with suppress(*_IO_ERRORS, ValueError), artifact as handle:
+            identity = json.load(handle)
+    return identity if isinstance(identity, dict) else {}
+
+
 def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dict) -> str:
     from .discovery_safeguards import latest_protocol
 
@@ -734,10 +770,7 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             refs = {"welch_t": "Welch (1947)", "chi_square": "Pearson chi-square"}
             for name in sorted(n for n in names if n and not n.startswith("not_")):
                 calls.append(f"- Table 1: {refs.get(name, name)}.".replace("_", " "))
-    identity = (read_receipt(ctx.workspace) or {}).get("engine_identity") or {}
-    if not identity:
-        with suppress(*_IO_ERRORS, ValueError), _open_artifact(ctx.workspace, "engine_identity.json") as handle:
-            identity = json.load(handle)
+    identity = _engine_identity(ctx, read_receipt(ctx.workspace) or {})
     provenance = {key: identity[key] for key in ("commit", "pi_engine_tree_sha256", "engine_tree_dirty",
                                                   "source_tree_dirty") if identity.get(key) is not None}
     protocol = latest_protocol(ctx)
@@ -837,6 +870,69 @@ def _missing_primary_endpoints(prose: dict[str, str], ctx: ToolContext) -> dict[
     return missing
 
 
+def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryReview:
+    receipt = read_receipt(ctx.workspace) or {}
+    journal = read_analysis(ctx)
+    tools = {call["tool"] for call in journal.get("analyses", [])}
+    tools.update(journal.get("advisory_methods", ()))
+    findings = receipt.get("validator_findings") or []
+    levels = ("info", "minor", "major", "reject")
+    verdicts = ("accept", "minor_revision", "major_revision", "reject")
+    counts = dict.fromkeys(levels, 0)
+    reviewers = ("statistician", "clinician", "methodologist")
+    critiques = {r: PerspectiveCritique(reviewer=r) for r in reviewers}
+
+    def add(reviewer, severity, topic, message):
+        review = critiques[reviewer]
+        data = dict(reviewer=reviewer, severity=severity, topic=topic, message=message)
+        source = _RESULTS if reviewer == "statistician" else "receipts/run_receipt.json"
+        review.comments.append(ReviewComment(**data, evidence_refs=[source]))
+        counts[severity] += 1
+
+    tested = sum(e.supported and e.p_value is not None for e in document.estimates)
+    if tested > 1 and "pe_methods_multiple_testing" not in tools:
+        add("statistician", "minor", "multiple_testing", "Adjust for multiple tests.")
+    missingness = any(t.id == "missingness" for t in document.tables)
+    audits = {
+        "pe_methods_describe",
+        "pe_methods_missing_data",
+        "pe_methods_ipw_missing",
+    }
+    if not missingness and not tools & audits:
+        add("statistician", "minor", "missingness", "Record a missingness audit.")
+    if coverage["analysis_status"] == "not_completed":
+        add("statistician", "major", "primary_results", "Bind the primary results.")
+
+    errors = {f.get("code", "") for f in findings if f.get("severity") == "error"}
+    if "observational_causal_overclaim" in errors:
+        add("clinician", "reject", "causal_overclaim", "Resolve causal overclaims.")
+    elif any(
+        f.get("code") == "observational_causal_overclaim"
+        and f.get("severity") == "warning"
+        for f in findings
+    ):
+        add("clinician", "major", "causal_language", "Qualify causal claims.")
+    if "table_one_contract" in errors or any(
+        code.startswith(("cohort_", "flow_", "analysis_n_")) for code in errors
+    ):
+        add("clinician", "major", "cohort_integrity", "Review cohort integrity.")
+    if not _engine_identity(ctx, receipt):
+        add("methodologist", "minor", "reproducibility", "Record the engine identity.")
+    if not has_bibliography:
+        add("methodologist", "info", "literature", "Record supporting references.")
+    if errors:
+        add("methodologist", "major", "scientific_gate", "Resolve validator findings.")
+
+    reviews = list(critiques.values())
+    for review in reviews:
+        rank = max((levels.index(c.severity) for c in review.comments), default=0)
+        review.recommendation = verdicts[rank]
+    verdict = max((r.recommendation for r in reviews), key=verdicts.index)
+    return AdvisoryReview(
+        aggregated_recommendation=verdict, counts=counts, critiques=reviews
+    )
+
+
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
     with _workspace_lock(ctx.workspace):
         try:
@@ -897,6 +993,12 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                         _write_artifact(ctx.workspace, relative, payload)
         except (*_IO_ERRORS, ValueError, KeyError, SubprocessError):
             return _error("manuscript_render_failed", "Could not render the manuscript from the sections and run artifacts.")
+        with suppress(*_IO_ERRORS):
+            review = _advisory_review(document, coverage, ctx, bibtex != EMPTY_BIBTEX)
+            _write_artifact(
+                ctx.workspace, _ADVISORY_REVIEW, review.model_dump_json().encode()
+            )
+            coverage["advisory_review"] = _ADVISORY_REVIEW
     advisory = _reporting_advice(markdown_payload, bibliography)
     advisory["unresolved_literature_references"] = sorted({key for key in unresolved if not _unsafe_text(key)})
     return ToolResult(status="ok", summary="Wrote the manuscript and bibliography.",
