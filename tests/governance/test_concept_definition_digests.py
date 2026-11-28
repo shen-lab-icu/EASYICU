@@ -18,6 +18,7 @@ REPRODUCIBLE = re.compile(
 )
 # S3025 approves the aspirin selector correction in place.
 S3025_NSAID_DIGESTS = ("nsaid@v2", "567c6763987f", "553e34d11487")
+S3031_VASO_IND_DIGESTS = ("vaso_ind@v2", "780a8f18ffb2", "98665f44630e")
 # S3020 and S3029 approve these exact registration-only corrections in place.
 APPROVED_METADATA_DIGESTS = {
     ("driving_pres@v1", "8ceb3c9406d8", "1b9f29bebbed"),
@@ -69,7 +70,7 @@ def check_digest_drift(locked, current, *, resolver, changelog_text):
         if old_id == new_id:
             transition = (old_id, old[DIGEST], new[DIGEST])
             if (
-                transition == S3025_NSAID_DIGESTS
+                transition in (S3025_NSAID_DIGESTS, S3031_VASO_IND_DIGESTS)
                 or transition in APPROVED_METADATA_DIGESTS
             ):
                 continue
@@ -105,6 +106,16 @@ def test_s3025_allows_only_the_approved_nsaid_digest_transition():
     assert check_digest_drift(locked, mutant, resolver=None, changelog_text="") == [
         "nsaid: digest changed without a version bump"
     ]
+
+
+def test_s3031_allows_only_the_approved_vaso_ind_digest_transition():
+    definition, old, new = S3031_VASO_IND_DIGESTS
+    locked = {"vaso_ind": {DEFINITION: definition, DIGEST: old}}
+    fixed = {"vaso_ind": {DEFINITION: definition, DIGEST: new}}
+    mutant = {"vaso_ind": {DEFINITION: definition, DIGEST: "ffffffffffff"}}
+    assert not check_digest_drift(locked, fixed, resolver=None, changelog_text="")
+    assert check_digest_drift(locked, mutant, resolver=None, changelog_text="")
+    assert check_digest_drift(fixed, locked, resolver=None, changelog_text="")
 
 
 @pytest.mark.parametrize(

@@ -33,7 +33,7 @@
 - eICU `vaso_ind` now keeps the longest duration for each drug at a shared start. At the default 1-hour interval, the fix restores 1,830 rows across 40 stays (counts floored to 10), changing the output digest without changing the definition version.
 
 - eICU now honors unit-bearing durations alongside numeric hours in `vaso_ind`, resolves tied duration source points with stops first, and carries the largest numeric setting at a tied start in legacy infusion rates.
-  The default 1-hour change covers 180 `vaso_ind` rows across 30 stays, 580 `norepi_dur` rows across 80 stays, 30 `dobu_dur` rows across fewer than 10 stays, and fewer than 10 rows and stays each for `dopa_dur` and `epi_dur` (DEF_DIFF_LDVASOMERGE2, counts floored to 10).
+  The default 1-hour change covers 180 `vaso_ind` rows across 30 stays, 580 `norepi_dur` rows across 80 stays, 30 `dobu_dur` rows across fewer than 10 stays, and fewer than 10 rows and stays each for `dopa_dur` and `epi_dur` ([DEF_DIFF_LDVASOMERGE2.md](DEF_DIFF_LDVASOMERGE2.md), r10 counts).
   Inherited changes cover 560 `norepi60` rows across 80 stays, 30 `dobu60` rows across fewer than 10 stays, and fewer than 10 rows and stays each for `dopa60` and `epi60`. The hourly and maximum-rate digests match the base.
   The dose changes propagate to 550 `sofa_cardio` and 550 `sofa2_cardio` rows across 60 stays each, 600 `sofa` rows across 20 stays, and 700 `sofa2` rows across 20 stays. Both Sepsis-3 variants and the circulatory event and failure outputs match the base digest.
 
