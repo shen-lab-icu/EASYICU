@@ -319,11 +319,13 @@ def _assert_tool_results(outputs, rounds):
         assert export["skills"] == [{"skill": name} for name in skill_names]
         assert export["guard"] == "passed"
         assert export["summary"] == "Package not_completed. protocol_missing."
+        # E4 reports its fixed sandbox refusal alongside the legacy export status.
         assert export["data"] == {
             "analysis_status": "not_completed",
             "protocol": "missing",
             "reason": "protocol_missing",
             "protocol_nudged": True,
+            "project_error_code": "project_sandbox_code",
         }, "unexpected package data"
         paths = "receipts/deliverables.json deliverables/result_tables.json"
         assert export["files"] == paths.split()
