@@ -173,20 +173,33 @@ def test_default_build_keeps_legacy_layout(synthetic):
     assert "population_context" not in receipts.read_builder_definitions(synthetic)[0]
 
 
-
 def test_native_guard_and_shared_rounding(synthetic, monkeypatch):
     from dataclasses import replace
 
     ctx = replace(synthetic, config=EngineConfig(engine="pi", round_to=8))
     stays = list(range(57))
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    monkeypatch.setattr(
+        tools_data,
+        "_select_stays",
+        lambda *_: (stays, {"source_icu_stays": {"n": len(stays)}}),
+    )
     args = {"name": "direct", "concepts": [{"key": "age"}], "landmark_hours": 6}
     result = registry.dispatch(BUILD, args, ctx)
     assert result["status"] == "ok"
-    assert result["data"]["n_rows"] == result["data"]["population_context"]["cohort_size"]["rounded_n"] == 40
-    assert guard.guard_output(result, ctx)[0]["data"]["population_context"] == result["data"]["population_context"]
+    assert (
+        result["data"]["n_rows"]
+        == result["data"]["population_context"]["cohort_size"]["rounded_n"]
+        == 40
+    )
+    assert (
+        guard.guard_output(result, ctx)[0]["data"]["population_context"]
+        == result["data"]["population_context"]
+    )
     recorded = build(synthetic)
-    assert guard.guard_output(recorded, synthetic)[0]["data"]["population_context"] == recorded["data"]["population_context"]
+    assert (
+        guard.guard_output(recorded, synthetic)[0]["data"]["population_context"]
+        == recorded["data"]["population_context"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -221,9 +234,49 @@ def test_landmark_eligibility_caps(synthetic, monkeypatch):
         pytest.fail("Time-zero validation must happen before extraction")
 
     monkeypatch.setattr(tools_data, "_select_stays", unexpected_filter)
-    args = {"name": "future", "concepts": [{"key": "age"}], "landmark_hours": 6, "population": {"los_max_hours": 48}}
+    args = {
+        "name": "future",
+        "concepts": [{"key": "age"}],
+        "landmark_hours": 6,
+        "population": {"los_max_hours": 48},
+    }
     assert registry.dispatch(BUILD, args, synthetic)["status"] == "error"
-    assert registry.dispatch(BUILD, dict(args, population={}, landmark_hours=73), synthetic)["status"] == "error"
+    assert (
+        registry.dispatch(
+            BUILD, dict(args, population={}, landmark_hours=73), synthetic
+        )["status"]
+        == "error"
+    )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "hours", "population"),
+    [
+        ("mort_28d", 28 * 24, {"los_min_hours": 24}),
+        ("followup_days_28d", 28 * 24 + 1, {"los_min_hours": 28 * 24 + 2}),
+        ("mort_28d", 28 * 24, {"los_max_hours": 24}),
+        ("followup_days_28d", 28 * 24, {"los_min_hours": 24, "los_max_hours": 48}),
+    ],
+)
+def test_recorded_landmark_horizon_precedes_stay_bounds(
+    synthetic, outcome, hours, population
+):
+    result = receipts.dispatch_recorded(
+        BUILD,
+        {
+            "name": "expired_horizon",
+            "concepts": [{"key": "age"}],
+            "outcomes": [outcome],
+            "landmark_hours": hours,
+            "population": population,
+        },
+        synthetic,
+    )
+    assert result["status"] == "error"
+    assert result["error_code"] == "pe_landmark_horizon"
+    assert result["guard"] == "passed"
+    assert not result["files"]
+    assert not (synthetic.workspace / "tables/expired_horizon.parquet").exists()
 
 
 def test_population_coverage_and_methods_provenance(synthetic, monkeypatch):
@@ -232,17 +285,35 @@ def test_population_coverage_and_methods_provenance(synthetic, monkeypatch):
         return {"icu_followup_hours": "hours"}
 
     monkeypatch.setattr(tools_data, "_landmark_followup", followup)
-    args = {"name": "indexed", "concepts": [{"key": "age"}], "population": {"adult": True, "los_min_hours": 0}}
-    admission = receipts.dispatch_recorded(BUILD, args, synthetic)["data"]["population_context"]
+    args = {
+        "name": "indexed",
+        "concepts": [{"key": "age"}],
+        "population": {"adult": True, "los_min_hours": 0},
+    }
+    admission = receipts.dispatch_recorded(BUILD, args, synthetic)["data"][
+        "population_context"
+    ]
     assert admission["time_zero"]["anchor"] == "icu_admission"
-    landmark = receipts.dispatch_recorded(BUILD, dict(args, name="trial", outcomes=["icu_death"], population={}, landmark_hours=6), synthetic)
-    assert landmark["data"]["population_context"]["variables"]["icu_followup_hours"]["role"] == "outcome"
+    landmark = receipts.dispatch_recorded(
+        BUILD,
+        dict(
+            args, name="trial", outcomes=["icu_death"], population={}, landmark_hours=6
+        ),
+        synthetic,
+    )
+    assert (
+        landmark["data"]["population_context"]["variables"]["icu_followup_hours"][
+            "role"
+        ]
+        == "outcome"
+    )
     rendered = methods(synthetic)
     assert "tables/indexed.parquet** (build 1" in rendered
     assert "tables/trial.parquet** (build 2" in rendered
-    monkeypatch.setattr(receipts, "read_analysis", lambda _: {"builder_definitions": None})
+    monkeypatch.setattr(
+        receipts, "read_analysis", lambda _: {"builder_definitions": None}
+    )
     assert receipts.read_population_context(synthetic, "tables/trial.parquet") is None
-
 
 
 def test_results_reads_criteria_without_legacy_flow(synthetic, monkeypatch):
@@ -252,7 +323,9 @@ def test_results_reads_criteria_without_legacy_flow(synthetic, monkeypatch):
     row = journal["builder_definitions"][-1]
     row.update(cohort_flow={}, definitions=[])
     monkeypatch.setattr(receipts, "read_analysis", lambda _: journal)
-    assert receipts.read_population_context(synthetic, path) == row["population_context"]
+    assert (
+        receipts.read_population_context(synthetic, path) == row["population_context"]
+    )
     flow = tools_results._builder_flow(synthetic)
     assert [stage.step for stage in flow] == ["criterion_1", "criterion_2"]
     assert all(stage.reason for stage in flow)
@@ -270,7 +343,11 @@ def test_open_generation_after_failed_rebuild(synthetic, monkeypatch):
         atomic_write(dest, *args, **kwargs)
 
     stays = list(range(57))
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    monkeypatch.setattr(
+        tools_data,
+        "_select_stays",
+        lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}),
+    )
     monkeypatch.setattr(receipts, "atomic_write", fail_journal)
     assert build(synthetic, end=6)["error_code"] == "pe_analysis_receipt_failed"
     assert receipts.read_population_context(synthetic, path) is None
@@ -281,19 +358,28 @@ def test_open_count_policy_can_resuppress_a_rounded_value(synthetic, monkeypatch
 
     ctx = replace(synthetic, config=EngineConfig(engine="pi", min_cell=41, round_to=8))
     stays = list(range(57))
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}))
+    monkeypatch.setattr(
+        tools_data,
+        "_select_stays",
+        lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}),
+    )
     args = dict(name="one_round", concepts=[{"key": "age"}], landmark_hours=6)
     result = registry.dispatch(BUILD, args, ctx)
     assert result["status"] == "ok"
     data = result["data"]
-    assert data["n_rows"] == data["population_context"]["cohort_size"]["rounded_n"] == 40
+    assert (
+        data["n_rows"] == data["population_context"]["cohort_size"]["rounded_n"] == 40
+    )
     flow = json.loads((ctx.workspace / result["files"][1]).read_text())
     assert flow[-1]["n_remaining"] == data["cohort_flow"]["landmark"]["n"] == 40
     assert guard.guard_output(result, ctx)[0]["data"] == data
     stricter = replace(ctx, config=ctx.config.model_copy(update={"min_cell": 58}))
     projected, _ = guard.guard_output(result, stricter)
     assert projected["data"]["n_rows"] == "<58"
-    assert projected["data"]["population_context"]["cohort_size"] == {"rounded_n": None, "suppressed": True}
+    assert projected["data"]["population_context"]["cohort_size"] == {
+        "rounded_n": None,
+        "suppressed": True,
+    }
 
 
 @pytest.mark.parametrize("fail_write", [False, True])
@@ -319,11 +405,15 @@ def test_superseded_receipt_is_omitted(synthetic, monkeypatch, fail_write):
 
         with monkeypatch.context() as patch:
             patch.setattr(receipts, "atomic_write", fail_journal)
-            assert receipts.dispatch_recorded(BUILD, args, synthetic)["status"] == "error"
+            assert (
+                receipts.dispatch_recorded(BUILD, args, synthetic)["status"] == "error"
+            )
     else:
         assert registry.dispatch(BUILD, args, synthetic)["status"] == "ok"
     assert receipts.read_population_context(synthetic, path) is None
-    request = dict(mode="replace", question="Synthetic trial", database="miiv_demo", cohort_flow=[])
+    request = dict(
+        mode="replace", question="Synthetic trial", database="miiv_demo", cohort_flow=[]
+    )
     assert registry.dispatch("pe_results_record", request, synthetic)["status"] == "ok"
     assert not tools_results._read_results(synthetic).cohort_flow
     assert "time zero" not in _manuscript(synthetic, monkeypatch).lower()
@@ -335,10 +425,21 @@ def test_stricter_guard_suppresses_counts_that_rounded_up(synthetic, monkeypatch
     config = EngineConfig(engine="pi", min_cell=41, round_to=8)
     ctx = replace(synthetic, config=config)
     stays = list(range(65))
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}))
-    result = registry.dispatch(BUILD, dict(name="trial", concepts=[{"key": "age"}], landmark_hours=6, population={}), ctx)
+    monkeypatch.setattr(
+        tools_data,
+        "_select_stays",
+        lambda *a: (stays, {"source_icu_stays": {"n": len(stays)}}),
+    )
+    result = registry.dispatch(
+        BUILD,
+        dict(name="trial", concepts=[{"key": "age"}], landmark_hours=6, population={}),
+        ctx,
+    )
     assert result["data"]["n_rows"] == 80
     stricter = replace(ctx, config=config.model_copy(update={"min_cell": 79}))
     projected, _ = guard.guard_output(result, stricter)
     assert projected["data"]["n_rows"] == "<79"
-    assert projected["data"]["population_context"]["cohort_size"] == {"rounded_n": None, "suppressed": True}
+    assert projected["data"]["population_context"]["cohort_size"] == {
+        "rounded_n": None,
+        "suppressed": True,
+    }
