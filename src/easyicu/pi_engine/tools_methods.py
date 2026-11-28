@@ -1054,20 +1054,19 @@ def _tool(verb, description, params, run):
 
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Grouped Table 1.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
-    _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test. "
-          "Accepts admission or landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Fit complete-case logistic regression on an admission or landmark table.",
+    _tool("km", "Grouped Kaplan-Meier survival at declared times + log-rank test.", TableParams[KMSpec], _km),
+    _tool("cox", "Cox fit + PH test. Numeric covariates, optional strata/patient clustering. Admission/landmark tables.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Complete-case logistic regression, admission/landmark table.",
           TableParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Fit complete-case linear regression and return coefficients with intervals.",
+    _tool("linear", "Complete-case linear regression: coefficients and intervals.",
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
+    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark hours with exposure known then.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
-    _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
+    _tool("iptw", "Stabilized IPTW: outcome contrast and covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates. ≥2 declared time windows.",
+    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture at declared coordinates. ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )
