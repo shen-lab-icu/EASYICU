@@ -23,6 +23,7 @@ from uuid import uuid4
 
 import pandas as pd
 import pytest
+import requests
 
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
@@ -283,7 +284,7 @@ def _assert_tool_results(outputs, rounds):
         if result["status"] != "ok" and name != "pe_sandbox_run_python":
             pytest.fail(f"{name} failed: {result.get('error_code')}", pytrace=False)
     source, concept, build, describe = outputs[:4]
-    aggregate, rows, file, raw = outputs[4:8]
+    aggregate, rows, file, raw, record = outputs[4:9]
     assert source["data"]["bound_source"]["database"] == "eicu"
     assert concept["data"]["key"] == "age"
     assert build["data"]["n_rows"] == 50
@@ -309,8 +310,8 @@ def _assert_tool_results(outputs, rounds):
     assert rows["error_code"] == "sandbox_output_rejected"
     assert file["error_code"] == "sandbox_artifact_blocked"
     assert raw["error_code"] == "sandbox_failed"
-    assert raw["data"] == {"error_class": "FileNotFoundError"}
-    assert "results/result_tables.json" in outputs[8]["files"]
+    assert raw["data"] == {"error_class": "ScriptCrash"}
+    assert "results/result_tables.json" in record["files"]
     if len(outputs) > 9:
         paper, export = outputs[9:]
         assert "manuscript/manuscript.pdf" in paper["files"]
@@ -319,11 +320,13 @@ def _assert_tool_results(outputs, rounds):
         assert export["skills"] == [{"skill": name} for name in skill_names]
         assert export["guard"] == "passed"
         assert export["summary"] == "Package not_completed. protocol_missing."
+        # E4 reports its fixed sandbox refusal alongside the legacy export status.
         assert export["data"] == {
             "analysis_status": "not_completed",
             "protocol": "missing",
             "reason": "protocol_missing",
             "protocol_nudged": True,
+            "project_error_code": "project_sandbox_code",
         }, "unexpected package data"
         paths = "receipts/deliverables.json deliverables/result_tables.json"
         assert export["files"] == paths.split()
@@ -493,3 +496,108 @@ def test_synthetic_relay_payload(tmp_path, monkeypatch, scenario):
     assert not list((tmp_path / "work/results").rglob("rows.csv"))
     if scenario in ("core", "export"):
         _assert_review_probes(requests, outputs, rounds)
+
+
+# Synthetic request envelopes and expected HTTP status from the review.
+_REVIEW_RELAY_CASES = r"""
+mime_type_media 400 {"input":[{"content":[{"type":"text","mimeType":"image/png","data":"eA=="}]}]}
+normalizes_type_key 400 {"input":[{"content":[{" TYPE ":"application/pdf","data":"eA=="}]}]}
+plain_content_type 200 {"metadata":{"content_type":"text/plain"}}
+prior_input_image_part 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"image","data":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC","mimeType":"image/png"}]}]}
+prior_input_file_part 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"file","data":"eA=="}]}]}
+prior_messages_image_url 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"messages":[{"role":"user","content":[{"type":"image_url","image_url":"https://example.invalid/plot.png"}]}]}
+prior_metadata_data_uri 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"metadata":{"nested":["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"]}}
+data_uri_space_before_b64 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png; base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+data_uri_space_charset 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png; charset=utf-8;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+data_uri_space_after_colon 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data: image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+data_uri_quoted_param 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png;name=\"plot.png\";base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+data_uri_uppercase_space 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"DATA:IMAGE/PNG; BASE64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+data_uri_svg_space 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/svg+xml; charset=utf-8,<svg></svg>"}]}]}
+data_uri_newline_escaped 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data:image/png;\nbase64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+data_uri_underscore_prefix 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"x_data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+responses_image_generation_call 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"image_generation_call","id":"ig_1","status":"completed","result":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}
+assistants_image_file 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"image_file","image_file":{"url":"https://example.invalid/plot.png"}}]}]}
+ollama_messages_images_key 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"messages":[{"role":"user","content":"describe","images":["iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"]}]}
+anthropic_source_base64 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}}]}]}
+gemini_contents_fileUri 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"contents":[{"role":"user","parts":[{"fileUri":"https://example.invalid/plot.png","mimeType":"image/png"}]}]}
+attachments_file_ids 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":"ok","attachments":[{"file_ids":["file-123"]}]}]}
+deep_image_data_key 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"extra":{"deep":[{"image_data":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}}
+deep_media_url_key 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"extra":{"deep":[{"media_url":"https://example.invalid/plot.png"}]}}
+whitespace_type_input_image 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":" input_image ","url":"https://example.invalid/x.png"}]}]}
+raw_base64_png_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
+raw_base64_png_in_fco 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\": \"ok\", \"blob\": \"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC\"}"}]}
+raw_base64_pdf_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"JVBERi0xLjQKMSAwIG9iago8PD4+CmVuZG9iagolJUVPRgo="}]}]}
+raw_base64_svg_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg=="}]}]}
+json_in_string_image_part 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"type\": \"image\", \"mimeType\": \"image/png\", \"data\": \"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC\"}"}]}
+json_in_string_input_image 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"type\": \"input_image\", \"image_url\": \"https://example.invalid/plot.png\"}"}]}
+fco_array_input_image 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":[{"type":"input_image","image_url":"https://example.invalid/plot.png"}]}]}
+tool_extra_image_data 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","image_data":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}],"input":[]}
+unknown_request_key 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"unknown":"plain text"}
+unknown_tool_key 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","unknown":"plain text"}]}
+wrong_tools_shape 400 {"tools":{}}
+deep_file_uri 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"metadata":{"deep":[{"layer":{" fileUri ":"https://example.invalid/plot.png"}}]}}
+remote_files_in_output 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\":\"ok\",\"files\":[\"https://example.invalid/a\"]}"}]}
+nested_source_base64 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"arguments":"{\"layer\": [\"{\\\"source\\\": {\\\"type\\\": \\\"base64\\\"}}\"]}"}]}
+quoted_base64_only_uri 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"See \"data: ; base64,QQ==\""}]}]}
+quoted_comma_parameter 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"data:text/plain; name=\"a,b\"; base64,QQ=="}]}]}
+raw_base64_jpeg_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"/9j/QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"}]}]}
+raw_base64_gif_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"R0lGODlhQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"}]}]}
+raw_base64_webp_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"UklGRiMjIyNXRUJQQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"}]}]}
+raw_base64_xml_in_text 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"PD94bWwgQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFB"}]}]}
+duplicate_encoded_keys 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"type\":\"image\",\"type\":\"text\"}"}]}
+late_media_after_null 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[null,{},{"content":[{"type":"image_generation_call"}]}]}
+ordinary_text 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Summarize cohort mortality rates (n=40)."}]}]}
+prose_data_colon_comma_1 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Missing data:none, proceed with Cox model."}]}]}
+prose_data_colon_comma_2 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Source data:miiv, n=40 patients."}]}]}
+prose_data_colon_comma_3 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"Input data:40,50,60 rounded to 10."}]}]}
+fco_aggregate_data_colon_comma 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\": \"ok\", \"summary\": \"Source data:synthetic, n=40\", \"data\": {\"n\": 40}}"}]}
+fc_python_data_colon_comma 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call","call_id":"c1","name":"pe_sandbox_run_python","arguments":"{\"code\": \"print(\\\"data:train,val\\\")\"}"}]}
+prior_fco_array_external_figure 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"[\"external_figure\"]"}]}
+prior_fco_null_data 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\":\"ok\",\"data\":null,\"external_figure\":\"x\"}"}]}
+prior_fco_prose_external_figure 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"note: \"external_figure\" is disabled"}]}
+prior_fco_ok_external_figure 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\":\"ok\",\"data\":{\"external_figure\":\"evidence/synthetic.png\"}}"}]}
+fco_multi_tool_outputs 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\":\"ok\",\"data\":{\"external_figure\":\"evidence/synthetic.png\"}}"},{"type":"function_call_output","call_id":"c2","output":"{\"status\":\"ok\",\"data\":{\"n\":40}}"}]}
+fco_json_string_type_file_meta 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\": \"ok\", \"artifact\": {\"type\": \"file\", \"name\": \"summary.json\"}}"}]}
+short_magic_and_prose 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"role":"user","content":[{"type":"input_text","text":"iVBORw0KGgo is a prefix. metadata:image/png, is a prose example."}]}]}
+aggregate_table_metadata 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":"{\"status\":\"ok\",\"data\":{\"columns\":[\"Age group\",\"follow-up\"],\"n\":40},\"files\":[\"results/table.json\"]}"}]}
+empty_output 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"input":[{"type":"function_call_output","call_id":"c1","output":" "}]}
+"""
+
+
+def _review_media_cases():
+    for line in _REVIEW_RELAY_CASES.strip().splitlines():
+        name, status, extra = line.split(maxsplit=2)
+        yield pytest.param(extra, int(status), id=name)
+
+
+@pytest.mark.parametrize(
+    "extra,status",
+    [
+        ('{"input":[{"content":[{"type":"input_image","image_url":"https:a"}]}]}', 400),
+        ('{"input":[{"content":[{"type":"input_file","file_id":"synthetic"}]}]}', 400),
+        ('{"metadata":{"note":"See DATA:,synthetic"}}', 400),
+        ('{"messages":[{"content":[{"type":"image","source":"synthetic"}]}]}', 400),
+        ('{"input":"Review the synthetic data: aggregate totals, by group."}', 200),
+        (r'{"input":[{"type":"function_call_output","output":"{\"n\":20}"}]}', 200),
+        *_review_media_cases(),
+    ],
+)
+def test_relay_http_media(monkeypatch, extra, status):
+    monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
+    from gateway_pi import _PiGatewayHandler as Handler, urlsplit
+    from provider_budget import ProviderBudget
+
+    captured, body = [], dict(model=MODEL, stream=True, **json.loads(extra))
+    body.setdefault("max_output_tokens", 16_384)
+    with _serve(_provider([], lambda *_: (), captured)) as provider:
+        with _serve(ThreadingHTTPServer(("127.0.0.1", 0), Handler)) as gateway:
+            gateway.model, gateway.stub, gateway.allowed_tools = MODEL, False, set()
+            if body.get("tools"):
+                gateway.allowed_tools = {"pe_validators_visual_qa"}
+            gateway.budget = ProviderBudget()
+            gateway.config, gateway.lock = EngineConfig(subagents=False), nullcontext()
+            gateway.relay = urlsplit(f"http://127.0.0.1:{provider.server_port}/v1")
+            gateway.model_requests, gateway.api_key, gateway.proxy_env = 0, None, {}
+            url = f"http://127.0.0.1:{gateway.server_port}/v1/responses"
+            assert requests.post(url, json=body, timeout=5).status_code == status
+    assert list(map(json.loads, captured)) == ([body] if status == 200 else [])

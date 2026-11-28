@@ -197,3 +197,65 @@ def test_root_link_or_dotdot_denied(base_skills, tmp_path, monkeypatch, capsys, 
         "new2d": ("--pack", "sealed_ref_bare/../pack_ok"),
     }[kind]
     _deny_run(base_skills, tmp_path, monkeypatch, capsys, flag, f"{tmp_path}/{rel}")
+
+
+@pytest.mark.parametrize(
+    "stderr", ["missing", "empty", "review", "symlink", "fifo", "hardlink"]
+)
+def test_failure_evidence_excludes_stderr(
+    base_skills, tmp_path, monkeypatch, capsys, stderr
+):
+    from easyicu.pi_engine import evo
+
+    path = tmp_path / "codex.stderr.log"
+    diagnostic = "ValueError: failed on SaffronDiagnosticError row=42.781943"
+    if stderr == "review":
+        path.write_text(diagnostic)
+    elif stderr == "empty":
+        path.touch()
+    elif stderr in {"symlink", "hardlink"}:
+        target = tmp_path / "synthetic_diagnostic"
+        target.write_text(diagnostic)
+        (path.symlink_to if stderr == "symlink" else lambda p: os.link(p, path))(target)
+    elif stderr == "fifo":
+        os.mkfifo(path)
+
+    original = Path.open
+
+    def refuse_stderr(self, *args, **kwargs):
+        if self == path and stderr != "review":
+            raise AssertionError("Failure evidence tried to open stderr")
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", refuse_stderr)
+    (tmp_path / "meter.json").write_text('{"launch_error":')
+    (tmp_path / "events.jsonl").write_text('\nnull\n{"type":"start"}\n{"type":')
+    cause = evo._failure_cause(tmp_path, 1, None)
+    evidence = dict(EV, cause=cause)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"evidence": evidence})))
+    calls = []
+    original_line = (base_skills / "easyicu-data.md").read_text().splitlines()[-1]
+
+    def model(_system, user, _cwd):
+        calls.append(json.loads(user)["evidence"])
+        if len(calls) == 1:
+            return json.dumps(
+                dict(
+                    path="easyicu-data.md",
+                    old=original_line,
+                    new=original_line + "\nOk.",
+                    rationale="r",
+                )
+            ), "synthetic"
+        return '{"verdict":"accept","reason":"ok"}', "synthetic"
+
+    monkeypatch.setattr(propose_pi, "_call_model", model)
+    assert propose_pi.main(["--skills-root", str(base_skills), "--max=1"]) == 0
+    assert len(json.loads(capsys.readouterr().out)) == 1
+    assert calls == [[evidence], [evidence]]
+    assert cause == {
+        "error_class": "Refused",
+        "reason": "engine_run_failed",
+        "exit_code": 1,
+        "last_phase": "start",
+    }
