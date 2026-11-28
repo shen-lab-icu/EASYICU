@@ -56,6 +56,7 @@ def engine_identity(repo: Path = REPO_ROOT, *, gateway: PiGateway | None = None,
     if len(distinct) > 1:
         identity["sent_system_distinct"] = distinct
     if source is not None:
+        identity["plan_sources"] = {k: v for k, v in source.items() if k != "path"}
         identity["source_binding"] = {"kind": source.get("binding", "public_demo"), "snapshot_id": source.get("snapshot_id"), **{k: source[k] for k in ("release", "source_id") if source.get(k)}}
     return identity
 

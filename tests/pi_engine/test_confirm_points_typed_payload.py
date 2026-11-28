@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,7 @@ import launch_pi  # noqa: E402
 
 _EXT = _ROOT / "src" / "easyicu" / "pi_engine" / "extensions" / "confirm_points.ts"
 _TURN1_TOOL_CAP = 700
+_PLAN_DIGEST = "a" * 64
 
 _HARNESS = r"""
 import { registerHooks } from "node:module";
@@ -42,6 +44,7 @@ registerHooks({
 const { default: ext } = await import(pathToFileURL(process.argv[1]).href);
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
 let tool;
+Reflect.set(globalThis, Symbol.for("easyicu.pi.planDigest"), req.planDigest);
 ext({ registerTool(t) { tool = t; }, appendEntry() {} });
 if (req.mode === "schema_bytes") {
   const pub = { name: tool.name, description: tool.description, parameters: tool.parameters };
@@ -64,7 +67,7 @@ def _exec_node(tmp_path: Path, params: dict, *, has_ui: bool = False, picks: lis
            "EASYICU_RUN_RECEIPT_PATH": str(receipt), "EASYICU_HEADLESS": "0" if has_ui else "1",
            "EASYICU_EVAL_MODE": "0", **(extra_env or {})}
     proc = run_node("node", _HARNESS, str(_EXT), module=True, check=True, env=env,
-                    stdin_data=json.dumps({"params": params, "hasUI": has_ui, "picks": picks or []}))
+                    stdin_data=json.dumps({"params": params, "hasUI": has_ui, "picks": picks or [], "planDigest": _PLAN_DIGEST}))
     return json.loads(proc.stdout.strip().splitlines()[-1]), receipt
 
 
@@ -106,17 +109,18 @@ def test_row103_study_design_eligibility_scope_payload(tmp_path: Path) -> None:
 
 
 def test_row104_export_deliverables_payload(tmp_path: Path) -> None:
+    binding = {"plan_digest": _PLAN_DIGEST}
     q = [{"id": "deliverables", "prompt": "Files?", "recommended": "report.md,tables.json",
           "options": [{"value": "report.md,tables.json", "label": "All"}, {"value": "report.md", "label": "Report"}]}]
     _, rec_h = _invoke(tmp_path / "h", {"confirm_point": "export", "questions": q,
-                                        "payload": {"deliverables": ["report.md", "tables.json"]}})
-    assert rec_h["auto_accepted"] is True and rec_h["payload"] == {"deliverables": ["report.md", "tables.json"]}
+                                        "payload": {**binding, "deliverables": ["report.md", "tables.json"]}})
+    assert rec_h["auto_accepted"] is True and rec_h["payload"] == {**binding, "deliverables": ["report.md", "tables.json"]}
 
-    _, rec_u = _invoke(tmp_path / "u", {"confirm_point": "export", "questions": q}, has_ui=True, picks=[1])
-    assert rec_u["auto_accepted"] is False and rec_u["payload"] == {"deliverables": ["report.md"]}
+    _, rec_u = _invoke(tmp_path / "u", {"confirm_point": "export", "questions": q, "payload": binding}, has_ui=True, picks=[1])
+    assert rec_u["auto_accepted"] is False and rec_u["payload"] == {**binding, "deliverables": ["report.md"]}
 
     q_untyped = [{"id": "export", "prompt": "Export?", "options": [{"value": "export_now", "label": "Now"}]}]
-    err, receipt = _exec_node(tmp_path / "m", {"confirm_point": "export", "questions": q_untyped})
+    err, receipt = _exec_node(tmp_path / "m", {"confirm_point": "export", "questions": q_untyped, "payload": binding})
     assert err["isError"] is True and not receipt.exists()
 
 
@@ -139,7 +143,7 @@ def test_selector_wins_and_unoffered_payload_rejected(tmp_path: Path) -> None:
         ("db_unoffered", {"confirm_point": "data_source", "questions": q_db, "payload": {"databases": ["unoffered"]}}),
         ("db_empty", {"confirm_point": "data_source", "questions": q_db, "payload": {"databases": []}}),
         ("scope_unoffered", {"confirm_point": "study_design", "questions": q_scope, "payload": {"eligibility_scope": "pediatric"}}),
-        ("exp_unoffered", {"confirm_point": "export", "questions": q_exp, "payload": {"deliverables": ["raw.csv"]}}),
+        ("exp_unoffered", {"confirm_point": "export", "questions": q_exp, "payload": {"deliverables": ["raw.csv"], "plan_digest": _PLAN_DIGEST}}),
     ]:
         out, receipt = _exec_node(tmp_path / name, params)
         assert out["isError"] is True and out["details"]["cancelled"] is True
@@ -149,7 +153,7 @@ def test_selector_wins_and_unoffered_payload_rejected(tmp_path: Path) -> None:
 @pytest.mark.parametrize("case,params,extra_env", [
     ("scalar_db", {"confirm_point": "data_source", "questions": [{"id": "data_source", "prompt": "DB?", "options": [{"value": "synth_a", "label": "A"}]}], "payload": {"databases": "synth_a"}}, None),
     ("bool_scope", {"confirm_point": "study_design", "questions": [{"id": "eligibility_scope", "prompt": "S?", "options": [{"value": "adult_first_stay", "label": "F"}]}], "payload": {"eligibility_scope": True}}, None),
-    ("mixed_deliv", {"confirm_point": "export", "questions": [{"id": "deliverables", "prompt": "D?", "options": [{"value": "report.md", "label": "R"}]}], "payload": {"deliverables": ["report.md", 123]}}, None),
+    ("mixed_deliv", {"confirm_point": "export", "questions": [{"id": "deliverables", "prompt": "D?", "options": [{"value": "report.md", "label": "R"}]}], "payload": {"deliverables": ["report.md", 123], "plan_digest": _PLAN_DIGEST}}, None),
     ("unknown_db", {"confirm_point": "data_source", "questions": [{"id": "db", "prompt": "DB?", "options": [{"value": "miiv", "label": "M"}]}], "payload": {"databases": ["unknown_db"]}}, None),
     ("unbound_db", {"confirm_point": "data_source", "questions": [{"id": "data_source", "prompt": "DB?", "options": [{"value": "eicu", "label": "E"}]}]}, {"EASYICU_BOUND_DATABASES": "miiv"}),
 ])
@@ -209,35 +213,74 @@ def test_finalizer_preserves_seeded_confirmations(tmp_path: Path) -> None:
     assert saved["status"] == "done" and saved["confirmations"] == seeded
 
 
-@pytest.mark.parametrize("disabled", [False, True])
-def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disabled) -> None:
+@pytest.mark.parametrize("source_mode", ["default", "disabled", "library", "unset"])
+def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_mode) -> None:
+    disabled = source_mode == "disabled"
     run_dir = tmp_path / "e2e_default_route"
+    meter = launch_pi.import_s2432("meter")
+    verify = meter.verify_stage
+    def verify_stage(root, stage):
+        verify(root, stage)
+        for key in {"library": ("db",), "unset": ("db", "library_database")}.get(source_mode, ()):
+            stage.pop(key)
+    monkeypatch.setattr(meter, "verify_stage", verify_stage)
     seen_tools: list[list[str]] = []
     mounted = []
     orig_command = launch_pi.agent_command
 
     def spy_command(*args, **kwargs):
         command = orig_command(*args, **kwargs)
+        pos = command.index("--")
+        command[pos:pos] = ["--setenv", "EASYICU_PI_PLAN_DIGEST", "e" * 64]
         mounted.append("/pi_engine/extensions/confirm_points.ts" in command)
         return command
 
     monkeypatch.setattr(launch_pi, "agent_command", spy_command)
     orig_handle = gateway_pi._PiGatewayHandler._handle_model
+    export_payload, freezes = {}, []
+    question = {"id": "deliverables", "prompt": "Files?", "options": [{"value": "report.md", "label": "Report"}]}
+
+    def export(digest):
+        return "questionnaire", {"confirm_point": "export", "questions": [question],
+                                 "payload": {"plan_digest": digest}}
 
     def spy_handle(handler, request):
         if not seen_tools and isinstance(request, dict) and isinstance(request.get("tools"), list):
             seen_tools.append([t["name"] for t in request["tools"] if isinstance(t, dict) and "name" in t])
+        outputs = [item["output"] for item in request.get("input", []) if item.get("type") == "function_call_output"]
+        index = handler.server.model_requests
+        if not disabled and index == 1:
+            assert not (run_dir / "runtime/receipts/run_receipt.json").exists()
+        if outputs and "payload.plan_digest must match" in outputs[-1]:
+            next(i for i in reversed(request["input"]) if i["type"] == "function_call_output")["output"] += " status: rejected"
+        if not disabled and outputs and "Saved the immutable discovery spec" in outputs[-1]:
+            freezes.append(json.loads(outputs[-1])["data"].get("plan_digest"))
+            if len(freezes) == 4 and source_mode != "unset":
+                export_payload["plan_digest"] = freezes[1]
+                handler.server.stub_rounds[index:index] = [export(freezes[0]), export(freezes[1])]
         return orig_handle(handler, request)
 
     orig_rounds = gateway_pi.build_rounds
-
     def rounds_with_confirm(available_tools: set[str]):
         q_call = ("questionnaire", {
             "confirm_point": "data_source",
             "questions": [{"id": "data_source", "prompt": "DB?", "recommended": "miiv",
                            "options": [{"value": "miiv", "label": "MIMIC-IV"}]}],
         })
-        return ([] if disabled else [q_call]) + orig_rounds(available_tools)
+        rounds = orig_rounds(available_tools)
+        if disabled:
+            return rounds
+        i, first = next((i, args) for i, (tool, args) in enumerate(rounds) if tool == "pe_spec_freeze")
+        retries = [first | {"idea_id": "synthetic_second"}, first, first | {"idea_id": "blocked"}]
+        rounds[i + 1:i + 1] = [("pe_spec_freeze", spec) for spec in retries]
+        return [export("e" * 64), q_call] + rounds
+
+    from easyicu.pi_engine import receipts
+    dispatch = receipts.dispatch_recorded
+    def blocked_freeze(name, args, ctx):
+        result = dispatch(name, args, ctx)
+        return result | {"guard": "blocked", "data": {"sha256": "5" * 64}} if args.get("idea_id") == "blocked" else result
+    monkeypatch.setattr(receipts, "dispatch_recorded", blocked_freeze)
 
     monkeypatch.setattr(gateway_pi._PiGatewayHandler, "_handle_model", spy_handle)
     monkeypatch.setattr(gateway_pi, "build_rounds", rounds_with_confirm)
@@ -261,3 +304,15 @@ def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path:
     assert receipt["confirmations"][0]["point"] == "data_source"
     assert receipt["confirmations"][0]["auto_accepted"] is True
     assert receipt["confirmations"][0]["payload"] == {"databases": ["miiv"]}
+    if source_mode == "unset":
+        assert freezes == [None] * 4 and len(receipt["confirmations"]) == 1
+        return
+    assert freezes[0] != freezes[1] and freezes[2:] == [None, None]
+    assert len(receipt["confirmations"]) == 2
+    spec = (run_dir / "work/results/specs/synthetic_second.json").read_bytes()
+    sources = receipt["engine_identity"]["plan_sources"]
+    binding = [receipt["run_id"], sorted(sources.items()), hashlib.sha256(spec).hexdigest()]
+    encoded = json.dumps(binding, ensure_ascii=False, separators=(",", ":")).encode()
+    assert export_payload["plan_digest"] == hashlib.sha256(encoded).hexdigest()
+    assert len(export_payload["plan_digest"]) == 64
+    assert receipt["confirmations"][-1]["payload"] == {**export_payload, "deliverables": ["report.md"]}

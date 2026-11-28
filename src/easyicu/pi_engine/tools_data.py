@@ -51,6 +51,7 @@ from easyicu.research_agent.authority.care_unit_landmark import case_duration_la
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.research_agent.concept_availability import availability_source_snapshot
 from easyicu.research_agent.planning.treatment_capture import packaged_treatment_capture_registry
+from easyicu.research_agent.research_context import cohort_granularity as cohort
 from easyicu.research_agent.trajectory.panel import fixed_window_column_name
 from easyicu.resources import matching_concept_variants, registered_definition, registered_variant_ids
 from easyicu.runtime.platform_compat import SecureDirectory
@@ -60,7 +61,7 @@ from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_res
 from easyicu.table.utils import aggregate_by
 from easyicu.utils.time_units import ICU_TIME_POST_DISCHARGE_HOURS, ICU_TIME_PRE_ADMISSION_HOURS
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
-from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay
+from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay, group_raw_stays
 
 from .builder_aki import AKI_REFERENCE_VALUES, MissingComponents, aki_definition, apply_aki_mode, criterion_combinations, is_aki
 from .builder_context import builder_context_fields
@@ -68,11 +69,8 @@ from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
-from .guard import _count
-from .guard import safe_text
-from .receipts import write_cohort_flow
-from .receipts import read_analysis
-from .receipts import update_failed_builds
+from .guard import NO_PATIENT_COUNT, _count, safe_text
+from .receipts import read_analysis, update_failed_builds, write_cohort_flow
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -418,6 +416,7 @@ class BuildTableParams(EmptyParams):
     concepts: list[ConceptColumn] = Field(default_factory=list)
     outcomes: list[str | ConceptColumn] = Field(default_factory=list)
     missing_components: MissingComponents = "available_criteria"
+    include_patient_key: bool = False
 
     def outcome_columns(self) -> list[ConceptColumn]:
         return [ConceptColumn(key=item) if isinstance(item, str) else item for item in self.outcomes]
@@ -1367,9 +1366,10 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 and columns[0].key in AKI_REFERENCE_VALUES
                 and "missing_components" in params.model_fields_set
             )
-            nonrenal_override = population.exclude_chronic_dialysis is True and not any(map(_renal_outcome, keys))
             enabled = not disabled and (
-                legacy_staging_outcome or nonrenal_override or any(map(_renal_outcome, outcome_keys))
+                population.exclude_chronic_dialysis is True
+                or legacy_staging_outcome
+                or any(map(_renal_outcome, outcome_keys))
             )
             rules = {
                 "icu_stays": population.icu_stays,
@@ -1610,6 +1610,26 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 landmark = {"hours": hours, "time_origin": "icu_landmark", "time_columns": time_columns,
                             "icu_death_time_kind": timing}
                 rules["landmark"].update(time_columns=time_columns, icu_death_time_kind=timing)
+            ids = [] if database.removesuffix("_demo") == "hirid" else [id_col]
+            grain = cohort.resolve_cohort_granularity(frame=table, id_columns=ids)
+            n_patients = grain.n_patients
+            grouping = params.include_patient_key and group_raw_stays(source, database)
+            if grouping:
+                by_stay = grouping.frame.set_index("stay_id")["patient_key"]
+                table["patient_key"] = table[id_col].map(by_stay)
+                if table["patient_key"].isna().any():
+                    raise ValueError("Incomplete verified patient grouping.")
+                n_patients = int(table["patient_key"].nunique())
+            identity = {
+                "analysis_unit": grain.analysis_unit,
+                "patient_identity_available": n_patients is not None,
+            }
+            exact_identity = vars(grain) | {
+                **identity,
+                "n_patients": n_patients,
+                "patient_grouping_source": "patient_key" if grouping else None,
+                "patient_grouping": grouping.receipt if grouping else None,
+            }
             non_missing = {key: int(table[key].count()) for key in keys}
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
@@ -1632,6 +1652,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                         "cohort_flow": exact,
                         "n_rows": len(table),
                         "non_missing": non_missing,
+                        **(exact_identity if n_patients is not None else {}),
                     },
                     private_dir=ctx.private_dir,
                 )
@@ -1648,6 +1669,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         absence_semantics.pop(key + "\0", None)
     from .advisories import study_advisories as advise
     advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
+    patient_n = _public_count(n_patients, ctx) if n_patients is not None else None
     result = ToolResult(
         status="ok",
         summary="Private ICU-stay analysis table written. Counts are rounded or suppressed.",
@@ -1659,6 +1681,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             **({"advisories": advisories} if advisories else {}),
             **({"landmark": landmark} if landmark else {}),
             "n_rows": _public_count(len(table), ctx),
+            **identity,
+            "n_patients": NO_PATIENT_COUNT if patient_n is None else patient_n,
             "columns": {
                 key: {
                     "dtype": str(table[key].dtype),

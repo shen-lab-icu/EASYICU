@@ -42,9 +42,10 @@ def offline_sidecar(tmp_path, monkeypatch):
     fixture = app / "src/model-fixture.mjs"
     fixture.write_text(
         """
-        import { writeFileSync } from "node:fs";
+        import { readFileSync, writeFileSync } from "node:fs";
         import { setTimeout as wait } from "node:timers/promises";
 
+let hostedDigest;
 function questionnaireResponse(body, prompt) {
   const receipt = new URL("./ambient.json", import.meta.url).pathname;
   const ambient = {
@@ -52,21 +53,27 @@ function questionnaireResponse(body, prompt) {
     EASYICU_WORKSPACE: new URL(".", import.meta.url).pathname,
     EASYICU_BOUND_DATABASES: "eicu",
   };
-  const followup = body.messages.at(-1).role === "tool";
+  const last = body.messages.at(-1);
+  const freeze = prompt.includes("hosted freeze") && last.role === "user";
+  const frozen = last.tool_call_id === "call_freeze" && JSON.parse(last.content).data;
+  if (frozen) hostedDigest = frozen.plan_digest ?? frozen.sha256;
+  const followup = last.role === "tool" && !frozen;
   for (const [key, value] of Object.entries(ambient)) {
     if (followup && process.env[key] !== value) throw new Error("Questionnaire environment leaked.");
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
   if (followup) writeFileSync(new URL("./env-restored", import.meta.url), "ok");
-  const untracked = prompt.includes("ambient_");
+  const untracked = prompt.includes("ambient_") || prompt.includes("hosted");
   const id = untracked ? "deliverables" : "databases";
   const value = untracked ? "figure" : prompt.includes("authorized") ? "miiv_demo" : "eicu";
   const args = {confirm_point: untracked ? "export" : "data_source",
     questions: [{id, prompt: "Choose an option.", recommended: value, options: [{value, label: value}]}]};
+  if (hostedDigest) args.payload = {plan_digest: hostedDigest};
   const delta = followup ? {content: "Synthetic confirmation turn ended."} : {role: "assistant",
-    tool_calls: [{index: 0, id: "call_questionnaire", type: "function",
-      function: {name: "questionnaire", arguments: JSON.stringify(args)}}]};
+    tool_calls: [{index: 0, id: freeze ? "call_freeze" : "call_questionnaire", type: "function",
+      function: freeze ? {name: "pe_spec_freeze", arguments: readFileSync(new URL("./freeze.json", import.meta.url), "utf8")}
+        : {name: "questionnaire", arguments: JSON.stringify(args)}}]};
   const chunk = {id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
     choices: [{index: 0, delta, finish_reason: followup ? "stop" : "tool_calls"}]};
   return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
@@ -165,6 +172,34 @@ def _send_and_wait(service, session_id, project, message):
         time.sleep(0.02)
     assert job.status == "done"
     return turn["job_id"]
+
+
+def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
+    from easyicu.pi_engine.contracts import EngineConfig
+    from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
+    from tests.support.native_demo_export import _native_demo
+    from tools.pi_engine.stub_model_pi import build_rounds
+
+    service, project, db = offline_sidecar, "synthetic-export", "eicu_demo"
+    demo, _ = _native_demo(tmp_path / "demo")
+    context = {"title": project, "data_source": {"path": str(demo), "database": db}}
+    service.project_store.bind(project, study_contexts.upsert_context(context)["id"])
+    service.set_engine_config(project, EngineConfig(engine="pi"))
+    (_, spec), _ = build_rounds({"pe_spec_freeze", "pe_methods_logistic"})
+    (tmp_path / "node_app/src/freeze.json").write_text(json.dumps(spec))
+    opts = {"project_id": project, "external_llm_opt_in": True}
+    first, other = (service.create_session(**opts)["session"] for _ in range(2))
+    sid, prefix = first["session_id"], "Synthetic questionnaire hosted"
+    action = "reuse_project_source"
+    service.authorize_data_source(sid, project_id=project, action=action)
+    run = _send_and_wait(service, sid, project, f"{prefix} freeze")
+    root, receipt = service.engine_run_resource(run)
+    sha256 = sha256_file(root / "results/specs" / f"{spec['idea_id']}.json")
+    digest = canonical_sha256([run, [["database", db], ["format", "auto"]], sha256])
+    assert [c["payload"]["plan_digest"] for c in receipt["confirmations"]] == [digest]
+    for target in (sid, other["session_id"]):
+        run = _send_and_wait(service, target, project, f"{prefix} reuse")
+        assert not service.engine_run_resource(run)[1].get("confirmations")
 
 
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
