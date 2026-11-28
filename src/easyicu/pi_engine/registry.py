@@ -429,6 +429,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             digest = public["data"].pop("sha256")
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
+        public |= {b"pi": ":"} if re.match("pe_(concepts_|data_outcomes)", tool) else {}
         options = {"cif_grid": grid} if tool == "pe_methods_competing_risks" else {}
         guarded, status = _guard_result(public, ctx, advisory=advisory, **options)
         if status == "blocked":
@@ -439,7 +440,11 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 sandbox_block = code in guard._SANDBOX_BLOCKS
                 files = guarded["files"] if sandbox_block else []
                 code = code if sandbox_block else "privacy_blocked"
-                guarded = _err(code, "The PI engine guard withheld this tool result.")
+                guarded = _err(
+                    code,
+                    "The PI engine guard withheld this tool result.",
+                    guarded["data"] if code == "sandbox_artifact_blocked" else None,
+                )
                 if files:
                     guarded["files"] = files
         elif status not in ("passed", "redacted"):

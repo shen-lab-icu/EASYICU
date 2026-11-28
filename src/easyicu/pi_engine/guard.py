@@ -13,7 +13,7 @@ import zlib
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Iterable, get_args
-from urllib.parse import unquote
+from urllib.parse import unquote, unquote_plus
 
 from easyicu.concept.export_metadata import AbsenceSemantics
 from easyicu.research_agent.authority import secret_redaction as redact
@@ -116,8 +116,8 @@ def _time_val(v: Any, name: str = "") -> bool:
         return True
     if isinstance(v, str) and (ms := list(_TIME_VAL.finditer(v))):
         ok = all(m[1] == "-" and len(m[0]) == 10 for m in ms)
-        ts = bool(re.search(r"\d(?:[Tt_]|[\s,]+(?:at\s+)?)\d{1,2}:", v, re.I))
-        return name not in _META_DATE or not ok or ts
+        ts = r"\b\d{1,2}:\d\d:\d\d\b|\b(?:[01]\d|2[0-3]):[0-5]\d\s+(?:on\s+)?\d{4}-\d\d-\d\d|(?<=\d{4}-\d\d-\d\d)(?:[t_]\d{1,2}:|(?!\s+\([1-9]:\d\d\s+matching\))[\s,@(/;\[-]+(?:at\s+)?\d{1,2}:\d\d)"
+        return name not in _META_DATE or not ok or bool(re.search(ts, v, re.I))
     return False
 
 
@@ -280,8 +280,24 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
                     hi.add((i, k))
                     flg.add(i)
     for i in flg:
-        proj[i] = {k: v for k, v in proj[i].items() if _is_count(n(k)) or n(k) in _LABELS}
+        for k in tuple(proj[i]):
+            if not (_is_count(n(k)) or n(k) in _LABELS):
+                del proj[i][k]
     return proj
+
+
+def _strata_records(raw, projected, path=()):
+    if path and not {"columns", "rows"} <= projected.keys():
+        yield path[1:], raw, projected
+    children = sum(isinstance(item, dict) for item in projected.values())
+    if path and (_raw_counts(raw) or {"columns", "rows"} <= projected.keys()):
+        return
+    for key, item in projected.items():
+        if isinstance(item, dict) and isinstance(raw.get(key), dict):
+            leaf = not any(isinstance(v, dict) for v in item.values())
+            if len(path) == children == 1 and leaf and "rows" not in item:
+                yield None, raw[key], item
+            yield from _strata_records(raw[key], item, (*path, key))
 
 
 def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
@@ -290,12 +306,13 @@ def _project_rows(columns, rows, minimum: int, step: int, depth: int, pc=None):
     if any(_secret_key(c) or _secret_text(c) for c in columns):
         raise ValueError("secret_blocked")
     raw_rows, proj = [], []
+    row_pc = pc if len(rows) == 1 else None
     for row in rows:
         metrics = dict(zip(columns, row, strict=True))
         if len(metrics) != len(columns) or any(isinstance(c, (dict, list)) for c in row):
             raise ValueError("row_like")
         raw_rows.append(metrics)
-        proj.append(_project(metrics, minimum, step, depth=depth))
+        proj.append(_project(metrics, minimum, step, depth=depth, pc=row_pc))
     proj = _suppress_complementary(raw_rows, proj, minimum, pc)
     if {"variable", "p_value", "test_name"} <= set(columns):
         masked = {r["variable"] for r, p in zip(raw_rows, proj) if "test_name" not in p}
@@ -321,6 +338,18 @@ def _table(value: dict, minimum: int, step: int, depth: int, pc=None) -> dict | 
     projected_rows, _ = _project_rows(columns, rows, minimum, step, depth + 1, merged)
     base = _project(rest, minimum, step, depth=depth + 1, pc=pc)
     return {**base, "columns": columns, "rows": projected_rows}
+
+
+def _version(name, version, key):
+    if not isinstance(name, str):
+        return False
+    from easyicu.resources import registered_definition
+
+    definition = registered_definition(name)
+    expected = getattr(definition, "definition_version", (None, ...)[key.endswith("s")])
+    if isinstance(expected, str) and expected.isdigit():
+        expected = int(expected)
+    return type(version) is type(expected) and version == expected
 
 
 class _CifGrid(dict):
@@ -403,19 +432,36 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 counts[key] = _count(item, minimum, step)
                 if type(item) is int:
                     raw_c[key] = item
+            elif key in {"definition_version", "definition_versions"}:
+                if (
+                    key == "definition_versions"
+                    and name == ":"
+                    and value.get("definition_versions_parameter") == "ConceptColumn.definition_versions"
+                ):
+                    from easyicu.api.concepts import registered_definition_versions
+
+                    expected = registered_definition_versions(value.get("key"), value.get("database"))
+                    if not isinstance(item, dict) or not item or item != expected:
+                        raise ValueError(None)
+                    result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=p)
+                    continue
+                refs = item if key.endswith("s") else {value.get("key", name[1:]): item}
+                if name[:1] != ":" or not all(_version(*r, key) for r in refs.items()):
+                    raise ValueError("timestamp_blocked" if _time_val(item) else None)
+                result[key] = item
             else:
+                if name.startswith(":") and isinstance(item, (dict, list)):
+                    normalized = ":" + key
                 cp = p and not (builder and key == "cohort_flow")
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
-        ds = [k for k in result if isinstance(result[k], dict)]
-        if len(ds) > 1:
-            rk, pk = [value[k] for k in ds], [result[k] for k in ds]
-            result.update(zip(ds, _suppress_complementary(rk, pk, minimum, c, p, 2)))
-        for sk in {s for k in ds for s in result[k]}:
-            ks = [k for k in ds if isinstance(result[k].get(sk), dict)]
-            if len(ks) > 1:
-                rk, pk = [value[k][sk] for k in ks], [result[k][sk] for k in ks]
-                for k, q in zip(ks, _suppress_complementary(rk, pk, minimum, c, p, 2)):
-                    result[k][sk] = q
+        records = {}
+        for scope, raw, projected in _strata_records(value, result):
+            records.setdefault(scope, []).append((raw, projected))
+        if not depth or any(_raw_counts(raw) for raw, _ in records.get((), ())):
+            records.pop(None, None)
+        for peers in records.values():
+            raw, projected = zip(*peers)
+            _suppress_complementary(raw, projected, minimum, c, p, 2)
         tag = f"<{minimum}"
         if (any(isinstance(cell, str) for cell in counts.values())) or (tag in counts.values()):
             landmark_fields = _landmark_build_fields(result) if depth == 0 and "n_rows" in counts else ()
@@ -534,7 +580,15 @@ def guard_output(
         return _blocked()
     code = payload.get("error_code")
     if status == "error" and isinstance(code, str) and code in _SANDBOX_BLOCKS:
-        return _blocked(code, files)
+        blocked, decision = _blocked(code, files)
+        if code == "sandbox_artifact_blocked":
+            reason = data.get("reason")
+            blocked["data"] = {
+                "reason": reason
+                if isinstance(reason, str) and reason in _REASONS
+                else "unsafe_artifact",
+            }
+        return blocked, decision
     if status == "error" and code == "sandbox_output_rejected":
         blocked, decision = _blocked(code)
         reason = data.get("reason")
@@ -568,7 +622,7 @@ def guard_output(
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:
-            projected = _project(data, minimum, step)
+            projected = _project(data, minimum, step, name=payload.get(b"pi", ""))
             redacted = projected != data
     except (ValueError, RecursionError, TypeError, AttributeError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) else ""
@@ -688,11 +742,18 @@ def _png_text(raw: bytes) -> list[str]:
             ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
-            a, le = rb"[\x09\x0a\x0d\x20-\x7e]", rb"(?:[\x09\x0a\x0d\x20-\x7e]\x00){3,}"
+            a = rb"[\x09-\x0d\x20-\x7e]"
+            le = rb"(?:" + a + rb"\x00){3,}"
             xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
+            body = re.sub(rb"^(Exif\0\0)?(II\*\0|MM\0\*)", b"", body)
+            # Skip legacy padding only before a complete, aligned raw UTF-16 payload.
+            le_pad = rb"^(?:[A-Z]\0){1,2}(?=[a-z]\0(?:[^\0]\0){2,}\Z)"
+            be_pad = rb"^(?:\0[A-Z]){1,2}(?=\0[a-z](?:\0[^\0]){2,}\Z)"
+            body = re.sub(le_pad + rb"|" + be_pad, b"", body)
             u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
             be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
-            xs += [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
+            wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
+            xs += wide
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
             if p == len(raw):
@@ -711,17 +772,25 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
         raise ValueError
     jts = ("text", "title", "desc", "foreignobject", "metadata")
+    meta_tags = ("metadata", "{http://www.w3.org/2000/svg}metadata")
     out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
+    metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        if svg and el.tag in meta_tags and el not in metadata:
+            metadata.update(el.iter())
         dc = (el.tag == _DC_D if svg else el.tag in _XMP_DT) and not el
-        jt = tg in jts if svg else not dc
-        dt = _XMP_DT if not svg else ({_DC_D} if tg == "metadata" else ())
+        jt = tg in jts or (not svg or el in metadata) and not dc
+        dt = _XMP_DT if not svg else ({_DC_D} if el in metadata else ())
         t = _nt(el, dt) if jt else (f"date={tx}" if dc and tx else el.text)
-        out.extend(s for s in ("" if dc and _DC_RE.fullmatch(tx) else t, el.tail) if s)
+        if (not svg or el in metadata) and not dc and t and t.strip():
+            t = f"{_normalize(el.tag.rsplit('}', 1)[-1])}={t.strip()}"
+        if dc and el.tag in dt and _DC_RE.fullmatch(tx):
+            t = ""
+        out.extend(s for s in (t, el.tail) if s)
         for ak, av in el.attrib.items():
             an, al = (x := ak.rsplit("}", 1)[-1]), x.lower()
-            if not svg:
+            if not svg or el in metadata:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
@@ -731,7 +800,7 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
                 v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
             else:
                 continue
-            out.append(v)
+            out.append(v.removeprefix("resource=http://purl.org/dc/dcmitype/"))
             if _identifier(av) or _time_key(av):
                 out.append(f"{_normalize(av)}=1")
     return out
@@ -742,7 +811,16 @@ def _pdf_lines(doc: Any) -> list[str]:
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
-        lines += [unquote(u) for x in p.get_links() or () if (u := x.get("uri"))]
+        for link in p.get_links() or ():
+            for key in ("uri", "file", "nameddest"):
+                if isinstance(target := link.get(key), str) and target:
+                    for _ in range(6):
+                        lines += [target, unquote_plus(target)]
+                        if (decoded := unquote(target)) == target:
+                            break
+                        target = decoded
+                    else:
+                        raise ValueError
         for a in p.annots() or ():
             lines.append(a.get_text("text"))
             its += [(k, v, k in dk) for k, v in (a.info or {}).items()]

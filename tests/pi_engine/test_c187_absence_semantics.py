@@ -129,9 +129,9 @@ def test_receipt_persists_only_typed_absence_on_success(context):
         assert "absence_semantics" not in receipt["tools_called"][0]
 
 
-def _advice(context, semantics, coded, methods="", discussion=""):
-    _record_table(context, {"fixture_event": semantics})
-    definition = {"role": "exposure", "key": "fixture_event"}
+def _advice(context, semantics, coded, methods="", discussion="", *, key="fixture_event"):
+    _record_table(context, {key: semantics})
+    definition = {"role": "exposure", "key": key}
     if coded is not None:
         definition["absence_coded_negative"] = coded
     (context.workspace / "results/result_tables.json").write_text(json.dumps({
@@ -145,6 +145,23 @@ def _advice(context, semantics, coded, methods="", discussion=""):
     result = tool.run(tool.params.model_validate({}), context)
     assert result.status == "ok"
     return [item["code"] for item in result.data["findings"] if item["code"] != "unregistered_definition"]
+
+
+@pytest.mark.parametrize(
+    "key, semantics, coded, label, expected",
+    [
+        ("rrt", _POSITIVE, True, "Renal Replacement Therapy", []),
+        ("rrt", _POSITIVE, True, "肾脏替代治疗", []),
+        ("rrt", _POSITIVE, True, "boolean", [_MISSING_DISCLOSURE]),
+        ("vaso_ind", _UNKNOWN, None, "Vasopressor Indicator", [_UNKNOWN_NEGATIVE]),
+        ("vaso_ind", _UNKNOWN, None, "boolean", []),
+    ],
+)
+def test_methods_match_aliases_without_matching_units(
+    context, key, semantics, coded, label, expected
+):
+    methods = f"Stays without a recorded {label} event in the window were classified as negative."
+    assert _advice(context, semantics, coded, methods, key=key) == expected
 
 
 def test_undisclosed_positive_only_coding_requires_methods(context):
