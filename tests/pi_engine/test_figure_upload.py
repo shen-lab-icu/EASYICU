@@ -2,6 +2,7 @@ import json
 import os
 from dataclasses import replace
 from io import StringIO
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,7 +15,6 @@ from easyicu.pi_engine.tools_results import _authorize_figure, _read_figure_audi
 from easyicu.research_agent.authority.evidence_store import EvidenceStore
 from easyicu.research_agent.authority.runtime_artifacts import write_run_checkpoint
 from easyicu.research_agent.figures.skill import _register_publication_figure_bundle
-from tools.pi_engine.gateway_pi import PiGateway, _PiGatewayHandler
 
 
 @pytest.fixture
@@ -125,7 +125,12 @@ def test_audit_links(figure):
 
 
 @pytest.fixture
-def model_gateway(figure):
+def model_gateway(figure, monkeypatch):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "tools/pi_engine")
+    )
+    from tools.pi_engine.gateway_pi import PiGateway, _PiGatewayHandler
+
     ctx, _, _ = figure
     with PiGateway(
         "\0lb-f148x-" + ctx.run_id,
