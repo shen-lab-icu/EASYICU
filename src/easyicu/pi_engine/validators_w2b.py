@@ -17,7 +17,7 @@ from functools import partial
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import pandas as pd
 from pydantic import (
@@ -190,8 +190,9 @@ class _Boundaries(_NoParams):
 
 
 class _Visual(_NoParams):
-    figure_path: str = Field(description="Relative path of an editable SVG under figures/.")
+    figure_path: str = Field(description="Relative editable figures/ SVG or evidence/ PNG.")
     expected_numeric: dict[str, FiniteFloat] = Field(default_factory=dict)
+    strategy: Literal["local", "external"] = "local"
 
 
 class _Question(_NoParams):
@@ -754,6 +755,15 @@ def _boundaries(params: _Boundaries, _ctx: ToolContext) -> ToolResult:
 
 
 def _visual(params: _Visual, ctx: ToolContext) -> ToolResult:
+    if params.strategy == "external":
+        from .tools_results import _authorize_figure, _error
+
+        try:
+            _authorize_figure(ctx.workspace, ctx.run_id, ctx.config, params.figure_path)
+        except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+            return _error("figure_upload_refused", "External figure refused.")
+        data = {"external_figure": params.figure_path}
+        return ToolResult(status="ok", summary="Figure authorized.", data=data)
     try:
         relative = _workspace_file(params.figure_path, "figures", ".svg")
         content = _read(ctx.workspace, relative)
