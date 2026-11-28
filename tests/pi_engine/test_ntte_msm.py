@@ -194,4 +194,5 @@ def test_msm_refuses_nonfinite_fitted_propensity(
     result = dispatch(TOOL, dict(table_path=rel, model=model), ctx)
     assert (result["status"], result["guard"]) == ("error", "passed")
     assert result["error_code"] == "method_failed"
-    assert result["data"]["cause"] == "MSMError: msm_propensity_not_finite"
+    # S2805/LB-12: The fixed reason code identifies this boundary without exception text.
+    assert result["data"]["cause"] == "msm_propensity_not_finite"

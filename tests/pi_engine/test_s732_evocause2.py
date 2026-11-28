@@ -139,13 +139,13 @@ def test_meter_rejects_untyped_values(tmp_path, meter):
 @pytest.mark.parametrize(
     "token", ["/super/secret_dir/patient_smith_file.parquet", "deadbea1b2c3d4e5"]
 )
-def test_mask_before_tail_cut(tmp_path, token):
+def test_stderr_is_excluded(tmp_path, token):
     # The old 2048-byte seek begins inside the token.
     tail = "Z" * 2100 + " " + token + " " + "x" * (2048 - len(token) // 2)
     (tmp_path / "codex.stderr.log").write_text(tail)
     cause = evo._failure_cause(tmp_path, 0, None)
-    assert token[len(token) // 2 + 1 :] not in cause["stderr_tail"]
-    assert len(cause["stderr_tail"].encode()) <= 2048
+    assert "stderr_tail" not in cause
+    assert token[len(token) // 2 + 1 :] not in json.dumps(cause)
     assert "signal" not in cause and "signal_name" not in cause
 
 
@@ -156,7 +156,7 @@ def test_partial_events_preserve_last_phase(tmp_path):
     assert evo._failure_cause(tmp_path, 1, None)["last_phase"] == "tool.call"
 
 
-def test_mask_expansion_preserves_end_of_tail(tmp_path):
+def test_long_stderr_is_excluded(tmp_path):
     (tmp_path / "codex.stderr.log").write_text("/a " * 18000 + "final_marker")
-    tail = evo._failure_cause(tmp_path, 1, None)["stderr_tail"]
-    assert tail.endswith("final_marker") and len(tail.encode()) <= 2048
+    cause = evo._failure_cause(tmp_path, 1, None)
+    assert "stderr_tail" not in cause and "final_marker" not in json.dumps(cause)

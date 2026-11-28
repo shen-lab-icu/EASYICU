@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
     StringConstraints, model_validator,
 )
+from pydantic import ValidationError
 
 from easyicu.research_agent.execution.runners.landmark_categorical_association_executor import (
     landmark_eligibility_mask,
@@ -51,8 +52,9 @@ from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTe
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
-from .errors import masked_cause, validation_fields
+from .errors import exception_label, masked_cause, validation_fields
 from .receipts import read_builder_definitions
+from .registry import _invalid_fields
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
 from .tools_methods_tte import TTEParams, run_tte
@@ -283,7 +285,11 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
 
 def _complete(frame, columns):
     rows = frame.dropna(subset=columns).copy()
-    rows[columns] = rows[columns].apply(pd.to_numeric).astype(float)
+    for column in columns:
+        try:
+            rows[column] = pd.to_numeric(rows[column]).astype(float)
+        except (TypeError, ValueError):
+            raise _MethodError("Invalid type.", column=column, expected_dtype="numeric")
     if not np.isfinite(rows[columns].to_numpy()).all():
         raise _MethodError("The model requires finite numeric values.")
     return rows
@@ -443,6 +449,9 @@ def _describe(params, ctx):
         _closed(frame[item.column], levels[item.column], column=item.column)
     try:
         table = _table_one(frame, spec, group_levels, levels)
+    except ValidationError as exc:
+        fields = _invalid_fields(exc, TableOneSpec.model_json_schema(), indexed=True)
+        raise _MethodError("Invalid table design.", invalid_fields=fields) from None
     except TableOneContractError as exc:
         raise _MethodError("Table one rejected the declaration; see cause.", cause=masked_cause(exc)) from None
     return _describe_result(spec, table, ctx, missing_group)
@@ -1031,7 +1040,7 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
         return ToolResult(status="error", summary=str(exc), error_code="method_failed", data=exc.detail)
     except Exception as exc:
         # Library exceptions may embed private values: report the class only, so the agent can adapt the request.
-        data = {"error_class": type(exc).__name__, "cause": masked_cause(exc)}
+        data = {"error_class": exception_label(exc), "cause": masked_cause(exc)}
         if (fields := validation_fields(exc)) is not None:
             data["invalid_fields"] = fields
         return ToolResult(status="error", error_code="method_failed", data=data,

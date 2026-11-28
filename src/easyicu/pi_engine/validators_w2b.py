@@ -1268,7 +1268,16 @@ def _run_recorded(name, legacy, run, params, ctx):
                 if isinstance(exc, (OSError, ValueError, RecursionError)):
                     return _feedback([_results_unreadable()])
             raise
-    typed = legacy.model_validate(args)
+    try:
+        typed = legacy.model_validate(args)
+    except ValidationError as exc:
+        if params.from_records:
+            raise
+        from .registry import _invalid_fields
+
+        return ToolResult(status="error", error_code="pe_invalid_arguments",
+                          summary="Tool arguments did not match the parameter schema; see invalid_fields.",
+                          data={"invalid_fields": _invalid_fields(exc, legacy.model_json_schema())})
     if isinstance(typed, (_Panel, _Calibration)):
         typed._from_records = params.from_records
     result = run(typed, ctx)
