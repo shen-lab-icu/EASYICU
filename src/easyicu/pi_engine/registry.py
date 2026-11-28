@@ -101,7 +101,9 @@ def _schema_at(schema: dict, defs: dict, path: tuple = ()) -> Iterator[dict]:
         for choice in choices:
             # Pydantic sometimes adds a model name to a union error location.
             label = choice.get("$ref", "").removeprefix("#/$defs/")
-            yield from _schema_at(choice, defs, path[1:] if path and path[0] == label else path)
+            yield from _schema_at(
+                choice, defs, path[1:] if label and path and path[0] == label else path
+            )
     elif not path:
         yield schema
     else:
