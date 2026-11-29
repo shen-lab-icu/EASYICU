@@ -907,6 +907,9 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         review = critiques[reviewer]
         data = dict(reviewer=reviewer, severity=severity, topic=topic, message=message)
         source = _RESULTS if reviewer == "statistician" else "receipts/run_receipt.json"
+        source = {"reproducibility": "engine_identity.json", "literature": _BIB}.get(
+            topic, source
+        )
         review.comments.append(ReviewComment(**data, evidence_refs=[source]))
         counts[severity] += 1
 

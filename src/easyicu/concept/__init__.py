@@ -36,6 +36,7 @@ from ..storage_layout import StorageIntegrityError
 from ..utils.declared_units import UndeclaredUnitError
 from ..source_bounds import SourceBoundsAuditError
 from ..table import ICUTable, WinTbl
+from .lab_family_c import EXACT_GAP as _FAMILY_C_EXACT_GAP
 from .lab_family_c import GAP_CALLBACKS as _FAMILY_C_GAP_CALLBACKS
 from .lab_family_c import prepare_gap as _prepare_family_c_gap
 from .lab_family_c import source_table_loader as _family_c_source_loader
@@ -92,6 +93,11 @@ VASO_RATE_CONCEPTS = {"dopa_rate", "dobu_rate", "epi_rate", "norepi_rate", "adh_
 _PREAGGREGATED_CALLBACK_OUTPUTS = frozenset(
     {"kdigo_aki", "kdigo_creatinine", "kdigo_uo"}
 )
+
+_MIMIC_SOURCE_CLOCK_OPERANDS = {
+    "miiv": frozenset({"crea"}),
+    "mimic": frozenset({"crea", "po2", "fio2", "mech_vent"}),
+}
 
 # 窗口/递归聚合方法的概念级覆盖 —— 单一声明式来源（REFACTOR 2026-06）。
 # 这些是 change_interval 在同一时间桶内聚合"最终概念值"时使用的标量方法，
@@ -1489,6 +1495,8 @@ class ConceptResolver:
         scope = (scope, "raw_age") if kwargs and kwargs.get("raw_age") else scope
         if kwargs and kwargs.get("_native_source_channel"):
             scope = (scope, "native_source_channel")
+        if kwargs and (clock := kwargs.get("_recursive_source_clock")):
+            scope = (scope, ("recursive_source_clock", clock))
         if kwargs and kwargs.get('_preserve_sofa_score_grid', False):
             # A full-score respiratory table includes null time anchors that
             # must not be reused by a standalone respiratory request (or vice versa).
@@ -3214,6 +3222,20 @@ class ConceptResolver:
         from .source_channel import validate_sources as _validate_channel_sources
 
         _select_channels = _validate_channel_sources(definition, sources)
+        # Keep source timestamps through ranking and mixed-window union.
+        source_name = config.name.removesuffix("_demo")
+        join_clock = kwargs.get("_recursive_source_clock")
+        preserve_source_clock = not align_to_admission and (
+            join_clock or concept_name in _MIMIC_SOURCE_CLOCK_OPERANDS.get(source_name, ())
+        )
+
+        def _normalize_join_clock(frame):
+            time = frame.get(index_column)
+            if join_clock == "admission" and pd.api.types.is_datetime64_any_dtype(time):
+                return self._align_time_to_admission(
+                    frame, data_source, id_columns, index_column, clip_icu_episode=False
+                )
+            return frame
         # A static concept (weight) selects its channel once per patient.
         _channel_per_stay = getattr(definition, "target", None) == "id_tbl"
         if _select_channels:
@@ -3231,6 +3253,15 @@ class ConceptResolver:
         for source in sources:
             if source.callback == "transform_fun(miiv_age)" and kwargs.get("raw_age"):
                 source = replace(source, callback=None)
+            hirid_analytes = None
+            if source.callback == _FAMILY_C_EXACT_GAP and config.name == "hirid":
+                hirid_analytes = {
+                    code: analyte
+                    for analyte in ("na", "cl", "bicar")
+                    for component in self.dictionary[analyte].for_data_source(config)
+                    for code in component.ids
+                }
+                source = replace(source, ids=list(hirid_analytes))
             _convert_unit_callback_for_duckdb = False  # 每个 source 重置
             use_duckdb_aggregation = False  # 每个 source 重置
             _sql_row_bounded_sum = False  # 每个 source 重置
@@ -3723,6 +3754,8 @@ class ConceptResolver:
                             source.params.get(_key)
                             for _key in ("excluded_statuses", "exclude_regex", "require_regex", "require_empty_var", "deduplicate_by", "source_item_columns", "specimen_status")
                         ):
+                            _can_inline_callback = False
+                        if preserve_source_clock:
                             _can_inline_callback = False
                         if signed_sum_bounds and interval is None:
                             # Preserve native timestamps when no grid is requested.
@@ -4551,7 +4584,7 @@ class ConceptResolver:
             
             family_c_gap = source.callback in _FAMILY_C_GAP_CALLBACKS
             if family_c_gap:
-                frame = _prepare_family_c_gap(frame, source.callback)
+                frame = _prepare_family_c_gap(frame, source.callback, hirid_analytes)
 
             if (data_source.config.name == 'miiv' and source.table == 'labevents'
                     and 'stay_id' not in frame.columns):
@@ -5424,6 +5457,7 @@ class ConceptResolver:
             db_name = data_source.config.name if hasattr(data_source, 'config') and hasattr(data_source.config, 'name') else ''
             if (
                 db_name in ['mimic', 'mimic_demo']
+                and not preserve_source_clock
                 and source_index_column
                 and source_index_column in frame.columns
                 and pd.api.types.is_datetime64_any_dtype(frame[source_index_column])
@@ -5929,7 +5963,7 @@ class ConceptResolver:
                 has_numeric = 'numeric' in col_types.values()
                 has_datetime = 'datetime' in col_types.values()
                 
-                if has_numeric and has_datetime:
+                if has_numeric and has_datetime and not preserve_source_clock:
                     if DEBUG_MODE:
                         print(f"   🔧 [MIMIC-III] 时间列类型不一致: {col_types}, 需要转换 datetime → numeric")
                     
@@ -5997,7 +6031,11 @@ class ConceptResolver:
             # relative-hour numerics and absolute datetimes. Converting the whole
             # object column with pd.to_datetime() would reinterpret numeric hours
             # as Unix epoch timestamps, producing huge negative relative times.
-            if 'charttime' in combined.columns and combined['charttime'].dtype == 'object':
+            if (
+                not preserve_source_clock
+                and 'charttime' in combined.columns
+                and combined['charttime'].dtype == 'object'
+            ):
                 raw_charttime = combined['charttime'].copy()
                 numeric_like_mask = raw_charttime.map(
                     lambda value: (
@@ -6268,8 +6306,8 @@ class ConceptResolver:
             interval is not None and index_column and index_column in combined.columns
             and not is_win_tbl_target and not is_id_tbl_target
         )
-        if not _hourly_branch:
-            # The SQL row-bounded marker only informs the hourly bound step.
+        if not _hourly_branch and interval is not None:
+            # Discard internal flags for routes that skip the shared row bounds.
             combined = combined.drop(columns=[_SQL_ROW_BOUNDED_COLUMN, HOURLY_BOUNDED], errors="ignore")
         if _hourly_branch:
             # DEBUG
@@ -6660,6 +6698,7 @@ class ConceptResolver:
                         logger.info(f"win_tbl expand skipped for {concept_name} (using raw rows): {e}")
                     # Continue without expansion
             
+        if _hourly_branch or interval is None:
             # 🔧 FIX 2026-03-10: filter_bounds (min/max) BEFORE change_interval aggregation
             # R ricu load_concepts.num_cncpt actual flow:
             #   1. load_concepts(as_item(x)):
@@ -6731,6 +6770,7 @@ class ConceptResolver:
                     combined = combined.dropna(subset=[concept_name])
             combined = combined.drop(columns=[_SQL_ROW_BOUNDED_COLUMN, HOURLY_BOUNDED], errors="ignore")
 
+        if _hourly_branch:
             if _select_channels:
                 from .source_channel import select_preferred_channel
 
@@ -6747,6 +6787,7 @@ class ConceptResolver:
                 )
 
             # Create ICUTable temporarily to use change_interval
+            combined = _normalize_join_clock(combined)
             temp_table = ICUTable(
                 data=combined,
                 id_columns=id_columns,
@@ -6872,6 +6913,7 @@ class ConceptResolver:
                 )
 
         native_urine_receipts = None
+        combined = _normalize_join_clock(combined)
         if concept_name == 'urine' and interval is None and index_column:
             from ..scores.urine_output import source_availability
 
@@ -6970,6 +7012,11 @@ class ConceptResolver:
                 id_vars=id_columns,
                 index_var=index_column,
                 dur_var='dur_var',
+                dur_unit=(
+                    combined_dur_unit
+                    if preserve_source_clock and not get_dur_var_unit(combined)
+                    else None
+                ),
                 # The grid this table was loaded for. The raw cache compares it
                 # with each request; it is never derived from the rows.
                 interval=interval,
@@ -7310,6 +7357,26 @@ class ConceptResolver:
         Returns:
             DataFrame with time converted to hours since ICU admission
         """
+
+        if index_column == "__time":
+            # Ventilation windows pair these hours with the original absolute times.
+            # Carry row positions through both the admission join and episode clipping.
+            rows = pd.RangeIndex(len(data))
+            window_time = "_vent_window_time"
+            aligned = self._align_time_to_admission(
+                data.rename(columns={index_column: window_time}).assign(
+                    _vent_window_row=rows
+                ),
+                data_source,
+                id_columns,
+                window_time,
+                time_columns,
+                pre_admission_hours=pre_admission_hours,
+                keep_post_discharge=keep_post_discharge,
+                clip_icu_episode=clip_icu_episode,
+            )
+            hours = aligned.set_index("_vent_window_row")[window_time].reindex(rows)
+            return data.assign(**{index_column: hours.to_numpy()})
         from ..table.duration import (
             UNIT_HOURS,
             get_dur_var_unit,
@@ -8548,7 +8615,13 @@ class ConceptResolver:
                 aggregate_mapping = False
 
         # Prepare kwargs for sub-concepts, allowing them to be optional
-        sub_kwargs = {**kwargs, '_allow_missing_concept': True}
+        sub_kwargs = {**kwargs, "_allow_missing_concept": True}
+        clock_operands = _MIMIC_SOURCE_CLOCK_OPERANDS.get(str(db_name).removesuffix("_demo"))
+        if not align_to_admission and clock_operands:
+            if clock_operands.intersection(sub_names) or concept_name == "supp_o2":
+                # Ventilation windows use admission-relative hours.
+                admission_clock = concept_name in {"supp_o2", "vent_ind"}
+                sub_kwargs["_recursive_source_clock"] = "admission" if admission_clock else True
         if definition.callback == "sofa_score":
             # Unknown respiratory assessments bound the full score's domain,
             # without contributing a respiratory score or truncating other organs.
@@ -8828,6 +8901,24 @@ class ConceptResolver:
             logger.debug(f"🎯 Executing callback '{callback_name}' for concept '{concept_name}' with {len(sub_tables)} sub-tables")
 
         result = execute_concept_callback(callback_name, sub_tables, ctx)
+        validate_creatinine_keys = (
+            db_name == "mimic" and concept_name == "kdigo_creatinine_input"
+        )
+        rejected_rows = 0
+        if validate_creatinine_keys and not result.data.empty:
+            stay_key = "icustay_id"
+            stays = self._stay_table(data_source, "icustays", columns=[stay_key])
+            keys = result.data.reindex(columns=[stay_key, result.index_column])
+            clock = keys[result.index_column]
+            if pd.api.types.is_datetime64_any_dtype(clock):
+                finite_clock = clock.notna() & (not align_to_admission)
+            else:
+                numeric_clock = pd.to_numeric(clock, errors="coerce")
+                finite_clock = np.isfinite(numeric_clock).fillna(False)
+            valid = keys[stay_key].isin(stays[stay_key].dropna()) & finite_clock
+            rejected_rows = int((~valid).sum())
+            if rejected_rows:
+                result.data = result.data.loc[valid].copy()
         if callback_name in _PREAGGREGATED_CALLBACK_OUTPUTS:
             result._pre_aggregated = True
 
@@ -9096,6 +9187,18 @@ class ConceptResolver:
 
         # 🔧 NOTE: 不过滤负时间（入ICU前的数据），ricu 保留这些数据
 
+        if validate_creatinine_keys:
+            n_rows, present = _availability_table_stats(result, concept_name)
+            set_table_availability(
+                result,
+                ConceptAvailabilityRecord(
+                    concept=concept_name,
+                    database=db_name,
+                    reason="mapped_present" if present else "data_missing",
+                    n_rows=n_rows,
+                    n_rejected_rows=rejected_rows,
+                ),
+            )
         return result
 
     def _merge_partial_wide_result(

@@ -27,7 +27,7 @@ VALID_GROUPS = set(get_args(ToolGroup))
 FORBIDDEN_BUILTINS = {"read", "bash", "edit", "write", "grep", "find", "ls"}
 EXPECTED_ROLE_GROUPS = {
     "planner": {"data", "concepts", "methods"},
-    "reviewer": {"concepts", "results", "literature"},
+    "reviewer": {"concepts", "results", "literature", "validators"},
     "analyst": {"data", "methods", "sandbox", "results"},
     "writer": {"results", "literature"},
     "auditor": {"validators", "numeric_audit"},
@@ -145,6 +145,9 @@ def test_agent_tool_allowlists_reference_only_existing_groups() -> None:
         assert actual_groups <= VALID_GROUPS
         assert actual_groups == expected_groups, f"Role {role}: expected {expected_groups}, got {actual_groups}"
         if role == "reviewer":
+            assert [t for t in tools if _extract_group(t) == "validators"] == [
+                "pe_validators_manuscript_completeness"
+            ]
             assert "never gate" in body.lower() or "never gate" in meta["description"].lower()
 
 

@@ -502,9 +502,16 @@
         "src/easyicu/data/concept-dict.json"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "Scratch train24 merge of S2994 and S2995 (ldint18f)",
+      "source_digest_changes": [
+        "src/easyicu/data/concept-dict.json"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "Apply S3029 cumulative fluid balance registration correction",
+  "baseline_reason": "Scratch train24 merge of S2994 and S2995 (ldint18f)",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"
@@ -515,7 +522,7 @@
   "scope": "offline_minimal_context_fixture_not_paper_input_authority",
   "source_sha256": {
     "src/easyicu/concept/loader.py": "0494b9b1decc5055de2beee32129289ebbfce438317067d5054eae081a8888f8",
-    "src/easyicu/data/concept-dict.json": "c4af9bcd1344036d024667298c24f7e2f2447c8f088c1a598591fb77be64f924",
+    "src/easyicu/data/concept-dict.json": "cd84c46acd44a1345becd236bdf97fe58c6ea4061c2cbca8ef7d7c0595e03db8",
     "src/easyicu/data/sic-case-duration-overlay.v1.json": "fa3106b181e1c624a268aeb6d393b78abd4a630c9bbd8c25f552c789a06c9c9b",
     "src/easyicu/data/sofa2-dict.json": "ce24383cdf17b66db9aaf9239fd1972a69be25e5a372fe7578e4f42b92858caa",
     "src/easyicu/research_agent/agents/core.py": "354d40e7e5e9073c5cd19b9eabf2ccf2b0ffebfc33edb22957661ea865dc36cf",

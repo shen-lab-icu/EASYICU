@@ -181,7 +181,10 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Idea name."},
                               spec_hash={"type": "string", "description": "pe_spec_freeze SHA-256."})
-        rows.append({"name": spec.name, "description": spec.description, "parameters": _published_parameters(parameters), "mutating": spec.mutating})
+        published = _published_parameters(parameters)
+        if spec.name == "pe_validators_manuscript_completeness":
+            published["properties"]["plan"].pop("description", None)
+        rows.append({"name": spec.name, "description": spec.description, "parameters": published, "mutating": spec.mutating})
     return rows
 
 def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
