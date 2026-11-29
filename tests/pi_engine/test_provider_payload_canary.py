@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from base64 import b64encode
+from base64 import b64decode, b64encode
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -878,6 +878,122 @@ def _rvegress6_cases():
         yield case(label, item, status=200)
 
 
+def _s3045_cases():
+    def case(name, status=400, **body):
+        return pytest.param(json.dumps(body), status, id=f"s3045_{name}")
+
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"
+    gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+    jpeg = b"\xff\xd8\xff\xe0\x00\x10JFIF\0\x01\x01\0\x00\x01\x00\x01\0\0sample\xff\xd9"
+    xml = b'<?xml version="1.0"?><r field="synthetic"/>'
+    gzip = compress(b"synthetic,fixture\n", mtime=0)
+    for name, raw in (
+        ("gif", b64decode(gif)),
+        ("jpeg", jpeg),
+        ("xml", xml),
+        ("png", b64decode(png[:64])),
+        ("gzip", gzip),
+    ):
+        for offset in range(3):
+            encoded = b64encode(b"XY"[:offset] + raw).decode()
+            yield case(f"short_{name}_offset{offset}", input=f"Fixture: {encoded}.")
+
+    def tool(**fields):
+        return [dict(type="function", name="pe_validators_visual_qa", **fields)]
+
+    chunks = [png[:48], png[48:]]
+    yield case(
+        "tool_enum", tools=tool(parameters={"properties": {"x": {"enum": chunks}}})
+    )
+    properties = {f"p{i}": {"description": part} for i, part in enumerate(chunks)}
+    yield case("tool_param_desc", tools=tool(parameters={"properties": properties}))
+    yield case("include", include=[png[i : i + 12] for i in range(0, len(png), 12)])
+    yield case(
+        "instructions_tool_desc",
+        instructions=chunks[0],
+        tools=tool(description=chunks[1]),
+    )
+    yield case(
+        "instructions_tool_include",
+        instructions=png[:20],
+        tools=tool(description=png[20:55]),
+        include=[png[55:]],
+    )
+
+    csv = b"synthetic_key,measurement\nexample,123\n" * 10
+    csv_b64 = b64encode(csv).decode()
+    for name, text in (
+        ("semi_space", "data:; base64," + csv_b64),
+        ("spaces", "data: ; base64," + csv_b64),
+        (
+            "before_semi",
+            "data: ;base64,"
+            + " ".join(csv_b64[i : i + 64] for i in range(0, len(csv_b64), 64)),
+        ),
+        ("spaced_mime_xml", "data: image/svg+xml,<svg><text>fixture</text></svg>"),
+        ("spaced_mime_param", "data: image/png; base64," + csv_b64),
+        ("spaced_mime_b64", "data: image/png,QQ=="),
+        ("spaced_mime_unpadded", "data: image/png,QUJD"),
+        ("text_numeric", "data:text/numeric, <svg><text>fixture</text></svg>"),
+        (
+            "model_covariates",
+            "data:model/covariates, synthetic_key=example,measurement=123",
+        ),
+        ("valueless", "data:;utf8,synthetic_key=example,measurement=123"),
+        (
+            "double_mime",
+            "data%253Aimage%252Fsvg%252Bxml%252C%253Csvg%253Efixture%253C%252Fsvg%253E",
+        ),
+        ("double_bare", "data%253A%252Csynthetic_key=example,measurement=123"),
+        ("triple", "data%25253Aimage%25252Fpng%25253Bbase64%25252CeA%25253D%25253D"),
+        ("unicode_escape", r"payload: \u0064ata:image/png;base64,eA=="),
+        ("fullwidth", "ｄａｔａ:image/png;base64,eA=="),
+        ("cyrillic_second_a", "datа:image/png;base64,eA=="),
+        ("image_url", "See https://example.invalid/cohort_plot.png for raw chart"),
+    ):
+        yield case(name, input=text)
+
+    for name, output in (
+        ("truncated", '{"chunks":' + json.dumps(chunks)[:-1]),
+        ("prefixed", "blob=" + json.dumps(chunks)),
+        (
+            "quoted_only",
+            "blob=" + json.dumps([png[i : i + 12] for i in range(0, len(png), 12)]),
+        ),
+    ):
+        yield case(name, input=[dict(type="function_call_output", output=output)])
+    yield case("dot_chunks", input=".".join(chunks))
+    bmp = b64encode(b"BM" + b"example" * 10).decode()
+    yield case(
+        "dot_only", input=".".join(bmp[i : i + 24] for i in range(0, len(bmp), 24))
+    )
+    parquet = b64encode(b"PAR1" + b"example" * 30 + b"PAR1").decode()
+    yield case(
+        "parquet_wrapped",
+        input="\n".join(parquet[i : i + 64] for i in range(0, len(parquet), 64)),
+    )
+    for name, magic in (("parquet", b"PAR1"), ("sqlite", b"SQLite format 3\0")):
+        yield case(name, input=b64encode(magic + b"example" * 12).decode())
+    for delimiter in (" ", "\n"):
+        label = "space" if delimiter == " " else "newline"
+        yield case(
+            f"csv_wrap_{label}",
+            input=delimiter.join(
+                csv_b64[i : i + 64] for i in range(0, len(csv_b64), 64)
+            ),
+        )
+    yield case("png_hex", input=b64decode(png).hex())
+    yield case("csv_hex", input=csv.hex())
+    yield case("hex_129", input="a" * 129)
+    for name, text in (
+        ("sha256", "artifact sha256=" + "a" * 64),
+        ("sha512", "artifact sha512=" + "0123456789abcdef" * 8),
+        ("domain_prose", "Input data: model/covariates, n=40."),
+        ("short_magic_prose", "Discuss R0lGODlh and iVBORw0KGgo in QA."),
+    ):
+        yield case(name, 200, input=text)
+
+
 def test_relay_detector_timing(monkeypatch):
     monkeypatch.setenv("EASYICU_PI_TOKEN_BUDGET", "5000000")
     long = "Risk estimates and intervals are summarized by arm. " * 80_650
@@ -902,6 +1018,7 @@ def test_relay_detector_timing(monkeypatch):
         *_relay_boundary_cases(),
         *_rvegress5_cases(),
         *_rvegress6_cases(),
+        *_s3045_cases(),
     ],
 )
 def test_relay_http_media(monkeypatch, extra, status):

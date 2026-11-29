@@ -443,31 +443,38 @@ def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
 _MIME = r"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{1,125})/[\w!#$%&'*+.^`|~-]{1,127}"
 _B64 = r"[A-Za-z0-9+/_-]"
-_DATA_URI = re.compile(
-    rf"(?ai)(?<![^\W_])d[aа]ta(?::(?:,|;base64\b|;[\w-]+=|(?!text/numeric, |model/covariates, ){_MIME}[;,]"
-    rf"| +{_MIME};base64,{_B64}{{2}})|%3a{_MIME.replace('/', '%2f', 1)}%3[bc])"
+_MEDIA_URI = re.compile(
+    rf"""(?ai)(?<![^\W_])(?:[dｄ]|\\u0064)[aаａ][tｔ][aаａ]:(?: *(?:,|; *(?:base64\b|[\w-]+ *[=;,]))|{_MIME} *[;,]"""
+    rf"""| +{_MIME} *(?:;[^,]*)?, *(?:<|{_B64}{{2,}}={{1,2}}(?!{_B64})|(?:{_B64}{{4}})+(?=$|["'])))"""
+    r"""|https?://[^\s"'<>]+\.(?:png|jpe?g|gif|svg)(?![\w./-])"""
 )
 _URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == "Cf")
 _URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))
-_SIGNATURES = b"""\x89PNG\r\n\x1a\n \xff\xd8\xff GIF8 %PDF BM RIFF PK\x03\x04 \x1f\x8b II* MM* \
-\x00\x00\x01\x00 ID3 OggS fLaC \x00asm 7z\xbc\xaf\x27\x1c Rar! <svg <?xml ftyp"""
+_SIGNATURES = b"""\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8|%PDF|BM|RIFF|PK\x03\x04|\x1f\x8b|\x1f\x8b\x08|II*|MM*|\
+\x00\x00\x01\x00|ID3|OggS|fLaC|\x00asm|7z\xbc\xaf\x27\x1c|Rar!|<svg|<?xml|ftyp|PAR1|SQLite format 3"""
 
 
 def _signature_forms(signatures, offsets):
-    for sig in signatures.split(b" "):
+    for sig in signatures.split(b"|"):
         for pad in offsets:
             first, stop = pad * 8 // 6, ((pad + len(sig)) * 8 + 5) // 6
             octets = (bytes([n]) for n in range(256))
             columns = zip(*(b64encode(o * pad + sig + o)[first:stop] for o in octets))
             form = "][".join(re.escape(bytes(sorted(set(c))).decode()) for c in columns)
-            yield rf"(?<={_B64}{{5}})[{form}]" if sig == b"ftyp" else f"[{form}]"
+            start = rf"^{_B64}{{{first}}}" if sig == b"\x1f\x8b" else ""
+            yield rf"(?<={_B64}{{5}})[{form}]" if sig == b"ftyp" else f"{start}[{form}]"
 
 
 _MAGIC = "|".join(_signature_forms(_SIGNATURES, range(3)))
 _WRAPPED_BLOB = re.compile(rf"(?:{_MAGIC}){_B64}{{64}}")
-_SHORT_MAGIC = "|".join(_signature_forms(b"%PDF- <svg RIFF \x1f\x8b\x08", (0,)))
+_SHORT_SIGNATURES = b"%PDF-|<svg|RIFF|GIF8|<?xml|\xff\xd8\xff|\x89PNG|\x1f\x8b\x08"
+_SHORT_MAGIC = "|".join(
+    rf"{_B64}{{{pad * 8 // 6}}}(?:{'|'.join(_signature_forms(_SHORT_SIGNATURES, (pad,)))})"
+    for pad in range(3)
+)
 _SHORT_BLOB = re.compile(
-    rf"(?<!{_B64})(?:{_SHORT_MAGIC}){_B64}{{18,}}|(?m:^(?:{_B64}{{76}}\r?\n){{3}})"
+    rf"(?<!{_B64})(?:{_SHORT_MAGIC}){_B64}{{18,}}(?!{_B64})"
+    rf"|(?m:^(?:{_B64}{{60,76}}(?:\r?\n| +)){{2}}{_B64}{{60,76}}(?:={{1,2}})?(?=\s|$))"
 )
 _MEDIA_TYPE = re.compile(
     r"(?<![^\W_])(?:image|file|audio|video|document|attachment|binary|base64|screenshot|blob|media|pdf|computer_call_output)(?![^\W_])"
@@ -489,8 +496,9 @@ def _joined_text(value, fields=None):
 
 
 def _has_encoded_media(value: str) -> bool:
-    clean = unquote(value).translate(_URI_CONTROLS)
-    if _DATA_URI.search(clean):
+    decoded = unquote(unquote(unquote(value)))
+    clean = re.sub(r":[\t\n\r\f\v]+", ": ", decoded).translate(_URI_CONTROLS)
+    if _MEDIA_URI.search(clean):
         return True
     wrapped = "".join(clean.split()).replace("-", "+").replace("_", "/")
     runs = re.findall(rf"{_B64}+", wrapped)
@@ -529,9 +537,15 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
                 decoded = json.loads(value, object_pairs_hook=hook)
                 deny = _has_binary_input(decoded, key, depth=depth)
                 return deny or _has_encoded_media(_joined_text(decoded))
+        quoted = "".join(re.findall(r'"([^"]*)"', value))
+        runs = "".join(re.findall(rf"{_B64}{{24,}}", value))
+        if _has_encoded_media(quoted) or _has_encoded_media(runs):
+            return True
         return any(
-            not re.fullmatch(r"[0-9a-fA-F]+|-+|_+", token.group())
-            for token in re.finditer(rf"{_B64}{{256,}}", value)
+            not re.fullmatch(r"-+|_+", token.group())
+            for token in re.finditer(
+                rf"(?<!{_B64})(?:[0-9a-fA-F]{{129,}}(?!{_B64})|{_B64}{{256,}})", value
+            )
         )
     return False
 
@@ -631,12 +645,13 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         msgs = [{"content": x}] if isinstance(x := request.get("input", []), str) else x
         valid = isinstance(msgs, list) and len(msgs) <= 512
         valid = valid and all(map(_text_item, msgs))
+        rest = {k: v for k, v in request.items() if k not in {"input", "metadata"}}
         if valid:
-            text = [request.get("instructions"), msgs]
+            options = [v for k, v in rest.items() if k != "instructions"]
+            text = [request.get("instructions"), msgs, options]
             payload = _joined_text(text, {"content", "text", "arguments", "output"})
             valid = not any(map(_has_encoded_media, {_joined_text(text), payload}))
         valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
-        rest = {k: request[k] for k in request.keys() - {"input", "metadata"}}
         valid &= type(rest.get("max_output_tokens")) in (int, type(None))
         valid = valid and not _has_binary_input(rest, schema=True)
         config = gw.config if rest.get("tools") else None
