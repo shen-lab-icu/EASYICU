@@ -149,7 +149,15 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain(
     frame = pd.DataFrame(
         {
             "patientunitstayid": [1, 2, 2, 3, 3, 4, 4],
-            "infusionoffset": [60, boundary_start, boundary_start + 300, 0, 301, 0, 240],
+            "infusionoffset": [
+                60,
+                boundary_start,
+                boundary_start + 300,
+                0,
+                301,
+                0,
+                240,
+            ],
             "epi_dur": [1.0] * 7,
         }
     )
