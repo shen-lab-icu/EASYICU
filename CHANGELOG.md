@@ -24,6 +24,8 @@
 
 ### Definition changes / implementation fixes
 
+- MIMIC-III `samp` publishes the callback timestamp on unaligned unbinned requests and uses exact elapsed hours on aligned unbinned requests. [DEF_DIFF_LDSAMPFIX.md](DEF_DIFF_LDSAMPFIX.md)
+
 - Static `weight` applies the registered 1–500 kg bounds to converted observations before source selection and the stay median. In both hourly and static scalar comparisons, weight changes across 20 MIMIC-IV stays, 40 eICU stays, and 30 stays in each of the two local SICdb releases (r10). The MIMIC-IV conformance recheck is DD. [DEF_DIFF_LDWTFIX.md](DEF_DIFF_LDWTFIX.md)
 
 - S3020 output enforcement. The resolver applies the registered inclusive bounds to `age`, `apache_iv`, `apache_iv_pred_hosp_mort`, `height`, and `weight`. The default hourly run removes 50 height rows across 50 stays and 10 weight rows across 10 stays in MIMIC-IV, and 30 weight rows across 30 stays in eICU (r10). Other mapped hourly cells have zero removals. Weight enforcement also removes 400 rows across 10 stays in MIMIC-IV and 310 rows across 20 stays in eICU from each hourly urine-rate window (r10). [DEF_DIFF_LDBNDREV.md](DEF_DIFF_LDBNDREV.md)

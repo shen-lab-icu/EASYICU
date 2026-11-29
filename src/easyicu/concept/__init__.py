@@ -3231,9 +3231,14 @@ class ConceptResolver:
         _select_channels = _validate_channel_sources(definition, sources)
         # Keep source timestamps through ranking and mixed-window union.
         source_name = config.name.removesuffix("_demo")
+        native_mimic_sampling = (
+            source_name == "mimic" and concept_name == "samp" and interval is None
+        )
         join_clock = kwargs.get("_recursive_source_clock")
         preserve_source_clock = not align_to_admission and (
-            join_clock or concept_name in _MIMIC_SOURCE_CLOCK_OPERANDS.get(source_name, ())
+            join_clock
+            or native_mimic_sampling
+            or concept_name in _MIMIC_SOURCE_CLOCK_OPERANDS.get(source_name, ())
         )
 
         def _normalize_join_clock(frame):
@@ -5496,7 +5501,11 @@ class ConceptResolver:
                             frame[clock] = elapsed.astype("timedelta64[ns]")
                         else:
                             rel_seconds = elapsed.dt.total_seconds()
-                            frame[clock] = np.floor(rel_seconds / 60.0) / 60.0
+                            frame[clock] = (
+                                rel_seconds / 3600.0
+                                if native_mimic_sampling
+                                else np.floor(rel_seconds / 60.0) / 60.0
+                            )
                         if not native_mimic_urine and lag in frame:
                             # Minute clock for values (ricu; the source stamps are whole
                             # minutes), but availability may not precede the source record:
