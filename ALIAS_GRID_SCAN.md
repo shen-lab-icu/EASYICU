@@ -1,0 +1,23 @@
+# Alias and recursive dependency grid scan
+
+Base `61908e0b927481ea14b71c548e74e9377de9e913`. I reviewed all 80 registrations with dependencies in the primary dictionary, all 18 in the SOFA-2 overlay, and the callback registry. The derived outcome dictionary has no recursive registrations. The earlier `ldgcsgrid/CALLBACK_GRID_SCAN.md` covers window expansion and component joins. Its recursive entries cover ventilation window production and expansion. It does not cover rename-only aliases or the child's automatic SQL aggregation.
+
+`ConceptResolver._load_recursive_concept` builds the child aggregation from the registration and passes the registration's interval or the caller interval. For aliases with no declared reducer, passing `aggregate=None` selects the child's default aggregator. On eligible DuckDB source routes the child falls back to hourly aggregation even when the caller used `interval=None, aggregate=False`. A declared child reducer can also trigger the resolver's one-hour default. A declared interval is a separate input contract.
+
+| Registration | Dependency grid at base | Disposition |
+| --- | --- | --- |
+| `kdigo_creatinine_input` → `crea` | Automatic, which bins MIIV/MIII observations on the reported route. | Forward explicit native mode. Keep the 168-hour lookback and the child's source attribution, channel priority and bounds. |
+| `kdigo_urine_input` → `urine` | Automatic. The MIMIC signed-sum owner already protects the native clock and nets simultaneous events. Other eligible source routes could select default bins. | Forward explicit native mode. Signed netting remains owned by `urine`. |
+| `acute_rrt_input` → `rrt` | Automatic. Source callbacks and window evidence also have their own clock semantics. | Forward explicit native mode. The alias leaves source-specific evidence construction to `rrt`. |
+| `delirium_tx` → `delirium_tx_proxy` (SOFA-2 overlay) | Automatic, including the proxy's declared maximum on aggregated routes. | Forward explicit native mode for the deprecated rename-only alias. |
+| `kdigo_creat`, `kdigo_uo`, `kdigo_aki` | Automatic child aggregation feeds baseline search, urine-window assessment and combined staging. | Preserve the stage input contracts. Carrying native duplicates into staging would require explicit rules for simultaneous measures and combined score timing. |
+| `dobu60`, `dopa60`, `epi60`, `norepi60` | Declared one-minute rate grid with raw child aggregation. | Preserve the input grid used for rate and duration matching. |
+| `vaso_ind`, `vent_ind` and the SOFA-2 `vaso_ind` overlay | Declared grid or reducer for exposure windows. | Preserve producer-specific window and occupancy semantics. |
+| `temp_qc`, `etco2_qc`, `hgb_qc`, `hct_qc`, `ph_qc`, `bun_qc`, `crea_qc`, `na_qc`, `myoglobin_qc` | The resolver already disables child aggregation for bounds QC. | Keep the raw observation path. |
+| `anion_gap`, `gcs`, `pafi`, `safi`, `pulse_pressure`, `shock_index`, `modified_shock_index`, `diastolic_shock_index`, `bun_creatinine_ratio`, `nlr`, `plr`, `corrected_calcium`, `oxygenation_index`, `egfr`, `fena`, `feurea`, `driving_pres_controlled` | Declared component reducers can set an hourly grid. | Preserve extrema and other component selection for joins, ratios and score calculation. Native joins would need a pairing policy for asynchronous measurements. |
+| `sofa_cardio`, `sofa_coag`, `sofa_liver`, `sofa_renal`, their SOFA-2 counterparts, `susp_inf`, `vancomycin_piperacillin_tazobactam`, `persistent_critical_illness` | Declared reducers select score inputs, exposure evidence or patient-level LOS. | Keep the registered evidence reduction. |
+| `avpu`, `bmi`, `cvp`, `cvp_qc`, `driving_pres`, `plateau_pres`, `norepi_equiv`, `delirium_tx_evidence` | Automatic inputs on eligible routes. | These callbacks derive values or evidence. Preserve input matching, proxy classification and static reductions. |
+| `fluid_balance`, `fluid_balance_cumulative`, `uo_6h`, `uo_12h`, `uo_24h`, `urine24`, `urine24_est`, their urine evidence views, `rrt_criteria` | Automatic inputs and callback-owned volume and assessment windows. | Preserve the amount integration and coverage contracts. |
+| `mews`, `news`, `qsofa`, `sirs`, `sep3`, `sofa`, `sofa_cns`, `sofa_resp`, `supp_o2`, `sep3_sofa2`, `sofa2`, `sofa2_resp`, `sofa2_cns` and its sensitivity and ascertainment views | Automatic inputs feed scores, support evidence or clocked component joins. | Keep callback-specific assessment grids and matching rules. |
+
+The compatibility path with `r_compatible=True, merge=True` has its own publication grid. The native request in the lane D reports uses the public `merge=False, r_compatible=False` path.

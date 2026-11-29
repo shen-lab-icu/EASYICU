@@ -293,12 +293,15 @@ def record_analysis(
         return
     from .registry import all_tools
 
-    labels = endpoint_labels(arguments) if estimates else {}
+    labels = endpoint_labels(arguments) if name.startswith("pe_methods_") else {}
 
     with _ANALYSIS_LOCK:
         journal = read_analysis(ctx)
         if advisory_method:
             journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
+            if labels:
+                bindings = journal.setdefault("advisory_bindings", [])
+                bindings.append(dict(tool=name, **labels))
         elif is_sandbox:
             journal["analyses"].append({"tool": name, **figure_fields})
         else:
@@ -336,6 +339,7 @@ def record_analysis(
                     journal.setdefault("builder_definitions", []).append(
                         {
                             "path": path,
+                            "source_binding": ctx.source.get("registry_entry_sha256"),
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
@@ -411,6 +415,10 @@ def dispatch_recorded(
 ) -> dict[str, Any]:
     from .registry import dispatch
 
+    if name == "pe_export_package":
+        from .reproducible_project import finish_export
+        with _DISPATCH_LOCKS[hash(ctx.workspace) % len(_DISPATCH_LOCKS)]:
+            return finish_export(ctx, arguments, dispatch(name, arguments, ctx))
     if not (
         name in {"pe_data_build_table", "pe_sandbox_run_python"}
         or name.startswith("pe_methods_")

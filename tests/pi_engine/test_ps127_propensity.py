@@ -129,3 +129,69 @@ def test_constant_scores_fail_closed_and_ess_is_coarsened(synthetic):
     assert _dispatch(ctx, "psm", caliper="auto")["status"] == "error"
     weights = _run(ctx, "iptw")["weighting"]
     assert (weights["ess_control"], weights["ess_treated"]) == (50, 70)
+
+
+@pytest.mark.parametrize("options", [{"caliper": None}, {"random_state": 7}])
+def test_psm_requested_controls(synthetic, options):
+    ctx, _ = synthetic
+    default = _run(ctx, "psm")
+    requested = _run(ctx, "psm", **options)
+    if "caliper" in options:
+        assert requested["matching"]["caliper"] is None
+        assert requested["estimates"][0]["n"] > default["estimates"][0]["n"]
+    else:
+        assert requested["matching"]["seed"] == 7
+        assert _dispatch(ctx, "psm", random_state=-1)["status"] == "error"
+
+
+@pytest.mark.parametrize(
+    "field,value,invalid",
+    [("stabilized", False, 1), ("C", 0.05, 0), ("eps", 0.45, 0.5)],
+)
+def test_iptw_requested_controls(synthetic, field, value, invalid):
+    ctx, frame = synthetic
+    options = {field: value}
+    result = _run(ctx, "iptw", truncate_quantiles=None, **options)
+    stabilized = options.get("stabilized", True)
+    ps = estimate_propensity_scores(frame.arm, frame[["x"]], C=options.get("C", 1.0))
+    eps = options.get("eps", 1e-6)
+    scores = np.clip(ps.propensity_scores, eps, 1 - eps)
+    weights = np.where(frame.arm, 1 / scores, 1 / (1 - scores))
+    treated = frame.arm == 1
+    expected = np.average(frame.y[treated], weights=weights[treated]) - np.average(
+        frame.y[~treated], weights=weights[~treated]
+    )
+    diagnostics = result["weighting"]
+    assert diagnostics["stabilized"] is stabilized
+    assert diagnostics["truncate_low"] is diagnostics["truncate_high"] is None
+    assert result["estimates"][0]["estimate"] == pytest.approx(expected)
+    if not stabilized:
+        assert result["estimates"][0]["method"] == "unstabilized_iptw_sandwich"
+    assert _dispatch(ctx, "iptw", **{field: invalid})["status"] == "error"
+
+
+def test_propensity_seed_egress_and_bounds(synthetic):
+    ctx, _ = synthetic
+    result = _run(ctx, "psm", random_state=99_999)
+    assert result["matching"]["seed"] == 99_999
+    repeat = _run(ctx, "psm", random_state=99_999)["estimates"][0]
+    assert result["estimates"][0]["estimate"] == repeat["estimate"]
+    for kind in ("psm", "iptw"):
+        for seed in (100_000, 10**9, 2**31 - 1, 2**32 - 1, True, 7.0, None):
+            assert (
+                _dispatch(ctx, kind, random_state=seed)["error_code"]
+                == "pe_invalid_arguments"
+            )
+
+
+def test_iptw_stabilization_changes_imbalanced_ess(synthetic):
+    ctx, _ = synthetic
+    rng = np.random.default_rng(19)
+    x = rng.normal(size=300)
+    arm = rng.binomial(1, 1 / (1 + np.exp(1.3 - 0.9 * x)))
+    pd.DataFrame(dict(arm=arm, x=x, y=arm + x + rng.normal(size=len(x)))).to_parquet(
+        ctx.workspace / "tables/synthetic.parquet", index=False
+    )
+    stable = _run(ctx, "iptw", truncate_quantiles=None)["weighting"]
+    raw = _run(ctx, "iptw", truncate_quantiles=None, stabilized=False)["weighting"]
+    assert stable["ess"] > raw["ess"]
