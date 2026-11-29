@@ -62,6 +62,8 @@
   Inherited changes cover 560 `norepi60` rows across 80 stays, 30 `dobu60` rows across fewer than 10 stays, and fewer than 10 rows and stays each for `dopa60` and `epi60`. The hourly and maximum-rate digests match the base.
   The dose changes propagate to 550 `sofa_cardio` and 550 `sofa2_cardio` rows across 60 stays each, 600 `sofa` rows across 20 stays, and 700 `sofa2` rows across 20 stays. Both Sepsis-3 variants and the circulatory event and failure outputs match the base digest.
 
+- Enforce registered per-row bounds after unit conversion on native loads (S2995). Earlier behavior remains reproducible with EasyICU 0.1.5.
+
 - `circ_event@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `circ_failure@v1 → @v2`: inherits `norepi_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `dobu60@v1 → @v2`: inherits `dobu_rate@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
@@ -87,7 +89,7 @@
 
 - `nsaid@v1 → @v2`: MIMIC-IV adds dose-confirmed systemic eMAR NSAID administration alongside ICU ketorolac, MIMIC-IV eMAR and mimic-code NSAID vocabulary (c7e07560). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier).
 
-- `anion_gap@v1 → @v2`: uses measured MIMIC-IV chemistry and complete native-draw panels for MIMIC-III and eICU, [mimic-code chemistry](https://github.com/MIT-LCP/mimic-code/blob/c7e07560/mimic-iv/concepts_postgres/measurement/chemistry.sql) and [eICU lab](https://eicu.mit.edu/eicutables/lab/). SICdb panel pairing pending validation. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
+- `anion_gap@v1 → @v2`: uses measured MIMIC-IV chemistry and complete native-draw panels for MIMIC-III and eICU, [mimic-code chemistry](https://github.com/MIT-LCP/mimic-code/blob/c7e07560/mimic-iv/concepts_postgres/measurement/chemistry.sql) and [eICU lab](https://eicu.mit.edu/eicutables/lab/). SICdb pairs blood-gas analyzer sodium, chloride and bicarbonate at the exact offset without potassium. HiRID pairs sodium, chloride and arterial bicarbonate at the exact observation offset, rejecting conflicts before applying component bounds. Both keep the hourly maximum potassium-free gap from eligible samples (user S2994). Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `ca@v1 → @v2`: normalizes eICU total calcium to mg/dL before bounds, [eICU lab units](https://eicu.mit.edu/eicutables/lab/) and ricu 0.6.3. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 - `corrected_calcium@v1 → @v2`: inherits `ca@v2` (input correction); own rule unchanged. Results computed with @v1 are reproducible with EasyICU 0.1.5 (or earlier)
 

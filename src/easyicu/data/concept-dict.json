@@ -2069,6 +2069,18 @@
      ]
     }
    ],
+   "sic": [
+     {
+       "ids": [686, 683, 666], "table": "laboratory", "sub_var": "LaboratoryID",
+       "callback": "family_c_exact_gap"
+     }
+   ],
+   "hirid": [
+     {
+       "table": "observations", "sub_var": "variableid", "class_name": "hrd_itm",
+       "callback": "family_c_exact_gap"
+     }
+   ],
    "miiv": [
     {
      "ids": 50868,
