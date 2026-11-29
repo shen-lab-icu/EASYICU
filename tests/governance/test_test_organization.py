@@ -13,6 +13,7 @@ OWNER_DIRECTORIES = {
     "benchmarks",
     "conformance",
     "core",
+    "fulldata",
     "evo",
     "governance",
     "pi_engine",

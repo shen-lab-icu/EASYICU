@@ -14,8 +14,7 @@ def test_catalog_exposes_required_nested_fields():
     wm, sf = rows["pe_results_write_manuscript"], rows["pe_spec_freeze"]
     sp = sf["properties"]
     ep, sv = sp["endpoints"]["items"], sp["sensitivity_variants"]["items"]
-    assert "required" not in wm and len(sf["required"]) == 6
-    assert wm["properties"]["patch_sections"]["anyOf"][0]["minProperties"] == 1
+    assert wm["required"] == ["sections"] and len(sf["required"]) == 6
     assert wm["properties"]["sections"]["required"] == _SECS
     assert sp["outcome"]["required"] == sp["exposure"]["required"] == ["key"]
     assert sp["covariates"]["items"]["required"] == ["key"]

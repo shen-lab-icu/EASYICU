@@ -9,17 +9,20 @@ from __future__ import annotations
 import re
 import json
 import ast
+import os
 from math import isfinite
 import stat
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import suppress
 from functools import partial
+from inspect import signature
 from io import BytesIO
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Literal, TypeVar
 
 import pandas as pd
+from pyarrow.parquet import ParquetFile
 from pydantic import (
     BeforeValidator,
     Field,
@@ -57,6 +60,11 @@ from easyicu.research_agent.gates import (
 )
 from easyicu.research_agent.icu_rules import classify_variable
 from easyicu.research_agent.literature import LiteratureBundle
+from easyicu.research_agent.authority.filesystem import (
+    AnchoredDirectory,
+    AuthorityFilesystemError,
+)
+from easyicu.research_agent.methods import source_status
 from easyicu.research_agent.planning.population_compile import compile_population
 from easyicu.research_agent.planning.population_spec import PopulationSpec
 from easyicu.research_agent.planning.question_requirements import (
@@ -116,7 +124,7 @@ from .receipts import (
 )
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
-from .guard import safe_file_part
+from .guard import _identifier, safe_file_part
 from .validator_rules import read_rule
 from .validators import (
     _BIB,
@@ -133,6 +141,7 @@ from .validators import (
     _read_results,
     _results_unreadable,
 )
+from .validators import _unique_fields
 
 _CODE = "code/"
 _CONTEXT = "research_context"
@@ -223,6 +232,10 @@ class _Calibration(_NoParams):
 
 class _Completeness(_NoParams):
     plan: AnalysisPlan | None = None
+
+
+class _ManuscriptReview(_Completeness):
+    strategy: Literal["sections", "review"] = "sections"
 
 
 class _Literature(_NoParams):
@@ -458,7 +471,100 @@ _EVENT_ISSUES = {
 }
 
 
-def _events(params: _Summary, _ctx: ToolContext) -> ToolResult:
+_SOURCE_STATUS_FILE = "observation_semantics_audit.json"
+_SOURCE_AUDIT_ERRORS = (KeyError, OSError, ValueError, RecursionError)
+_SOURCE_STATUS = {
+    "binary_event_presence": source_status.reconcile_binary_event_presence,
+    "measurement_source_status": source_status.reconcile_measurement_source_status,
+    "conditional_event_time": source_status.reconcile_conditional_event_time,
+}
+
+
+def _source_audits(ctx):
+    try:
+        record = json.loads(
+            _read(ctx.private_dir, _SOURCE_STATUS_FILE),
+            object_pairs_hook=_unique_fields,
+            parse_float=_finite_float,
+            parse_constant=_finite_float,
+        )
+    except FileNotFoundError:
+        return {}
+    audits = TypeAdapter(dict[str, dict[str, Any]]).validate_python(
+        record["observation_semantics_audit"] if isinstance(record, dict) else None
+    )
+    if "table_path" not in record:
+        return audits
+    upgraded = {}
+    for strategy, audit in audits.items():
+        columns = {k: v for k, v in audit.items() if k.endswith("_column")}
+        key = canonical_json([record["table_path"], strategy, columns])
+        upgraded[key] = dict(audit, status_table=record["status_table"])
+    return upgraded
+
+
+def _source_status(summary, ctx) -> ToolResult:
+    from .tools_results import _workspace_lock
+
+    strategy = summary["strategy"]
+    reconcile = _SOURCE_STATUS[strategy]
+    table_path = TypeAdapter(str).validate_python(summary["table_path"], strict=True)
+    path = Path(_workspace_file(table_path, "tables", ".parquet"))
+    columns = TypeAdapter(dict[str, str]).validate_python(summary["columns"])
+    if "minimum_time" in columns or any(map(_identifier, columns.values())):
+        raise ValueError("Invalid source status columns.")
+    options = {}
+    if "minimum_time" in summary:
+        options["minimum_time"] = TypeAdapter(FiniteFloat).validate_python(
+            summary["minimum_time"]
+        )
+    signature(reconcile).bind(None, **columns, **options)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
+    result = None
+    try:
+        with SecureDirectory(ctx.workspace / path.parent) as directory:
+            fd = directory.open(path.name, flags)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise ValueError("Expected a private regular table file.")
+                with os.fdopen(fd, "rb", closefd=False) as handle:
+                    projected = ParquetFile(handle).read(columns=list(columns.values()))
+            finally:
+                os.close(fd)
+        frame = projected.to_pandas(ignore_metadata=True)
+        result = reconcile(frame, **columns, **options)
+    finally:
+        private = ctx.private_dir
+        if private is not None:
+            with _workspace_lock(private), AnchoredDirectory.open(private) as directory:
+                audits = {}
+                with suppress(*_SOURCE_AUDIT_ERRORS):
+                    audits = _source_audits(ctx)
+                key = canonical_json([path.as_posix(), strategy, columns])
+                if result is not None:
+                    rows = json.loads(result.status_table.to_json(orient="records"))
+                    audits[key] = dict(result.audit, status_table=rows)
+                if result is not None or audits.pop(key, None) is not None:
+                    payload = json.dumps({"observation_semantics_audit": audits})
+                    directory.replace_bytes(_SOURCE_STATUS_FILE, payload.encode())
+    counts = {
+        re.sub(r"\W+", "_", row.source_status) + "_n": row.count
+        for row in result.status_table.itertuples(index=False)
+    }
+    return ToolResult(status="ok", summary="Source status reconciled.", data=counts)
+
+
+def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
+    if params.summary.keys() & {"strategy", "table_path"}:
+        try:
+            return _source_status(params.summary, ctx)
+        except (*_SOURCE_AUDIT_ERRORS, TypeError, AuthorityFilesystemError):
+            return ToolResult(
+                status="error",
+                error_code="pe_source_status_contradiction",
+                summary="Could not reconcile the declared source status.",
+            )
     summary = summarize_step_scientific_semantics(params.summary)
     fix = "Reconcile event presence and conditional timing with the recorded source semantics."
     observations = params.summary.get("observation_semantics_audit")
@@ -931,6 +1037,50 @@ def _completeness(
                 "Complete the required reporting section with evidence-backed prose.",
                 f"{_MANUSCRIPT}#{item.section}",
             )
+
+
+def _manuscript_review(params: _ManuscriptReview, ctx: ToolContext) -> ToolResult:
+    if params.strategy == "sections":
+        return _manuscript(_completeness, params, ctx)
+
+    from . import tools_results
+    from .validators import _MAX_TEXT_BYTES, _unique_fields
+
+    def read(path: str) -> bytes:
+        with tools_results._open_artifact(ctx.workspace, path) as handle:
+            data = handle.read(_MAX_TEXT_BYTES + 1)
+        if len(data) > _MAX_TEXT_BYTES:
+            raise ValueError("Oversized review evidence")
+        return data
+
+    try:
+        data = json.loads(read(_RESULTS), object_pairs_hook=_unique_fields)
+        document = tools_results.ResultsDocument.model_validate(
+            data, strict=True, context={"min_cell": ctx.config.min_cell}
+        )
+        bibliography = False
+        with suppress(FileNotFoundError, UnicodeDecodeError):
+            valid, entries = tools_results._parse_bibtex(read(_BIB).decode("utf-8"))
+            bibliography = valid and bool(entries)
+        review = tools_results._advisory_review(
+            document, tools_results._analysis_status(document, ctx), ctx, bibliography
+        )
+    except (OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError):
+        return ToolResult(
+            status="ok",
+            summary="Recorded evidence could not be reviewed.",
+            data={"advisory_review": None, "findings": []},
+        )
+    report = review.model_dump(exclude={"counts"})
+    report["critiques"] = {
+        c["reviewer"]: {**c, "comments": {f["topic"]: f for f in c["comments"]}}
+        for c in report["critiques"]
+    }
+    return ToolResult(
+        status="ok",
+        summary="Reviewed recorded scientific evidence.",
+        data={"advisory_review": report, "findings": []},
+    )
 
 
 def _unknown_citation():
@@ -1477,6 +1627,12 @@ def _record_inputs(name, ctx, notes):
                 errors=[type(exc).__name__],
             )
         return {"audit": audit}
+    audits = {}
+    if name == "event_semantics" and ctx.private_dir is not None:
+        try:
+            audits = _source_audits(ctx)
+        except _SOURCE_AUDIT_ERRORS:
+            raise _MissingRecord("R3 aggregate audit (G4b)") from None
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
@@ -1565,11 +1721,19 @@ def _record_inputs(name, ctx, notes):
                         record = None
                     bound = record and record["generation"] == generation
                     if name == "event_semantics":
+                        if audits:
+                            existing = flow.get("observation_semantics_audit")
+                            if existing is not None and not isinstance(existing, dict):
+                                raise _MissingRecord("R3 aggregate audit (G4b)")
+                            merged = {**(existing or {}), **audits}
+                            flow = {**flow, "observation_semantics_audit": merged}
                         if not bound:
                             flow.pop("population_context_audit", None)
                         return {"summary": flow}
                     if bound and isinstance(audit := flow.get(_AUDIT_SLOT[name]), dict):
                         return {"_audit": audit}
+        elif audits:
+            return {"summary": {"observation_semantics_audit": audits}}
         raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
     build = _need(latest or None, producer or "pe_data_build_table")
@@ -1857,166 +2021,36 @@ def _tool(
 
 
 TOOLS = (
-    _tool(
-        "coercion",
-        "Review numeric coercion loss and boolean reductions in a script.",
-        _Script,
-        partial(_script, _coercion),
-    ),
-    _tool(
-        "single_imputation",
-        "Review silent single-value imputation in a script.",
-        _Script,
-        partial(_script, _imputation),
-    ),
-    _tool(
-        "aggregations",
-        "Review clinical variable aggregation and zero fills.",
-        _ContextScript,
-        partial(_script, _aggregations),
-    ),
-    _tool(
-        "nominal_groups",
-        "Review categorical coding of nominal groups in models.",
-        _ContextScript,
-        partial(_script, _nominal),
-    ),
-    _tool(
-        "method_compatibility",
-        "Compare a script's estimators with the recorded variable metadata.",
-        _ContextScript,
-        partial(_script, _method),
-    ),
-    _tool(
-        "interval_method",
-        "Review interval labeling against the calculation in a script.",
-        _Script,
-        partial(_script, _interval),
-    ),
-    _tool(
-        "event_semantics",
-        "Review aggregate event presence and timing receipts.",
-        _Summary,
-        _events,
-    ),
-    _tool(
-        "physiologic_zeros",
-        "Review the recorded physiological zero disclosure.",
-        _Context,
-        _zeros,
-    ),
-    _tool(
-        "trajectory",
-        "Review fixed-window trajectory imputation and future leakage in a script.",
-        _ContextScript,
-        _trajectory_tool,
-    ),
-    _tool(
-        "target_trial",
-        "Review a trial protocol against population and source bindings.",
-        _Trial,
-        _trial,
-    ),
-    _tool(
-        "robustness_independence",
-        "Review whether sensitivity variants can differ from the primary specification.",
-        _Variants,
-        _independence,
-    ),
-    _tool(
-        "method_definitions",
-        "Compare manuscript definitions with recorded thresholds and windows.",
-        _Context,
-        partial(_manuscript, _definitions),
-    ),
-    _tool(
-        "calibration_direction",
-        "Compare manuscript calibration direction with recorded estimates.",
-        _Calibration,
-        partial(_manuscript, _calibration),
-    ),
-    _tool(
-        "sensitivity_counts",
-        "Compare manuscript sensitivity counts with independent estimated variants.",
-        _Panel,
-        partial(_manuscript, _sensitivity),
-    ),
-    _tool(
-        "reader_labels",
-        "Review reader-facing labels and category definitions.",
-        _Labels,
-        partial(_manuscript, _reader_labels),
-    ),
+    _tool("coercion", "Review numeric coercion loss and boolean reductions in a script.", _Script, partial(_script, _coercion)),
+    _tool("single_imputation", "Review silent single-value imputation in a script.", _Script, partial(_script, _imputation)),
+    _tool("aggregations", "Review clinical variable aggregation and zero fills.", _ContextScript, partial(_script, _aggregations)),
+    _tool("nominal_groups", "Review categorical coding of nominal groups in models.", _ContextScript, partial(_script, _nominal)),
+    _tool("method_compatibility", "Compare a script's estimators with the recorded variable metadata.", _ContextScript, partial(_script, _method)),
+    _tool("interval_method", "Review interval labeling against the calculation in a script.", _Script, partial(_script, _interval)),
+    _tool("event_semantics", "Review aggregate event presence and timing receipts.", _Summary, _events),
+    _tool("physiologic_zeros", "Review the recorded physiological zero disclosure.", _Context, _zeros),
+    _tool("trajectory", "Review fixed-window trajectory imputation and future leakage in a script.", _ContextScript, _trajectory_tool),
+    _tool("target_trial", "Review a trial protocol against population and source bindings.", _Trial, _trial),
+    _tool("robustness_independence", "Review whether sensitivity variants can differ from the primary specification.", _Variants, _independence),
+    _tool("method_definitions", "Compare manuscript definitions with recorded thresholds and windows.", _Context, partial(_manuscript, _definitions)),
+    _tool("calibration_direction", "Compare manuscript calibration direction with recorded estimates.", _Calibration, partial(_manuscript, _calibration)),
+    _tool("sensitivity_counts", "Compare manuscript sensitivity counts with independent estimated variants.", _Panel, partial(_manuscript, _sensitivity)),
+    _tool("reader_labels", "Review reader-facing labels and category definitions.", _Labels, partial(_manuscript, _reader_labels)),
     _tool(
         "manuscript_completeness",
-        "Review manuscript sections and structured abstract completeness.",
-        _Completeness,
-        partial(_manuscript, _completeness),
+        "Section+structured abstract. See invalid_fields",
+        _ManuscriptReview,
+        _manuscript_review,
     ),
-    _tool(
-        "literature_completeness",
-        "Review citation keys and bibliographic integrity.",
-        _Literature,
-        partial(_manuscript, _literature),
-    ),
-    _tool(
-        "reporting_checklist",
-        "Review open items in the applicable reporting checklists.",
-        _Checklist,
-        partial(_manuscript, _checklist),
-    ),
-    _tool(
-        "figure_privacy",
-        "Review aggregate plot data and visible annotations for disclosure issues.",
-        _FigurePrivacy,
-        _figure_privacy,
-    ),
-    _tool(
-        "figure_reconciliation",
-        "Reconcile plotted aggregate values with a bound results table.",
-        _FigureSource,
-        _figure_source,
-    ),
-    _tool(
-        "figure_boundaries",
-        "Review the recorded figure and panel claim boundaries.",
-        _Boundaries,
-        _boundaries,
-    ),
-    _tool(
-        "visual_qa",
-        "Review editable SVG text layout and expected annotations.",
-        _Visual,
-        _visual,
-    ),
-    _tool(
-        "question_requirements",
-        "Review recorded question requirements against the candidate plan.",
-        _Question,
-        _question,
-    ),
-    _tool(
-        "typed_requirement",
-        "Match a typed question part against recorded facts and verified gaps.",
-        _TypedRequirement,
-        _typed_requirement,
-    ),
-    _tool(
-        "requested_deliverables",
-        "Compare packaged products with explicitly requested and excluded documents.",
-        _Deliverables,
-        _deliverables,
-    ),
-    _tool(
-        "replication_claims",
-        "Review replication identification, source and deviation disclosures.",
-        _Replication,
-        partial(_manuscript, _replication),
-    ),
-    _tool(
-        "dictionary_drift",
-        "Compare the extraction dictionary fingerprint with analysis resources.",
-        _Dictionary,
-        _dictionary,
-    ),
+    _tool("literature_completeness", "Review citation keys and bibliographic integrity.", _Literature, partial(_manuscript, _literature)),
+    _tool("reporting_checklist", "Review open items in the applicable reporting checklists.", _Checklist, partial(_manuscript, _checklist)),
+    _tool("figure_privacy", "Review aggregate plot data and visible annotations for disclosure issues.", _FigurePrivacy, _figure_privacy),
+    _tool("figure_reconciliation", "Reconcile plotted aggregate values with a bound results table.", _FigureSource, _figure_source),
+    _tool("figure_boundaries", "Review the recorded figure and panel claim boundaries.", _Boundaries, _boundaries),
+    _tool("visual_qa", "Review editable SVG text layout and expected annotations.", _Visual, _visual),
+    _tool("question_requirements", "Review recorded question requirements against the candidate plan.", _Question, _question),
+    _tool("typed_requirement", "Match a typed question part against recorded facts and verified gaps.", _TypedRequirement, _typed_requirement),
+    _tool("requested_deliverables", "Compare packaged products with explicitly requested and excluded documents.", _Deliverables, _deliverables),
+    _tool("replication_claims", "Review replication identification, source and deviation disclosures.", _Replication, partial(_manuscript, _replication)),
+    _tool("dictionary_drift", "Compare the extraction dictionary fingerprint with analysis resources.", _Dictionary, _dictionary),
 )

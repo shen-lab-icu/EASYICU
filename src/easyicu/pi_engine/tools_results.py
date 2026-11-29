@@ -47,7 +47,6 @@ from easyicu.research_agent.reporting.manuscript_literature import (
 from easyicu.research_agent.reporting.manuscript_sections import (
     _assemble_scientific_sections,
     _ensure_section_heading,
-    manuscript_section_key,
     manuscript_section_specs,
 )
 from easyicu.research_agent.reporting.reporting_checklist import (
@@ -74,7 +73,7 @@ from .contracts import (
     ToolSpec,
 )
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unique_pairs, _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unsafe_text
 from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -117,10 +116,6 @@ _CLOSED_FENCE = re.compile(
     r"(?m)^ {0,3}(?:(`{3,})[^`\n]*\n(?s:.*?)^ {0,3}\1`*"
     r"|(~{3,})(?!~)[^\n]*\n(?s:.*?)^ {0,3}\2~*)[ \t]*$"
 )
-_REPAIR_BOUNDARY = re.compile(
-    r"(?m)^ {0,3}(?:#{1,2}(?=[ \t]|$)|`{3,}[^`\n]*$|~{3,}"
-    r"|(?!(?:#{1,6}|[-+*>])(?=[ \t]|$))\S[^\n]*\n {0,3}(?:=+|-+)[ \t]*$)"
-)
 
 
 class RecordResultsParams(BaseModel):
@@ -157,8 +152,7 @@ class ManuscriptSections(BaseModel):
 
 class WriteManuscriptParams(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    sections: ManuscriptSections | None = None
-    patch_sections: dict[str, str] | None = Field(default=None, min_length=1)
+    sections: ManuscriptSections
     citation_keys: list[str] = Field(default_factory=list, description="Keys from the offline literature tool.")
     literature: LiteratureBundle | None = Field(default=None, description="An existing reviewed literature bundle.")
     authors: list[str] = Field(default_factory=list)
@@ -167,7 +161,6 @@ class WriteManuscriptParams(BaseModel):
 
 class _SectionCheckpoint(WriteManuscriptParams):
     sections: ManuscriptSections
-    patch_sections: None = None
     rendered: ManuscriptSections
 
     def model_post_init(self, __context: Any) -> None:
@@ -1146,6 +1139,9 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         review = critiques[reviewer]
         data = dict(reviewer=reviewer, severity=severity, topic=topic, message=message)
         source = _RESULTS if reviewer == "statistician" else "receipts/run_receipt.json"
+        source = {"reproducibility": "engine_identity.json", "literature": _BIB}.get(
+            topic, source
+        )
         review.comments.append(ReviewComment(**data, evidence_refs=[source]))
         counts[severity] += 1
 
@@ -1194,49 +1190,7 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
 
 
 def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolResult:
-    patch = params.patch_sections
-    specs = {spec.key: spec for spec in manuscript_section_specs()}
-    if patch is not None and params.model_fields_set - {"patch_sections"}:
-        return _error("invalid_manuscript_patch", "Supply only patch_sections.")
-    if patch and "conclusions" in patch and "conclusion" not in patch:
-        patch = dict(patch)
-        patch["conclusion"] = patch.pop("conclusions")
-    if (params.sections is None) == (patch is None) or set(patch or ()) - specs.keys():
-        return _error("invalid_manuscript_patch", "Invalid draft or patch selection.")
-    repairs = {}
-    for key, raw in (patch or {}).items():
-        body = "\n".join(raw.splitlines()).strip()
-        first, _, rest = body.partition("\n")
-        if key == "title":
-            rendered = _ensure_section_heading(specs[key], body)
-            text = rendered.partition("\n")[0].strip("# \t")
-            scan = rest if first.startswith(("# ", "#\t")) else body
-            if first.startswith(("```", "~~~")):
-                scan = first
-        else:
-            heading = re.fullmatch(r"##[ \t]+(.+?)(?:[ \t]+#+)?", first)
-            if heading and manuscript_section_key(heading[1]) == key:
-                body = rest.strip()
-            scan = text = body
-            rendered = f"## {specs[key].section_name}\n\n{body}"
-        if len(raw.encode(errors="replace")) > 64_000 or not text:
-            return _error("invalid_manuscript_patch", "Invalid section repair prose.")
-        if _REPAIR_BOUNDARY.search(_CLOSED_FENCE.sub("\n", scan)):
-            return _error("invalid_manuscript_patch", "Invalid section repair prose.")
-        repairs[key] = rendered
-
     with _workspace_lock(ctx.workspace):
-        previous = {}
-        if patch:
-            try:
-                with _open_artifact(ctx.workspace, _SECTION_CHECKPOINT) as handle:
-                    snapshot = json.load(handle, object_pairs_hook=_unique_pairs)
-                saved = _SectionCheckpoint.model_validate(snapshot)
-                params, previous = saved, saved.rendered.model_dump()
-            except (*_IO_ERRORS, ValueError):
-                return _error(
-                    "invalid_section_checkpoint", "A valid draft is required."
-                )
         try:
             document = _read_results(ctx)
         except (*_IO_ERRORS, ValueError):
@@ -1245,22 +1199,16 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                 "Record a valid aggregate results document before rendering.",
             )
         try:
-            prose = params.sections.model_dump() | (patch or {})
-            selected = prose if patch is None else patch
-            sections = repairs or {
-                key: _ensure_section_heading(specs[key], prose[key]) for key in selected
+            prose = params.sections.model_dump()
+            sections = {
+                spec.key: _ensure_section_heading(spec, prose[spec.key])
+                for spec in manuscript_section_specs()
             }
-            sections.update(
-                {key: value for key, value in previous.items() if key not in selected}
-            )
             coverage = _analysis_status(document, ctx)
             if gaps := _missing_primary_endpoints(prose, ctx):
                 coverage["missing_primary_endpoints"] = gaps
-            if "methods" in selected:
-                sections["methods"] += _recorded_methods(document, ctx, coverage)
-            if "limitations" in selected and (
-                label := bound_source_info(ctx.source)[1]
-            ):
+            sections["methods"] += _recorded_methods(document, ctx, coverage)
+            if label := bound_source_info(ctx.source)[1]:
                 sections["limitations"] += (
                     f"\n\nBound data source: {label}; generalizability is limited to this source."
                 )
@@ -1322,6 +1270,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     payloads = (markdown_payload.encode("utf-8"), rendered.pdf_path.read_bytes(), bibtex.encode("utf-8"))
                     checkpoint = params.model_dump(mode="json")
                     checkpoint.update(sections=prose, rendered=sections)
+                    _SectionCheckpoint.model_validate(checkpoint)
                     artifacts = dict(zip(_MANUSCRIPT, payloads, strict=True))
                     artifacts[_SECTION_CHECKPOINT] = _json_bytes(checkpoint)
                     for relative in artifacts:
@@ -1608,20 +1557,14 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
 
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
-        "pe_results_record",
-        "results",
-        "Aggregate results. Append upserts. Replace uses given sections, even empty ones. First needs question and database.",
-        RecordResultsParams,
-        _record,
-        mutating=True,
+        "pe_results_record", "results",
+        "Aggregate results. Append upserts. Replace uses given sections, even empty. First needs question/database.",
+        RecordResultsParams, _record, mutating=True,
     ),
     ToolSpec(
-        "pe_results_write_manuscript",
-        "results",
-        "Render manuscript Markdown, PDF and BibTeX from section prose and saved aggregate results.",
-        WriteManuscriptParams,
-        _write_manuscript,
-        mutating=True,
+        "pe_results_write_manuscript", "results",
+        "Render section prose (Markdown/PDF/BibTeX) from saved aggregate results.",
+        WriteManuscriptParams, _write_manuscript, mutating=True,
     ),
     ToolSpec(
         "pe_literature_search",
@@ -1631,12 +1574,8 @@ TOOLS: tuple[ToolSpec, ...] = (
         _search_literature,
     ),
     ToolSpec(
-        "pe_export_package",
-        "export",
-        "Write a SHA-256 and size inventory of final deliverables. Supply any aggregate exposure or outcome "
-        "summaries and interval metadata absent from the results document.",
-        ExportPackageParams,
-        _export,
-        mutating=True,
+        "pe_export_package", "export",
+        "Final deliverables + SHA-256/size inventory. Fill gaps in aggregate results: exposure/outcome summaries, interval metadata.",
+        ExportPackageParams, _export, mutating=True,
     ),
 )

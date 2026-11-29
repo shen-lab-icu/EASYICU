@@ -178,6 +178,7 @@ def test_reader_binds_newest_build_for_path_and_checks_schema(synthetic):
 
 def test_default_build_records_admission(synthetic):
     # S2805/LB-16 (rvg4bb2 BLOCKER supersedes g4bb1 legacy layout)
+    # S2805/LB-16 (rvg4bb2 BLOCKER supersedes g4bb1 legacy layout)
     result = receipts.dispatch_recorded(
         BUILD, {"name": "legacy", "concepts": [{"key": "age"}]}, synthetic
     )

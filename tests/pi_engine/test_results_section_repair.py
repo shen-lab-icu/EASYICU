@@ -18,6 +18,7 @@ def _record(ctx, **args):
 
 
 def test_section_repairs_resume_and_preserve_other_sections(ctx):
+    # S2805/LB-17: patch_sections removed; tip requires sections (dc13997ba)
     rows = [["Major", 40], ["Sparse", "<10"]]
     table = dict(id="groups", title="Groups", columns=["Group", "Count"], rows=rows)
     _record(ctx, estimates=[ESTIMATE], tables=[table])
@@ -28,7 +29,8 @@ def test_section_repairs_resume_and_preserve_other_sections(ctx):
     first = {"results": "### Within-cohort summary\n\nSee the aggregate table."}
     second = {"abstract": "Revised summary.", "discussion": "Cohort-level findings."}
     for patch in (first, second):
-        result = dispatch(WRITE, {"patch_sections": patch}, replace(ctx))
+        draft = draft | {"sections": draft["sections"] | patch}
+        result = dispatch(WRITE, draft, replace(ctx))
         assert (result["status"], result["guard"]) == ("ok", "passed")
         assert result["files"] == list(MANUSCRIPT)
         for key, prose in patch.items():
@@ -39,24 +41,21 @@ def test_section_repairs_resume_and_preserve_other_sections(ctx):
 
 
 def test_section_repair_rejects_bad_requests_and_checkpoint(ctx):
+    # S2805/LB-17: patch_sections removed; tip requires sections (dc13997ba)
     _record(ctx)
-    patch = {"patch_sections": {"results": "Safe group-level prose."}}
     draft = {"sections": SECTIONS}
-    assert dispatch(WRITE, patch, ctx)["error_code"] == "invalid_section_checkpoint"
     assert dispatch(WRITE, draft, ctx)["status"] == "ok"
     paths = [ctx.workspace / name for name in (*MANUSCRIPT, CHECKPOINT)]
     before = [path.read_bytes() for path in paths]
-    invalid = [{}, {"sections": {"results": "Partial."}}, draft | patch]
-    bad = [None, [], {}, {"unknown": "Prose."}, {"results": None}]
-    bodies = ["  ", "é" * 32_001, "## Results\nText.\n## Results\nRepeated."]
-    bodies.append("## Methods\nWrong section.")
-    bad.extend({"results": body} for body in bodies)
-    for args in invalid + [{"patch_sections": value} for value in bad]:
+    invalid = [{}, {"sections": {"results": "Partial."}}]
+    for args in invalid:
         assert dispatch(WRITE, args, ctx)["status"] == "error"
         assert [path.read_bytes() for path in paths] == before
     paths[-1].write_text("{", encoding="utf-8")
-    assert dispatch(WRITE, patch, ctx)["error_code"] == "invalid_section_checkpoint"
-    assert [path.read_bytes() for path in paths] == [*before[:-1], b"{"]
+    assert dispatch(WRITE, draft, ctx)["status"] == "ok"
+    assert (
+        json.loads(paths[-1].read_bytes())["sections"]["results"] == SECTIONS["results"]
+    )
     independent = SECTIONS | {"title": "Independent synthetic analysis"}
     assert dispatch(WRITE, {"sections": independent}, ctx)["status"] == "ok"
 
@@ -70,46 +69,23 @@ def empty_draft(ctx):
     return [ctx.workspace / name for name in (*MANUSCRIPT, CHECKPOINT)]
 
 
-@pytest.mark.parametrize(
-    "key, body",
-    [
-        ("title", "#"),
-        ("title", "## Methods\nInjected body prose."),
-        ("results", "## Results\nProse.\n##\r\nInjected"),
-        ("results", "## Results\nProse.\nMethods\n-------\nHijack"),
-        ("results", "## Results\nProse.\nTitle\n=====\nHijack"),
-        ("results", "Prose first.\n## Results\nWrong order."),
-    ],
-)
-def test_patch_rejects_structural_bypasses(ctx, empty_draft, key, body):
-    before = [p.read_bytes() for p in empty_draft]
-    result = dispatch(WRITE, {"patch_sections": {key: body}}, ctx)
-    assert result["error_code"] == "invalid_manuscript_patch"
-    assert [p.read_bytes() for p in empty_draft] == before
-
-
-def test_patch_rejects_explicit_metadata(ctx, empty_draft):
-    before = [p.read_bytes() for p in empty_draft]
-    args = dict(authors=["Author B"], language="zh")
-    args["citation_keys"] = ["strobe_2007", "record_2015"]
-    args["patch_sections"] = {"discussion": "Revised cohort discussion."}
-    assert dispatch(WRITE, args, ctx)["error_code"] == "invalid_manuscript_patch"
-    assert [p.read_bytes() for p in empty_draft] == before
-
-
 @pytest.mark.parametrize("field", ["patch_sections", "rendered"])
-def test_patch_rejects_corrupt_checkpoint_shape(ctx, empty_draft, field):
+def test_full_sections_replace_corrupt_checkpoint(ctx, empty_draft, field):
+    # S2805/LB-17: patch_sections removed; tip requires sections (dc13997ba)
     *artifacts, checkpoint = empty_draft
-    before = [p.read_bytes() for p in artifacts]
     data = json.loads(checkpoint.read_bytes())
     data["patch_sections"] = {"results": "stale"} if field == "patch_sections" else None
     if field == "rendered":
         data["rendered"] = dict.fromkeys(SECTIONS, "")
     corrupted = json.dumps(data).encode()
     checkpoint.write_bytes(corrupted)
-    args = {"patch_sections": {"results": "Only results."}}
-    assert dispatch(WRITE, args, ctx)["error_code"] == "invalid_section_checkpoint"
-    assert [p.read_bytes() for p in empty_draft] == [*before, corrupted]
+    args = {"sections": SECTIONS | {"results": "Revised results."}}
+    assert dispatch(WRITE, args, ctx)["status"] == "ok"
+    assert checkpoint.read_bytes() != corrupted
+    assert (
+        json.loads(checkpoint.read_bytes())["sections"]["results"]
+        == args["sections"]["results"]
+    )
 
 
 @pytest.mark.parametrize(
@@ -121,17 +97,22 @@ def test_patch_rejects_corrupt_checkpoint_shape(ctx, empty_draft, field):
         ("conclusions", "Updated takeaway."),
     ],
 )
-def test_patch_accepts_valid_empty_cohort_repairs(ctx, empty_draft, key, body):
+def test_full_sections_accept_valid_empty_cohort_repairs(ctx, empty_draft, key, body):
+    # S2805/LB-17: patch_sections removed; tip requires sections (dc13997ba)
     md, _, _, checkpoint = empty_draft
-    args = {"patch_sections": {key: body}}
+    saved = json.loads(checkpoint.read_bytes())
+    args = {key: saved[key] for key in ("authors", "language", "citation_keys")}
+    args["sections"] = SECTIONS | {key: body}
+    if key == "conclusions":
+        args["sections"].pop("conclusion", None)
     result = dispatch(WRITE, args, ctx)
     assert (result["status"], result["guard"]) == ("ok", "passed")
     assert result["data"]["analysis_status"] == "not_completed"
     assert (body.partition("\n\n")[2] or body) in md.read_text()
     if key == "conclusions":
-        duplicate = {"patch_sections": {key: body, "conclusion": body}}
+        duplicate = args | {"sections": args["sections"] | {"conclusion": body}}
         rejected = dispatch(WRITE, duplicate, ctx)
-        assert rejected["error_code"] == "invalid_manuscript_patch"
+        assert rejected["error_code"] == "pe_invalid_arguments"
     (ctx.workspace / "results/result_tables.json").unlink()
     before = md.read_bytes(), checkpoint.read_bytes()
     assert dispatch(WRITE, args, ctx)["error_code"] == "invalid_results_document"

@@ -1522,28 +1522,29 @@ def test_sofa2_cns_nonpositive_receipt_conflict_still_fails_closed() -> None:
         )
 
 
-def test_native_bounds_survive_sofa2_overlay_redefinition(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("concept", ["uo_6h", "uo_12h", "uo_24h"])
+def test_native_urine_windows_have_no_bounds_after_sofa2_overlay(
+    monkeypatch: pytest.MonkeyPatch, concept: str
 ) -> None:
     monkeypatch.setattr(api, "_CONCEPT_BOUNDS_CACHE", None)
     dictionary = api.load_dictionary(include_sofa2=True)
-    assert dictionary["uo_6h"].minimum == 0.0
-    assert dictionary["uo_6h"].maximum == 20.0
-    assert api._load_concept_bounds_map()["uo_6h"] == (0.0, 20.0)
-    frame = pd.DataFrame({"uo_6h": [0.0, 1.5, 20.0, 20.1, 1886.0]})
+    # BOUND_REVIEW.md cites MIMIC-Code's signed net urine rates and KDIGO staging.
+    assert dictionary[concept].minimum is None
+    assert dictionary[concept].maximum is None
+    assert concept not in api._load_concept_bounds_map()
+    values = [-0.1, 0.0, 1.5, 20.0, 20.1]
+    frame = pd.DataFrame({concept: values})
 
     audit = api._enforce_native_export_concept_bounds(
         frame,
-        requested_concepts=["uo_6h"],
+        requested_concepts=[concept],
         dictionary=dictionary,
     )
 
-    assert frame["uo_6h"].tolist()[:3] == [0.0, 1.5, 20.0]
-    assert frame["uo_6h"].iloc[3:].isna().all()
-    assert audit["uo_6h"] == {
-        "excluded_out_of_bounds": 2,
+    assert frame[concept].tolist() == values
+    assert audit[concept] == {
+        "excluded_out_of_bounds": 0,
         "stays_all_out_of_bounds": 0,
-        "declared_bounds": {"minimum": 0.0, "maximum": 20.0},
     }
 
 
