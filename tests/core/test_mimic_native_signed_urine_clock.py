@@ -6,7 +6,7 @@ import pytest
 from easyicu.api import load_concepts
 
 
-def write_stay(tmp_path, origin):
+def write_stay(tmp_path, origin, *, days=2):
     pd.DataFrame(
         {
             "icustay_id": [1],
@@ -14,8 +14,8 @@ def write_stay(tmp_path, origin):
             "subject_id": [1],
             "dbsource": ["metavision"],
             "intime": [origin],
-            "outtime": [origin + pd.Timedelta(days=2)],
-            "los": [2.0],
+            "outtime": [origin + pd.Timedelta(days=days)],
+            "los": [float(days)],
         }
     ).to_parquet(tmp_path / "icustays.parquet", index=False)
 
@@ -96,3 +96,35 @@ def test_mixed_strings_net_only_equal_instants(tmp_path):
     assert (
         availability["urine"].note == "Excluded 2 urine rows with unparseable clocks."
     )
+
+
+@pytest.mark.parametrize("late", [True, False], ids=["adjacent-ns", "odd-epoch-us"])
+def test_mixed_clock_precision(tmp_path, late):
+    ns = pd.Timedelta(1, unit="ns")
+    if late:
+        origin = pd.Timestamp("2163-03-04 10:09:08.234567")
+        stamp = origin + pd.Timedelta(days=128, nanoseconds=1_001)
+        clocks = [stamp.isoformat(), (stamp + ns).isoformat()]
+        clocks.append(str((stamp - ns).value // 1_000))
+        items, volumes = [226559] * 3, [11.0, 17.0, 23.0]
+        expected = [23.0, 11.0, 17.0]
+        minute, available = 128 * 24 * 60, 128 * 24
+    else:
+        origin = pd.Timestamp("2257-03-04 10:09:08.234567")
+        elapsed_ns = 73_000_002_000
+        stamp = origin + elapsed_ns * ns
+        micros = stamp.value // 1_000
+        assert micros > 2**53 and micros % 2 == 1
+        clocks = [stamp.isoformat(), str(micros), str((elapsed_ns + 1_000) / 3.6e12)]
+        items, volumes = [227489, 227488, 226559], [70.0, 8.0, 23.0]
+        expected = [62.0, 23.0]
+        minute, available = 1, 73 / 3600
+    write_stay(tmp_path, origin, days=200)
+    events = pd.DataFrame({"itemid": items, "value": volumes, "charttime": clocks})
+    events = events.assign(
+        icustay_id=1, hadm_id=1, subject_id=1, iserror=0.0, valueuom="mL"
+    )
+    frame = load_projected_urine(tmp_path, events)
+    assert frame.urine.tolist() == expected
+    assert frame.charttime.tolist() == pytest.approx([minute / 60] * len(expected))
+    assert frame._urine_available_at.tolist() == [available] * len(expected)

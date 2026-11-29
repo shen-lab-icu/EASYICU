@@ -5451,21 +5451,22 @@ class ConceptResolver:
                             intime_map['intime'] = intime_map['intime'].dt.tz_localize(None)
 
                         frame = frame.merge(intime_map, on='icustay_id', how='left')
-                        time_values = pd.to_datetime(frame[source_index_column], errors='coerce')
+                        clock, lag = source_index_column, "_urine_availability_lag_h"
+                        time_values = pd.to_datetime(frame[clock], errors="coerce")
                         if hasattr(time_values.dt, 'tz') and time_values.dt.tz is not None:
                             time_values = time_values.dt.tz_localize(None)
-                        rel_seconds = (time_values - frame['intime']).dt.total_seconds()
-                        exact_hours = rel_seconds / 3600.0
-                        rel_minutes = np.floor(rel_seconds / 60.0)
-                        frame[source_index_column] = (
-                            exact_hours if native_mimic_urine else rel_minutes / 60.0
-                        )
-                        if '_urine_availability_lag_h' in frame:
+                        elapsed = time_values - frame["intime"]
+                        if native_mimic_urine:
+                            frame[clock] = elapsed.astype("timedelta64[ns]")
+                        else:
+                            rel_seconds = elapsed.dt.total_seconds()
+                            frame[clock] = np.floor(rel_seconds / 60.0) / 60.0
+                        if not native_mimic_urine and lag in frame:
                             # Minute clock for values (ricu; the source stamps are whole
                             # minutes), but availability may not precede the source record:
                             # the lag keeps the sub-minute ICU intime remainder (R7-F005).
-                            remainder = (exact_hours - frame[source_index_column]).fillna(0.0)
-                            frame['_urine_availability_lag_h'] = frame['_urine_availability_lag_h'] + remainder.to_numpy()
+                            remainder = rel_seconds / 3600.0 - frame[clock]
+                            frame[lag] = frame[lag] + remainder.fillna(0.0).to_numpy()
                         frame = frame.drop(columns=['intime'], errors='ignore')
                 except StorageIntegrityError:
                     raise
@@ -6850,6 +6851,7 @@ class ConceptResolver:
                 ),
                 keep_post_discharge=concept_name in POST_DISCHARGE_OUTCOME_CONCEPTS,
                 clip_icu_episode=not is_id_tbl_target,
+                preserve_relative_timedelta=native_mimic_urine,
             )
             if is_win_tbl_target and interval is not None and not (
                 _WINDOW_DURATION_COLUMNS | {f"{concept_name}_dur"}
@@ -6911,10 +6913,10 @@ class ConceptResolver:
 
             combined = retained_source_gaps(combined, id_columns, index_column)
         if native_mimic_urine and index_column in combined:
-            # Net on the full-precision native clock. Project to relative minutes
+            # Net on integer nanoseconds. Project to relative minutes
             # only after attaching receipts, since distinct totals can share a minute.
-            minutes = combined[index_column].to_numpy(dtype=float) * 60.0
-            combined[index_column] = np.floor(np.nextafter(minutes, np.inf)) / 60.0
+            minutes = combined[index_column] // pd.Timedelta(minutes=1)
+            combined[index_column] = minutes / 60.0
             combined.attrs["unparseable_urine_clocks"] = dropped_clocks
         from ..concept_output_sources import SPECIMEN_STATUS_OUTPUT_COLUMNS
 
@@ -7297,6 +7299,7 @@ class ConceptResolver:
         pre_admission_hours: Optional[float] = None,
         keep_post_discharge: bool = False,
         clip_icu_episode: bool = True,
+        preserve_relative_timedelta: bool = False,
     ) -> pd.DataFrame:
         """Align time column to ICU admission time as anchor (R ricu as_dt_min).
 
@@ -8119,7 +8122,9 @@ class ConceptResolver:
         # Durations already describe a relative axis. Converting them through
         # pd.to_datetime destroys valid values; join identifiers as above, then
         # enter the existing relative-hours path without subtracting admission.
-        if pd.api.types.is_timedelta64_dtype(data[index_column]):
+        is_timedelta = pd.api.types.is_timedelta64_dtype(data[index_column])
+        keep_timedelta = preserve_relative_timedelta and is_timedelta
+        if is_timedelta and not keep_timedelta:
             data[index_column] = data[index_column].dt.total_seconds() / 3600.0
 
         # 🔧 FIX Bug 32: Handle dtype=object time column from multi-source concat.
@@ -8158,7 +8163,7 @@ class ConceptResolver:
         # eating 28s, with cumulative `_align_time_to_admission` at 27s,
         # so a no-op fast path is a big win. The episode clip below reads
         # its stay bounds from the window owner's own cache.
-        if pd.api.types.is_numeric_dtype(data[index_column]):
+        if keep_timedelta or pd.api.types.is_numeric_dtype(data[index_column]):
             _normalize_duration_to_hours(data)
             # 2026-09-18 v6: restore the MIMIC-family ICU-episode bound at
             # the producer layer (AUMC precedent in this same function). The
@@ -8203,8 +8208,10 @@ class ConceptResolver:
                         pre_admission_hours=allowed_pre_hours,
                         keep_post_discharge=keep_post_discharge,
                     )
-                    event_hours = pd.to_numeric(
-                        data[index_column], errors="coerce"
+                    event_hours = (
+                        data[index_column].dt.total_seconds() / 3600.0
+                        if keep_timedelta
+                        else pd.to_numeric(data[index_column], errors="coerce")
                     )
                     event_hours.index = data.index
                     upper_hours = window.upper_for(data[stay_col])
@@ -10366,7 +10373,7 @@ class ConceptResolver:
         }
         if interval is None and cache_params["database"] in {"mimic", "mimic_demo"}:
             # Native derived concepts can also contain cached hourly-netted urine.
-            cache_params["native_signed_urine_clock"] = "mixed_clock_net_before_projection"
+            cache_params["native_signed_urine_clock"] = "nanosecond_net_before_projection"
         
         # Serialize and hash the parameters
         serialized = json.dumps(cache_params, sort_keys=True, default=str)

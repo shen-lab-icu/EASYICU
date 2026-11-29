@@ -1185,8 +1185,17 @@ class ICUDataSource:
                     numeric = pd.to_numeric(values, errors="coerce")
                     stays = self.load_table("icustays", columns=["icustay_id", "intime"]).data
                     origin = frame.icustay_id.map(stays.set_index("icustay_id").intime)
-                    epoch = numeric.abs().between(1e10, pd.Timestamp.max.value // 1_000, inclusive="right")
-                    absolute = pd.to_datetime(numeric.where(epoch), unit="us", errors="coerce")
+                    limit = pd.Timestamp.max.value // 1_000
+                    # Allow for rounding up at the epoch candidate boundary.
+                    epoch = numeric.abs().between(1e10, limit + 1, inclusive="right")
+                    micros = numeric[epoch]
+                    if not pd.api.types.is_numeric_dtype(values):
+                        tokens = values[epoch].astype("string").str.strip()
+                        integer = tokens.str.fullmatch(r"[+-]?[0-9]+", na=False)
+                        micros = micros.astype("object")
+                        micros.loc[integer] = tokens[integer].astype("int64")
+                    micros = micros[micros.abs().le(limit)]
+                    absolute = pd.to_datetime(micros, unit="us", errors="coerce")
                     dates = pd.to_datetime(values.mask(numeric.notna()), format="mixed", errors="coerce", utc=True)
                     nanos = (numeric.where(numeric.abs().le(1e10)) * 3.6e12).round()
                     offset = pd.to_timedelta(nanos.where(nanos.abs() < 2**63), unit="ns")
