@@ -1117,13 +1117,12 @@ def _record_inputs(name, ctx, notes):
                 status="incomplete", boundary_ready=False, figures=[], errors=[type(exc).__name__]
             )
         return {"audit": audit}
+    audits = {}
     if name == "event_semantics" and ctx.private_dir is not None:
         try:
             audits = _source_audits(ctx)
         except _SOURCE_AUDIT_ERRORS:
-            raise _MissingRecord(_MISSING_PRODUCERS[name]) from None
-        if audits:
-            return {"summary": {"observation_semantics_audit": audits}}
+            raise _MissingRecord("R3 aggregate audit (G4b)") from None
     producer = _MISSING_PRODUCERS.get(name)
     if name == "replication_claims":
         try:
@@ -1187,7 +1186,15 @@ def _record_inputs(name, ctx, notes):
             with _open_artifact(ctx.private_dir, filename) as handle:
                 flow = json.load(handle)
                 if type((n := flow["n_rows"])) is int and n >= 0:
+                    if audits:
+                        existing = flow.get("observation_semantics_audit")
+                        if existing is not None and not isinstance(existing, dict):
+                            raise _MissingRecord("R3 aggregate audit (G4b)")
+                        merged = {**(existing or {}), **audits}
+                        flow = {**flow, "observation_semantics_audit": merged}
                     return {"summary": flow}
+        elif audits:
+            return {"summary": {"observation_semantics_audit": audits}}
         raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
     build = _need(latest or None, producer or "pe_data_build_table")

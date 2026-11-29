@@ -1,8 +1,11 @@
+import json
+
 import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.registry import dispatch
+from easyicu.pi_engine.validators_w2b import _MissingRecord, _record_inputs
 from easyicu.pi_engine.workspace import EngineWorkspace
 
 
@@ -141,3 +144,40 @@ def test_source_status_rejects_unreadable_records(context, raw):
     replay = dispatch(tool, {"from_records": True}, context)
     assert replay["status"] == "ok" and replay["guard"] == "passed"
     assert replay["data"]["findings"] == []
+
+
+def test_source_status_merges_with_cohort_flow_and_fails_closed(context):
+    tool = "pe_validators_event_semantics"
+    table_path = "tables/study.parquet"
+    pd.DataFrame([(0, None), (1, -1.0)] * 20, columns=["s", "t"]).to_parquet(
+        context.workspace / table_path
+    )
+    summary = {
+        "strategy": "conditional_event_time",
+        "table_path": table_path,
+        "columns": {"event_status_column": "s", "event_time_column": "t"},
+    }
+    assert dispatch(tool, {"summary": summary}, context)["status"] == "ok"
+    journal = context.workspace / "receipts/analysis_calls.json"
+    journal.parent.mkdir(parents=True, exist_ok=True)
+    journal.write_text(json.dumps({"builder_definitions": [{"path": table_path}]}))
+    flow = {"n_rows": 40, "temporal_validity_audit": {"status": "blocked"}}
+    (context.private_dir / "cohort_flow_study.json").write_text(json.dumps(flow))
+
+    replay = dispatch(tool, {"from_records": True}, context)
+    assert replay["status"] == "ok" and replay["data"]["review_status"] == "blocked"
+    assert {item["code"] for item in replay["data"]["findings"]} == {
+        "temporal_validity_blocked",
+        "event_time_before_origin_reported",
+    }
+
+    for bad in ({"n_rows": -1}, {"n_rows": 40, "observation_semantics_audit": []}):
+        (context.private_dir / "cohort_flow_study.json").write_text(json.dumps(bad))
+        bad_flow = dispatch(tool, {"from_records": True}, context)
+        assert [item["code"] for item in bad_flow["data"]["findings"]] == [
+            "validator_input_missing"
+        ]
+
+    (context.private_dir / "observation_semantics_audit.json").write_bytes(b"{bad")
+    with pytest.raises(_MissingRecord):
+        _record_inputs("event_semantics", context, [])
