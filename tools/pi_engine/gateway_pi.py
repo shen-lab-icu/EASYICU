@@ -16,7 +16,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 import subprocess
 from threading import Lock
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import _safe_files
@@ -440,12 +440,18 @@ def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
 
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
 _MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]+"
-_MIME = rf"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]+)/{_MIME_TOKEN}"
+_MIME = rf"(?:application|audio|example|font|image|message|model|multipart|text|video)/{_MIME_TOKEN}"
 _DATA_URI = re.compile(
-    rf"""(?ai)(?<![^\W_])data:(?:,|\s*{_MIME}\s*(?:;[^,]*)?,|(?:[^,"]|"[^"]*")*?;\s*base64\s*(?:;[^,]*)?,)"""
+    rf"""(?ai)(?<![^\W_])data:(?:(?:{_MIME})?(?:;[^,]*)?,|(?:[^,"]|"[^"]*")*?;\s*base64\s*(?:;[^,]*)?,)"""
 )
-_BASE64_BLOB = re.compile(
-    r"(?a)(?<![A-Za-z0-9+])(?=[\w+/-]{24})(?:iVBORw0KGgo|/9j/|_9j_|JVBERi0|R0lGOD|UklGR|PHN2Z[w-z]|PD94bW[w-z]|SUQz)"
+_BASE64_MAGIC = r"/9j/|_9j_|JVBERi0|R0lGOD|UklGR|PHN2Z[w-z]|PD94bW[w-z]|SUQz"
+_BASE64_RUN = r"[A-Za-z0-9+/_-]{24}"
+_BASE64_BLOB = re.compile(rf"(?=iVBORw0KGgo|{_BASE64_MAGIC}){_BASE64_RUN}")
+# With word breaks erased, require PNG's IHDR marker as well as its signature.
+_WRAPPED_BLOB = re.compile(rf"(?=iVBORw0KGgoAAAANSUhE|{_BASE64_MAGIC}){_BASE64_RUN}")
+_MEDIA_TYPE = re.compile(
+    r"(?ai)(?:(?:input_|output_|local_|remote_)?(?:audio|file|image|video)(?:_url)?|"
+    r"attachment|binary|computer_call_output|document|image_generation_call|screenshot)"
 )
 _INPUT_FIELDS = {
     "message": "content role id status phase",
@@ -466,24 +472,32 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
         for name, item in value.items():
             if name == "files" and _safe_files(item):
                 name = ""  # Still inspect the path strings for encoded content.
-            deny = name == "type" and not (schema or item == "function")
-            deny |= schema and _has_binary_input(name)
+            if name == "type" and not schema:
+                if not isinstance(item, str) or _MEDIA_TYPE.fullmatch(item):
+                    return True
+            deny = schema and _has_binary_input(name)
             if name == "files" or deny or _has_binary_input(item, name, schema, depth):
                 return True
     elif isinstance(value, list):
         return any(_has_binary_input(item, key, schema, depth) for item in value)
     elif isinstance(value, str):
-        if key.lower() in _TYPE_KEYS and re.fullmatch(_MIME, value, re.A | re.I):
+        mime = rf"(?:{_MIME}|(?:haptics|x-[\w-]+)/{_MIME_TOKEN})"
+        if key.lower() in _TYPE_KEYS and re.fullmatch(mime, value, re.A | re.I):
             return True
-        clean = value.translate({9: None, 10: None, 13: None})
+        clean = re.sub(r"(?<!:)[\t\n\v\f\r]+", "", unquote(value))
         if _DATA_URI.search(clean) or _BASE64_BLOB.search(clean):
+            return True
+        if _WRAPPED_BLOB.search(re.sub(r"\s+", "", clean, flags=re.A)):
             return True
         if value.lstrip().startswith(("{", "[", '"')):
             hook = import_s2432("collect").no_duplicate_keys
             with suppress(json.JSONDecodeError):
                 decoded = json.loads(value, object_pairs_hook=hook)
                 return _has_binary_input(decoded, key, depth=depth)
-        return bool(re.search(r"(?=[\w+/-]{256})[0-9a-fA-F]*[g-zG-Z+/_-]", clean, re.A))
+        return any(
+            not re.fullmatch(r"[0-9a-fA-F]+|-+", token.group())
+            for token in re.finditer(r"[\w+/-]{256,}", clean, re.A)
+        )
     return False
 
 
@@ -499,7 +513,8 @@ def _text_item(item: Any, shapes=_INPUT_FIELDS) -> bool:
     if isinstance(value := item.get(field), list) and field == "content":
         if len(value) > 128:
             return False
-        return all(_text_item(part, _PART_FIELDS) for part in value)
+        valid = all(_text_item(part, _PART_FIELDS) for part in value)
+        return valid and not _has_binary_input("".join(part["text"] for part in value))
     return isinstance(value, str) and not _has_binary_input(value)
 
 

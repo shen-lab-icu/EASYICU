@@ -652,6 +652,8 @@ schema_number_in_string_slot 400 {"tools":[{"type":"function","name":"pe_validat
 tool_strict_number 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","strict":1}]}
 typed_option_controls 200 {"store":false,"temperature":0.5,"top_p":1.0,"include":["reasoning.encrypted_content"],"reasoning":{"effort":"medium","summary":"auto"},"prompt_cache_options":{"ttl":"30m"}}
 typed_tool_controls 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa","description":"Synthetic tool","strict":false,"parameters":{"type":"object","properties":{"label":{"type":"string","enum":["one","two"]}}}}]}
+json_output_type 200 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\\"status\\": \\"ok\\", \\"data\\": {\\"model\\": {\\"type\\": \\"cox\\"}, \\"n\\": 40}}"}]}
+json_arguments_type 200 {"input":[{"type":"function_call","call_id":"c1","name":"pe_methods_regression","arguments":"{\\"type\\": \\"linear\\", \\"outcome\\": \\"los\\"}"}]}
 """
 
 
@@ -709,6 +711,75 @@ def _review_blob_cases():
         yield pytest.param(json.dumps(body), 400, id=f"new_long_b64_{name}")
 
 
+def _rvegress5_cases():
+    def case(name, status, *items):
+        return pytest.param(json.dumps({"input": items}), status, id=name)
+
+    def message(*parts):
+        return {
+            "role": "user",
+            "content": [{"type": "input_text", "text": p} for p in parts],
+        }
+
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"
+    chunks = [png[i : i + 20] for i in range(0, len(png), 20)]
+    for name, parts in (
+        ("split_png_uri", ("data:image/png;", "base64,iVBOR", png[5:])),
+        ("split_png_magic", (png[:5], png[5:])),
+        (
+            "split_svg_uri",
+            ("data:image/svg+xml;utf8", ",<svg><text>secret</text></svg>"),
+        ),
+        ("percent_png_uri", (f"data%3Aimage%2Fpng%3Bbase64%2C{png}",)),
+        ("percent_tiny_uri", ("data%3Aimage%2Fpng%3Bbase64%2CeA%3D%3D",)),
+        ("alnum_prefix_png", (f"img1{png}",)),
+        ("space_wrapped_png", (" ".join(chunks),)),
+        ("form_feed_wrapped_png", ("\f".join(chunks),)),
+        ("vertical_tab_wrapped_png", ("\v".join(chunks),)),
+        ("form_feed_in_scheme", ("da\fta:image/png;base64,eA==",)),
+        ("space_after_data_colon", ("data: image/png;base64,eA==",)),
+        ("default_media_type_uri", ("data:;charset=utf-8,synthetic",)),
+    ):
+        yield case(name, 400, message(*parts))
+
+    for size in (2048, 2346):  # Original reviewer BMP and exactly 16 full parts.
+        header = b"BM" + (size + 54).to_bytes(4, "little") + b"\x00" * 48
+        bmp = b64encode(header + b"\xab\xcd" * (size // 2)).decode("ascii")
+        yield case(
+            f"split_bmp_{size}",
+            400,
+            message(*(bmp[i : i + 200] for i in range(0, len(bmp), 200))),
+        )
+
+    for name, prose in (
+        ("clinical_model", "Input data: model/covariates, n=40."),
+        ("clinical_text", "Cohort data: text/numeric, summarized."),
+        (
+            "clinical_application",
+            "Registry data: application/enrollment, summarized by site.",
+        ),
+        ("clinical_image", "Imaging data: image/reader, assessed for agreement."),
+        (
+            "clinical_message",
+            "Follow-up data: message/phone, grouped by contact method.",
+        ),
+        ("clinical_example", "Training data: example/control, reviewed in aggregate."),
+        (
+            "clinical_vitals",
+            "Vital-sign data: systolic/diastolic, summarized by cohort.",
+        ),
+        ("clinical_tab", "Cohort data:\ttext/numeric, summarized."),
+        (
+            "png_header_prose",
+            "iVBORw0KGgo is a PNG header prefix in clinical QA notes.",
+        ),
+        ("hyphen_divider", "-" * 300),
+    ):
+        yield case(name, 200, message(prose))
+
+    yield case("separate_messages", 200, message(png[:5]), message(png[5:]))
+
+
 @pytest.mark.parametrize(
     "extra,status",
     [
@@ -721,6 +792,7 @@ def _review_blob_cases():
         *_review_media_cases(),
         *_review_blob_cases(),
         *_relay_boundary_cases(),
+        *_rvegress5_cases(),
     ],
 )
 def test_relay_http_media(monkeypatch, extra, status):
