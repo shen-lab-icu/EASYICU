@@ -646,7 +646,11 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         valid = valid and all(map(_text_item, msgs))
         rest = {k: v for k, v in request.items() if k not in {"input", "metadata"}}
         if valid:
-            text = [request.get("instructions"), msgs, [v for k, v in rest.items() if k != "instructions"]]
+            text = [
+                request.get("instructions"),
+                msgs,
+                [v for k, v in rest.items() if k != "instructions"],
+            ]
             payload = _joined_text(text, {"content", "text", "arguments", "output"})
             valid = not any(map(_has_encoded_media, {_joined_text(text), payload}))
         valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
