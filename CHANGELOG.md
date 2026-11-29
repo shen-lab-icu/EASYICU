@@ -21,6 +21,7 @@
 
 ### Definition changes / implementation fixes
 
+- The eICU vasopressor episode candidate gives same-minute stops priority and reconstructs exact minute clocks for the duration-conditioned rate windows. The S3017 full-eICU hourly audit stopped at the `dobu_dur` 1% gate. [DEF_DIFF_LDEICUVPFIX2.md](DEF_DIFF_LDEICUVPFIX2.md)
 - eICU `adh_rate` and `adh_rate_max` now parse the final nonempty parenthesized unit on vasopressin labels. [DEF_DIFF_LDEICUVPFIX.md](DEF_DIFF_LDEICUVPFIX.md)
 - eICU `dobu_dur`, `dopa_dur`, `epi_dur`, and `norepi_dur` now compare infusion gaps before converting offsets to hours, preserving the inclusive five-hour boundary. [DEF_DIFF_LDEICUVPFIX.md](DEF_DIFF_LDEICUVPFIX.md)
 - `nsaid@v2` excludes aspirin from MIMIC-IV eMAR administration in place (S3025). Aspirin was wrongly included; the selector now matches the stated definition (non-aspirin COX inhibitors) and mimic-code `medication/nsaid.sql`. MIMIC-IV `nsaid_24h` positive stays: 16,190 → 2,430 (r10). The default hourly output changes 62,110 rows across 17,930 stays. Each `nsaid_24h` replay layer loses 13,760 positive stays (r10, `INHERITOR_FLAG`). [DEF_DIFF_LDNSAIDSEL.md](DEF_DIFF_LDNSAIDSEL.md)
