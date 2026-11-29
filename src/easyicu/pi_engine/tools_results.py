@@ -885,6 +885,9 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         review = critiques[reviewer]
         data = dict(reviewer=reviewer, severity=severity, topic=topic, message=message)
         source = _RESULTS if reviewer == "statistician" else "receipts/run_receipt.json"
+        source = {"reproducibility": "engine_identity.json", "literature": _BIB}.get(
+            topic, source
+        )
         review.comments.append(ReviewComment(**data, evidence_refs=[source]))
         counts[severity] += 1
 
@@ -1178,12 +1181,12 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
 TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_results_record", "results",
-        "Aggregate results. Append upserts. Replace uses given sections, even empty ones. First needs question and database.",
+        "Aggregate results. Append upserts. Replace uses given sections, even empty. First needs question/database.",
         RecordResultsParams, _record, mutating=True,
     ),
     ToolSpec(
         "pe_results_write_manuscript", "results",
-        "Render manuscript Markdown, PDF and BibTeX from section prose and saved aggregate results.",
+        "Render section prose (Markdown/PDF/BibTeX) from saved aggregate results.",
         WriteManuscriptParams, _write_manuscript, mutating=True,
     ),
     ToolSpec(
@@ -1193,8 +1196,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "pe_export_package", "export",
-        "Write a SHA-256 and size inventory of final deliverables. Supply any aggregate exposure or outcome "
-        "summaries and interval metadata absent from the results document.",
+        "Final deliverables + SHA-256/size inventory. Fill gaps in aggregate results: exposure/outcome summaries, interval metadata.",
         ExportPackageParams, _export, mutating=True,
     ),
 )

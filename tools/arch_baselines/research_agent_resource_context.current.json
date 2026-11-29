@@ -525,9 +525,16 @@
         "src/easyicu/data/concept-dict.json"
       ],
       "summary_changes": {}
+    },
+    {
+      "reason": "Scratch train24 merge of S2994 and S2995 (ldint18f)",
+      "source_digest_changes": [
+        "src/easyicu/data/concept-dict.json"
+      ],
+      "summary_changes": {}
     }
   ],
-  "baseline_reason": "Merge the S2994 anion-gap and train24 dictionary corrections",
+  "baseline_reason": "Scratch train24 merge of S2994 and S2995 (ldint18f)",
   "online_runtime_metrics": {
     "reason": "Bundle 0 freezes the offline resource/context envelope only; provider latency and repair counts remain run-artifact metrics.",
     "status": "not_measured_no_provider_calls"

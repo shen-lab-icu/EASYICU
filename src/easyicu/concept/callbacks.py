@@ -9576,6 +9576,41 @@ def _prepare_gcs_grid(tables, ctx, grid):
     return {**tables, "ett_gcs": published}, ctx
 
 
+def _prepare_vent_ind_windows(tables, ctx):
+    from ..table.duration import UNIT_HOURS, set_dur_var_unit
+
+    mech = tables.get("mech_vent")
+    database = getattr(getattr(ctx.data_source, "config", None), "name", "")
+    if (
+        not isinstance(mech, WinTbl)
+        or mech.data.empty
+        or str(database).lower() not in {"miiv", "miiv_demo"}
+        or not pd.api.types.is_datetime64_any_dtype(mech.data[mech.index_var])
+        or not hasattr(ctx.resolver, "_align_time_to_admission")
+    ):
+        return tables
+
+    start, duration = mech.index_var, mech.dur_var
+    rows = pd.RangeIndex(len(mech.data))
+    windows = mech.data[[*mech.id_vars, start, duration]].rename(
+        columns={duration: "dur_var"}
+    )
+    windows["_vent_window_row"] = rows
+    set_dur_var_unit(windows, mech.dur_unit)
+    aligned = ctx.resolver._align_time_to_admission(
+        windows, ctx.data_source, list(mech.id_vars), start
+    )
+    # The clipper may drop rows. Keep the starts and durations paired with the original evidence.
+    aligned = aligned.set_index("_vent_window_row").reindex(rows)
+    result = mech.copy()
+    result.data[start] = aligned[start].to_numpy()
+    result.data[duration] = aligned["dur_var"].to_numpy()
+    result.dur_unit = UNIT_HOURS
+    set_dur_var_unit(result.data, UNIT_HOURS)
+    return {**tables, "mech_vent": result}
+
+
+
 def execute_concept_callback(
     name: str,
     tables: Dict[str, ICUTable],
@@ -9599,6 +9634,8 @@ def execute_concept_callback(
                 vent.data, ids, index, vent.dur_var, index, interval_hours=requested / hour
             )
             tables = {**tables, "vent_ind": ICUTable(points, ids, index, "vent_ind")}
+    if name == "vent_ind" and ctx is not None:
+        tables = _prepare_vent_ind_windows(tables, ctx)
     return func(tables, ctx)
 
 

@@ -256,7 +256,9 @@ def test_recorded_w6_suppression(ctx, verb):
     assert code in advice(method(ctx, path, **linear))
     completed = method(ctx, path, verb, **models[verb])
     if verb == "competing_risks":
+        # S3021 requires the declared time to lie on the fixed coarse grid.
         assert completed["guard"] == "blocked"
+        assert completed["error_code"] == "privacy_blocked"
         assert code in advice(method(ctx, path, **linear))
         return
     advice(completed)
