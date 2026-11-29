@@ -1270,9 +1270,13 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     payloads = (markdown_payload.encode("utf-8"), rendered.pdf_path.read_bytes(), bibtex.encode("utf-8"))
                     checkpoint = params.model_dump(mode="json")
                     checkpoint.update(sections=prose, rendered=sections)
-                    _SectionCheckpoint.model_validate(checkpoint)
                     artifacts = dict(zip(_MANUSCRIPT, payloads, strict=True))
-                    artifacts[_SECTION_CHECKPOINT] = _json_bytes(checkpoint)
+                    try:
+                        _SectionCheckpoint.model_validate(checkpoint)
+                    except ValueError:
+                        pass  # Blank rendered sections make only the checkpoint unusable.
+                    else:
+                        artifacts[_SECTION_CHECKPOINT] = _json_bytes(checkpoint)
                     for relative in artifacts:
                         with suppress(FileNotFoundError):
                             info = directory.stat(PurePosixPath(relative).name)

@@ -117,3 +117,14 @@ def test_full_sections_accept_valid_empty_cohort_repairs(ctx, empty_draft, key, 
     before = md.read_bytes(), checkpoint.read_bytes()
     assert dispatch(WRITE, args, ctx)["error_code"] == "invalid_results_document"
     assert (md.read_bytes(), checkpoint.read_bytes()) == before
+
+
+def test_blank_rendered_sections_do_not_write_checkpoint(ctx):
+    _record(ctx)
+    sections = dict(SECTIONS, introduction=" ")
+
+    result = dispatch(WRITE, {"sections": sections}, ctx)
+
+    assert result["status"] == "ok"
+    assert result["files"] == list(MANUSCRIPT)
+    assert not (ctx.workspace / CHECKPOINT).exists()

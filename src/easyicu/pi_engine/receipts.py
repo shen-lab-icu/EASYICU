@@ -43,7 +43,13 @@ def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
     """Read exact aggregate counts from the reviewer-only side of a run."""
     with AnchoredDirectory.open(private_dir) as directory:
         with directory.open_regular(f"cohort_flow_{name}.json") as handle:
-            return json.load(handle)
+            flow = json.load(handle)
+    if isinstance(flow, dict):
+        # Population audits read the artifact-bound record directly.
+        flow.pop("population_context_generation", None)
+        flow.pop("population_context_audit", None)
+        flow.pop("registered_exact_zero_counts", None)
+    return flow
 
 
 def write_cohort_flow(
