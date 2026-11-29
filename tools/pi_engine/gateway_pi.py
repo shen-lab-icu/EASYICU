@@ -428,10 +428,10 @@ for _shape in (_REQUEST_SPEC, _REQUEST_SPEC["$defs"]["text_schema"]):
 
 
 @lru_cache(maxsize=8)
-def _provider_options(config: EngineConfig) -> Draft202012Validator:
+def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
     published = [
         {"properties": {key: {"const": tool[key]} for key in ("name", "parameters")}}
-        for tool in catalog(config)
+        for tool in (catalog(config) if config is not None else [])
     ]
     definitions = _REQUEST_SPEC["$defs"].copy()
     definitions["published"] = {"anyOf": published} if published else False
@@ -586,7 +586,8 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         rest = {k: request[k] for k in request.keys() - {"input", "metadata"}}
         valid &= type(rest.get("max_output_tokens")) in (int, type(None))
         valid = valid and not _has_binary_input(rest, schema=True)
-        if not valid or not _provider_options(gw.config).is_valid(rest):
+        config = gw.config if rest.get("tools") else None
+        if not valid or not _provider_options(config).is_valid(rest):
             self._send(400, "application/json", b'{"error":"binary_input_refused"}')
             return
         model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools
