@@ -187,6 +187,7 @@ def test_eicu_duration_is_invariant_to_same_minute_order(stop) -> None:
             "patientunitstayid": [1] * 6,
             "drugname": ["epinephrine"] * 6,
             "infusionoffset": [0, 30, 30, 40, 40, 100],
+            "infusiondrugid": range(6),
             "value": pd.array([1.0, 2.0, stop, 1.0, 2.0, 0.0], dtype="Float64"),
         }
     )
@@ -197,7 +198,8 @@ def test_eicu_duration_is_invariant_to_same_minute_order(stop) -> None:
             duration(frame.sample(frac=1, random_state=seed)), expected
         )
     assert expected["infusionoffset"].tolist() == [0, 40]
-    assert expected["value"].tolist() == pytest.approx([0.5, 1.0])
+    hours = [100 / 60, np.nan] if stop is pd.NA else [0.5, 1.0]
+    assert expected["value"].tolist() == pytest.approx(hours, nan_ok=True)
 
 
 def test_dictionary_binds_duration_and_vaso60_to_one_episode_contract() -> None:

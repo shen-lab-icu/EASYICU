@@ -929,9 +929,8 @@ def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
         work["__positive"] = pd.to_numeric(work[val_col], errors="coerce").gt(0)
         keys = ids + (["drugname"] if "drugname" in work else [])
         # At a tied minute a stop wins, matching the hourly setting policy.
-        ticks = keys + ["__time"]
-        work = work.dropna(subset=["__time"]).fillna({"__positive": False})
-        work = work.sort_values([*ticks, "__positive"]).drop_duplicates(ticks)
+        order = [col for col in (*keys, "__time", "infusiondrugid") if col in work]
+        work = work.dropna(subset=["__time"]).sort_values(order, kind="stable")
         group = work.groupby(keys, dropna=False, sort=False)
         nxt = group["__time"].shift(-1)
         gap = nxt - work.__time
