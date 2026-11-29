@@ -4,7 +4,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
-from functools import cached_property
+from functools import cached_property, lru_cache
 import http.client
 from http.server import BaseHTTPRequestHandler
 import importlib
@@ -17,8 +17,10 @@ import subprocess
 from threading import Lock
 from typing import Any
 from urllib.parse import urlsplit
+from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import _safe_files
+from easyicu.pi_engine.registry import catalog
 from provider_budget import ProviderBudget
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
@@ -397,10 +399,45 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
     return project(args)
 
 
-_RESPONSE_KEYS = """model input stream tools instructions metadata store max_output_tokens
-temperature service_tier tool_choice reasoning include prompt_cache_key
-prompt_cache_retention prompt_cache_options""".split()
-_TOOL_KEYS = {"type", "name", "description", "parameters", "strict"}
+_REQUEST_SPEC = json.loads("""{"additionalProperties": false, "properties": {
+    "model instructions service_tier prompt_cache_key prompt_cache_retention": {"type": "string"},
+    "stream store": {"type": "boolean"},
+    "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+    "top_p": {"type": "number", "minimum": 0, "maximum": 1},
+    "max_output_tokens": {"type": ["integer", "null"], "minimum": 1, "maximum": 2147483647},
+    "include": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+    "reasoning": {"type": "object", "propertyNames": {"enum": ["effort", "summary"]}, "additionalProperties": {"type": "string"}},
+    "prompt_cache_options": {"type": "object", "propertyNames": {"enum": ["mode", "ttl"]}, "additionalProperties": {"type": "string"}},
+    "tool_choice": {"type": ["string", "object"], "properties": {"type": {"const": "function"}, "name": {"type": "string"}}, "additionalProperties": false},
+    "tools": {"type": "array", "maxItems": 128, "items": {"type": "object", "additionalProperties": false, "properties": {
+      "type": {"const": "function"}, "name": {"type": "string"}, "description": {"type": "string"},
+      "strict": {"type": "boolean"}, "parameters": {"type": "object"}
+    }, "anyOf": [{"properties": {"parameters": {"$ref": "#/$defs/text_schema"}}}, {"required": ["name"], "$ref": "#/$defs/published"}]}}
+  }, "$defs": {"text_schema": {"type": "object", "maxProperties": 32, "additionalProperties": false, "properties": {
+      "properties $defs": {"type": "object", "maxProperties": 128, "additionalProperties": {"$ref": "#/$defs/text_schema"}},
+      "items propertyNames additionalProperties": {"anyOf": [{"type": "boolean"}, {"$ref": "#/$defs/text_schema"}]},
+      "anyOf prefixItems allOf oneOf": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/text_schema"}},
+      "$ref title description pattern format": {"type": "string"},
+      "type required enum": {"anyOf": [{"type": "string"}, {"type": "array", "maxItems": 128, "items": {"type": "string"}}]},
+      "default const": {"type": ["string", "boolean", "null"]}
+  }}}}""")
+for _shape in (_REQUEST_SPEC, _REQUEST_SPEC["$defs"]["text_schema"]):
+    _shape["properties"] = {
+        key: rule for keys, rule in _shape["properties"].items() for key in keys.split()
+    }
+
+
+@lru_cache(maxsize=8)
+def _provider_options(config: EngineConfig) -> Draft202012Validator:
+    published = [
+        {"properties": {key: {"const": tool[key]} for key in ("name", "parameters")}}
+        for tool in catalog(config)
+    ]
+    definitions = _REQUEST_SPEC["$defs"].copy()
+    definitions["published"] = {"anyOf": published} if published else False
+    return Draft202012Validator(_REQUEST_SPEC | {"$defs": definitions})
+
+
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
 _MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]+"
 _MIME = rf"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]+)/{_MIME_TOKEN}"
@@ -418,7 +455,10 @@ _INPUT_FIELDS = {
 _PART_FIELDS = dict.fromkeys(("input_text", "output_text"), "text annotations")
 
 
-def _has_binary_input(value: Any, key: str = "", schema: bool = False) -> bool:
+def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
+    if depth > 24 or isinstance(value, (list, dict)) and len(value) > 512:
+        return True
+    depth += 1
     if isinstance(value, dict):
         if key == "artifact" and value.get("type") == "file" and len(value) == 2:
             name = value.get("name")
@@ -427,10 +467,11 @@ def _has_binary_input(value: Any, key: str = "", schema: bool = False) -> bool:
             if name == "files" and _safe_files(item):
                 name = ""  # Still inspect the path strings for encoded content.
             deny = name == "type" and not (schema or item == "function")
-            if name == "files" or deny or _has_binary_input(item, name, schema):
+            deny |= schema and _has_binary_input(name)
+            if name == "files" or deny or _has_binary_input(item, name, schema, depth):
                 return True
     elif isinstance(value, list):
-        return any(_has_binary_input(item, key, schema) for item in value)
+        return any(_has_binary_input(item, key, schema, depth) for item in value)
     elif isinstance(value, str):
         if key.lower() in _TYPE_KEYS and re.fullmatch(_MIME, value, re.A | re.I):
             return True
@@ -440,7 +481,8 @@ def _has_binary_input(value: Any, key: str = "", schema: bool = False) -> bool:
         if value.lstrip().startswith(("{", "[", '"')):
             hook = import_s2432("collect").no_duplicate_keys
             with suppress(json.JSONDecodeError):
-                return _has_binary_input(json.loads(value, object_pairs_hook=hook), key)
+                decoded = json.loads(value, object_pairs_hook=hook)
+                return _has_binary_input(decoded, key, depth=depth)
         return bool(re.search(r"(?=[\w+/-]{256})[0-9a-fA-F]*[g-zG-Z+/_-]", clean, re.A))
     return False
 
@@ -455,6 +497,8 @@ def _text_item(item: Any, shapes=_INPUT_FIELDS) -> bool:
     if item.keys() - {*extra, "type", field} or not ok:
         return False
     if isinstance(value := item.get(field), list) and field == "content":
+        if len(value) > 128:
+            return False
         return all(_text_item(part, _PART_FIELDS) for part in value)
     return isinstance(value, str) and not _has_binary_input(value)
 
@@ -535,16 +579,14 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(request, dict) or request.get("model") != gw.model or request.get("stream") is not True:
             self._send(400, "application/json", b'{"error":"invalid_model_request"}')
             return
-        tools = request.get("tools", [])
-        valid = isinstance(tools, list) and all(
-            isinstance(tool, dict) and tool.keys() <= _TOOL_KEYS for tool in tools
-        )
         msgs = [{"content": x}] if isinstance(x := request.get("input", []), str) else x
-        valid &= isinstance(msgs, list) and all(map(_text_item, msgs))
+        valid = isinstance(msgs, list) and len(msgs) <= 512
+        valid = valid and all(map(_text_item, msgs))
         valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
-        valid &= not _has_binary_input(tools, "", True)
-        rest = {k: request[k] for k in request.keys() - {"input", "tools", "metadata"}}
-        if not valid or request.keys() - _RESPONSE_KEYS or _has_binary_input(rest):
+        rest = {k: request[k] for k in request.keys() - {"input", "metadata"}}
+        valid &= type(rest.get("max_output_tokens")) in (int, type(None))
+        valid = valid and not _has_binary_input(rest, schema=True)
+        if not valid or not _provider_options(gw.config).is_valid(rest):
             self._send(400, "application/json", b'{"error":"binary_input_refused"}')
             return
         model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools

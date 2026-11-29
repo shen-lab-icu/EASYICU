@@ -633,8 +633,30 @@ benign_long_hex_272 200 {"input":[{"role":"user","content":[{"type":"input_text"
 """
 
 
+_TYPED_RELAY_CASES = """
+metadata_png_bytes 400 {"metadata":{"note":[137,80,78,71,13,10,26,10]}}
+text_sibling_png_bytes 400 {"input":[{"content":[{"type":"input_text","text":"Synthetic note","payload":[137,80,78,71,13,10,26,10]}]}]}
+schema_nested_numeric_array 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","parameters":{"properties":{"payload":{"default":{"bytes":[137,80,78,71,13,10,26,10]}}}}}]}
+instructions_float_array 400 {"instructions":[0.25,0.5]}
+instructions_bool 400 {"instructions":true}
+store_number 400 {"store":1}
+temperature_bool 400 {"temperature":true}
+temperature_bounds 400 {"temperature":2.1}
+top_p_bounds 400 {"top_p":1.1}
+output_tokens_float 400 {"max_output_tokens":16.0}
+output_tokens_negative 400 {"max_output_tokens":-1}
+reasoning_nested 400 {"reasoning":{"effort":{"values":[1,2,3]}}}
+include_numeric_array 400 {"include":[1,2,3]}
+schema_non_schema_key 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","parameters":{"payload":"synthetic"}}]}
+schema_number_in_string_slot 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","parameters":{"properties":{"payload":{"description":137}}}}]}
+tool_strict_number 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","strict":1}]}
+typed_option_controls 200 {"store":false,"temperature":0.5,"top_p":1.0,"include":["reasoning.encrypted_content"],"reasoning":{"effort":"medium","summary":"auto"},"prompt_cache_options":{"ttl":"30m"}}
+typed_tool_controls 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa","description":"Synthetic tool","strict":false,"parameters":{"type":"object","properties":{"label":{"type":"string","enum":["one","two"]}}}}]}
+"""
+
+
 def _review_media_cases():
-    for line in _REVIEW_RELAY_CASES.strip().splitlines():
+    for line in (_REVIEW_RELAY_CASES.strip() + _TYPED_RELAY_CASES).splitlines():
         name, status, extra = line.split(maxsplit=2)
         yield pytest.param(extra, int(status), id=name)
 
@@ -689,5 +711,8 @@ def test_relay_http_media(monkeypatch, extra, status):
             gateway.relay = urlsplit(f"http://127.0.0.1:{provider.server_port}/v1")
             gateway.model_requests, gateway.api_key, gateway.proxy_env = 0, None, {}
             url = f"http://127.0.0.1:{gateway.server_port}/v1/responses"
-            assert requests.post(url, json=body, timeout=5).status_code == status
+            reply = requests.post(url, json=body, timeout=5)
+            assert reply.status_code == status
+            if status == 400 and extra in _TYPED_RELAY_CASES:
+                assert reply.json() == {"error": "binary_input_refused"}
     assert list(map(json.loads, captured)) == ([body] if status == 200 else [])
