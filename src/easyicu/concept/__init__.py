@@ -74,7 +74,9 @@ POST_DISCHARGE_OUTCOME_CONCEPTS = frozenset({"death"})
 # bounds each value, then aggregates; the hourly total is not bounded again.
 _SQL_ROW_BOUNDED_COLUMN = "__easyicu_sql_row_bounded"
 # Scope of the approved computed-output bound fix (S3017).
-_BOUNDED_COMPUTED_OUTPUTS = frozenset({"norepi_equiv"})
+_BOUNDED_COMPUTED_OUTPUTS = frozenset(
+    {"age", "apache_iv", "apache_iv_pred_hosp_mort", "height", "norepi_equiv", "weight"}
+)
 
 # 全局调试开关 - 设置为 False 可以减少输出
 DEBUG_MODE = False
@@ -6854,6 +6856,16 @@ class ConceptResolver:
             lower = definition.minimum if definition.minimum is not None else -np.inf
             upper = definition.maximum if definition.maximum is not None else np.inf
             combined = combined[combined[concept_name].between(lower, upper)]
+
+        if is_id_tbl_target and concept_name == "weight":
+            # Validate converted kilograms before ranking sources and reducing the stay.
+            values = combined[concept_name]
+            if definition.minimum is not None:
+                values = values.mask(values.lt(definition.minimum))
+            if definition.maximum is not None:
+                values = values.mask(values.gt(definition.maximum))
+            combined[concept_name] = values
+
         if _select_channels:
             from .source_channel import RANK_COLUMN, select_preferred_channel
 

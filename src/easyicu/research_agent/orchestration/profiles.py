@@ -1025,7 +1025,7 @@ E1_PROGRESSIVE_PLANNER_CANARY_2026_11_27_AUDIT17 = replace(
     E1_PROGRESSIVE_PLANNER_CANARY_2026_11_26_AUDIT16,
     version="20261127-audit17", locked_at="2026-11-27",
     # S732 INT18B FXC r3
-    expected_concept_dict_sha="a8fb8d7e2a7b01b922e89185bac31164cfa57c2c32c74526ad93cbe066363e05",
+    expected_concept_dict_sha="cd84c46acd44a1345becd236bdf97fe58c6ea4061c2cbca8ef7d7c0595e03db8",
     expected_sofa2_dict_sha="ce24383cdf17b66db9aaf9239fd1972a69be25e5a372fe7578e4f42b92858caa",
 )
 
