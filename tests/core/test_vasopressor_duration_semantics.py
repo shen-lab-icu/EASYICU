@@ -17,6 +17,7 @@ from easyicu.concept.schema import (
 )
 from easyicu.load_concepts import ConceptLoader
 from easyicu.table import ICUTable
+from easyicu.utils.callback_utils import eicu_duration_callback
 from easyicu.utils.callback_utils import mimic_dur_incv, mimic_dur_inmv
 
 
@@ -164,7 +165,10 @@ def test_eicu_simultaneous_stop_owns_span_boundary_in_shuffled_input():
         pd.testing.assert_frame_equal(result, expected)
 
 
-def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> None:
+@pytest.mark.parametrize("boundary_start", [0, 181])
+def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain(
+    boundary_start: int,
+) -> None:
     source = ConceptSource.from_mapping(
         {
             "regex": "(?i)^epi",
@@ -177,7 +181,15 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> Non
     frame = pd.DataFrame(
         {
             "patientunitstayid": [1, 2, 2, 3, 3, 4, 4],
-            "infusionoffset": [60, 0, 300, 0, 360, 0, 240],
+            "infusionoffset": [
+                60,
+                boundary_start,
+                boundary_start + 300,
+                0,
+                301,
+                0,
+                240,
+            ],
             "epi_dur": [1.0] * 7,
         }
     )
@@ -189,7 +201,8 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> Non
     assert np.isnan(singleton["epi_dur"].iloc[0])
 
     exact_boundary = result[result["patientunitstayid"] == 2]
-    assert exact_boundary["epi_dur"].tolist() == [5.0]
+    assert exact_boundary["infusionoffset"].tolist() == [boundary_start]
+    assert exact_boundary["epi_dur"].tolist() == pytest.approx([5.0])
 
     split_singletons = result[result["patientunitstayid"] == 3]
     assert len(split_singletons) == 2
@@ -197,6 +210,28 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> Non
 
     ordinary_episode = result[result["patientunitstayid"] == 4]
     assert ordinary_episode["epi_dur"].tolist() == [4.0]
+
+
+@pytest.mark.parametrize("stop", [0.0, pd.NA])
+def test_eicu_duration_is_invariant_to_same_minute_order(stop) -> None:
+    frame = pd.DataFrame(
+        {
+            "patientunitstayid": [1] * 6,
+            "drugname": ["epinephrine"] * 6,
+            "infusionoffset": [0, 30, 30, 40, 40, 100],
+            "infusiondrugid": range(6),
+            "value": pd.array([1.0, 2.0, stop, 1.0, 2.0, 0.0], dtype="Float64"),
+        }
+    )
+    duration = eicu_duration_callback(pd.Timedelta(hours=5))
+    expected = duration(frame)
+    for seed in range(4):
+        pd.testing.assert_frame_equal(
+            duration(frame.sample(frac=1, random_state=seed)), expected
+        )
+    assert expected["infusionoffset"].tolist() == [0, 40]
+    hours = [100 / 60, np.nan] if stop is pd.NA else [0.5, 1.0]
+    assert expected["value"].tolist() == pytest.approx(hours, nan_ok=True)
 
 
 def test_dictionary_binds_duration_and_vaso60_to_one_episode_contract() -> None:
