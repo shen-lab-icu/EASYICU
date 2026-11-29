@@ -7173,8 +7173,6 @@
   "_hourly_rule": "time_weighted_mean_active_rate"
  },
  "driving_pres": {
-  "min": 0,
-  "max": 60,
   "description": "Driving pressure (Plateau - PEEP)",
   "category": "ventilator",
   "concepts": [
@@ -9745,8 +9743,6 @@
   "class_name": "rec_cncpt",
   "category": "output",
   "unit": "mL",
-  "min": -100000,
-  "max": 100000,
   "description": "cumulative fluid balance since ICU admission (hour 0); pre-admission fluid rows do not contribute to the baseline",
   "concepts": [
    "fluid_balance"
@@ -28698,8 +28694,6 @@
   "class_name": "rec_cncpt",
   "category": "renal",
   "unit": "mL/kg/h",
-  "min": 0,
-  "max": 20,
   "description": "12-hour urine rate per covered hour, at least 6 hours; partial window flagged; retrospective value; real-time use must filter availability time to no later than evaluation time",
   "concepts": [
    "urine",
@@ -28715,8 +28709,6 @@
   "class_name": "rec_cncpt",
   "category": "renal",
   "unit": "mL/kg/h",
-  "min": 0,
-  "max": 20,
   "description": "24-hour urine rate per covered hour, at least 12 hours; partial window flagged; retrospective value; real-time use must filter availability time to no later than evaluation time",
   "concepts": [
    "urine",
@@ -28732,8 +28724,6 @@
   "class_name": "rec_cncpt",
   "category": "renal",
   "unit": "mL/kg/h",
-  "min": 0,
-  "max": 20,
   "description": "6-hour urine rate per covered hour, at least 3 hours; partial window flagged; retrospective value; real-time use must filter availability time to no later than evaluation time",
   "concepts": [
    "urine",
@@ -28955,8 +28945,6 @@
   "_comment": "RU-03/RU-08: retrospective collection-interval values; real-time use must filter available_at <= t. Availability is the latest of chart time and all declared entry/store clocks: eICU intakeoutputentryoffset, MIMIC-III/IV storetime, HiRID entertime, AUMC registeredat and updatedat. SICdb data_float_h has no entry/store time, so Offset is the availability clock. Missing per-record entry/store clocks also fall back to chart time. Chart gaps remain separate from entry delays; all contributing interval endpoints determine the availability of each window. Raw urine stays booked at chart time."
  },
  "urine24": {
-  "min": 0,
-  "max": 15000,
   "concepts": "urine",
   "depends_on": [
    "urine"
@@ -35571,8 +35559,6 @@
  },
  "driving_pres_controlled": {
    "definition_version": "v2",
-  "min": 0,
-  "max": 60,
   "unit": [
    "cmH2O",
    "mbar"
@@ -38756,8 +38742,6 @@
   }
  },
  "urine24_est": {
-  "min": 0,
-  "max": 15000,
   "unit": "mL/24h",
   "concepts": "urine24",
   "depends_on": [

@@ -133,6 +133,37 @@ def test_aumc_duration_fails_closed_without_continuous_flag() -> None:
         _apply_aumc(frame)
 
 
+def test_eicu_simultaneous_stop_owns_span_boundary_in_shuffled_input():
+    source = ConceptSource.from_mapping(
+        {
+            "regex": "(?i)^epi",
+            "table": "infusiondrug",
+            "sub_var": "drugname",
+            "callback": "eicu_duration(gap_length = hours(5L))",
+            "class_name": "rgx_itm",
+        }
+    )
+    frame = pd.DataFrame(
+        {
+            "patientunitstayid": [1, 1, 1, 1, 1, 2, 2],
+            "infusionoffset": [0, 60, 60, 120, 180, 60, 180],
+            "epi_dur": [10.0, 10.0, 0.0, 10.0, 0.0, 10.0, 0.0],
+        }
+    )
+    expected = pd.DataFrame(
+        {
+            "patientunitstayid": [1, 1, 2],
+            "infusionoffset": [0, 120, 60],
+            "epi_dur": [1.0, 1.0, 2.0],
+        }
+    )
+    for seed in range(6):
+        result = _apply_callback(
+            frame.sample(frac=1, random_state=seed), source, "epi_dur"
+        )
+        pd.testing.assert_frame_equal(result, expected)
+
+
 def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain() -> None:
     source = ConceptSource.from_mapping(
         {

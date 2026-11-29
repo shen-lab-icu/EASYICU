@@ -3268,7 +3268,8 @@ def _apply_callback_body(
         else:
             raise ValueError(f"Unsupported interval expression '{gap_arg}'")
         
-        callback_fn = eicu_duration_callback(gap)
+        database = getattr(getattr(data_source, "config", None), "name", "")
+        callback_fn = eicu_duration_callback(gap, resolve_ties=database != "eicu_demo")
         # 只使用患者级别的ID列进行分组，不要使用行级别的唯一ID（如infusiondrugid）
         # 否则每组只有一行，duration计算会变成0
         patient_id_cols = ['patientunitstayid', 'stay_id', 'icustay_id', 'hadm_id', 'admissionid', 'patientid']

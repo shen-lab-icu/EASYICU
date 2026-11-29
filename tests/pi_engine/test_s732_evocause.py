@@ -71,7 +71,8 @@ def test_failure_cause_and_custody(task, tmp_path, monkeypatch):
         "exit_code": 7,
         "launch_error": "wall_clock",
         "last_phase": "finish",
-        "stderr_tail": "failure <path> #",
+        "error_class": "Refused",
+        "reason": "engine_run_failed",
     }
     assert status["kept_path"] == str(kept)
     assert all(
@@ -173,10 +174,9 @@ def test_capture_stderr(task, tmp_path, monkeypatch):
     assert (
         kept / "attempt/data/0/codex.stderr.log"
     ).read_text() == "synthetic diagnostic\n"
-    assert (
-        json.loads((out / "status.json").read_text())["cause"]["stderr_tail"]
-        == "synthetic diagnostic"
-    )
+    status = (out / "status.json").read_text()
+    assert "synthetic diagnostic" not in status
+    assert "stderr_tail" not in json.loads(status)["cause"]
 
 
 @pytest.mark.parametrize("swap", ["symlink", "nonempty", "mode", "replaced"])
