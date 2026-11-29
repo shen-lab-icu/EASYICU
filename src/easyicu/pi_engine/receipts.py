@@ -22,6 +22,12 @@ from .workspace import atomic_write, public_file
 RECEIPT_FILE = "receipts/run_receipt.json"
 _FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
+_BUILDER_IDENTITY_FIELDS = (
+    "analysis_unit",
+    "n_rows",
+    "patient_identity_available",
+    "n_patients",
+)
 
 
 def _utc_now() -> str:
@@ -37,7 +43,13 @@ def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
     """Read exact aggregate counts from the reviewer-only side of a run."""
     with AnchoredDirectory.open(private_dir) as directory:
         with directory.open_regular(f"cohort_flow_{name}.json") as handle:
-            return json.load(handle)
+            flow = json.load(handle)
+    if isinstance(flow, dict):
+        # Population audits read the artifact-bound record directly.
+        flow.pop("population_context_generation", None)
+        flow.pop("population_context_audit", None)
+        flow.pop("registered_exact_zero_counts", None)
+    return flow
 
 
 def write_cohort_flow(
@@ -141,6 +153,9 @@ class RunReceipt:
             if not self._last_tool_failed:
                 if call["tool"] == "pe_data_build_table":
                     data = result.get("data", {})
+                    for key in _BUILDER_IDENTITY_FIELDS:
+                        if key in data:
+                            call[key] = data[key]
                     semantics = data.get("absence_semantics")
                     if isinstance(semantics, dict):
                         call["absence_semantics"] = {
@@ -334,6 +349,18 @@ def record_analysis(
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
                     _record_concept_definitions(journal, definitions)
+                    if "population_context" in data and not any(
+                        isinstance(row.get("window"), dict)
+                        and row["window"].get("concept_key")
+                        for row in definitions
+                    ):
+                        definitions = [
+                            row.copy()
+                            for row in definitions
+                            if row["key"] != "population"
+                        ]
+                        for row in definitions[1:]:
+                            row.pop("population_rules", None)
                     try:
                         fingerprint = {
                             "concept_dict_fingerprint": compute_concept_dict_fingerprint().to_dict()
@@ -347,16 +374,12 @@ def record_analysis(
                             "definitions": definitions,
                             "columns": data.get("columns", {}),
                             "cohort_flow": data.get("cohort_flow", {}),
-                            **{k: data[k] for k in ("population_context",) if k in data},
                             **{
                                 key: data[key]
-                                for key in (
-                                    "population_rules",
-                                    "index_stay",
-                                    "criteria",
-                                )
+                                for key in _BUILDER_IDENTITY_FIELDS
                                 if key in data
                             },
+                            **{k: data[k] for k in ("population_context",) if k in data},
                             **fingerprint,
                             **{
                                 key: data[key]

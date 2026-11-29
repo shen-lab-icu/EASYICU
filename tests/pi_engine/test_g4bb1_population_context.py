@@ -100,8 +100,20 @@ def test_time_zero_bounds_eligibility_and_is_rendered(synthetic):
         "time_zero_hours": 6.0,
         "binding_policy": "candidate",
     }
-    assert record["variables"]["age"] == {"dtype": "bool", "role": "concept"}
-    assert set(record["definitions"]) == {"tte_eligibility_order@1", "tte_anchor@1"}
+    # S2805/LB-16b: landmark records include concept provenance and time-zero definitions.
+    age = record["variables"]["age"]
+    assert (age["dtype"], age["role"], age["source_concept"]) == (
+        "bool",
+        "concept",
+        "age",
+    )
+    assert set(record["definitions"]) == {
+        "tte_eligibility_order@1",
+        "tte_anchor@1",
+        "tte_time_zero@1",
+        "tte_strategy_assignment@1",
+        "tte_followup_origin@1",
+    }
     text = methods(synthetic)
     assert "tte_anchor@1" in text and "Hernán" in text
     assert "candidate" in text and "with strategy assignment" not in text
@@ -164,13 +176,18 @@ def test_reader_binds_newest_build_for_path_and_checks_schema(synthetic):
     assert "criteria" in legacy and "tte_anchor@1" not in legacy
 
 
-def test_default_build_keeps_legacy_layout(synthetic):
+def test_default_build_records_admission(synthetic):
+    # S2805/LB-16 (rvg4bb2 BLOCKER supersedes g4bb1 legacy layout)
+    # S2805/LB-16 (rvg4bb2 BLOCKER supersedes g4bb1 legacy layout)
     result = receipts.dispatch_recorded(
         BUILD, {"name": "legacy", "concepts": [{"key": "age"}]}, synthetic
     )
     assert result["status"] == "ok", result
-    assert "population_context" not in result["data"]
-    assert "population_context" not in receipts.read_builder_definitions(synthetic)[0]
+    record = result["data"]["population_context"]
+    assert record["time_zero"]["anchor"] == "icu_admission"
+    assert record["time_zero"]["time_zero_hours"] == 0
+    receipt = receipts.read_population_context(synthetic, "tables/legacy.parquet")
+    assert receipt == record
 
 
 def test_native_guard_and_shared_rounding(synthetic, monkeypatch):

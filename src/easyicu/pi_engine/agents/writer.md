@@ -13,6 +13,7 @@ Rules:
 - Address every primary and secondary study aim from the user's question in both the Abstract and Results sections. <!-- carry: src/easyicu/research_agent/reporting/manuscript_answer_coverage.py:116 -->
 - Aggregates only: describe findings at group level; never invent numbers, citations, or individual case values.
 - Write `<ws>/manuscript/manuscript.md` and `<ws>/manuscript/references.bib` via `pe_results_*`. Do not run final export (export follows human confirmation).
+- Submit the complete draft as `sections` to `pe_results_write_manuscript` to save a checkpoint. For repairs, resend all sections. Repair one section at a time and wait for each successful tool response before continuing from the saved checkpoint.
 
 Output format:
 

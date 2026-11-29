@@ -540,6 +540,8 @@ def _build_availability_record(
         reason = "mapped_present"
         note = None
 
+    if dropped := getattr(getattr(table, "data", table), "attrs", {}).get("unparseable_urine_clocks"):
+        note = f"{note + ' ' if note else ''}Excluded {dropped} urine rows with unparseable clocks."
     return ConceptAvailabilityRecord(
         concept=concept_name,
         database=database,
@@ -3186,6 +3188,11 @@ class ConceptResolver:
         signed_sum_bounds = any(
             source.callback == "mimic_urine_output" for source in sources
         )
+        native_mimic_urine = (
+            signed_sum_bounds
+            and interval is None
+            and config.name in {"mimic", "mimic_demo"}
+        )
         if signed_sum_bounds:
             signed_aggregator = self._coerce_final_aggregator(aggregator)
             if signed_aggregator in (None, "auto"):
@@ -3224,9 +3231,14 @@ class ConceptResolver:
         _select_channels = _validate_channel_sources(definition, sources)
         # Keep source timestamps through ranking and mixed-window union.
         source_name = config.name.removesuffix("_demo")
+        native_mimic_sampling = (
+            source_name == "mimic" and concept_name == "samp" and interval is None
+        )
         join_clock = kwargs.get("_recursive_source_clock")
         preserve_source_clock = not align_to_admission and (
-            join_clock or concept_name in _MIMIC_SOURCE_CLOCK_OPERANDS.get(source_name, ())
+            join_clock
+            or native_mimic_sampling
+            or concept_name in _MIMIC_SOURCE_CLOCK_OPERANDS.get(source_name, ())
         )
 
         def _normalize_join_clock(frame):
@@ -3497,7 +3509,7 @@ class ConceptResolver:
                     tuple(sorted(patient_filter_in_filters.value))
                 )
             
-            cache_key = (source.table, patient_filter_key)
+            cache_key = (source.table, patient_filter_key, native_mimic_urine)
             
             # 跳过需要特殊处理表的缓存
             # labevents/admissions等需要subject_id→stay_id映射，缓存会保存映射前的数据导致patient过滤失效
@@ -3824,6 +3836,8 @@ class ConceptResolver:
                                 _convert_unit_callback_for_duckdb = True
                     
                     load_source_table = _family_c_source_loader(data_source.load_table, source.callback)
+                    if native_mimic_urine:
+                        load_source_table = functools.partial(load_source_table, _native_urine_clock=True)
                     if use_duckdb_aggregation:
                         # 使用DuckDB层聚合
                         from ..datasource import load_bucketed_table_aggregated
@@ -5478,19 +5492,26 @@ class ConceptResolver:
                             intime_map['intime'] = intime_map['intime'].dt.tz_localize(None)
 
                         frame = frame.merge(intime_map, on='icustay_id', how='left')
-                        time_values = pd.to_datetime(frame[source_index_column], errors='coerce')
+                        clock, lag = source_index_column, "_urine_availability_lag_h"
+                        time_values = pd.to_datetime(frame[clock], errors="coerce")
                         if hasattr(time_values.dt, 'tz') and time_values.dt.tz is not None:
                             time_values = time_values.dt.tz_localize(None)
-                        rel_seconds = (time_values - frame['intime']).dt.total_seconds()
-                        exact_hours = rel_seconds / 3600.0
-                        rel_minutes = np.floor(rel_seconds / 60.0)
-                        frame[source_index_column] = rel_minutes / 60.0
-                        if '_urine_availability_lag_h' in frame:
+                        elapsed = time_values - frame["intime"]
+                        if native_mimic_urine:
+                            frame[clock] = elapsed.astype("timedelta64[ns]")
+                        else:
+                            rel_seconds = elapsed.dt.total_seconds()
+                            frame[clock] = (
+                                rel_seconds / 3600.0
+                                if native_mimic_sampling
+                                else np.floor(rel_seconds / 60.0) / 60.0
+                            )
+                        if not native_mimic_urine and lag in frame:
                             # Minute clock for values (ricu; the source stamps are whole
                             # minutes), but availability may not precede the source record:
                             # the lag keeps the sub-minute ICU intime remainder (R7-F005).
-                            remainder = (exact_hours - frame[source_index_column]).fillna(0.0)
-                            frame['_urine_availability_lag_h'] = frame['_urine_availability_lag_h'] + remainder.to_numpy()
+                            remainder = rel_seconds / 3600.0 - frame[clock]
+                            frame[lag] = frame[lag] + remainder.fillna(0.0).to_numpy()
                         frame = frame.drop(columns=['intime'], errors='ignore')
                 except StorageIntegrityError:
                     raise
@@ -5941,7 +5962,8 @@ class ConceptResolver:
             mimic_time_cols = ['charttime', 'starttime', 'storetime', 'admittime', 'startdate', 'enddate']
             time_cols_in_data = [col for col in combined.columns if col in mimic_time_cols]
             
-            if len(time_cols_in_data) > 1:
+            # Native urine uses storetime only for availability.
+            if len(time_cols_in_data) > 1 and not native_mimic_urine:
                 if DEBUG_MODE:
                     print(f"   🔧 [MIMIC-III] 检测到多个时间列: {time_cols_in_data}, 需要统一")
                 
@@ -6084,10 +6106,17 @@ class ConceptResolver:
                                 if hasattr(converted['charttime_abs'].dt, 'tz') and converted['charttime_abs'].dt.tz is not None:
                                     converted['charttime_abs'] = converted['charttime_abs'].dt.tz_localize(None)
                                 converted = converted.merge(icu_intime, on='icustay_id', how='left')
-                                rel_minutes = np.floor(
-                                    (converted['charttime_abs'] - converted['intime']).dt.total_seconds() / 60.0
-                                )
-                                combined.loc[remaining_mask, 'charttime'] = rel_minutes / 60.0
+                                rel_seconds = (
+                                    converted['charttime_abs'] - converted['intime']
+                                ).dt.total_seconds()
+                                if native_mimic_urine:
+                                    combined.loc[remaining_mask, 'charttime'] = (
+                                        rel_seconds / 3600.0
+                                    ).to_numpy()
+                                else:
+                                    combined.loc[remaining_mask, 'charttime'] = (
+                                        np.floor(rel_seconds / 60.0) / 60.0
+                                    )
                         except StorageIntegrityError:
                             raise
                         except Exception as e:
@@ -6124,9 +6153,9 @@ class ConceptResolver:
                             # epoch value is microseconds-since-epoch (mimic shifted dates ~2100-2200)
                             conv['abs'] = pd.to_datetime(_ct[_epoch_mask].astype('int64'), unit='us', errors='coerce')
                             conv = conv.merge(icu_intime, on='icustay_id', how='left')
-                            rel_hours = np.floor(
-                                (conv['abs'] - conv['intime']).dt.total_seconds() / 3600.0
-                            )
+                            rel_hours = (conv['abs'] - conv['intime']).dt.total_seconds() / 3600.0
+                            if not native_mimic_urine:
+                                rel_hours = np.floor(rel_hours)
                             combined.loc[_epoch_mask, 'charttime'] = rel_hours.values
                     except StorageIntegrityError:
                         raise
@@ -6716,7 +6745,7 @@ class ConceptResolver:
                 if _SQL_ROW_BOUNDED_COLUMN in combined.columns
                 else pd.Series(False, index=combined.index)
             )
-            if HOURLY_BOUNDED in combined:
+            if _hourly_branch and HOURLY_BOUNDED in combined:
                 # Source owners retain dev9's hourly validation mask (HiRID
                 # mass/weight and eICU units/min medians). The active-time
                 # mean must not remove an already accepted source hour.
@@ -6731,7 +6760,7 @@ class ConceptResolver:
                     from ..source_bounds import scope_active as _bounds_scope_active
 
                     if _bounds_scope_active() and id_columns and id_columns[0] in combined.columns:
-                        from ..source_bounds import record_read_counts
+                        from ..source_bounds import NATIVE_RATE_OUTPUT_STAGE, record_read_counts
 
                         _unbounded = ~_sql_bounded_rows.reindex(combined.index, fill_value=False).astype(bool)
                         _candidates = combined.loc[_unbounded, [id_columns[0], concept_name]]
@@ -6744,10 +6773,16 @@ class ConceptResolver:
                             _read_stays = list(next(iter(patient_ids.values()), []))
                         else:
                             _read_stays = None if patient_ids is None else list(patient_ids)
+                        table = "+".join(sorted({str(getattr(src, "table", "")) for src in sources}))
+                        if interval is None and HOURLY_BOUNDED in combined:
+                            # The source owner counted legacy hours. This pass
+                            # counts the finalized native rates at their own grain.
+                            table = NATIVE_RATE_OUTPUT_STAGE
+                            _read_stays = _candidates[id_columns[0]].unique()
                         record_read_counts(
                             database=getattr(getattr(data_source, "config", None), "name", "unknown"),
                             concept=concept_name,
-                            table="+".join(sorted({str(getattr(src, "table", "")) for src in sources})),
+                            table=table,
                             stays=_read_stays,
                             frame=pd.DataFrame({
                                 "stay": _candidates[id_columns[0]].to_numpy(),
@@ -6874,6 +6909,7 @@ class ConceptResolver:
                 ),
                 keep_post_discharge=concept_name in POST_DISCHARGE_OUTCOME_CONCEPTS,
                 clip_icu_episode=not is_id_tbl_target,
+                preserve_relative_timedelta=native_mimic_urine,
             )
             if is_win_tbl_target and interval is not None and not (
                 _WINDOW_DURATION_COLUMNS | {f"{concept_name}_dur"}
@@ -6912,6 +6948,7 @@ class ConceptResolver:
                     native_time=bool(kwargs.get("_native_source_channel")),
                 )
 
+        dropped_clocks = int(combined[index_column].isna().sum()) if native_mimic_urine and index_column else 0
         native_urine_receipts = None
         combined = _normalize_join_clock(combined)
         if concept_name == 'urine' and interval is None and index_column:
@@ -6932,7 +6969,7 @@ class ConceptResolver:
                 from ..utils.exact_sum import exact_groupby_sum
 
                 combined = exact_groupby_sum(
-                    combined, keys, concept_name, min_count=1, dropna=False, sort=True
+                    combined, keys, concept_name, min_count=1, dropna=native_mimic_urine, sort=True
                 )
             combined = bound_signed_total(
                 combined, concept_name, definition.minimum, definition.maximum
@@ -6944,6 +6981,12 @@ class ConceptResolver:
             from ..scores.urine_output import retained_source_gaps
 
             combined = retained_source_gaps(combined, id_columns, index_column)
+        if native_mimic_urine and index_column in combined:
+            # Net on integer nanoseconds. Project to relative minutes
+            # only after attaching receipts, since distinct totals can share a minute.
+            minutes = combined[index_column] // pd.Timedelta(minutes=1)
+            combined[index_column] = minutes / 60.0
+            combined.attrs["unparseable_urine_clocks"] = dropped_clocks
         from ..concept_output_sources import SPECIMEN_STATUS_OUTPUT_COLUMNS
 
         if concept_name in SPECIMEN_STATUS_OUTPUT_COLUMNS:
@@ -7330,6 +7373,7 @@ class ConceptResolver:
         pre_admission_hours: Optional[float] = None,
         keep_post_discharge: bool = False,
         clip_icu_episode: bool = True,
+        preserve_relative_timedelta: bool = False,
     ) -> pd.DataFrame:
         """Align time column to ICU admission time as anchor (R ricu as_dt_min).
 
@@ -8172,7 +8216,9 @@ class ConceptResolver:
         # Durations already describe a relative axis. Converting them through
         # pd.to_datetime destroys valid values; join identifiers as above, then
         # enter the existing relative-hours path without subtracting admission.
-        if pd.api.types.is_timedelta64_dtype(data[index_column]):
+        is_timedelta = pd.api.types.is_timedelta64_dtype(data[index_column])
+        keep_timedelta = preserve_relative_timedelta and is_timedelta
+        if is_timedelta and not keep_timedelta:
             data[index_column] = data[index_column].dt.total_seconds() / 3600.0
 
         # 🔧 FIX Bug 32: Handle dtype=object time column from multi-source concat.
@@ -8211,7 +8257,7 @@ class ConceptResolver:
         # eating 28s, with cumulative `_align_time_to_admission` at 27s,
         # so a no-op fast path is a big win. The episode clip below reads
         # its stay bounds from the window owner's own cache.
-        if pd.api.types.is_numeric_dtype(data[index_column]):
+        if keep_timedelta or pd.api.types.is_numeric_dtype(data[index_column]):
             _normalize_duration_to_hours(data)
             # 2026-09-18 v6: restore the MIMIC-family ICU-episode bound at
             # the producer layer (AUMC precedent in this same function). The
@@ -8256,8 +8302,10 @@ class ConceptResolver:
                         pre_admission_hours=allowed_pre_hours,
                         keep_post_discharge=keep_post_discharge,
                     )
-                    event_hours = pd.to_numeric(
-                        data[index_column], errors="coerce"
+                    event_hours = (
+                        data[index_column].dt.total_seconds() / 3600.0
+                        if keep_timedelta
+                        else pd.to_numeric(data[index_column], errors="coerce")
                     )
                     event_hours.index = data.index
                     upper_hours = window.upper_for(data[stay_col])
@@ -8638,6 +8686,15 @@ class ConceptResolver:
         # This is critical for vaso60-type concepts where interval="00:01:00" (1 minute)
         # ensures rate data is loaded at fine granularity before being aggregated by callback
         sub_interval = definition.interval if definition.interval is not None else interval
+        if (
+            definition.callback == "susp_inf"
+            and db_name in {"miiv", "miiv_demo"}
+            and sub_interval is None
+            and aggregator is False
+        ):
+            # The registered dependency reducers would imply an hourly grid.
+            # Pair the MIMIC-IV antibiotic and culture events on their native clocks.
+            aggregate_mapping = False
         native_pressure = sub_interval is None and definition.callback in {
             "diastolic_shock_index",
             "modified_shock_index",
@@ -10453,6 +10510,9 @@ class ConceptResolver:
             "dictionary_signature": self.dictionary_signature,
             "schema_version": self.cache_schema_version,
         }
+        if interval is None and cache_params["database"] in {"mimic", "mimic_demo"}:
+            # Native derived concepts can also contain cached hourly-netted urine.
+            cache_params["native_signed_urine_clock"] = "nanosecond_net_before_projection"
         
         # Serialize and hash the parameters
         serialized = json.dumps(cache_params, sort_keys=True, default=str)

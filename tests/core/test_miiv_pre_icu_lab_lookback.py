@@ -184,7 +184,7 @@ def test_kdigo_creatinine_alias_respects_the_public_grid(
 @pytest.mark.parametrize(
     ("name", "grid", "reducers"),
     [
-        ("susp_inf", "1h", {"abx": "sum", "samp": False, "infection_icd": "any"}),
+        ("susp_inf", None, {"abx": False, "samp": False, "infection_icd": False}),
         ("dobu60", "1min", {"dobu_rate": False, "dobu_dur": False}),
         ("kdigo_creat", None, {"kdigo_creatinine_input": "auto"}),
     ],
