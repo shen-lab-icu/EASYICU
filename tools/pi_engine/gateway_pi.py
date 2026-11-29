@@ -451,7 +451,7 @@ _BASE64_BLOB = re.compile(rf"(?=iVBORw0KGgo|{_BASE64_MAGIC}){_BASE64_RUN}")
 _WRAPPED_BLOB = re.compile(rf"(?=iVBORw0KGgoAAAANSUhE|{_BASE64_MAGIC}){_BASE64_RUN}")
 _MEDIA_TYPE = re.compile(
     r"(?ai)(?:(?:input_|output_|local_|remote_)?(?:audio|file|image|video)(?:_url)?|"
-    r"attachment|binary|computer_call_output|document|image_generation_call|screenshot)"
+    r"attachment|base64|binary|computer_call_output|document|image_generation(?:_call)?|screenshot)"
 )
 _INPUT_FIELDS = {
     "message": "content role id status phase",

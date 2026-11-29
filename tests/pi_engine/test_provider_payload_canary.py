@@ -654,6 +654,7 @@ typed_option_controls 200 {"store":false,"temperature":0.5,"top_p":1.0,"include"
 typed_tool_controls 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa","description":"Synthetic tool","strict":false,"parameters":{"type":"object","properties":{"label":{"type":"string","enum":["one","two"]}}}}]}
 json_output_type 200 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\\"status\\": \\"ok\\", \\"data\\": {\\"model\\": {\\"type\\": \\"cox\\"}, \\"n\\": 40}}"}]}
 json_arguments_type 200 {"input":[{"type":"function_call","call_id":"c1","name":"pe_methods_regression","arguments":"{\\"type\\": \\"linear\\", \\"outcome\\": \\"los\\"}"}]}
+json_base64_media 400 {"input":[{"content":"{\\"type\\":\\"base64\\",\\"data\\":\\"eA==\\"}"}]}
 """
 
 
