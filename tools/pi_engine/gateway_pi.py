@@ -441,8 +441,7 @@ def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
 
 
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
-_MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]{1,127}"
-_MIME = rf"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{{1,125}})/{_MIME_TOKEN}"
+_MIME = r"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{1,125})/[\w!#$%&'*+.^`|~-]{1,127}"
 _B64 = r"[A-Za-z0-9+/_-]"
 _DATA_URI = re.compile(
     rf"(?ai)(?<![^\W_])d[aа]ta(?::(?:,|;base64\b|;[\w-]+=|(?!text/numeric, |model/covariates, ){_MIME}[;,]"
@@ -450,34 +449,28 @@ _DATA_URI = re.compile(
 )
 _URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == "Cf")
 _URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))
-_SIGNATURES = (
-    b"\x89PNG\r\n\x1a\n \xff\xd8\xff GIF8 %PDF BM RIFF PK\x03\x04 \x1f\x8b II* MM* "
-    b"\x00\x00\x01\x00 ID3 OggS fLaC \x00asm 7z\xbc\xaf\x27\x1c Rar! <svg <?xml ftyp"
-).split(b" ")
+_SIGNATURES = b"""\x89PNG\r\n\x1a\n \xff\xd8\xff GIF8 %PDF BM RIFF PK\x03\x04 \x1f\x8b II* MM* \
+\x00\x00\x01\x00 ID3 OggS fLaC \x00asm 7z\xbc\xaf\x27\x1c Rar! <svg <?xml ftyp"""
 
 
-def _signature_form(sig, pad):
-    # Keep only the sextets touched by the signature, including their adjacent bits.
-    start, stop = pad * 8 // 6, ((pad + len(sig)) * 8 + 5) // 6
-    octets = (bytes([n]) for n in range(256))
-    samples = [b64encode(o * pad + sig + o)[start:stop] for o in octets]
-    form = b"".join(
-        b"[" + re.escape(bytes(sorted(set(col)))) + b"]" for col in zip(*samples)
-    ).decode()
-    return rf"(?<={_B64}{{5}}){form}" if sig == b"ftyp" else form
+def _signature_forms(signatures, offsets):
+    for sig in signatures.split(b" "):
+        for pad in offsets:
+            first, stop = pad * 8 // 6, ((pad + len(sig)) * 8 + 5) // 6
+            octets = (bytes([n]) for n in range(256))
+            columns = zip(*(b64encode(o * pad + sig + o)[first:stop] for o in octets))
+            form = "][".join(re.escape(bytes(sorted(set(c))).decode()) for c in columns)
+            yield rf"(?<={_B64}{{5}})[{form}]" if sig == b"ftyp" else f"[{form}]"
 
 
-_MAGIC = "|".join(_signature_form(sig, i) for sig in _SIGNATURES for i in range(3))
+_MAGIC = "|".join(_signature_forms(_SIGNATURES, range(3)))
 _WRAPPED_BLOB = re.compile(rf"(?:{_MAGIC}){_B64}{{64}}")
-_SHORT_MAGIC = "|".join(
-    _signature_form(sig, 0) for sig in b"%PDF- <svg RIFF \x1f\x8b\x08".split()
-)
+_SHORT_MAGIC = "|".join(_signature_forms(b"%PDF- <svg RIFF \x1f\x8b\x08", (0,)))
 _SHORT_BLOB = re.compile(
     rf"(?<!{_B64})(?:{_SHORT_MAGIC}){_B64}{{18,}}|(?m:^(?:{_B64}{{76}}\r?\n){{3}})"
 )
 _MEDIA_TYPE = re.compile(
-    r"(?<![^\W_])(?:image|file|audio|video|document|attachment|binary|base64|"
-    r"screenshot|blob|media|pdf|computer_call_output)(?![^\W_])"
+    r"(?<![^\W_])(?:image|file|audio|video|document|attachment|binary|base64|screenshot|blob|media|pdf|computer_call_output)(?![^\W_])"
 )
 _INPUT_FIELDS = {
     "message": "content role id status phase",
@@ -495,9 +488,15 @@ def _joined_text(value, fields=None):
     return value if isinstance(value, str) else ""
 
 
-def _has_binary_input(
-    value: Any, key="", schema=False, depth=0, *, joined=False
-) -> bool:
+def _has_encoded_media(value: str) -> bool:
+    clean = unquote(value).translate(_URI_CONTROLS)
+    if _DATA_URI.search(clean):
+        return True
+    wrapped = "".join(clean.split()).replace("-", "+").replace("_", "/")
+    return any(map(_WRAPPED_BLOB.search, re.findall(rf"{_B64}{{67,}}", wrapped)))
+
+
+def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
     if depth > 24 or isinstance(value, (list, dict)) and len(value) > 512:
         return True
     depth += 1
@@ -516,28 +515,18 @@ def _has_binary_input(
     elif isinstance(value, list):
         return any(_has_binary_input(item, key, schema, depth) for item in value)
     elif isinstance(value, str):
-        if key.lower() in _TYPE_KEYS and _MEDIA_TYPE.search(value.lower()):
+        if key.lower() in _TYPE_KEYS and (
+            _MEDIA_TYPE.search(value.lower()) or re.fullmatch(_MIME, value, re.A | re.I)
+        ):
             return True
-        if key.lower() in _TYPE_KEYS and re.fullmatch(_MIME, value, re.A | re.I):
-            return True
-        clean = unquote(value).translate(_URI_CONTROLS)
-        if _DATA_URI.search(clean):
-            return True
-        b64 = "".join(clean.split()).replace("-", "+").replace("_", "/")
-        runs = re.findall(rf"{_B64}+", b64)
-        if any(_WRAPPED_BLOB.search(run) for run in runs if len(run) >= 67):
-            return True
-        if joined:
-            return False
-        if _SHORT_BLOB.search(value):
+        if _has_encoded_media(value) or _SHORT_BLOB.search(value):
             return True
         if value.lstrip().startswith(("{", "[", '"')):
             hook = import_s2432("collect").no_duplicate_keys
             with suppress(json.JSONDecodeError):
                 decoded = json.loads(value, object_pairs_hook=hook)
-                return _has_binary_input(
-                    decoded, key, depth=depth
-                ) or _has_binary_input(_joined_text(decoded), joined=True)
+                deny = _has_binary_input(decoded, key, depth=depth)
+                return deny or _has_encoded_media(_joined_text(decoded))
         return any(
             not re.fullmatch(r"[0-9a-fA-F]+|-+|_+", token.group())
             for token in re.finditer(rf"{_B64}{{256,}}", value)
@@ -640,12 +629,10 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         msgs = [{"content": x}] if isinstance(x := request.get("input", []), str) else x
         valid = isinstance(msgs, list) and len(msgs) <= 512
         valid = valid and all(map(_text_item, msgs))
-        text = [request.get("instructions"), msgs]
         if valid:
+            text = [request.get("instructions"), msgs]
             payload = _joined_text(text, {"content", "text", "arguments", "output"})
-            valid = not any(
-                _has_binary_input(s, joined=True) for s in {_joined_text(text), payload}
-            )
+            valid = not any(map(_has_encoded_media, {_joined_text(text), payload}))
         valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
         rest = {k: request[k] for k in request.keys() - {"input", "metadata"}}
         valid &= type(rest.get("max_output_tokens")) in (int, type(None))
