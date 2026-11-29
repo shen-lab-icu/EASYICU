@@ -17,7 +17,8 @@ from easyicu.concept.schema import (
 )
 from easyicu.load_concepts import ConceptLoader
 from easyicu.table import ICUTable
-from easyicu.utils.callback_utils import eicu_duration_callback, mimic_dur_incv, mimic_dur_inmv
+from easyicu.utils.callback_utils import eicu_duration_callback
+from easyicu.utils.callback_utils import mimic_dur_incv, mimic_dur_inmv
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
