@@ -77,12 +77,20 @@ def test_derived_and_module_variables_name_what_they_come_from() -> None:
 
 
 def test_a_variable_mapped_in_some_databases_names_how_the_others_compute_it() -> None:
-    """Anion gap reads a table in AUMC but is computed from Na, Cl and HCO3 in MIMIC-IV."""
+    """Anion gap exposes exact-offset sources and independent derived lanes."""
     lineage = build_concept_lineage("anion_gap")
     mapped = {lane["database"] for lane in lineage["lanes"]}
     derived = {entry["database"] for entry in lineage["derived_in"]}
-    assert {"aumc", "eicu", "miiv", "mimic"} <= mapped
-    assert "sic" in derived and not mapped & derived
+    assert {"aumc", "eicu", "miiv", "mimic", "hirid", "sic"} <= mapped
+    exact = {
+        lane["database"]
+        for lane in lineage["lanes"]
+        if any(
+            mapping["callback"] == "family_c_exact_gap" for mapping in lane["mappings"]
+        )
+    }
+    assert exact == {"hirid", "sic"}
+    assert {"zhejiang_eicu", "jinhua"} <= derived and not mapped & derived
     assert lineage["inputs"] == ["na", "cl", "bicar"]
     # A variable without declared inputs claims no derivation anywhere.
     lact = build_concept_lineage("lact")
