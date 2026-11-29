@@ -27,6 +27,7 @@
 - Count finalized native medication-rate bounds drops at the output stage and attribute legacy hourly bounds counts to their source tables (S3017). [Definition diff](DEF_DIFF_LDGAPRATE2.md)
 
 - Enforce the registered inclusive bounds on finalized native medication rates for eICU vasopressin and HiRID dobutamine, epinephrine, milrinone, norepinephrine, and propofol (S2995). The existing hourly rate validation and aggregation are preserved. [Definition diff](DEF_DIFF_LDGAPRATE.md)
+- MIMIC-III `samp` publishes the callback timestamp on unaligned unbinned requests and uses exact elapsed hours on aligned unbinned requests. [DEF_DIFF_LDSAMPFIX.md](DEF_DIFF_LDSAMPFIX.md)
 
 - Static `weight` applies the registered 1–500 kg bounds to converted observations before source selection and the stay median. In both hourly and static scalar comparisons, weight changes across 20 MIMIC-IV stays, 40 eICU stays, and 30 stays in each of the two local SICdb releases (r10). The MIMIC-IV conformance recheck is DD. [DEF_DIFF_LDWTFIX.md](DEF_DIFF_LDWTFIX.md)
 
