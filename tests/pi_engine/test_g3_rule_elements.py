@@ -48,7 +48,7 @@ def synthetic(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {}))
     monkeypatch.setattr(
-        tools_data, "_screen_dialysis", lambda *args: (stays, {"status": "not_used"})
+        tools_data, "_screen_dialysis", lambda *args: (stays, {"status": "disabled"})
     )
     monkeypatch.setattr(
         tools_data,
@@ -121,7 +121,9 @@ def test_windowed_lab_records_all_slots_and_origins(synthetic):
     assert "rule_elements" not in population
     assert set(rules) == SLOTS
     assert {slot: rule["origin"] for slot, rule in rules.items()} == {
-        slot: "engine_default" if slot in {"weighting", "missingness", "censoring"} else "producer"
+        slot: "engine_default"
+        if slot in {"weighting", "missingness", "censoring"}
+        else "producer"
         for slot in SLOTS
     }
     assert rules["validity_filter"]["value"] == {"minimum": 0.0, "maximum": 4.0}

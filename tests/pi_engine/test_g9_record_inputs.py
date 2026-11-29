@@ -15,6 +15,7 @@ from easyicu.research_agent.authority.numeric_claim_identity import NumericClaim
 from easyicu.research_agent.bibliographic_metadata import CitationRecord
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.research_agent.literature import LiteratureBundle
+from test_g4bb2_builder_audits import attach_context
 
 SCRIPT = {"script_path": "code/analysis.py"}
 TABLE = "tables/synthetic.parquet"
@@ -212,6 +213,22 @@ def records(ctx):
     return context, fingerprint
 
 
+@pytest.fixture
+def population_records(ctx, records):
+    context, _ = records
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    variables = {
+        v["name"]: {
+            "role": "other",
+            **{k: val for k, val in v.items() if k not in {"name", "description"}},
+        }
+        for v in context["variables"]
+    }
+    attach_context(ctx, journal["builder_definitions"][0], variables, 100)
+    write(ctx, JOURNAL, journal)
+    return records
+
+
 def write_protocol(ctx, protocol):
     payload = json.dumps(protocol)
     write(ctx, SPEC, payload)
@@ -396,6 +413,32 @@ def test_native_event_audit(ctx, monkeypatch, mode):
     assert [item["code"] for item in findings] == ([expected] if expected else [])
 
 
+def test_population_context_event_semantics(ctx, records):
+    ctx = replace(ctx, private_dir=ctx.workspace)
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    audit = {
+        "marker": {
+            "observation_semantics": "binary_event_presence",
+            "n_total": 100,
+            "event_present_n": 30,
+            "event_absent_n": 60,
+        }
+    }
+    journal["builder_definitions"][0]["observation_semantics_audit"] = audit
+    write(ctx, JOURNAL, journal)
+    write(
+        ctx,
+        "cohort_flow_synthetic.json",
+        {"n_rows": 100, "observation_semantics_audit": audit},
+    )
+    expected = call(
+        ctx, "event_semantics", {"summary": {"observation_semantics_audit": audit}}
+    )
+    assert expected
+    result = call(ctx, "event_semantics", {"from_records": True})
+    assert result == expected
+
+
 def test_physiologic_zeros(ctx, records):
     context, _ = records
     journal = json.loads((ctx.workspace / JOURNAL).read_text())
@@ -408,6 +451,55 @@ def test_physiologic_zeros(ctx, records):
     result = call(ctx, "physiologic_zeros", {"from_records": True})
     assert [item["code"] for item in result] == ["validator_input_missing"]
     assert "R3 aggregate audit (G4b)" in result[0]["message"]
+
+
+def test_population_context_physiologic_zeros(ctx, population_records):
+    ctx = replace(ctx, private_dir=ctx.workspace)
+    context, _ = population_records
+    journal = json.loads((ctx.workspace / JOURNAL).read_text())
+    provenance = {"registered_exact_zero_counts": {"marker": "suppressed"}}
+    journal["builder_definitions"][0].update(provenance)
+    write(ctx, JOURNAL, journal)
+    generation = journal["builder_definitions"][0]["population_context"]["generation"]
+    write(
+        ctx,
+        "cohort_flow_synthetic.json",
+        {"n_rows": 100, "population_context_generation": generation, **provenance},
+    )
+    context["cohort"]["provenance"] = provenance
+    expected = call(ctx, "physiologic_zeros", {"context": context})
+    assert [item["code"] for item in expected] == ["registered_physiologic_exact_zero"]
+    result = call(ctx, "physiologic_zeros", {"from_records": True})
+    assert result == expected
+    write(ctx, "cohort_flow_synthetic.json", "{bad")
+    corrupt = call(ctx, "physiologic_zeros", {"from_records": True})
+    assert [item["code"] for item in corrupt] == ["validator_input_missing"]
+    journal["builder_definitions"].append({"path": TABLE, **provenance})
+    write(ctx, JOURNAL, journal)
+    stale = call(
+        replace(ctx, private_dir=None), "physiologic_zeros", {"from_records": True}
+    )
+    assert [item["code"] for item in stale] == ["validator_input_missing"]
+
+
+def test_missing_protocol_file_is_advisory(ctx, records):
+    (ctx.workspace / SPEC).unlink()
+    findings = call(ctx, "event_semantics", {"from_records": True})
+    assert [item["code"] for item in findings] == ["validator_input_missing"]
+
+
+def test_event_findings_are_deduplicated_across_receipt_formats(ctx):
+    audit = {
+        "rrt": {
+            "event_time_before_origin_n": 10,
+            "findings": ["event_time_before_origin"],
+        }
+    }
+    args = {"summary": {"observation_semantics_audit": audit}}
+    findings = call(ctx, "event_semantics", args)
+    assert [item["code"] for item in findings] == ["event_time_before_origin"]
+    del audit["rrt"]["findings"]
+    assert call(ctx, "event_semantics", args) == findings
 
 
 def test_literature_completeness(ctx, records, monkeypatch):
