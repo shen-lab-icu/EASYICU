@@ -443,10 +443,17 @@ def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
 _MIME = r"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{1,125})/[\w!#$%&'*+.^`|~-]{1,127}"
 _B64 = r"[A-Za-z0-9+/_-]"
+_DATA_SCHEME = (
+    r"(?:[dｄ]|\\u00[46]4)(?:[aаａ]|\\u00[46]1)"
+    r"(?:[tｔ]|\\u00[57]4)(?:[aаａ]|\\u00[46]1)(?::|\\u003a)"
+)
 _MEDIA_URI = re.compile(
-    rf"""(?ai)(?<![^\W_])(?:[dｄ]|\\u0064)[aаａ][tｔ][aаａ]:(?: *(?:,|; *(?:base64\b|[\w-]+ *[=;,]))|{_MIME} *[;,]"""
-    rf"""| +{_MIME} *(?:;[^,]*)?, *(?:<|{_B64}{{2,}}={{1,2}}(?!{_B64})|(?:{_B64}{{4}})+(?=$|["'])))"""
+    rf"""(?ai)(?<![^\W_]){_DATA_SCHEME}(?: *(?:,|; *(?:base64\b|[\w-]+ *[=;,]))|{_MIME} *[;,]"""
+    rf"""| +{_MIME} *(?:;[^,]*)?(?:; *base64 *,|, *(?:<|{_B64}{{2,}}={{1,2}}(?!{_B64})|(?:{_B64}{{4}})+(?=$|["']))))"""
     r"""|https?://[^\s"'<>]+\.(?:png|jpe?g|gif|svg)(?![\w./-])"""
+)
+_URI_COLON_CONTROLS = re.compile(
+    rf"(?ai)(?:(?<![^\W_])({_DATA_SCHEME})(?![\t\n\r\f\v]+{_MIME} *, +n=\d+(?:\.|\s|$))|:)[\t\n\r\f\v]+"
 )
 _URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == "Cf")
 _URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))
@@ -469,7 +476,9 @@ def _signature_forms(signatures, offsets):
 
 _MAGIC = "|".join(_signature_forms(_SIGNATURES, range(3)))
 _WRAPPED_BLOB = re.compile(rf"(?:{_MAGIC}){_B64}{{64}}")
-_SHORT_SIGNATURES = b"%PDF-|<svg|RIFF|GIF8|<?xml|\xff\xd8\xff|\x89PNG|\x1f\x8b\x08"
+_SHORT_SIGNATURES = (
+    b"%PDF-|<svg|RIFF|GIF8|<?xml|\xff\xd8\xff|\x89PNG|\x1f\x8b\x08|PK\x03\x04|PAR1|SQLite format 3|BM"
+)
 _SHORT_MAGIC = "|".join(
     rf"{_B64}{{{pad * 8 // 6}}}(?:{'|'.join(_signature_forms(_SHORT_SIGNATURES, (pad,)))})"
     for pad in range(3)
@@ -499,7 +508,9 @@ def _joined_text(value, fields=None):
 
 def _has_encoded_media(value: str) -> bool:
     decoded = unquote(unquote(unquote(value)))
-    clean = re.sub(r":[\t\n\r\f\v]+", ": ", decoded).translate(_URI_CONTROLS)
+    if re.search(r":[\t\n\r\f\v]", decoded):
+        decoded = _URI_COLON_CONTROLS.sub(lambda match: match[1] or ": ", decoded)
+    clean = decoded.translate(_URI_CONTROLS)
     if _MEDIA_URI.search(clean):
         return True
     wrapped = "".join(clean.split()).replace("-", "+").replace("_", "/")

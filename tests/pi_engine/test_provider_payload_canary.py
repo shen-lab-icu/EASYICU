@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from gzip import compress
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from io import StringIO
+from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ from time import perf_counter
 from types import SimpleNamespace
 import unicodedata
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pandas as pd
 import pytest
@@ -1003,6 +1004,57 @@ def _s3045_cases():
         yield case(name, 200, input=text)
 
 
+def _s3046_cases():
+    def case(name, text, status=400):
+        return pytest.param(json.dumps({"input": text}), status, id=f"s3046_{name}")
+
+    csv = "stay_id=1001,hr=99,lactate=4.2"
+    for name, control in (
+        ("nl", "\n"),
+        ("tab", "\t"),
+        ("cr", "\r"),
+        ("ff", "\f"),
+        ("vt", "\v"),
+    ):
+        yield case(f"control_{name}", f"data:{control}text/csv,{csv}")
+
+    unpadded = "c3RheV9pZCxocgoxMDAxLDk5Cg"
+    yield case("base64_trailing", f"See data: text/csv;base64,{unpadded} here")
+    yield case("base64_spaces", f"See data: text/csv ; BASE64 , {unpadded} here")
+    yield case("base64_at_end", f"See data: text/csv ; base64 , {unpadded}")
+    yield case(
+        "base64_after_parameter", f"data: text/csv;charset=utf-8; base64,{unpadded}"
+    )
+    yield case("prose_after_control", "Summary data:\nmodel/covariates, n=40.", 200)
+
+    for name, scheme in (
+        ("d", r"\u0044ata:"),
+        ("first_a", r"d\u0061ta:"),
+        ("t", r"da\u0074a:"),
+        ("second_a", r"dat\u0041:"),
+        ("colon", r"data\u003A"),
+        ("all", r"\u0064\u0061\u0074\u0061\u003a"),
+    ):
+        yield case(
+            f"escape_{name}",
+            f"{scheme}image/svg+xml,<svg><text>stay_id=1001,hr=99</text></svg>",
+        )
+
+    zip_bytes = BytesIO()
+    with ZipFile(zip_bytes, "w") as archive:
+        archive.writestr("a", b"hr=99")
+    for name, raw in (
+        ("zip", zip_bytes.getvalue()[:44]),
+        ("pq", b"PAR1" + b"stay_id=1001,hr=99,lac=4.2________" + b"PAR1"),
+        ("db", b"SQLite format 3\0stay_id=1001,hr=99______________"),
+        ("bmp", b"BM\x2e\0\0\0\0\0\0\0stay_id=1001,hr=99____________"),
+    ):
+        for offset in range(3):
+            encoded = b64encode(b"XY"[:offset] + raw[: 48 - offset]).decode()
+            assert len(encoded) < 67
+            yield case(f"short_{name}_offset{offset}", f"{name}={encoded}")
+
+
 def test_relay_detector_timing(monkeypatch):
     monkeypatch.setenv("EASYICU_PI_TOKEN_BUDGET", "5000000")
     long = "Risk estimates and intervals are summarized by arm. " * 80_650
@@ -1028,6 +1080,7 @@ def test_relay_detector_timing(monkeypatch):
         *_rvegress5_cases(),
         *_rvegress6_cases(),
         *_s3045_cases(),
+        *_s3046_cases(),
     ],
 )
 def test_relay_http_media(monkeypatch, extra, status):
