@@ -1,5 +1,6 @@
 """Unix-socket gateway for engine=pi: direct registry dispatch + host-side openai-codex/relay."""
 from __future__ import annotations
+from base64 import b64encode
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
@@ -16,6 +17,7 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 import subprocess
 from threading import Lock
 from typing import Any
+from unicodedata import category
 from urllib.parse import unquote, urlsplit
 from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
@@ -439,19 +441,43 @@ def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
 
 
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
-_MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]+"
-_MIME = rf"(?:application|audio|example|font|image|message|model|multipart|text|video)/{_MIME_TOKEN}"
+_MIME_TOKEN = r"[\w!#$%&'*+.^`|~-]{1,127}"
+_MIME = rf"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{{1,125}})/{_MIME_TOKEN}"
+_B64 = r"[A-Za-z0-9+/_-]"
 _DATA_URI = re.compile(
-    rf"""(?ai)(?<![^\W_])data:(?:(?:{_MIME})?(?:;[^,]*)?,|(?:[^,"]|"[^"]*")*?;\s*base64\s*(?:;[^,]*)?,)"""
+    rf"(?ai)(?<![^\W_])d[aа]ta(?::(?:,|;base64\b|;[\w-]+=|(?!text/numeric, |model/covariates, ){_MIME}[;,]"
+    rf"| +{_MIME};base64,{_B64}{{2}})|%3a{_MIME.replace('/', '%2f', 1)}%3[bc])"
 )
-_BASE64_MAGIC = r"/9j/|_9j_|JVBERi0|R0lGOD|UklGR|PHN2Z[w-z]|PD94bW[w-z]|SUQz"
-_BASE64_RUN = r"[A-Za-z0-9+/_-]{24}"
-_BASE64_BLOB = re.compile(rf"(?=iVBORw0KGgo|{_BASE64_MAGIC}){_BASE64_RUN}")
-# With word breaks erased, require PNG's IHDR marker as well as its signature.
-_WRAPPED_BLOB = re.compile(rf"(?=iVBORw0KGgoAAAANSUhE|{_BASE64_MAGIC}){_BASE64_RUN}")
+_URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == "Cf")
+_URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))
+_SIGNATURES = (
+    b"\x89PNG\r\n\x1a\n \xff\xd8\xff GIF8 %PDF BM RIFF PK\x03\x04 \x1f\x8b II* MM* "
+    b"\x00\x00\x01\x00 ID3 OggS fLaC \x00asm 7z\xbc\xaf\x27\x1c Rar! <svg <?xml ftyp"
+).split(b" ")
+
+
+def _signature_form(sig, pad):
+    # Keep only the sextets touched by the signature, including their adjacent bits.
+    start, stop = pad * 8 // 6, ((pad + len(sig)) * 8 + 5) // 6
+    octets = (bytes([n]) for n in range(256))
+    samples = [b64encode(o * pad + sig + o)[start:stop] for o in octets]
+    form = b"".join(
+        b"[" + re.escape(bytes(sorted(set(col)))) + b"]" for col in zip(*samples)
+    ).decode()
+    return rf"(?<={_B64}{{5}}){form}" if sig == b"ftyp" else form
+
+
+_MAGIC = "|".join(_signature_form(sig, i) for sig in _SIGNATURES for i in range(3))
+_WRAPPED_BLOB = re.compile(rf"(?:{_MAGIC}){_B64}{{64}}")
+_SHORT_MAGIC = "|".join(
+    _signature_form(sig, 0) for sig in b"%PDF- <svg RIFF \x1f\x8b\x08".split()
+)
+_SHORT_BLOB = re.compile(
+    rf"(?<!{_B64})(?:{_SHORT_MAGIC}){_B64}{{18,}}|(?m:^(?:{_B64}{{76}}\r?\n){{3}})"
+)
 _MEDIA_TYPE = re.compile(
-    r"(?ai)(?:(?:input_|output_|local_|remote_)?(?:audio|file|image|video)(?:_url)?|"
-    r"attachment|base64|binary|computer_call_output|document|image_generation(?:_call)?|screenshot)"
+    r"(?<![^\W_])(?:image|file|audio|video|document|attachment|binary|base64|"
+    r"screenshot|blob|media|pdf|computer_call_output)(?![^\W_])"
 )
 _INPUT_FIELDS = {
     "message": "content role id status phase",
@@ -461,7 +487,17 @@ _INPUT_FIELDS = {
 _PART_FIELDS = dict.fromkeys(("input_text", "output_text"), "text annotations")
 
 
-def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
+def _joined_text(value, fields=None):
+    if isinstance(value, dict):
+        value = [v for k, v in value.items() if fields is None or k in fields]
+    if isinstance(value, list):
+        return "".join(_joined_text(item, fields) for item in value)
+    return value if isinstance(value, str) else ""
+
+
+def _has_binary_input(
+    value: Any, key="", schema=False, depth=0, *, joined=False
+) -> bool:
     if depth > 24 or isinstance(value, (list, dict)) and len(value) > 512:
         return True
     depth += 1
@@ -472,31 +508,39 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
         for name, item in value.items():
             if name == "files" and _safe_files(item):
                 name = ""  # Still inspect the path strings for encoded content.
-            if name == "type" and not schema:
-                if not isinstance(item, str) or _MEDIA_TYPE.fullmatch(item):
-                    return True
+            if name == "type" and not schema and not isinstance(item, str):
+                return True
             deny = schema and _has_binary_input(name)
             if name == "files" or deny or _has_binary_input(item, name, schema, depth):
                 return True
     elif isinstance(value, list):
         return any(_has_binary_input(item, key, schema, depth) for item in value)
     elif isinstance(value, str):
-        mime = rf"(?:{_MIME}|(?:haptics|x-[\w-]+)/{_MIME_TOKEN})"
-        if key.lower() in _TYPE_KEYS and re.fullmatch(mime, value, re.A | re.I):
+        if key.lower() in _TYPE_KEYS and _MEDIA_TYPE.search(value.lower()):
             return True
-        clean = re.sub(r"(?<!:)[\t\n\v\f\r]+", "", unquote(value))
-        if _DATA_URI.search(clean) or _BASE64_BLOB.search(clean):
+        if key.lower() in _TYPE_KEYS and re.fullmatch(_MIME, value, re.A | re.I):
             return True
-        if _WRAPPED_BLOB.search(re.sub(r"\s+", "", clean, flags=re.A)):
+        clean = unquote(value).translate(_URI_CONTROLS)
+        if _DATA_URI.search(clean):
+            return True
+        b64 = "".join(clean.split()).replace("-", "+").replace("_", "/")
+        runs = re.findall(rf"{_B64}+", b64)
+        if any(_WRAPPED_BLOB.search(run) for run in runs if len(run) >= 67):
+            return True
+        if joined:
+            return False
+        if _SHORT_BLOB.search(value):
             return True
         if value.lstrip().startswith(("{", "[", '"')):
             hook = import_s2432("collect").no_duplicate_keys
             with suppress(json.JSONDecodeError):
                 decoded = json.loads(value, object_pairs_hook=hook)
-                return _has_binary_input(decoded, key, depth=depth)
+                return _has_binary_input(
+                    decoded, key, depth=depth
+                ) or _has_binary_input(_joined_text(decoded), joined=True)
         return any(
-            not re.fullmatch(r"[0-9a-fA-F]+|-+", token.group())
-            for token in re.finditer(r"[\w+/-]{256,}", clean, re.A)
+            not re.fullmatch(r"[0-9a-fA-F]+|-+|_+", token.group())
+            for token in re.finditer(rf"{_B64}{{256,}}", value)
         )
     return False
 
@@ -513,8 +557,7 @@ def _text_item(item: Any, shapes=_INPUT_FIELDS) -> bool:
     if isinstance(value := item.get(field), list) and field == "content":
         if len(value) > 128:
             return False
-        valid = all(_text_item(part, _PART_FIELDS) for part in value)
-        return valid and not _has_binary_input("".join(part["text"] for part in value))
+        return all(_text_item(part, _PART_FIELDS) for part in value)
     return isinstance(value, str) and not _has_binary_input(value)
 
 
@@ -597,6 +640,12 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         msgs = [{"content": x}] if isinstance(x := request.get("input", []), str) else x
         valid = isinstance(msgs, list) and len(msgs) <= 512
         valid = valid and all(map(_text_item, msgs))
+        text = [request.get("instructions"), msgs]
+        if valid:
+            payload = _joined_text(text, {"content", "text", "arguments", "output"})
+            valid = not any(
+                _has_binary_input(s, joined=True) for s in {_joined_text(text), payload}
+            )
         valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
         rest = {k: request[k] for k in request.keys() - {"input", "metadata"}}
         valid &= type(rest.get("max_output_tokens")) in (int, type(None))

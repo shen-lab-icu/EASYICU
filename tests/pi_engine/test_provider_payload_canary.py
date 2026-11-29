@@ -6,6 +6,7 @@ from base64 import b64encode
 from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from gzip import compress
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import StringIO
@@ -18,6 +19,7 @@ import shutil
 import subprocess
 from textwrap import dedent
 from threading import Thread
+from time import perf_counter
 from types import SimpleNamespace
 import unicodedata
 from uuid import uuid4
@@ -778,7 +780,112 @@ def _rvegress5_cases():
     ):
         yield case(name, 200, message(prose))
 
-    yield case("separate_messages", 200, message(png[:5]), message(png[5:]))
+    yield case("separate_messages", 400, message(png[:5]), message(png[5:]))
+
+
+def _rvegress6_cases():
+    def case(label, *items, status=400, **body):
+        return pytest.param(json.dumps(dict(input=items, **body)), status, id=label)
+
+    def msg(*parts, role="user"):
+        return {
+            "role": role,
+            "content": [dict(type="input_text", text=p) for p in parts],
+        }
+
+    def call(value, field="output"):
+        kind = "function_call_output" if field == "output" else "function_call"
+        return {"type": kind, "call_id": "c1", field: value}
+
+    def chunks(text, width):
+        return [text[i : i + width] for i in range(0, len(text), width)]
+
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"
+    uri = ("data:image/png;", "base64,iVBOR", png[5:])
+    yield case("same_role_uri", *({"role": "user", "content": p} for p in uri))
+    yield case(
+        "cross_role_png", msg(png[:5]), msg(png[5:50], role="assistant"), msg(png[50:])
+    )
+    parts = msg(*uri)
+    parts["content"][1]["type"] = "output_text"
+    yield case("interleaved_parts", parts)
+    yield case("instructions_png", msg(png[5:]), instructions=f"prefix {png[:5]}")
+    yield case("output_png", call(png[:5]), msg(png[5:]))
+    bmp = b"BM" + (2102).to_bytes(4, "little") + bytes(48) + b"\xab\xcd" * 1024
+    bmp_parts = chunks(b64encode(bmp).decode(), 200)
+    yield case("bmp_messages", *(msg(p) for p in bmp_parts))
+    yield case("bmp_parts", msg(*(p + " " for p in bmp_parts)))
+    gzip = compress(bytes((i * 73 + 19) % 256 for i in range(1024)), mtime=0)
+    for label, raw in (
+        ("bmp", bmp),
+        ("gzip", gzip),
+        ("zip", b"PK\x03\x04\x14\0\0\0\x08\0" + b"Vx" * 1024),
+        ("tiff", b"II*\0\x08\0\0\0" + b"\x124" * 1024),
+        ("urlsafe_bmp", bmp),
+    ):
+        alphabet = b"-_" if label.startswith("urlsafe") else None
+        wrapped = " ".join(chunks(b64encode(raw, alphabet).decode(), 64))
+        yield case(f"wrapped_{label}", msg(wrapped))
+        if label == "bmp":
+            yield case(
+                "arguments_bmp", call(json.dumps({"note": wrapped}), "arguments")
+            )
+    short_gzip = compress(b"synthetic_patient_row,val=123\n", mtime=0)
+    yield case("short_gzip", msg(b64encode(short_gzip).decode()))
+    for separator in ("\u200b", "\ufeff", "\u00a0"):
+        wrapped = separator.join(chunks(png, 20 if separator.isspace() else 5))
+        yield case(f"separator_{ord(separator):x}", msg(wrapped))
+    svg = "image/svg+xml,<svg><text>secret</text></svg>"
+    for label, value in (
+        ("lf", "data:\n" + svg),
+        ("encoded_lf", "data:%0A" + svg),
+        ("tab", "data:\timage/svg+xml;utf8,<svg><text>secret</text></svg>"),
+        ("cr", "data:\rtext/html,<script>alert(1)</script>"),
+        ("comma", "data:\n,secret_payload"),
+        ("ff", "data:\f" + svg),
+        ("format", "da\u200bta:image/png;base64,eA=="),
+        ("homoglyph", "d\u0430ta:image/png;base64,eA=="),
+        ("x_mime", "data:x-custom/png,raw_bytes"),
+        ("haptics", "data:haptics/ivs,raw_bytes"),
+        ("double_percent", "data%253Aimage%252Fpng%253Bbase64%252CeA%253D%253D"),
+    ):
+        yield case(label, msg(value))
+    yield case("arguments_svg", call(json.dumps({"url": "data:\n" + svg}), "arguments"))
+    for kind, fields in (
+        ("image_file", {"file_id": "file-abc123"}),
+        (" image ", {"data": "eA=="}),
+        ("file_data", {"content": "eA=="}),
+    ):
+        yield case(f"type_{kind.strip()}", msg(json.dumps({"type": kind, **fields})))
+    yield case("json_output_chunks", call(json.dumps({"chunks": [[p] for p in uri]})))
+    args = json.dumps(dict(zip(("p1", "p2", "p3"), uri, strict=True)))
+    yield case("json_argument_chunks", call(args, "arguments"))
+
+    concepts = """sofa_resp sofa_coag sofa_liver sofa_cardio sofa_cns sofa_renal heart_rate resp_rate spo2_min sbp_mean dbp_mean map_mean temp_max lactate_max creatinine_max bilirubin_max platelet_min wbc_max hemoglobin_min sodium_mean potassium_max bicarbonate_min glucose_max bun_max urine_24h fio2_max pao2_min pf_ratio vasopressor_ind ventilation_ind"""
+    tsv = "\n".join(
+        ["concept\tmean_val\tsd_val\tn_stays"]
+        + [f"concept_{i:02d}\t{50 + i}\t{10 + i}\t{100 + 10 * i}" for i in range(25)]
+    )
+    for label, item in (
+        ("concepts", msg("\n".join(concepts.split()))),
+        ("tsv", msg(tsv)),
+        ("tsv_output", call(tsv)),
+        ("tsv_json_output", call(json.dumps({"summary": tsv}))),
+        ("divider", msg("_" * 300)),
+        ("pdf_qa", msg("The prefix JVBERi0 marks PDF headers in validation docs.")),
+        ("jpeg_qa", msg("We check /9j/ as the JPEG magic prefix in QA notes.")),
+    ):
+        yield case(label, item, status=200)
+
+
+def test_relay_detector_timing(monkeypatch):
+    monkeypatch.setenv("EASYICU_PI_TOKEN_BUDGET", "5000000")
+    long = "Risk estimates and intervals are summarized by arm. " * 80_650
+    review = (
+        'Reviewing cohort data: "summary without base64 marker" and stratified rates; '
+    )
+    for prose, limit in ((long, 1.0), (review * 2500, 0.2)):
+        _assert_relay_http_media(monkeypatch, json.dumps({"input": prose}), 200, limit)
 
 
 @pytest.mark.parametrize(
@@ -794,9 +901,14 @@ def _rvegress5_cases():
         *_review_blob_cases(),
         *_relay_boundary_cases(),
         *_rvegress5_cases(),
+        *_rvegress6_cases(),
     ],
 )
 def test_relay_http_media(monkeypatch, extra, status):
+    _assert_relay_http_media(monkeypatch, extra, status)
+
+
+def _assert_relay_http_media(monkeypatch, extra, status, limit=None):
     monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
     from gateway_pi import _PiGatewayHandler as Handler, urlsplit
     from provider_budget import ProviderBudget
@@ -813,7 +925,12 @@ def test_relay_http_media(monkeypatch, extra, status):
             gateway.relay = urlsplit(f"http://127.0.0.1:{provider.server_port}/v1")
             gateway.model_requests, gateway.api_key, gateway.proxy_env = 0, None, {}
             url = f"http://127.0.0.1:{gateway.server_port}/v1/responses"
+            start = perf_counter()
             reply = requests.post(url, json=body, timeout=5)
+            if limit is not None:
+                elapsed = perf_counter() - start
+                print(f"relay seconds={elapsed:.6f} limit={limit}")
+                assert elapsed <= limit
             assert reply.status_code == status
             if status == 400 and extra in _TYPED_RELAY_CASES:
                 assert reply.json() == {"error": "binary_input_refused"}
