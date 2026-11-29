@@ -1,10 +1,11 @@
 """Unix-socket gateway for engine=pi: direct registry dispatch + host-side openai-codex/relay."""
 from __future__ import annotations
+from base64 import b64encode
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
-from functools import cached_property
+from functools import cached_property, lru_cache
 import http.client
 from http.server import BaseHTTPRequestHandler
 import importlib
@@ -16,8 +17,12 @@ from socketserver import ThreadingMixIn, UnixStreamServer
 import subprocess
 from threading import Lock
 from typing import Any
-from urllib.parse import urlsplit
+from unicodedata import category
+from urllib.parse import unquote, urlsplit
+from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.guard import _safe_files
+from easyicu.pi_engine.registry import catalog
 from provider_budget import ProviderBudget
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
@@ -396,6 +401,181 @@ def typed_failure_arguments(name: str, args: Any) -> Any:
     return project(args)
 
 
+_REQUEST_SPEC = json.loads("""{"additionalProperties": false, "properties": {
+    "model instructions service_tier prompt_cache_key prompt_cache_retention": {"type": "string"},
+    "stream store": {"type": "boolean"},
+    "temperature": {"type": "number", "minimum": 0, "maximum": 2},
+    "top_p": {"type": "number", "minimum": 0, "maximum": 1},
+    "max_output_tokens": {"type": ["integer", "null"], "minimum": 1, "maximum": 2147483647},
+    "include": {"type": "array", "maxItems": 8, "items": {"type": "string"}},
+    "reasoning": {"type": "object", "propertyNames": {"enum": ["effort", "summary"]}, "additionalProperties": {"type": "string"}},
+    "prompt_cache_options": {"type": "object", "propertyNames": {"enum": ["mode", "ttl"]}, "additionalProperties": {"type": "string"}},
+    "tool_choice": {"type": ["string", "object"], "properties": {"type": {"const": "function"}, "name": {"type": "string"}}, "additionalProperties": false},
+    "tools": {"type": "array", "maxItems": 128, "items": {"type": "object", "additionalProperties": false, "properties": {
+      "type": {"const": "function"}, "name": {"type": "string"}, "description": {"type": "string"},
+      "strict": {"type": "boolean"}, "parameters": {"type": "object"}
+    }, "anyOf": [{"properties": {"parameters": {"$ref": "#/$defs/text_schema"}}}, {"required": ["name"], "$ref": "#/$defs/published"}]}}
+  }, "$defs": {"text_schema": {"type": "object", "maxProperties": 32, "additionalProperties": false, "properties": {
+      "properties $defs": {"type": "object", "maxProperties": 128, "additionalProperties": {"$ref": "#/$defs/text_schema"}},
+      "items propertyNames additionalProperties": {"anyOf": [{"type": "boolean"}, {"$ref": "#/$defs/text_schema"}]},
+      "anyOf prefixItems allOf oneOf": {"type": "array", "maxItems": 32, "items": {"$ref": "#/$defs/text_schema"}},
+      "$ref title description pattern format": {"type": "string"},
+      "type required enum": {"anyOf": [{"type": "string"}, {"type": "array", "maxItems": 128, "items": {"type": "string"}}]},
+      "default const": {"type": ["string", "boolean", "null"]}
+  }}}}""")
+for _shape in (_REQUEST_SPEC, _REQUEST_SPEC["$defs"]["text_schema"]):
+    _shape["properties"] = {
+        key: rule for keys, rule in _shape["properties"].items() for key in keys.split()
+    }
+
+
+@lru_cache(maxsize=8)
+def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
+    published = [
+        {"properties": {key: {"const": tool[key]} for key in ("name", "parameters")}}
+        for tool in (catalog(config) if config is not None else [])
+    ]
+    definitions = _REQUEST_SPEC["$defs"].copy()
+    definitions["published"] = {"anyOf": published} if published else False
+    return Draft202012Validator(_REQUEST_SPEC | {"$defs": definitions})
+
+
+_TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
+_MIME = r"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{1,125})/[\w!#$%&'*+.^`|~-]{1,127}"
+_B64 = r"[A-Za-z0-9+/_-]"
+_DATA_SCHEME = r"(?:[dｄ]|\\u00[46]4)(?:[aаａ]|\\u00[46]1)(?:[tｔ]|\\u00[57]4)(?:[aаａ]|\\u00[46]1)(?::|\\u003a)"
+_MEDIA_URI = re.compile(
+    rf"""(?ai)(?<![^\W_]){_DATA_SCHEME}(?: *(?:,|; *(?:base64\b|[\w-]+ *[=;,]))|{_MIME} *[;,]"""
+    rf"""| +{_MIME} *(?:;[^,]*)?(?:; *base64 *,|, *(?:<|{_B64}{{2,}}={{1,2}}(?!{_B64})|(?:{_B64}{{4}})+(?=$|["']))))"""
+    r"""|https?://[^\s"'<>]+\.(?:png|jpe?g|gif|svg)(?![\w./-])"""
+)
+# Keep a separator in prose that uses a media-type-shaped label before a summary.
+_URI_COLON_CONTROLS = re.compile(
+    rf"(?ai)(?:(?<![^\W_])(?!(?<=[a-z] ){_DATA_SCHEME}[\t\n\r\f\v]+{_MIME} *, +"
+    rf"(?:n=\d+(?:\.|\s|$)|[a-z]+(?: +[a-z]+)*[.!?]))({_DATA_SCHEME})|:)[\t\n\r\f\v]+"
+)
+_URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == "Cf")
+_URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))
+_SIGNATURES = b"""\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8|%PDF|BM|RIFF|PK\x03\x04|\x1f\x8b|\x1f\x8b\x08|II*|MM*|\
+\x00\x00\x01\x00|ID3|OggS|fLaC|\x00asm|7z\xbc\xaf\x27\x1c|Rar!|<svg|<?xml|ftyp|PAR1|SQLite format 3"""
+_HEX_SIGNATURES = "|".join(sig.hex() for sig in _SIGNATURES.split(b"|"))
+_HEX_PREFIX = re.compile(rf"(?ai)(?:[a-f0-9]{{2}}){{0,3}}(?:{_HEX_SIGNATURES})")
+
+
+def _signature_forms(signatures, offsets):
+    for sig in signatures.split(b"|"):
+        for pad in offsets:
+            first, stop = pad * 8 // 6, ((pad + len(sig)) * 8 + 5) // 6
+            octets = (bytes([n]) for n in range(256))
+            columns = zip(*(b64encode(o * pad + sig + o)[first:stop] for o in octets))
+            form = "][".join(re.escape(bytes(sorted(set(c))).decode()) for c in columns)
+            start = rf"^{_B64}{{{first}}}" if sig == b"\x1f\x8b" else ""
+            yield rf"(?<={_B64}{{5}})[{form}]" if sig == b"ftyp" else f"{start}[{form}]"
+
+
+_MAGIC = "|".join(_signature_forms(_SIGNATURES, range(3)))
+_WRAPPED_BLOB = re.compile(rf"(?:{_MAGIC}){_B64}{{64}}")
+_SHORT_SIGNATURES = b"%PDF-|<svg|RIFF|GIF8|<?xml|\xff\xd8\xff|\x89PNG|\x1f\x8b\x08|PK\x03\x04|PAR1|SQLite format 3|BM"
+_SHORT_MAGIC = "|".join(
+    rf"{_B64}{{{pad * 8 // 6}}}(?:{'|'.join(_signature_forms(_SHORT_SIGNATURES, (pad,)))})"
+    for pad in range(3)
+)
+_SHORT_BLOB = re.compile(
+    rf"(?<!{_B64})(?:{_SHORT_MAGIC}){_B64}{{18,}}(?!{_B64})"
+    rf"|(?m:^(?:{_B64}{{60,76}}(?:\r?\n| +)){{2}}{_B64}{{60,76}}(?:={{1,2}})?(?=\s|$))"
+)
+_MEDIA_TYPE = re.compile(
+    r"(?<![^\W_])(?:image|file|audio|video|document|attachment|binary|base64|screenshot|blob|media|pdf|computer_call_output)(?![^\W_])"
+)
+_INPUT_FIELDS = {
+    "message": "content role id status phase",
+    "function_call": "arguments call_id id name status",
+    "function_call_output": "output call_id id status",
+}
+_PART_FIELDS = dict.fromkeys(("input_text", "output_text"), "text annotations")
+
+
+def _joined_text(value, fields=None):
+    if isinstance(value, dict):
+        value = [v for k, v in value.items() if fields is None or k in fields]
+    if isinstance(value, list):
+        return "".join(_joined_text(item, fields) for item in value)
+    return value if isinstance(value, str) else ""
+
+
+def _has_encoded_media(value: str) -> bool:
+    decoded = unquote(unquote(unquote(value)))
+    if re.search(r":[\t\n\r\f\v]", decoded):
+        decoded = _URI_COLON_CONTROLS.sub(lambda match: match[1] or ": ", decoded)
+    clean = decoded.translate(_URI_CONTROLS)
+    if _MEDIA_URI.search(clean):
+        return True
+    wrapped = "".join(clean.split()).replace("-", "+").replace("_", "/")
+    runs = re.findall(rf"{_B64}+", wrapped)
+    return any(_WRAPPED_BLOB.search(run) for run in runs if len(run) >= 67)
+
+
+def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
+    if depth > 24 or isinstance(value, (list, dict)) and len(value) > 512:
+        return True
+    depth += 1
+    if isinstance(value, dict):
+        if key == "artifact" and value.get("type") == "file" and len(value) == 2:
+            name = value.get("name")
+            return _has_binary_input(name) or not _safe_files([name])
+        for name, item in value.items():
+            if name == "files" and _safe_files(item):
+                name = ""  # Still inspect the path strings for encoded content.
+            if name == "type" and not schema:
+                if not isinstance(item, str):
+                    return True
+            deny = schema and _has_binary_input(name)
+            if name == "files" or deny or _has_binary_input(item, name, schema, depth):
+                return True
+    elif isinstance(value, list):
+        return any(_has_binary_input(item, key, schema, depth) for item in value)
+    elif isinstance(value, str):
+        if key.lower() in _TYPE_KEYS and (
+            _MEDIA_TYPE.search(value.lower()) or re.fullmatch(_MIME, value, re.A | re.I)
+        ):
+            return True
+        hex_runs = re.findall(r"[a-fA-F0-9]{32,}", value)
+        if any(len(run) > 272 or _HEX_PREFIX.match(run) for run in hex_runs):
+            return True
+        if _has_encoded_media(value) or _SHORT_BLOB.search(value):
+            return True
+        if value.lstrip().startswith(("{", "[", '"')):
+            hook = import_s2432("collect").no_duplicate_keys
+            with suppress(json.JSONDecodeError):
+                decoded = json.loads(value, object_pairs_hook=hook)
+                deny = _has_binary_input(decoded, key, depth=depth)
+                return deny or _has_encoded_media(_joined_text(decoded))
+        for pattern in (r'"([^"]*)"', rf"{_B64}{{24,}}"):
+            if _has_encoded_media("".join(re.findall(pattern, value))):
+                return True
+        return any(
+            not re.fullmatch(r"[0-9a-fA-F]+|-+|_+", token.group())
+            for token in re.finditer(rf"{_B64}{{256,}}", value)
+        )
+    return False
+
+
+def _text_item(item: Any, shapes=_INPUT_FIELDS) -> bool:
+    kind = str(item.get("type", next(iter(shapes)))) if isinstance(item, dict) else ""
+    if kind not in shapes or item.get("annotations", []) != []:
+        return False
+    field, *extra = shapes[kind].split()
+    meta = [item[k] for k in item.keys() - {"type", field, "annotations"}]
+    ok = all(isinstance(v, str) for v in meta) and not _has_binary_input(meta)
+    if item.keys() - {*extra, "type", field} or not ok:
+        return False
+    if isinstance(value := item.get(field), list) and field == "content":
+        if len(value) > 128:
+            return False
+        return all(_text_item(part, _PART_FIELDS) for part in value)
+    return isinstance(value, str) and not _has_binary_input(value)
+
+
 class _PiGatewayHandler(BaseHTTPRequestHandler):
     server: PiGateway
 
@@ -471,6 +651,22 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         gw = self.server
         if not isinstance(request, dict) or request.get("model") != gw.model or request.get("stream") is not True:
             self._send(400, "application/json", b'{"error":"invalid_model_request"}')
+            return
+        msgs = [{"content": x}] if isinstance(x := request.get("input", []), str) else x
+        valid = isinstance(msgs, list) and len(msgs) <= 512
+        valid = valid and all(map(_text_item, msgs))
+        rest = {k: v for k, v in request.items() if k not in {"input", "metadata"}}
+        if valid:
+            options = [v for k, v in rest.items() if k != "instructions"]
+            text = [request.get("instructions"), msgs, options]
+            payload = _joined_text(text, {"content", "text", "arguments", "output"})
+            valid = not any(map(_has_encoded_media, {_joined_text(text), payload}))
+        valid &= request.get("metadata", {}) in ({}, {"content_type": "text/plain"})
+        valid &= type(rest.get("max_output_tokens")) in (int, type(None))
+        valid = valid and not _has_binary_input(rest, schema=True)
+        config = gw.config if rest.get("tools") else None
+        if not valid or not _provider_options(config).is_valid(rest):
+            self._send(400, "application/json", b'{"error":"binary_input_refused"}')
             return
         model_tools = (gw.allowed_tools | {"subagent"}) if gw.config.subagents else gw.allowed_tools
         if (selected := project_tools(request, model_tools, allow_subset=gw.config.subagents)) is None:

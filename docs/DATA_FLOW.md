@@ -8,6 +8,10 @@ Codex bridge. The bridge converts instructions, messages, calls, and tool result
 to the Codex model runtime's format. [Gateway routing][gateway] · [Relay POST][relay]
 · [Codex handoff][codex] · [Codex translation][translate]
 
+The gateway refuses file attachments, `data:` URIs, and recognisable encoded
+files. Row-level protection comes from `guard_output`, which publishes only
+aggregates before gateway text filtering runs.
+
 ## Reaches the model provider
 
 | What | Code at the pinned commit | Test evidence |
