@@ -471,6 +471,15 @@ def test_population_context_physiologic_zeros(ctx, population_records):
     assert [item["code"] for item in expected] == ["registered_physiologic_exact_zero"]
     result = call(ctx, "physiologic_zeros", {"from_records": True})
     assert result == expected
+    write(ctx, "cohort_flow_synthetic.json", "{bad")
+    corrupt = call(ctx, "physiologic_zeros", {"from_records": True})
+    assert [item["code"] for item in corrupt] == ["validator_input_missing"]
+    journal["builder_definitions"].append({"path": TABLE, **provenance})
+    write(ctx, JOURNAL, journal)
+    stale = call(
+        replace(ctx, private_dir=None), "physiologic_zeros", {"from_records": True}
+    )
+    assert [item["code"] for item in stale] == ["validator_input_missing"]
 
 
 def test_missing_protocol_file_is_advisory(ctx, records):

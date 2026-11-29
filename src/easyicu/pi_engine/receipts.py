@@ -368,8 +368,6 @@ def record_analysis(
                                 if key in data
                             },
                             **{k: data[k] for k in ("population_context",) if k in data},
-                            **{
-                            },
                             **fingerprint,
                             **{
                                 key: data[key]

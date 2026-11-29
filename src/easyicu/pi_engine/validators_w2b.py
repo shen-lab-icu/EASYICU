@@ -1541,13 +1541,15 @@ def _record_inputs(name, ctx, notes):
         latest = next((r for r in reversed(builds) if r.get("path") == table), {})
     if name in _AUDIT_SLOT:
         path = latest.get("path")
+        ctx_rec = latest.get("population_context")
         if isinstance(path, str) and path.strip() and not ctx.private_dir:
             record = read_population_context(ctx, path)
-            if record:
+            if record and record == ctx_rec:
                 audit = _need(latest.get(_AUDIT_SLOT[name]), producer)
                 if name == "event_semantics":
                     return {"summary": {"observation_semantics_audit": audit}}
-                return {"_audit": audit}
+                if isinstance(audit, dict):
+                    return {"_audit": audit}
         if ctx.private_dir and isinstance(path, str) and path.strip():
             filename = f"cohort_flow_{Path(path).stem}.json"
             with _open_artifact(ctx.private_dir, filename) as handle:
@@ -1559,13 +1561,15 @@ def _record_inputs(name, ctx, notes):
                 ):
                     generation = flow.get("population_context_generation")
                     record = read_population_context(ctx, path) if generation else None
+                    if record != ctx_rec:
+                        record = None
                     bound = record and record["generation"] == generation
                     if name == "event_semantics":
                         if not bound:
                             flow.pop("population_context_audit", None)
                         return {"summary": flow}
-                    if bound:
-                        return {"_audit": _need(flow.get(_AUDIT_SLOT[name]), producer)}
+                    if bound and isinstance(audit := flow.get(_AUDIT_SLOT[name]), dict):
+                        return {"_audit": audit}
         raise _MissingRecord("R3 aggregate audit (G4b)")
     _need(protocol, producer or "pe_spec_freeze")
     build = _need(latest or None, producer or "pe_data_build_table")
@@ -1796,7 +1800,7 @@ def _run_recorded(name, legacy, run, params, ctx):
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
         except Exception as exc:
-            if name == "event_semantics":
+            if name in _AUDIT_SLOT:
                 return _feedback([_missing("R3 aggregate audit (G4b)")])
             if name == "calibration_direction":
                 if isinstance(exc, (OSError, ValueError, RecursionError)):
