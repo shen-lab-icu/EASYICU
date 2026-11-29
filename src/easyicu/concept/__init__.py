@@ -6688,7 +6688,7 @@ class ConceptResolver:
                 if _SQL_ROW_BOUNDED_COLUMN in combined.columns
                 else pd.Series(False, index=combined.index)
             )
-            if HOURLY_BOUNDED in combined:
+            if _hourly_branch and HOURLY_BOUNDED in combined:
                 # Source owners retain dev9's hourly validation mask (HiRID
                 # mass/weight and eICU units/min medians). The active-time
                 # mean must not remove an already accepted source hour.
