@@ -476,9 +476,7 @@ def _signature_forms(signatures, offsets):
 
 _MAGIC = "|".join(_signature_forms(_SIGNATURES, range(3)))
 _WRAPPED_BLOB = re.compile(rf"(?:{_MAGIC}){_B64}{{64}}")
-_SHORT_SIGNATURES = (
-    b"%PDF-|<svg|RIFF|GIF8|<?xml|\xff\xd8\xff|\x89PNG|\x1f\x8b\x08|PK\x03\x04|PAR1|SQLite format 3|BM"
-)
+_SHORT_SIGNATURES = b"%PDF-|<svg|RIFF|GIF8|<?xml|\xff\xd8\xff|\x89PNG|\x1f\x8b\x08|PK\x03\x04|PAR1|SQLite format 3|BM"
 _SHORT_MAGIC = "|".join(
     rf"{_B64}{{{pad * 8 // 6}}}(?:{'|'.join(_signature_forms(_SHORT_SIGNATURES, (pad,)))})"
     for pad in range(3)
