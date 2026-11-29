@@ -257,6 +257,7 @@ def select_preferred_channel(
     time_in_hours: bool = True,
     per_stay: bool = False,
     window_hours: Optional[float] = None,
+    native_time: bool = False,
 ) -> pd.DataFrame:
     """Keep, per patient and hour, only the best channel with a usable value.
 
@@ -265,24 +266,26 @@ def select_preferred_channel(
     is database-specific, the channel cannot be bucketed and a contract error
     is raised rather than silently returning pooled channels.  ``per_stay``
     selects once per patient (static concepts) and needs no time column.
+    ``native_time`` compares identical timestamps without converting the clock.
     """
 
     if RANK_COLUMN not in frame.columns:
         return frame
     if frame.empty:
         return frame.drop(columns=[RANK_COLUMN])
+    native_time = native_time and window_hours is None
     if per_stay:
         bucket = pd.Series(0.0, index=frame.index)
     else:
         if not time_column or time_column not in frame.columns:
             raise SourceChannelContractError("source_channel_time_missing", str(time_column))
         times = frame[time_column]
-        if pd.api.types.is_numeric_dtype(times) and not time_in_hours:
+        if pd.api.types.is_numeric_dtype(times) and not (time_in_hours or native_time):
             raise SourceChannelContractError(
                 "source_channel_unaligned_numeric_time",
                 "channel preference needs admission-aligned hours",
             )
-        bucket = _hour_bucket(times)
+        bucket = times if native_time else _hour_bucket(times)
         if bucket is None:
             raise SourceChannelContractError("source_channel_time_type", str(times.dtype))
     keys = [col for col in id_columns if col in frame.columns]

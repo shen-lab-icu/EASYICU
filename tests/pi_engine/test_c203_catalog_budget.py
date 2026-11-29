@@ -100,7 +100,7 @@ def test_dispatch_rejects_invalid_nested_arguments(tool_context, validator_argum
     fields = dict(entry.split(": ", 1) for entry in result["data"]["invalid_fields"])
     assert "string" in fields["plan.steps[].step_id"]
     assert "string" in fields["plan.steps[].intent"]
-    assert all(role in fields["plan.steps[].planned_analysis_role"] for role in ("primary", "auxiliary"))
+    assert fields["plan.steps[].planned_analysis_role"] == "Expected string. literal_error"
     assert "synthetic_unsupported" not in str(result)
     assert len(result["data"]["invalid_fields"]) <= 10
     assert all(len(entry) <= 300 for entry in result["data"]["invalid_fields"])

@@ -282,7 +282,7 @@ def _trends(params, ctx):
 
 
 TOOLS = (
-    tool("missing_data", "Run chained multiple imputation and Rubin pooling with optional tipping point.",
+    tool("missing_data", "Chained multiple imputation, Rubin pooling, optional tipping point.",
          TableParams[Imputation], _impute),
     tool("ipw_missing", "Refit declared complete cases with inverse probability weights.",
          TableParams[IPW], _ipw),

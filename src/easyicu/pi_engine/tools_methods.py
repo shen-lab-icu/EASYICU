@@ -20,6 +20,7 @@ from pydantic import (
     BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
     StringConstraints, model_validator,
 )
+from pydantic import ValidationError
 
 from easyicu.research_agent.execution.runners.landmark_categorical_association_executor import (
     landmark_eligibility_mask,
@@ -36,7 +37,14 @@ from easyicu.research_agent.methods.patient_cluster_survival import (
 )
 from easyicu.research_agent.methods.ph_schoenfeld import ph_test
 from easyicu.research_agent.methods.propensity_weighting import (
-    compute_covariate_balance, compute_iptw_weights, estimate_propensity_scores, match_nearest_neighbor,
+    DEFAULT_C,
+    DEFAULT_CALIPER,
+    DEFAULT_RANDOM_STATE,
+    _PS_EPS,
+    compute_covariate_balance,
+    compute_iptw_weights,
+    estimate_propensity_scores,
+    match_nearest_neighbor,
 )
 from easyicu.research_agent.methods.table_one import TableOneContractError, _closed_masks, build_grouped_table_one
 from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_estimator
@@ -44,8 +52,9 @@ from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTe
 from easyicu.runtime.platform_compat import SecureDirectory
 
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
-from .errors import masked_cause, validation_fields
+from .errors import exception_label, masked_cause, validation_fields
 from .receipts import read_builder_definitions
+from .registry import _invalid_fields
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
 from .tools_methods_tte import TTEParams, run_tte
@@ -151,13 +160,19 @@ class LogisticSpec(RegressionSpec, _RiskSetSpec):
 class PropensitySpec(RegressionSpec):
     treatment: Column = Field(description="Treatment indicator coded 0 for control and 1 for treated")
     effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
+    C: Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)] = DEFAULT_C
+    random_state: Annotated[StrictInt, Field(ge=0, le=99_999)] = DEFAULT_RANDOM_STATE
 
 
 class PsmSpec(PropensitySpec):
-    caliper: Annotated[StrictFloat, Field(gt=0, le=1)] | Literal["auto"] | None = None
+    caliper: Annotated[StrictFloat, Field(gt=0, le=1)] | Literal["auto"] | None = (
+        DEFAULT_CALIPER
+    )
 
 
 class IptwSpec(PropensitySpec):
+    stabilized: StrictBool = True
+    eps: Annotated[StrictFloat, Field(gt=0, lt=0.5)] = _PS_EPS
     truncate_quantiles: list[float] | None = Field(None, min_length=2, max_length=2)
 
     @model_validator(mode="after")
@@ -270,7 +285,11 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
 
 def _complete(frame, columns):
     rows = frame.dropna(subset=columns).copy()
-    rows[columns] = rows[columns].apply(pd.to_numeric).astype(float)
+    for column in columns:
+        try:
+            rows[column] = pd.to_numeric(rows[column]).astype(float)
+        except (TypeError, ValueError):
+            raise _MethodError("Invalid type.", column=column, expected_dtype="numeric")
     if not np.isfinite(rows[columns].to_numpy()).all():
         raise _MethodError("The model requires finite numeric values.")
     return rows
@@ -430,6 +449,9 @@ def _describe(params, ctx):
         _closed(frame[item.column], levels[item.column], column=item.column)
     try:
         table = _table_one(frame, spec, group_levels, levels)
+    except ValidationError as exc:
+        fields = _invalid_fields(exc, TableOneSpec.model_json_schema(), indexed=True)
+        raise _MethodError("Invalid table design.", invalid_fields=fields) from None
     except TableOneContractError as exc:
         raise _MethodError("Table one rejected the declaration; see cause.", cause=masked_cause(exc)) from None
     return _describe_result(spec, table, ctx, missing_group)
@@ -820,7 +842,12 @@ def _propensity(params, ctx, *, kind):
 
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConvergenceWarning)
-        propensity = estimate_propensity_scores(rows[spec.treatment], rows[spec.covariates])
+        propensity = estimate_propensity_scores(
+            rows[spec.treatment],
+            rows[spec.covariates],
+            C=spec.C,
+            random_state=spec.random_state,
+        )
     scores = pd.Series(propensity.propensity_scores, index=rows.index)
     limits = scores.groupby(rows[spec.treatment]).agg(["min", "max"])
     if limits["min"].max() > limits["max"].min():
@@ -828,8 +855,12 @@ def _propensity(params, ctx, *, kind):
 
     details = {}
     if kind == "psm":
-        options = {"caliper": spec.caliper} if spec.caliper is not None else {}
-        matching = match_nearest_neighbor(rows[spec.treatment], rows[spec.covariates], propensity, **options)
+        options = spec.model_dump(include={"caliper"}, exclude_unset=True)
+        if "random_state" in spec.model_fields_set:
+            options["random_state"] = propensity.random_state
+        matching = match_nearest_neighbor(
+            rows[spec.treatment], rows[spec.covariates], propensity, **options
+        )
         positions = np.asarray(matching.pairs, dtype=int).ravel()
         analysis = rows.iloc[positions]
         pairs = np.repeat(np.arange(matching.n_pairs), 2)
@@ -837,16 +868,22 @@ def _propensity(params, ctx, *, kind):
         _check_binary_terms(analysis, spec.covariates, ctx)
         details["matching"] = {
             "method": matching.method, "caliper": matching.caliper, "seed": matching.random_state,
-            **({"caliper_scale": matching.scale or "probability"} if options else {}),
         }
+        if options.get("caliper") is not None:
+            details["matching"]["caliper_scale"] = matching.scale or "probability"
         if spec.caliper == "auto":
             details["matching"]["caliper_rule"] = "0.2 × SD(logit(PS)), Austin (2011)"
         weights = np.zeros(len(rows))
         weights[positions] = 1
         fit_args = {"variance_estimator": "cluster_robust", "cluster_groups": pairs}
+        method = "psm_paired_sandwich"
     else:
         weighting = compute_iptw_weights(
-            rows[spec.treatment], propensity, truncate_quantiles=spec.truncate_quantiles
+            rows[spec.treatment],
+            propensity,
+            stabilized=spec.stabilized,
+            truncate_quantiles=spec.truncate_quantiles,
+            eps=spec.eps,
         )
         if min(weighting.ess_treated, weighting.ess_control) < _minimum(ctx):
             raise _small_cell()
@@ -861,6 +898,8 @@ def _propensity(params, ctx, *, kind):
             truncate_low=low, truncate_high=high, ess_formula="Kish (1992) (Σw)²/Σw²"
         )
         fit_args = {"sample_weights": weights}
+        prefix = "stabilized" if weighting.stabilized else "unstabilized"
+        method = f"{prefix}_iptw_sandwich"
 
     fit = fit_estimator(
         cohort=None, X=analysis[[spec.treatment]], y=analysis[spec.outcome],
@@ -871,7 +910,7 @@ def _propensity(params, ctx, *, kind):
     groups = analysis[spec.treatment].map({0.0: "group_1", 1.0: "group_2"})
     estimates = [Estimate(
         id=f"{kind}_effect", label="Treated versus control", measure=spec.effect,
-        method="psm_paired_sandwich" if kind == "psm" else "stabilized_iptw_sandwich",
+        method=method,
         **_interval(fit.point_estimate, fit.ci_low, fit.ci_high),
         n=_count(len(analysis), ctx), events=_count(int(event.sum()), ctx) if event is not None else None,
     )]
@@ -1001,7 +1040,7 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
         return ToolResult(status="error", summary=str(exc), error_code="method_failed", data=exc.detail)
     except Exception as exc:
         # Library exceptions may embed private values: report the class only, so the agent can adapt the request.
-        data = {"error_class": type(exc).__name__, "cause": masked_cause(exc)}
+        data = {"error_class": exception_label(exc), "cause": masked_cause(exc)}
         if (fields := validation_fields(exc)) is not None:
             data["invalid_fields"] = fields
         return ToolResult(status="error", error_code="method_failed", data=data,
@@ -1015,20 +1054,19 @@ def _tool(verb, description, params, run):
 
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Grouped Table 1.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Estimate Kaplan–Meier survival at declared times and run the grouped log-rank test.", TableParams[KMSpec], _km),
-    _tool("cox", "Fit Cox PH with numeric covariates, optional strata and patient clustering, and a PH test. "
-          "Accepts admission or landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Fit complete-case logistic regression on an admission or landmark table.",
+    _tool("km", "Grouped Kaplan-Meier survival at declared times + log-rank test.", TableParams[KMSpec], _km),
+    _tool("cox", "Cox fit + PH test. Numeric covariates, optional strata/patient clustering. Admission/landmark tables.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Complete-case logistic regression, admission/landmark table.",
           TableParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Fit complete-case linear regression and return coefficients with intervals.",
+    _tool("linear", "Complete-case linear regression: coefficients and intervals.",
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Run grouped Kaplan–Meier from a fixed landmark in hours using exposure known at that time.",
+    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark hours with exposure known then.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
-    _tool("iptw", "Estimate an outcome contrast with stabilized IPTW and report covariate balance.",
+    _tool("iptw", "Stabilized IPTW: outcome contrast and covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Fit an observed-data diagonal Gaussian mixture to declared trajectory coordinates. ≥2 declared time windows.",
+    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture at declared coordinates. ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )
