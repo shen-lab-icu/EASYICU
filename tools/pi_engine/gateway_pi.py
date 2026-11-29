@@ -443,17 +443,16 @@ def _provider_options(config: EngineConfig | None) -> Draft202012Validator:
 _TYPE_KEYS = "type mime mimetype mime_type media_type content_type contenttype".split()
 _MIME = r"(?:application|audio|example|font|haptics|image|message|model|multipart|text|video|x-[\w-]{1,125})/[\w!#$%&'*+.^`|~-]{1,127}"
 _B64 = r"[A-Za-z0-9+/_-]"
-_DATA_SCHEME = (
-    r"(?:[dｄ]|\\u00[46]4)(?:[aаａ]|\\u00[46]1)"
-    r"(?:[tｔ]|\\u00[57]4)(?:[aаａ]|\\u00[46]1)(?::|\\u003a)"
-)
+_DATA_SCHEME = r"(?:[dｄ]|\\u00[46]4)(?:[aаａ]|\\u00[46]1)(?:[tｔ]|\\u00[57]4)(?:[aаａ]|\\u00[46]1)(?::|\\u003a)"
 _MEDIA_URI = re.compile(
     rf"""(?ai)(?<![^\W_]){_DATA_SCHEME}(?: *(?:,|; *(?:base64\b|[\w-]+ *[=;,]))|{_MIME} *[;,]"""
     rf"""| +{_MIME} *(?:;[^,]*)?(?:; *base64 *,|, *(?:<|{_B64}{{2,}}={{1,2}}(?!{_B64})|(?:{_B64}{{4}})+(?=$|["']))))"""
     r"""|https?://[^\s"'<>]+\.(?:png|jpe?g|gif|svg)(?![\w./-])"""
 )
+# Keep a separator in prose that uses a media-type-shaped label before a summary.
 _URI_COLON_CONTROLS = re.compile(
-    rf"(?ai)(?:(?<![^\W_])({_DATA_SCHEME})(?![\t\n\r\f\v]+{_MIME} *, +n=\d+(?:\.|\s|$))|:)[\t\n\r\f\v]+"
+    rf"(?ai)(?:(?<![^\W_])(?!(?<=[a-z] ){_DATA_SCHEME}[\t\n\r\f\v]+{_MIME} *, +"
+    rf"(?:n=\d+(?:\.|\s|$)|[a-z]+(?: +[a-z]+)*[.!?]))({_DATA_SCHEME})|:)[\t\n\r\f\v]+"
 )
 _URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == "Cf")
 _URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))

@@ -1017,6 +1017,7 @@ def _s3046_cases():
         ("vt", "\v"),
     ):
         yield case(f"control_{name}", f"data:{control}text/csv,{csv}")
+    yield case("control_spaced_payload", "data:\ntext/csv, summarized.")
 
     unpadded = "c3RheV9pZCxocgoxMDAxLDk5Cg"
     yield case("base64_trailing", f"See data: text/csv;base64,{unpadded} here")
