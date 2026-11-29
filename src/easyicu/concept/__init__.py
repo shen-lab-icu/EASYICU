@@ -6751,7 +6751,7 @@ class ConceptResolver:
                     from ..source_bounds import scope_active as _bounds_scope_active
 
                     if _bounds_scope_active() and id_columns and id_columns[0] in combined.columns:
-                        from ..source_bounds import record_read_counts
+                        from ..source_bounds import NATIVE_RATE_OUTPUT_STAGE, record_read_counts
 
                         _unbounded = ~_sql_bounded_rows.reindex(combined.index, fill_value=False).astype(bool)
                         _candidates = combined.loc[_unbounded, [id_columns[0], concept_name]]
@@ -6764,10 +6764,16 @@ class ConceptResolver:
                             _read_stays = list(next(iter(patient_ids.values()), []))
                         else:
                             _read_stays = None if patient_ids is None else list(patient_ids)
+                        table = "+".join(sorted({str(getattr(src, "table", "")) for src in sources}))
+                        if interval is None and HOURLY_BOUNDED in combined:
+                            # The source owner counted legacy hours. This pass
+                            # counts the finalized native rates at their own grain.
+                            table = NATIVE_RATE_OUTPUT_STAGE
+                            _read_stays = _candidates[id_columns[0]].unique()
                         record_read_counts(
                             database=getattr(getattr(data_source, "config", None), "name", "unknown"),
                             concept=concept_name,
-                            table="+".join(sorted({str(getattr(src, "table", "")) for src in sources})),
+                            table=table,
                             stays=_read_stays,
                             frame=pd.DataFrame({
                                 "stay": _candidates[id_columns[0]].to_numpy(),

@@ -12,6 +12,9 @@ instead, per concept and source table:
 ``stays_read``
     stays with at least one value.
 
+Finalized native rates already audited at the source grain use the
+``native_rate_output`` stage key with the same fields.
+
 The same owner counts a declared numeric (or logical) concept's source values
 that are not numbers, at every point that converts them (the raw resolver,
 the single/multi/wide SQL aggregations, the module export). A non-null
@@ -76,6 +79,7 @@ __all__ = [
     "INSTRUMENT_FIELD",
     "INTENTIONAL_FIELD",
     "BOUNDARY_FIELD",
+    "NATIVE_RATE_OUTPUT_STAGE",
     "record_boundary_audit_unknown",
     "strip_private_ledgers",
     "bounds_scope",
@@ -86,6 +90,7 @@ __all__ = [
 ]
 
 _BOUNDS_FIELDS = ("dropped_values", "stays_all_out_of_bounds", "stays_read")
+NATIVE_RATE_OUTPUT_STAGE = "native_rate_output"
 _COERCION_FIELDS = ("non_numeric_values", "stays_with_non_numeric", "stays_with_values")
 _FIELDS = _BOUNDS_FIELDS + _COERCION_FIELDS
 #: Rows whose value names an assessment instrument (e.g. eICU's 'Delirium
