@@ -1,17 +1,27 @@
-# DEF_DIFF for eICU vasopressor episode ties and clocks
+# eICU vasopressor episode DEF_DIFF
 
-**STOP `default_gt1pct`.** The first full-eICU hourly pass exceeded the 1% changed-row limit for `dobu_dur`. The audit exited at that row.
+**STOP `default_gt1pct` on full-eICU hourly `norepi_dur`.** The exact changed-row ratio exceeded 1% of baseline. S2970 grants the exception for hourly `dobu_dur`.
 
-Baseline `0d493616549dbce44d48bdee75a26aaa5435cf60`. Audited implementation `47448b98c7bc0963bf2a06eba40e256a39ef54d7`.
+Baseline `0d493616549dbce44d48bdee75a26aaa5435cf60`. Audited branch head `68596cd802186cb4cdea8cbb67eaf043a2225ec6`. The comparison reused the prior DEF_DIFF harness and `safe_compare`. Counts use r10. The gate uses exact changed rows and changed stays against their respective baseline denominators.
 
-At a tied source minute within a stay and drug label, a nonpositive or missing setting takes precedence. The pinned eICU-code SQL aggregates drug-name flags by stay and minute without considering dose, so it leaves conflicting settings unresolved. The stop priority follows EasyICU's hourly dose policy. [Pinned infusion SQL](https://github.com/MIT-LCP/eicu-code/blob/34cece8c70771a3fab48da84d4c47f0e133ca021/concepts/pivoted/pivoted-infusion.sql#L196) · [Hourly setting policy](src/easyicu/concept/dose_rate.py#L152)
+## Implementation fixes
 
-The eICU `*60` dispatch restores whole source minutes before the duration-window merge and end-exclusive rate join. Published duration values remain in hours.
+- For each stay, drug label and source minute, a nonpositive or missing infusion setting takes priority. This follows the EasyICU hourly active-rate policy. The pinned eICU-code SQL groups drug-presence flags by stay and minute and leaves dose priority unspecified. [Pinned infusion.sql](/home/zhuhb/workspace/claude-ws/_data/v6_97f508c6/s732h2/laneD/codex_ldpgpart/tmp/eicu-code/infusion.sql:196) · [Hourly active rate](src/easyicu/concept/dose_rate.py#L152)
+- eICU `dobu60`, `dopa60`, `epi60` and `norepi60` reconstruct episode starts and durations on the source-minute clock before the window merge and end-exclusive rate join. Public duration outputs remain in hours.
+
+## Full eICU default hourly
 
 | Concept | Baseline rows / stays | Fixed rows / stays | Changed rows / stays | Gate |
 | --- | ---: | ---: | ---: | --- |
-| `adh_rate` | 65,080 / 2,160 | 65,080 / 2,160 | <10 / <10 | Pass |
-| `adh_rate_max` | 65,080 / 2,160 | 65,080 / 2,160 | <10 / <10 | Pass |
-| `dobu_dur` | 3,260 / 2,000 | 3,220 / 2,000 | 30 / <10 | `default_gt1pct` |
+| `adh_rate` | 65080 / 2160 | 65080 / 2160 | <10 / <10 | Pass |
+| `adh_rate_max` | 65080 / 2160 | 65080 / 2160 | <10 / <10 | Pass |
+| `dobu_dur` | 3260 / 2000 | 3220 / 2000 | 30 / <10 | S2970 exception |
+| `dopa_dur` | 4700 / 3230 | 4700 / 3230 | <10 / <10 | Pass |
+| `epi_dur` | 3030 / 2270 | 3030 / 2270 | <10 / <10 | Pass |
+| `norepi_dur` | 44880 / 27030 | 44390 / 27030 | 580 / 80 | **STOP `default_gt1pct`** |
 
-The gate uses exact counts. The table floors each count to ten independently. The stop left the other hourly rows, native audit, inheritor checks, Demo audit and presence re-gate pending.
+S2970 records 38 changed rows for `dobu_dur` on the continuation audit. The previous result depended on incidental input order when same-minute settings conflicted. The fixed stop priority deterministically resolves those settings, which accounts for the accepted implementation change.
+
+## Pending at stop
+
+The remaining hourly `*60` and downstream comparisons, the native audit, the inheritor thresholds, the report-only eICU Demo audit and the eight-row presence re-gate remain pending. The guarded train-tip comparison was interrupted at the gate stop. The suite verdict remains pending.
