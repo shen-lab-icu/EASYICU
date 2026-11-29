@@ -621,6 +621,15 @@ invalid_part_type 400 {"input":[{"role":"user","content":[{"type":[],"text":"pla
 partial_then_valid 400 {"input":[{},{"role":"user","content":[{"type":"input_text","text":"plain"}]}]}
 prefixed_base64 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"PNG iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"}]}]}
 base64_only_quoted_comma 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"data:;name=\"a,b\";base64,eA=="}]}]}
+benign_instructions_and_shorthand 200 {"instructions":"Règles","input":[{"role":"developer","content":[{"text":"β"}]}]}
+benign_tool_choice_function 200 {"tools":[{"type":"function","name":"pe_validators_visual_qa"}],"tool_choice":{"type":"function","name":"pe_validators_visual_qa"},"input":[]}
+instructions_data_uri 400 {"instructions":"data:image/png;base64,eA==","input":[]}
+reasoning_base64_blob 400 {"reasoning":{"effort":"high","note":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC"},"input":[]}
+tool_description_data_uri 400 {"tools":[{"type":"function","name":"pe_validators_visual_qa","description":"data:image/png;base64,eA=="}],"input":[]}
+item_meta_base64 400 {"input":[{"role":"user","id":"iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAADElEQVR4nGNgGB4AAADIAAGtQHYiAAAAAElFTkSuQmCC","content":"ok"}]}
+json_in_str_mime_short 400 {"input":[{"type":"function_call_output","call_id":"c1","output":"{\"mime\":\"image/png\",\"data\":\"eA==\"}"}]}
+wrapped_long_b64_bmp 400 {"input":[{"role":"user","content":[{"type":"input_text","text":"Qk02CAAAAAAAADYAAAAoAAAA\nAQAAAAEAAAABABgAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAA"}]}]}
+benign_long_hex_272 200 {"input":[{"role":"user","content":[{"type":"input_text","text":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}]}]}
 """
 
 
