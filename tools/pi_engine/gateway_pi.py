@@ -493,7 +493,8 @@ def _has_encoded_media(value: str) -> bool:
     if _DATA_URI.search(clean):
         return True
     wrapped = "".join(clean.split()).replace("-", "+").replace("_", "/")
-    return any(map(_WRAPPED_BLOB.search, re.findall(rf"{_B64}{{67,}}", wrapped)))
+    runs = re.findall(rf"{_B64}+", wrapped)
+    return any(_WRAPPED_BLOB.search(run) for run in runs if len(run) >= 67)
 
 
 def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
@@ -507,8 +508,9 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
         for name, item in value.items():
             if name == "files" and _safe_files(item):
                 name = ""  # Still inspect the path strings for encoded content.
-            if name == "type" and not schema and not isinstance(item, str):
-                return True
+            if name == "type" and not schema:
+                if not isinstance(item, str):
+                    return True
             deny = schema and _has_binary_input(name)
             if name == "files" or deny or _has_binary_input(item, name, schema, depth):
                 return True
