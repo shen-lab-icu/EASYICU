@@ -8671,6 +8671,15 @@ class ConceptResolver:
         # This is critical for vaso60-type concepts where interval="00:01:00" (1 minute)
         # ensures rate data is loaded at fine granularity before being aggregated by callback
         sub_interval = definition.interval if definition.interval is not None else interval
+        if (
+            definition.callback == "susp_inf"
+            and db_name in {"miiv", "miiv_demo"}
+            and sub_interval is None
+            and aggregator is False
+        ):
+            # The registered dependency reducers would imply an hourly grid.
+            # Pair the MIMIC-IV antibiotic and culture events on their native clocks.
+            aggregate_mapping = False
         native_pressure = sub_interval is None and definition.callback in {
             "diastolic_shock_index",
             "modified_shock_index",
