@@ -17,7 +17,7 @@ from easyicu.concept.schema import (
 )
 from easyicu.load_concepts import ConceptLoader
 from easyicu.table import ICUTable
-from easyicu.utils.callback_utils import mimic_dur_incv, mimic_dur_inmv
+from easyicu.utils.callback_utils import eicu_duration_callback, mimic_dur_incv, mimic_dur_inmv
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -178,6 +178,26 @@ def test_eicu_singleton_duration_is_unknown_and_five_hour_groups_remain(
 
     ordinary_episode = result[result["patientunitstayid"] == 4]
     assert ordinary_episode["epi_dur"].tolist() == [4.0]
+
+
+@pytest.mark.parametrize("stop", [0.0, pd.NA])
+def test_eicu_duration_is_invariant_to_same_minute_order(stop) -> None:
+    frame = pd.DataFrame(
+        {
+            "patientunitstayid": [1] * 6,
+            "drugname": ["epinephrine"] * 6,
+            "infusionoffset": [0, 30, 30, 40, 40, 100],
+            "value": pd.array([1.0, 2.0, stop, 1.0, 2.0, 0.0], dtype="Float64"),
+        }
+    )
+    duration = eicu_duration_callback(pd.Timedelta(hours=5))
+    expected = duration(frame)
+    for seed in range(4):
+        pd.testing.assert_frame_equal(
+            duration(frame.sample(frac=1, random_state=seed)), expected
+        )
+    assert expected["infusionoffset"].tolist() == [0, 40]
+    assert expected["value"].tolist() == pytest.approx([0.5, 1.0])
 
 
 def test_dictionary_binds_duration_and_vaso60_to_one_episode_contract() -> None:
