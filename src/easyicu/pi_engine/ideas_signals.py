@@ -477,8 +477,8 @@ def _run_novelty(params: NoveltyParams, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_ideas_demand", "ideas", "Collect demand signals (guideline gaps, recent systematic reviews, and ClinicalTrials.gov RCTs) with verbatim source quotes.", DemandParams, _run_demand, mutating=True),
-    ToolSpec("pe_ideas_novelty", "ideas", "Run semantic novelty search across PubMed, medRxiv, and ClinicalTrials.gov with product-model reranking and verbatim quotes. "
-             "Rank ideas by demand x novelty x feasibility, never present an idea without its sources, and drop an addressed "
-             "idea or reframe it as a replication.", NoveltyParams, _run_novelty, mutating=True),
+    ToolSpec("pe_ideas_demand", "ideas", "Demand: guideline gaps, recent systematic reviews, ClinicalTrials.gov RCTs. Verbatim source quotes.", DemandParams, _run_demand, mutating=True),
+    ToolSpec("pe_ideas_novelty", "ideas", "Semantic novelty search + product-model reranking (PubMed, ClinicalTrials.gov, medRxiv), verbatim "
+                                          "quotes. Rank demand x novelty x feasibility. Sources required. Drop addressed ideas or reframe as "
+                                          "replication.", NoveltyParams, _run_novelty, mutating=True),
 )

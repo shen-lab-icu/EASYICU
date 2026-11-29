@@ -101,7 +101,9 @@ def _schema_at(schema: dict, defs: dict, path: tuple = ()) -> Iterator[dict]:
         for choice in choices:
             # Pydantic sometimes adds a model name to a union error location.
             label = choice.get("$ref", "").removeprefix("#/$defs/")
-            yield from _schema_at(choice, defs, path[1:] if path and path[0] == label else path)
+            yield from _schema_at(
+                choice, defs, path[1:] if label and path and path[0] == label else path
+            )
     elif not path:
         yield schema
     else:
@@ -179,7 +181,10 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Idea name."},
                               spec_hash={"type": "string", "description": "pe_spec_freeze SHA-256."})
-        rows.append({"name": spec.name, "description": spec.description, "parameters": _published_parameters(parameters), "mutating": spec.mutating})
+        published = _published_parameters(parameters)
+        if spec.name == "pe_validators_manuscript_completeness":
+            published["properties"]["plan"].pop("description", None)
+        rows.append({"name": spec.name, "description": spec.description, "parameters": published, "mutating": spec.mutating})
     return rows
 
 def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -210,7 +215,9 @@ def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> lis
         fields.append(f"{path[:160] or 'arguments'}: {message}"[:300])
     return fields
 
-def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -> tuple[dict[str, Any], str]:
+def _guard_result(
+    public: dict[str, Any], ctx: ToolContext, *, advisory: bool, **options
+) -> tuple[dict[str, Any], str]:
     findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
     keys = set("severity code message fix_hint location finding_class".split())
     if not isinstance(findings, list) or not all(
@@ -219,9 +226,10 @@ def _guard_result(public: dict[str, Any], ctx: ToolContext, *, advisory: bool) -
         and all(isinstance(value, str) for value in item.values())
         for item in findings
     ):
-        return guard.guard_output(public, ctx)
+        return guard.guard_output(public, ctx, **options)
     data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
-    guarded, status = guard.guard_output(public | {"data": data}, ctx)
+    public = public | {"data": data}
+    guarded, status = guard.guard_output(public, ctx, **options)
     if status in {"passed", "redacted"}:
         rows = list(guarded["data"]["findings"].values())
         guarded["data"]["findings"] = rows
@@ -417,6 +425,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
+        grid = not is_err and res.data.get("cif", False)
         if project is not None:
             public = project(public)
         digest = None
@@ -426,7 +435,8 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             if not re.fullmatch(r"[a-f0-9]{64}", digest):
                 raise ValueError("Invalid discovery spec digest.")
         public |= {b"pi": ":"} if re.match("pe_(concepts_|data_outcomes)", tool) else {}
-        guarded, status = _guard_result(public, ctx, advisory=advisory)
+        options = {"cif_grid": grid} if tool == "pe_methods_competing_risks" else {}
+        guarded, status = _guard_result(public, ctx, advisory=advisory, **options)
         if status == "blocked":
             code = guarded.get("error_code")
             if code == "sandbox_output_rejected":

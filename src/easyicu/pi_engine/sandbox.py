@@ -352,10 +352,9 @@ TOOLS = (
         name="pe_sandbox_run_python",
         group="sandbox",
         description=(
-            "Run offline Python from the workspace. Read tables/ and, when enabled, raw_tables. "
-            "The running script is code/analysis.py and is read-only. Write result files under results/. "
-            'For model-visible output, stdout must be exactly {"aggregates": {...}}. '
-            "Keep stderr empty. Never print rows, head(), or describe-style min/max."
+            "Offline workspace Python. Read tables/ (+ raw_tables if enabled). Read-only script: "
+            'code/analysis.py. Write results/. Model-visible stdout exactly {"aggregates": {...}}. Empty stderr. '
+            "Never print rows, head(), describe-style min/max."
         ),
         params=_Params,
         run=_run,

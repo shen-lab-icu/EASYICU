@@ -901,14 +901,18 @@ def vent_flag(
 
     return frame
 
-def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
+def eicu_duration_callback(
+    gap_length: pd.Timedelta, *, resolve_ties: bool = True
+) -> Callable:
     """Infer positive observed spans on the exact source clock.
 
-    A zero or missing rate closes a preceding positive span, never starts one.
+    A zero or missing rate closes a preceding positive span, including at a
+    timestamp with a simultaneous positive rate.
     Gaps over the explicit limit break episodes; a final positive singleton
     remains unknown duration. Offsets are source minutes, durations are hours.
     """
-    gap_hours = pd.Timedelta(gap_length).total_seconds() / 3600.
+    gap_limit = pd.Timedelta(gap_length)
+    hour = pd.Timedelta(hours=1)
 
     def _callback(data, val_col="value", index_var=None, id_cols=None,
                   group_col="__grp", **kwargs):
@@ -919,24 +923,40 @@ def eicu_duration_callback(gap_length: pd.Timedelta) -> Callable:
             return pd.DataFrame(columns=columns)
         work = data.copy()
         numeric = pd.api.types.is_numeric_dtype(work[index])
-        work["__time"] = (pd.to_numeric(work[index], errors="coerce") / 60. if numeric
-                          else pd.to_datetime(work[index]).astype("int64") / 3.6e12)
+        if numeric:
+            work["__time"] = pd.to_timedelta(work[index], unit="min")
+        else:
+            work["__time"] = pd.to_datetime(work[index], utc=True) - pd.Timestamp(
+                0, tz="UTC"
+            )
         work["__positive"] = pd.to_numeric(work[val_col], errors="coerce").gt(0)
         keys = ids + (["drugname"] if "drugname" in work else [])
-        work = work.dropna(subset=["__time"]).sort_values(keys + ["__time"], kind="stable")
+        # Use the source-entry key to order settings at a tied minute.
+        order = [col for col in (*keys, "__time", "infusiondrugid") if col in work]
+        work = work.dropna(subset=["__time"]).sort_values(order, kind="stable")
+        if resolve_ties and "infusiondrugid" not in work.columns:
+            work["__positive"] = work["__positive"].fillna(False)
+            work = work.groupby(
+                [*keys, "__time"],
+                as_index=False,
+                sort=False,
+                dropna=False,
+                observed=True,
+            ).agg({index: "min", "__positive": "all"})
         group = work.groupby(keys, dropna=False, sort=False)
         nxt = group["__time"].shift(-1)
         gap = nxt - work.__time
         previous_positive = group["__positive"].shift(fill_value=False)
         previous_time = group["__time"].shift()
-        new = ~previous_positive | work.__time.sub(previous_time).gt(gap_hours)
+        new = ~previous_positive | work.__time.sub(previous_time).gt(gap_limit)
         work[group_col] = new.groupby([work[c] for c in keys], dropna=False).cumsum()
-        work["__end"] = nxt.where(gap.gt(0) & gap.le(gap_hours))
+        work["__end"] = nxt.where(gap.gt(pd.Timedelta(0)) & gap.le(gap_limit))
         positive = work.loc[work.__positive]
         out = positive.groupby(keys + [group_col], as_index=False, dropna=False).agg(
             **{index: (index, "min"), "__start": ("__time", "min"), "__stop": ("__end", "max")},
         )
-        out[val_col] = out.__stop - out.__start
+        # Preserve the published floating-hour rounding after grouping on timedeltas.
+        out[val_col] = out.__stop / hour - out.__start / hour
         return out[columns]
 
     return _callback
@@ -3041,7 +3061,7 @@ def silent_as_numeric(x: Union[pd.Series, np.ndarray, Any]) -> Union[pd.Series, 
             return np.nan
 
 def eicu_extract_unit(x: Union[str, pd.Series]) -> Union[str, pd.Series]:
-    """Extract unit from eICU medication strings (R ricu eicu_extract_unit).
+    """Extract the terminal parenthesized unit from eICU medication strings.
     
     eICU often stores units in parentheses, like "Drug Name (mg/hr)".
     
@@ -3052,24 +3072,16 @@ def eicu_extract_unit(x: Union[str, pd.Series]) -> Union[str, pd.Series]:
         Extracted unit(s)
         
     Examples:
-        >>> eicu_extract_unit("Norepinephrine (mcg/kg/min)")
-        'mcg/kg/min'
+        >>> eicu_extract_unit("Vasopressin (maintenance) (units/min)")
+        'units/min'
         >>> eicu_extract_unit("Drug")
         nan
     """
+    suffix = r"\(([^()]+)\)$"
     if isinstance(x, pd.Series):
-        # Extract text within parentheses
-        units = x.str.extract(r'\(([^)]+)\)')[0]
-        # Return NaN for empty strings
-        units = units.replace('', np.nan)
-        return units
-    else:
-        # Single string
-        match = re.search(r'\(([^)]+)\)', str(x))
-        if match:
-            unit = match.group(1)
-            return unit if unit else np.nan
-        return np.nan
+        return x.str.extract(suffix, expand=False)
+    match = re.search(suffix, str(x))
+    return match.group(1) if match else np.nan
 
 def sub_trans(regex: str, repl: str) -> Callable:
     """Create a substitution transform function (R ricu sub_trans).
@@ -3171,13 +3183,14 @@ def units_to_unit(x: pd.Timedelta) -> str:
 
     return unit_map.get(resolution, 'hour')
 
-def _eicu_expand_rate_hours(frame, id_col, time_col, concept_name):
+def _eicu_expand_rate_hours(frame, id_col, time_col, concept_name, *, data_source=None):
     """Summarise hourly active settings; retain the legacy minute dependency path.
 
     Hourly dose rates preserve dev9's six-hour carry cap before a later setting,
     including every hour whose start is at most five hours after the setting.
     Final settings keep a one-hour overhang. Legacy *60 dependencies retain
-    their original projection.
+    their original projection. At a shared start, use the greatest numeric
+    setting. An entirely missing setting still marks a carry boundary.
     """
     from ..concept.window_expansion import expand_wintbl_vectorized
 
@@ -3190,8 +3203,14 @@ def _eicu_expand_rate_hours(frame, id_col, time_col, concept_name):
                            channel=channel, native_scale=60., gap_carry_hours=6.)
     work = frame[[id_col, time_col, concept_name]].copy()
     work[time_col] = pd.to_numeric(work[time_col], errors="coerce") / 60.
-    work = work.dropna(subset=[time_col]).sort_values([id_col, time_col], kind="stable")
-    work = work.drop_duplicates([id_col, time_col], keep="last")
+    work = work.dropna(subset=[time_col])
+    keys = [id_col, time_col]
+    if getattr(getattr(data_source, "config", None), "name", "") == "eicu_demo":
+        work = work.sort_values(keys, kind="stable").drop_duplicates(keys, keep="last")
+    else:
+        work = work.groupby(keys, as_index=False, dropna=False, observed=True)[
+            concept_name
+        ].max()
     nxt = work.groupby(id_col)[time_col].shift(-1)
     work["__duration"] = (nxt - work[time_col]).fillna(1.).clip(upper=6.)
     work = work.dropna(subset=[concept_name])
@@ -3379,7 +3398,9 @@ def eicu_rate_kg_callback(ml_to_mcg: float) -> Callable:
             result_cols = [id_col, time_col, concept_name]
             return pd.DataFrame(columns=result_cols)
         
-        return _eicu_expand_rate_hours(frame, id_col, time_col, concept_name)
+        return _eicu_expand_rate_hours(
+            frame, id_col, time_col, concept_name, data_source=data_source
+        )
     
     return callback
 
@@ -3718,7 +3739,9 @@ def eicu_rate_mass_callback(target_unit: str, mg_label_mcg_above: Optional[float
         if len(frame) == 0:
             return pd.DataFrame(columns=[id_col, time_col, concept_name])
 
-        return _eicu_expand_rate_hours(frame, id_col, time_col, concept_name)
+        return _eicu_expand_rate_hours(
+            frame, id_col, time_col, concept_name, data_source=data_source
+        )
 
     return callback
 

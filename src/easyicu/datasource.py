@@ -812,6 +812,7 @@ class ICUDataSource:
         columns: Optional[Iterable[str]] = None,
         filters: Optional[Iterable[FilterSpec]] = None,
         verbose: bool = False,
+        _native_urine_clock: bool = False,
     ) -> ICUTable:
         """Load and wrap a table according to the stored configuration."""
         
@@ -823,6 +824,16 @@ class ICUDataSource:
         eicu_io = self.config.name in {"eicu", "eicu_demo"} and table_name == "intakeoutput"
         if eicu_io:
             columns = None
+
+        requested_columns: tuple[str, ...] = ()
+        # Sparse infusion callbacks need typed fields even when inputevents is absent.
+        # eMAR callbacks use a missing status column to detect an unavailable source.
+        if (
+            self.config.name == "miiv"
+            and table_name == "inputevents"
+            and columns is not None
+        ):
+            columns = requested_columns = tuple(columns)
 
         # ✅ 关键修复：提前保存原始 stay_id 过滤器值
         # 因为后续对于 hospital tables (labevents等) 会将 stay_id 转换成 subject_id/hadm_id
@@ -1078,6 +1089,24 @@ class ICUDataSource:
                 concept_itemid_filter=concept_itemid_filter,
                 wide_table_value_columns=wide_table_value_columns  # 🚀 传递宽表value列用于NULL过滤
             )
+            if frame.attrs.pop("_easyicu_unavailable_table", False) and requested_columns:
+                declared = self.config.get_table(table_name).columns or {}
+                dtypes = {
+                    "col_character": "string",
+                    "col_datetime": "datetime64[ns]",
+                    "col_double": "float64",
+                    "col_integer": "Int64",
+                    "col_logical": "boolean",
+                }
+                for column in requested_columns:
+                    if column in declared and column not in frame:
+                        descriptor = declared[column]
+                        spec = (
+                            descriptor.get("spec")
+                            if isinstance(descriptor, Mapping)
+                            else None
+                        )
+                        frame[column] = pd.Series(dtype=dtypes.get(str(spec), "object"))
 
             # 应用过滤器，但跳过已经被 patient_ids_filter 处理的过滤器
             # 关键修复：如果 patient_ids_filter 被转换过（例如 stay_id → hadm_id），
@@ -1180,6 +1209,27 @@ class ICUDataSource:
                             numeric=numeric_count,
                             other=int(populated.sum()) - numeric_count,
                         )
+                if _native_urine_clock and column == "charttime" and not pd.api.types.is_datetime64_any_dtype(values):
+                    numeric = pd.to_numeric(values, errors="coerce")
+                    stays = self.load_table("icustays", columns=["icustay_id", "intime"]).data
+                    origin = frame.icustay_id.map(stays.set_index("icustay_id").intime)
+                    limit = pd.Timestamp.max.value // 1_000
+                    # Allow for rounding up at the epoch candidate boundary.
+                    epoch = numeric.abs().between(1e10, limit + 1, inclusive="right")
+                    micros = numeric[epoch]
+                    if not pd.api.types.is_numeric_dtype(values):
+                        tokens = values[epoch].astype("string").str.strip()
+                        integer = tokens.str.fullmatch(r"[+-]?[0-9]+", na=False)
+                        micros = micros.astype("object")
+                        micros.loc[integer] = tokens[integer].astype("int64")
+                    micros = micros[micros.abs().le(limit)]
+                    absolute = pd.to_datetime(micros, unit="us", errors="coerce")
+                    dates = pd.to_datetime(values.mask(numeric.notna()), format="mixed", errors="coerce", utc=True)
+                    nanos = (numeric.where(numeric.abs().le(1e10)) * 3.6e12).round()
+                    offset = pd.to_timedelta(nanos.where(nanos.abs() < 2**63), unit="ns")
+                    relative = pd.Series(origin.to_numpy() + offset.to_numpy(), index=values.index)
+                    relative = relative.where(relative.ge(origin).eq(offset.ge(pd.Timedelta(0))))
+                    values = dates.dt.tz_localize(None).fillna(absolute).fillna(relative)
                 frame[column] = _coerce_datetime(values)
 
         # 🔧 FIX 2026-01-26: 支持 MIMIC-III 的 icustay_id
@@ -1698,11 +1748,11 @@ class ICUDataSource:
                         expected_cols.append(defaults.unit_var)
                     if defaults.time_vars:
                         expected_cols.extend(defaults.time_vars)
-                    
+
                     # 返回空DataFrame，避免抛出错误
-                    return pd.DataFrame(
-                        columns=list(dict.fromkeys(expected_cols)) or ["index"]
-                    )
+                    empty = pd.DataFrame(columns=list(dict.fromkeys(expected_cols)) or ["index"])
+                    empty.attrs["_easyicu_unavailable_table"] = True
+                    return empty
 
                 raise MissingTableSourceError(
                     f"No table source registered for '{table_name}' "

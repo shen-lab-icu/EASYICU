@@ -553,6 +553,34 @@ def test_constant_active_rate_at_ceiling_survives_fractional_hour_roundoff(minut
     assert out.propofol_rate.tolist() == pytest.approx([200.])
 
 
+@pytest.mark.parametrize(("unit", "factor"), [("units/min", 1), ("units/hr", 60)])
+def test_eicu_vasopressin_rates_use_terminal_unit(tmp_path, unit, factor):
+    from easyicu.concept import ConceptResolver
+    from easyicu.resources import load_dictionary
+
+    frame = pd.DataFrame(
+        {
+            "infusionoffset": [0, 30],
+            "drugrate": [0.04 * factor, 0],
+            "drugname": f"Vasopressin (maintenance) ({unit})",
+        }
+    )
+    source = _eicu_source(tmp_path, "eicu", infusiondrug=frame)
+    names = ["adh_rate", "adh_rate_max", "norepi_equiv"]
+    result = ConceptResolver(load_dictionary()).load_concepts(
+        names,
+        source,
+        merge=False,
+        r_compatible=False,
+        interval=pd.Timedelta(hours=1),
+        patient_ids={"patientunitstayid": [1]},
+        concept_workers=1,
+        verbose=False,
+    )
+    for name, expected in zip(names, [0.04, 0.04, 0.1], strict=True):
+        assert result[name].data[name].dropna().tolist() == pytest.approx([expected])
+
+
 def test_sofa_keeps_cardio_window_grid_without_scoring_unmatched_pf(monkeypatch):
     from types import SimpleNamespace
     from easyicu.concept import ConceptResolver

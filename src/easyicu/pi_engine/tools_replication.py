@@ -316,7 +316,7 @@ def __getattr__(name: str) -> tuple[ToolSpec, ...]:
 
     return (
         ToolSpec("pe_replicate_across_dbs", "replicate",
-                 "Replay the same registered table and method on other bound databases, reporting gaps and concordance.",
+                 "Replay same registered table-bound method in other bound databases. Report gaps/concordance.",
                  _Params, _run, mutating=True),
         TOOL,
     )

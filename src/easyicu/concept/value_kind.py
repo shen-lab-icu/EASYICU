@@ -34,6 +34,7 @@ _RECIPE_KINDS: dict[str, ValueKind] = {
     "avpu": "text",
     "delirium_tx": "logical",
     "delirium_tx_evidence": "text",
+    "driving_pres": "numeric",
     "gcs": "numeric",
     "kdigo_aki": "numeric",
     "kdigo_creat": "numeric",
@@ -70,6 +71,7 @@ _RECIPE_KINDS: dict[str, ValueKind] = {
     "uo_12h": "numeric",
     "uo_24h": "numeric",
     "uo_6h": "numeric",
+    "urine24": "numeric",
     "vaso_ind": "logical",
     "vent_ind": "logical",
 }

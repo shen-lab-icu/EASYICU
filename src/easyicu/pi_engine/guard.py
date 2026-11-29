@@ -10,6 +10,7 @@ import re
 import time
 import xml.etree.ElementTree as ET
 import zlib
+from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Iterable, get_args
@@ -22,6 +23,9 @@ from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import GuardStatus, ToolContext
 
+_CIF_HOUR_GAP = 6
+_CIF_DAY_GAP = 1
+_CIF_GAPS = {"hours": _CIF_HOUR_GAP, "days": _CIF_DAY_GAP}
 _COUNTS = frozenset({
     "n", "count", "counts", "denominator", "numerator", "events", "excluded",
     "missing", "non_missing", "nonmissing", "sample_size", "total_n", "total_count",
@@ -350,6 +354,30 @@ def _version(name, version, key):
     return type(version) is type(expected) and version == expected
 
 
+class _CifGrid(dict):
+    def __init__(self, unit, grid=()):
+        super().__init__(grid)
+        self.unit = unit
+
+    def on_lattice(self, t):
+        gap = _CIF_GAPS.get(self.unit, 0)
+        return bool(gap and _number(t) and 0 < t < 10**5 and t % gap == 0)
+
+    def supported_times(self, times, d, e, groups, ctx, require_cells):
+        gap = _CIF_GAPS[self.unit]
+        end = min(max(times), d.max()) if not d.empty else 0
+        published = [0]
+        for t in range(gap, int(end) + 1, gap):
+            risk = groups[d.ge(t)].value_counts()
+            eligible = d.le(t) & (d.gt(published[-1]) | e.eq(0))
+            counts = e[eligible].groupby(groups).value_counts()
+            cells = [*risk, *counts] if len(risk) == 2 and len(counts) == 6 else [0]
+            with suppress(ValueError):
+                require_cells(ctx, *cells)
+                published.append(t)
+        return [t for t in times if t in published]
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
@@ -359,11 +387,19 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         return t
     if isinstance(value, dict):
         result, counts, raw_c, identity = {}, {}, {}, {}
+        previous = 0
         builder = depth == 0 and {"definitions", "columns", "cohort_flow", "path"} <= value.keys()
         c = _raw_counts(value, True, pc) or None
         for key, item in value.items():
             if isinstance(key, str) and (_secret_key(key) or _secret_text(key)):
                 raise ValueError("secret_blocked")
+            if type(value) is _CifGrid:
+                t = item.get("time") if isinstance(item, dict) else None
+                if not value.on_lattice(t) or t <= previous or "estimate" not in item:
+                    raise ValueError("timestamp_blocked")
+                previous = t
+                result[key] = _project(item, minimum, step, depth=depth + 1, pc=c, p=p)
+                continue
             if isinstance(key, str) and _artifact_id(key, item):
                 result[key] = item
                 continue
@@ -546,9 +582,13 @@ def _native_method_projection(data: dict, minimum: int, step: int) -> tuple[dict
     return projected, changed
 
 
-def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, Any], GuardStatus]:
+def guard_output(
+    payload: dict[str, Any], ctx: ToolContext, *, cif_grid: dict | str | bool = False
+) -> tuple[dict[str, Any], GuardStatus]:
     minimum, step = ctx.config.min_cell, ctx.config.round_to
     if type(minimum) is not int or minimum < 10 or step < 1:
+        return _blocked()
+    if not isinstance(payload, dict):
         return _blocked()
     data = payload.get("data", {})
     files = payload.get("files", [])
@@ -579,6 +619,23 @@ def guard_output(payload: dict[str, Any], ctx: ToolContext) -> tuple[dict[str, A
             stamp = (data.get("population_context") or {}).get("generation", "")
             if (source := stamp.partition("/")[0]).isascii() and source.isdecimal():
                 minimum = (minimum, int(source))
+        if cif_grid and status == "ok" and "cif" in data:
+            cif = data["cif"]
+            if not isinstance(cif, dict) or not all(
+                isinstance(grid, dict) for grid in cif.values()
+            ):
+                raise ValueError("row_like")
+            if any(
+                not isinstance(key, str)
+                or not re.fullmatch(r"time_[1-9][0-9]{0,4}", key)
+                for grid in cif.values()
+                for key in grid
+            ):
+                raise ValueError("timestamp_blocked")
+            if type(cif_grid) is not _CifGrid or cif != cif_grid:
+                raise ValueError("timestamp_blocked")
+            grids = {k: _CifGrid(cif_grid.unit, g) for k, g in cif.items()}
+            data = {**data, "cif": grids}
         if {"estimates", "tables"} <= data.keys():
             projected, redacted = _native_method_projection(data, minimum, step)
         else:

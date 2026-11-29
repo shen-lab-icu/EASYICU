@@ -14,7 +14,7 @@ from pydantic_core import PydanticCustomError
 import pytest
 
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord
-from easyicu.pi_engine import builder_definitions, receipts, tools_data, tools_methods
+from easyicu.pi_engine import receipts, tools_data, tools_methods
 from easyicu.webserver.raw_source_authority import RawSourceAuthorityError
 from tests.support.node import run_node
 import test_provider_payload_canary as canary
@@ -312,19 +312,20 @@ def test_table_one_schema_hints(case, field, tmp_path, monkeypatch):
         assert all(value not in output for value in [*groups, *categories, CELL])
 
 
-def test_review_optional_window_empty_key(tmp_path, monkeypatch):
+@pytest.mark.parametrize("extra_key", ["", " ", "unowned-window-field"])
+def test_review_optional_window_extra_key(extra_key, tmp_path, monkeypatch):
     cell = "PaprikaRound3Canary"
     gateway = _setup_gateway(
         tmp_path, monkeypatch, {BUILD}, source={"database": "eicu"}
     )
-    args = {"concepts": [{"key": "age", "window": {"": cell}}]}
+    args = {"concepts": [{"key": "age", "window": {extra_key: cell}}]}
     with canary._serve(gateway):
         output = _dispatch(gateway, BUILD, args)
     result = json.loads(output)
     assert result["error_code"] == "pe_invalid_arguments" and cell not in output
+    assert result["guard"] == "passed"
     fields = result["data"]["invalid_fields"]
-    if "concepts[].window.: Expected null. extra_forbidden" in fields:
-        pytest.xfail("lane E backlog: empty key in an optional window path")
+    assert "concepts[].window.: Expected null. extra_forbidden" not in fields
     assert "concepts[].window: Expected object or null. extra_forbidden" in fields
 
 
@@ -352,17 +353,58 @@ def test_const_option_reports_schema_type(tmp_path, monkeypatch):
     assert CELL not in output and "'auto'" not in output
 
 
-def test_review_degraded_availability_reason():
-    availability = ConceptAvailabilityRecord(
-        "age", "eicu", "data_missing", reason_code=CELL
+@pytest.mark.parametrize(
+    "reason,status", [("mapped_present", "full"), ("data_missing", "degraded")]
+)
+@pytest.mark.parametrize(
+    "code",
+    [
+        CELL,
+        {"detail": CELL},
+        "required_component_missing ",
+        "",
+        None,
+        "required_component_missing",
+    ],
+)
+def test_review_nonblocked_availability_reason(
+    reason, status, code, tmp_path, monkeypatch
+):
+    (tmp_path / "work/tables").mkdir(parents=True)
+    (tmp_path / "private").mkdir(mode=0o700)
+    source = canary._synthetic_source(tmp_path, monkeypatch)[0]
+    gateway = _setup_gateway(tmp_path, monkeypatch, {BUILD}, source=source)
+
+    def load(key, *, availability_sink, patient_ids, **_):
+        availability_sink[key] = ConceptAvailabilityRecord(
+            key, "eicu", reason, reason_code=code
+        )
+        id_col, stays = next(iter(patient_ids.items()))
+        return {
+            key: pd.DataFrame(
+                {id_col: stays if status == "full" else stays[:0], key: 40.0}
+            )
+        }
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    with canary._serve(gateway):
+        output = _dispatch(
+            gateway, BUILD, {"name": "probe", "concepts": [{"key": "age"}]}
+        )
+    result = json.loads(output)
+    assert (result["status"], result["guard"]) == ("ok", "passed"), result.get(
+        "error_code"
     )
-    result = builder_definitions.definition_record(
-        "age", (), availability=availability
-    )["availability"]
-    assert result["status"] == "degraded"
-    if result["reason"] == CELL:
-        pytest.xfail("lane E backlog: nonblocked availability reason allowlist")
-    assert result["reason"] == "data_missing"
+    availability = next(
+        row["availability"]
+        for row in result["data"]["definitions"]
+        if row["key"] == "age"
+    )
+    assert availability == {
+        "status": status,
+        "reason": code if code == "required_component_missing" else reason,
+    }
+    assert CELL not in output
 
 
 @pytest.mark.requires_node

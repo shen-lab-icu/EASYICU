@@ -9,6 +9,7 @@ well enough for the packaged concept dictionary.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import partial
 from typing import Callable, Dict, Iterable, List, Mapping, MutableMapping, Optional, Tuple
 from ..value_failures import TYPED_VALUE_FAILURES
 from ..scores.urine_windows import assess_urine_windows, urine_evidence_columns
@@ -1270,6 +1271,7 @@ def _merge_tables(
     how: str = "outer",
     ctx: Optional[ConceptCallbackContext] = None,  # Add ctx parameter
     sidecar_columns: Optional[Mapping[str, Iterable[str]]] = None,
+    max_duration_at_start: Optional[Callable[[pd.Series], pd.Series]] = None,
 ) -> tuple[pd.DataFrame, list[str], Optional[str]]:
     """Merge component tables into a single DataFrame.
 
@@ -1389,7 +1391,16 @@ def _merge_tables(
         # 确保所有列都存在
         cols_to_keep = [c for c in cols_to_keep if c in frame.columns]
         frame = frame[cols_to_keep]
-        
+
+        if max_duration_at_start and name in frame and key_cols:
+            if set(key_cols).issubset(frame) and frame.duplicated(key_cols).any():
+                # Same-start episodes cover the span of the longest one.
+                frame = frame.assign(**{name: max_duration_at_start(frame[name])})
+                groups = frame.groupby(
+                    key_cols, sort=False, dropna=False, observed=True
+                )
+                frame = groups[name].max().reset_index()
+
         standardized_tables[name] = (frame, table)  # 🚀 update with processed frame
 
     # 🚀 FAST PATH: pd.concat(axis=1) for outer join with clean key columns
@@ -5763,6 +5774,27 @@ def _callback_urine24(
     )
 
 
+def _coerce_vaso_duration(
+    series: pd.Series, *, keep_unit_strings: bool = False
+) -> pd.Series:
+    if pd.api.types.is_timedelta64_dtype(series):
+        return series
+    if pd.api.types.is_datetime64_any_dtype(series):
+        from ..table.duration import DurationUnitError
+
+        raise DurationUnitError(
+            "vaso_ind received a datetime-typed duration; the producer must "
+            "publish a timedelta or a numeric duration with a declared unit"
+        )
+    numeric = pd.to_numeric(series, errors="coerce")
+    if numeric.notna().any():
+        hours = pd.to_timedelta(numeric, unit="h", errors="coerce")
+        if keep_unit_strings and not pd.api.types.is_numeric_dtype(series):
+            explicit = pd.to_timedelta(series.where(numeric.isna()), errors="coerce")
+            return hours.fillna(explicit)
+        return hours
+    return pd.to_timedelta(series, errors="coerce")
+
 
 def _callback_vaso_ind(
     tables: Dict[str, ICUTable],
@@ -5781,7 +5813,8 @@ def _callback_vaso_ind(
 
         return union_vaso_indicator(tables, ctx, _callback_vaso_ind)
 
-    if getattr(getattr(ctx.data_source, "config", None), "name", "") == "aumc":
+    database = getattr(getattr(ctx.data_source, "config", None), "name", "")
+    if database == "aumc":
         from .aumc_intervals import vaso_indicator
 
         return vaso_indicator(tables, ctx)
@@ -5791,7 +5824,13 @@ def _callback_vaso_ind(
     # TRUE)``). They were swapped for ungridded raw tables only when the raw
     # cache happened to hold them, so the indicator depended on cache warmth
     # (B-CACHE-WARMTH).
-    merged, id_columns, index_column = _merge_tables(tables, ctx=ctx, how="outer")
+    convert_duration = partial(
+        _coerce_vaso_duration, keep_unit_strings=database == "eicu"
+    )
+    max_duration = convert_duration if database == "eicu" else None
+    merged, id_columns, index_column = _merge_tables(
+        tables, ctx=ctx, max_duration_at_start=max_duration
+    )
     time_col = index_column or "starttime"
     cols = list(id_columns) + ([time_col] if time_col else [])
     empty_cols = cols + ["vaso_ind"]
@@ -5826,32 +5865,8 @@ def _callback_vaso_ind(
     else:
         merged["__start_dt"] = pd.to_datetime(time_series, errors="coerce")
 
-    def _coerce_duration(series: pd.Series) -> pd.Series:
-        if pd.api.types.is_timedelta64_dtype(series):
-            return series
-        # A datetime is a point in time, not a duration. The former branch
-        # guessed seconds-since-2000 when every value lay within a year of
-        # 2000-01-01 and otherwise wiped the whole column, so one row decided
-        # the rest (lead-r13 magnitude-inference sweep, #13).
-        if pd.api.types.is_datetime64_any_dtype(series):
-            from ..table.duration import DurationUnitError
-
-            raise DurationUnitError(
-                "vaso_ind received a datetime-typed duration; the producer must "
-                "publish a timedelta or a numeric duration with a declared unit"
-            )
-        # For numeric values, assume duration is in HOURS (consistent with eICU/ricu conventions)
-        # pd.to_timedelta on raw numbers defaults to nanoseconds, which is wrong
-        # First try to convert to numeric - if successful, interpret as hours
-        numeric = pd.to_numeric(series, errors="coerce")
-        if numeric.notna().any():
-            return pd.to_timedelta(numeric, unit="h", errors="coerce")
-        # Last resort: try string parsing (e.g., "1 hour", "30 minutes")
-        converted = pd.to_timedelta(series, errors="coerce")
-        return converted
-
     for col in vaso_cols:
-        merged[col] = _coerce_duration(merged[col])
+        merged[col] = convert_duration(merged[col])
 
     # 采用R ricu的pmax逻辑 - 对每行的所有duration取max,只有当某行至少有一个valid duration时才创建vaso_ind
     # R: res <- res[, c("vaso_ind", cnc) := list(pmax(get("dopa_dur"), .
@@ -9561,6 +9576,59 @@ def _prepare_gcs_grid(tables, ctx, grid):
     return {**tables, "ett_gcs": published}, ctx
 
 
+def _prepare_vent_ind_windows(tables, ctx):
+    from ..table.duration import UNIT_HOURS, set_dur_var_unit
+
+    mech = tables.get("mech_vent")
+    database = getattr(getattr(ctx.data_source, "config", None), "name", "")
+    if (
+        not isinstance(mech, WinTbl)
+        or mech.data.empty
+        or str(database).lower() not in {"miiv", "miiv_demo"}
+        or not pd.api.types.is_datetime64_any_dtype(mech.data[mech.index_var])
+        or not hasattr(ctx.resolver, "_align_time_to_admission")
+    ):
+        return tables
+
+    start, duration = mech.index_var, mech.dur_var
+    rows = pd.RangeIndex(len(mech.data))
+    windows = mech.data[[*mech.id_vars, start, duration]].rename(
+        columns={duration: "dur_var"}
+    )
+    windows["_vent_window_row"] = rows
+    set_dur_var_unit(windows, mech.dur_unit)
+    aligned = ctx.resolver._align_time_to_admission(
+        windows, ctx.data_source, list(mech.id_vars), start
+    )
+    # The clipper may drop rows. Keep the starts and durations paired with the original evidence.
+    aligned = aligned.set_index("_vent_window_row").reindex(rows)
+    result = mech.copy()
+    result.data[start] = aligned[start].to_numpy()
+    result.data[duration] = aligned["dur_var"].to_numpy()
+    result.dur_unit = UNIT_HOURS
+    set_dur_var_unit(result.data, UNIT_HOURS)
+    return {**tables, "mech_vent": result}
+
+
+def _prepare_eicu_vaso60_clock(tables, time_unit, origin):
+    """Recover the source-minute clock before merging the duration windows."""
+    prepared = tables.copy()
+    numeric_clock = False
+    is_numeric = pd.api.types.is_numeric_dtype
+    for name, table in tables.items():
+        frame, index, value = table.data, table.index_column, table.value_column or name
+        columns = {}
+        if index in frame and is_numeric(frame[index]):
+            minutes = frame[index] * (60 if time_unit == "h" else 1)
+            columns[index] = origin + pd.to_timedelta(minutes.round(), unit="min")
+            numeric_clock = True
+        if name.endswith("_dur") and value in frame and is_numeric(frame[value]):
+            columns[value] = pd.to_timedelta((frame[value] * 60).round(), unit="min")
+        if columns:
+            prepared[name] = replace(table, data=frame.assign(**columns))
+    return prepared, numeric_clock
+
+
 def execute_concept_callback(
     name: str,
     tables: Dict[str, ICUTable],
@@ -9584,6 +9652,20 @@ def execute_concept_callback(
                 vent.data, ids, index, vent.dur_var, index, interval_hours=requested / hour
             )
             tables = {**tables, "vent_ind": ICUTable(points, ids, index, "vent_ind")}
+    if name == "vent_ind" and ctx is not None:
+        tables = _prepare_vent_ind_windows(tables, ctx)
+    config = getattr(getattr(ctx, "data_source", None), "config", None)
+    if name == "vaso60" and getattr(config, "name", None) in {"eicu", "eicu_demo"}:
+        origin = pd.Timestamp("2000-01-01")
+        tables, numeric_clock = _prepare_eicu_vaso60_clock(
+            tables, ctx.component_time_unit, origin
+        )
+        result = func(tables, ctx)
+        index = result.index_column
+        if numeric_clock and pd.api.types.is_datetime64_any_dtype(result.data[index]):
+            unit = pd.Timedelta(1, unit=ctx.component_time_unit)
+            result.data[index] = (result.data[index] - origin) / unit
+        return result
     return func(tables, ctx)
 
 

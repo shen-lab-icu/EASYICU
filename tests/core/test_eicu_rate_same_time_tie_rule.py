@@ -18,6 +18,7 @@ import pandas as pd
 import pytest
 
 from easyicu.concept.eicu_io import systemic_intake
+from easyicu.utils.callback_utils import _eicu_expand_rate_hours
 
 _COLUMN = "cellvaluenumeric"
 _CHANNEL = "Intake (ml)|IV A (mL/hr)"
@@ -64,6 +65,27 @@ def test_a_same_time_zero_does_not_stop_a_larger_rate():
     # stop is the next record, not the same-time zero.
     out = systemic_intake(_frame([0.0, 50.0]), _COLUMN)
     assert _hourly(out) == {0: 50.0}
+
+
+def test_legacy_infusion_carry_uses_maximum_and_keeps_missing_boundaries():
+    points = pd.DataFrame(
+        {
+            "stay_id": [1, 1, 1, 1, 2],
+            "offset": [0.0, 0.0, 120.0, 240.0, 0.0],
+            "test_rate": [10.0, 20.0, None, 5.0, 8.0],
+        }
+    )
+    expected = pd.DataFrame(
+        {
+            "stay_id": [1, 1, 1, 2],
+            "offset": [0.0, 60.0, 240.0, 0.0],
+            "test_rate": [20.0, 20.0, 5.0, 8.0],
+        }
+    )
+    for seed in range(6):
+        shuffled = points.sample(frac=1, random_state=seed)
+        result = _eicu_expand_rate_hours(shuffled, "stay_id", "offset", "test_rate")
+        pd.testing.assert_frame_equal(result, expected)
 
 
 def test_the_rule_change_has_its_own_changelog_section():
