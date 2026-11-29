@@ -9561,6 +9561,25 @@ def _prepare_gcs_grid(tables, ctx, grid):
     return {**tables, "ett_gcs": published}, ctx
 
 
+def _prepare_eicu_vaso60_clock(tables, time_unit, origin):
+    """Recover the source-minute clock before merging the duration windows."""
+    prepared = tables.copy()
+    numeric_clock = False
+    is_numeric = pd.api.types.is_numeric_dtype
+    for name, table in tables.items():
+        frame, index, value = table.data, table.index_column, table.value_column or name
+        columns = {}
+        if index in frame and is_numeric(frame[index]):
+            minutes = frame[index] * (60 if time_unit == "h" else 1)
+            columns[index] = origin + pd.to_timedelta(minutes.round(), unit="min")
+            numeric_clock = True
+        if name.endswith("_dur") and value in frame and is_numeric(frame[value]):
+            columns[value] = pd.to_timedelta((frame[value] * 60).round(), unit="min")
+        if columns:
+            prepared[name] = replace(table, data=frame.assign(**columns))
+    return prepared, numeric_clock
+
+
 def execute_concept_callback(
     name: str,
     tables: Dict[str, ICUTable],
@@ -9584,6 +9603,18 @@ def execute_concept_callback(
                 vent.data, ids, index, vent.dur_var, index, interval_hours=requested / hour
             )
             tables = {**tables, "vent_ind": ICUTable(points, ids, index, "vent_ind")}
+    config = getattr(getattr(ctx, "data_source", None), "config", None)
+    if name == "vaso60" and getattr(config, "name", None) in {"eicu", "eicu_demo"}:
+        origin = pd.Timestamp("2000-01-01")
+        tables, numeric_clock = _prepare_eicu_vaso60_clock(
+            tables, ctx.component_time_unit, origin
+        )
+        result = func(tables, ctx)
+        index = result.index_column
+        if numeric_clock and pd.api.types.is_datetime64_any_dtype(result.data[index]):
+            unit = pd.Timedelta(1, unit=ctx.component_time_unit)
+            result.data[index] = (result.data[index] - origin) / unit
+        return result
     return func(tables, ctx)
 
 
