@@ -661,6 +661,34 @@ def _review_media_cases():
         yield pytest.param(extra, int(status), id=name)
 
 
+def _relay_boundary_cases():
+    from easyicu.pi_engine.registry import catalog
+
+    note = "Synthetic note"
+    part = {"type": "input_text", "text": note}
+    cases = (
+        ("messages", 512, lambda n: {"input": [{"content": note}] * n}),
+        ("parts", 128, lambda n: {"input": [{"content": [part] * n}]}),
+        ("include", 8, lambda n: {"include": ["reasoning.encrypted_content"] * n}),
+        ("json_width", 512, lambda n: {"input": json.dumps([0] * n)}),
+        ("json_depth", 23, lambda n: {"input": "[" * n + "0" + "]" * n}),
+    )
+    for label, limit, body in cases:
+        for size, status in ((limit, 200), (limit + 1, 400)):
+            yield pytest.param(
+                json.dumps(body(size)), status, id=f"limit_{label}_{status}"
+            )
+
+    name = "pe_validators_visual_qa"
+    published = next(tool for tool in catalog(EngineConfig()) if tool["name"] == name)
+    params = published["parameters"]
+    for schema, status in ((params, 200), ({**params, "minProperties": 0}, 400)):
+        tool = {"type": "function", "name": name, "parameters": schema}
+        yield pytest.param(
+            json.dumps({"tools": [tool]}), status, id=f"catalog_schema_{status}"
+        )
+
+
 _REVIEW_BLOBS = {
     "bmp": b"BMN\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd\xab\xcd",
     "tiff": b"II*\x00\x08\x00\x00\x00\x124\x124\x124\x124\x124\x124\x124\x124\x124\x124\x124\x124",
@@ -692,6 +720,7 @@ def _review_blob_cases():
         (r'{"input":[{"type":"function_call_output","output":"{\"n\":20}"}]}', 200),
         *_review_media_cases(),
         *_review_blob_cases(),
+        *_relay_boundary_cases(),
     ],
 )
 def test_relay_http_media(monkeypatch, extra, status):
