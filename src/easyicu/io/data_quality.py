@@ -528,12 +528,17 @@ def source_bounds_warnings(
     warning only: the values were dropped as ricu drops them, and extraction
     is never blocked. A concept read by several modules is reported once per
     source table, from the module that read the most stays. Rows are sorted
-    by concept and table.
+    by concept and table. Finalized native-rate bounds have their own stage
+    receipt and are excluded from source QC.
     """
+    from ..source_bounds import NATIVE_RATE_OUTPUT_STAGE
+
     best: Dict[tuple, tuple] = {}
     for module in sorted(drops_by_module or {}):
         for concept, tables in (drops_by_module[module] or {}).items():
             for table, counts in (tables or {}).items():
+                if table == NATIVE_RATE_OUTPUT_STAGE:
+                    continue
                 key = (concept, table)
                 if key not in best or int(counts.get("stays_read", 0)) > int(best[key][1].get("stays_read", 0)):
                     best[key] = (module, counts)

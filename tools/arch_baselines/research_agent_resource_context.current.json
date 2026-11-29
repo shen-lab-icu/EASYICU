@@ -504,6 +504,29 @@
       "summary_changes": {}
     },
     {
+      "reason": "Bind the current resource snapshot to the approved S2994 anion-gap dictionary",
+      "source_digest_changes": [
+        "src/easyicu/data/concept-dict.json"
+      ],
+      "summary_changes": {
+        "max_planner_with_resources_bytes": {
+          "now": 63482,
+          "was": 63520
+        },
+        "max_planner_without_resources_bytes": {
+          "now": 59074,
+          "was": 59112
+        }
+      }
+    },
+    {
+      "reason": "Merge the S2994 anion-gap and train24 dictionary corrections",
+      "source_digest_changes": [
+        "src/easyicu/data/concept-dict.json"
+      ],
+      "summary_changes": {}
+    },
+    {
       "reason": "Scratch train24 merge of S2994 and S2995 (ldint18f)",
       "source_digest_changes": [
         "src/easyicu/data/concept-dict.json"
