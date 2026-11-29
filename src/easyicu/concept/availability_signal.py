@@ -60,6 +60,7 @@ class ConceptAvailabilityRecord:
     reason_code: Optional[ConceptEvaluationReason] = None
     prior_window: Optional[Literal["view_admissions_only"]] = None
     prior_window_note: Optional[Literal["prior_window CareVue-era not guaranteed"]] = None
+    n_rejected_rows: Optional[int] = None
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "status", _REASON_TO_STATUS[self.reason])
