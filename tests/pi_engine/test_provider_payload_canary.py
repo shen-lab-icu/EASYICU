@@ -984,7 +984,16 @@ def _s3045_cases():
         )
     yield case("png_hex", input=b64decode(png).hex())
     yield case("csv_hex", input=csv.hex())
-    yield case("hex_129", input="a" * 129)
+    # LB-20b supersedes the 128 cap
+    yield case("hex_273", input="a" * 273)
+    yield case("hex_129", status=200, input="a" * 129)
+    yield case("hex_272", status=200, input="a" * 272)
+    png_hex = b64decode(png).hex().upper()
+    yield case("hex_offset3", input="f0" * 3 + png_hex)
+    yield case("hex_offset4", status=200, input="f0" * 4 + png_hex)
+    parquet_hex = b"PAR1".hex()
+    yield case("hex_signature_32", input=parquet_hex + "a" * 24)
+    yield case("hex_signature_31", status=200, input=parquet_hex + "a" * 23)
     for name, text in (
         ("sha256", "artifact sha256=" + "a" * 64),
         ("sha512", "artifact sha512=" + "0123456789abcdef" * 8),

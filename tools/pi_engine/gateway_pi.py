@@ -452,6 +452,10 @@ _URI_CONTROLS = dict.fromkeys(c for c in range(0x110000) if category(chr(c)) == 
 _URI_CONTROLS.update(dict.fromkeys(b"\t\n\r\f\v"))
 _SIGNATURES = b"""\x89PNG\r\n\x1a\n|\xff\xd8\xff|GIF8|%PDF|BM|RIFF|PK\x03\x04|\x1f\x8b|\x1f\x8b\x08|II*|MM*|\
 \x00\x00\x01\x00|ID3|OggS|fLaC|\x00asm|7z\xbc\xaf\x27\x1c|Rar!|<svg|<?xml|ftyp|PAR1|SQLite format 3"""
+_HEX_SIGNATURES = "|".join(sig.hex() for sig in _SIGNATURES.split(b"|"))
+_HEX_BLOB = re.compile(
+    rf"(?i)(?<![a-f0-9])(?=[a-f0-9]{{32}})(?:[a-f0-9]{{273}}|(?:[a-f0-9]{{2}}){{0,3}}(?:{_HEX_SIGNATURES}))"
+)
 
 
 def _signature_forms(signatures, offsets):
@@ -529,7 +533,7 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
             _MEDIA_TYPE.search(value.lower()) or re.fullmatch(_MIME, value, re.A | re.I)
         ):
             return True
-        if _has_encoded_media(value) or _SHORT_BLOB.search(value):
+        if _has_encoded_media(value) or _SHORT_BLOB.search(value) or _HEX_BLOB.search(value):
             return True
         if value.lstrip().startswith(("{", "[", '"')):
             hook = import_s2432("collect").no_duplicate_keys
@@ -542,10 +546,8 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
         if _has_encoded_media(quoted) or _has_encoded_media(runs):
             return True
         return any(
-            not re.fullmatch(r"-+|_+", token.group())
-            for token in re.finditer(
-                rf"(?<!{_B64})(?:[0-9a-fA-F]{{129,}}(?!{_B64})|{_B64}{{256,}})", value
-            )
+            not re.fullmatch(r"[0-9a-fA-F]+|-+|_+", token.group())
+            for token in re.finditer(rf"{_B64}{{256,}}", value)
         )
     return False
 
