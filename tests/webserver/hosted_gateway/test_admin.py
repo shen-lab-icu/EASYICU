@@ -4,6 +4,42 @@ import stat
 import pytest
 
 
+def test_gateway_config_comes_from_the_app_location_or_explicit_flag(
+    admin_config, tmp_path, monkeypatch
+):
+    from easyicu.hosted_gateway.cli import main
+
+    fixture, _ = admin_config
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "easyicu_dev9"))
+    legacy = tmp_path / "easyicu_dev9/gateway/config.json"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(fixture.read_bytes())
+    users = legacy.with_name("users.json")
+    users.write_text("{}", encoding="utf-8")
+    users.chmod(0o600)
+    assert main(["list-users"]) == 1
+    assert main(["list-users", "--config", str(legacy)]) == 0
+    dedicated = tmp_path / ".easyicu/hosted-gateway"
+    dedicated.parent.mkdir()
+    legacy.parent.rename(dedicated)
+    assert main(["list-users"]) == 0
+
+
+@pytest.mark.parametrize("root_args", [[], ["--users-root", ""], ["--users-root", "  "]])
+def test_add_user_requires_explicit_root_before_loading_config(
+    root_args, run_admin, admin_config, monkeypatch, capsys
+):
+    from easyicu.hosted_gateway.cli import main
+
+    config, root = admin_config
+    monkeypatch.setenv("HOME", str(root.parent))
+    assert main(["add-user", "alice", "--instance", "a", *root_args]) == 2
+    assert capsys.readouterr().err == "gateway_users_root_required: pass --users-root.\n"
+    assert not config.with_name("users.json").exists()
+    assert run_admin("add-user", "alice", "--instance", "a", "--users-root", str(root)) == 0
+
+
 def test_admin_lifecycle_and_private_files(run_admin, admin_config, capsys):
     from easyicu.hosted_gateway.auth import verify_password
 

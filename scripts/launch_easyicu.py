@@ -13,13 +13,13 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
-import venv
+from urllib.parse import urlsplit
 import webbrowser
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -65,53 +65,35 @@ def _venv_python() -> Path:
 
 
 def _runtime_env(
-    *,
-    pip_index_url: str | None = None,
-    clear_extra_indexes: bool = False,
+    settings: dict[str, str] | None = None, *, report_ignored: bool = False
 ) -> dict[str, str]:
-    env = os.environ.copy()
+    ignored = {key for key in os.environ if key.upper().startswith(("EASYICU_", "PIP_", "UV_"))}
+    if report_ignored and ignored:
+        print("Ignoring inherited settings: " + ", ".join(sorted(ignored)), file=sys.stderr)
+    env = {key: value for key, value in os.environ.items() if key not in ignored}
     env["EASYICU_RUNTIME_DIR"] = str(RUNTIME_DIR)
+    env["PIP_CONFIG_FILE"] = os.devnull
     env.setdefault("PIP_DISABLE_PIP_VERSION_CHECK", "1")
     env.setdefault("PYTHONUTF8", "1")
     env.setdefault("PYTHONIOENCODING", "utf-8")
     env.setdefault("EASYICU_VERBOSE", "0")
-    if clear_extra_indexes:
-        for key in ("PIP_EXTRA_INDEX_URL", "UV_EXTRA_INDEX_URL"):
-            env.pop(key, None)
-    if pip_index_url is not None:
-        env["PIP_INDEX_URL"] = pip_index_url
-        env.pop("UV_INDEX_URL", None)
+    env.update(settings or {})
     return env
 
 
-def _run(
-    cmd: list[str],
-    *,
-    cwd: Path | None = None,
-    pip_index_url: str | None = None,
-    clear_extra_indexes: bool = False,
-) -> None:
-    subprocess.run(
-        cmd,
-        cwd=str(cwd) if cwd else None,
-        env=_runtime_env(pip_index_url=pip_index_url, clear_extra_indexes=clear_extra_indexes),
-        check=True,
-    )
-
-
-def _run_capture(
-    cmd: list[str],
-    *,
-    pip_index_url: str | None = None,
-    clear_extra_indexes: bool = False,
-) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        env=_runtime_env(pip_index_url=pip_index_url, clear_extra_indexes=clear_extra_indexes),
-        text=True,
-        capture_output=True,
-        check=False,
-    )
+def _settings_object(pairs: list[tuple[str, object]]) -> dict[str, str]:
+    settings = {}
+    for key, value in pairs:
+        if (
+            not re.fullmatch(r"EASYICU_[A-Z0-9_]+", key)
+            or key == "EASYICU_RUNTIME_DIR"
+            or key in settings
+            or not isinstance(value, str)
+            or "\0" in value
+        ):
+            raise ValueError("invalid launcher setting")
+        settings[key] = value
+    return settings
 
 
 def _is_easyicu_cmdline(cmdline: str) -> bool:
@@ -166,122 +148,40 @@ def ensure_virtualenv() -> None:
         return
 
     print("Creating EasyICU runtime environment...")
-    builder = venv.EnvBuilder(with_pip=True, clear=False, symlinks=os.name != "nt")
-    builder.create(VENV_DIR)
+    subprocess.run([sys.executable, "-m", "venv", str(VENV_DIR)], env=_runtime_env(), check=True)
 
 
-def _configured_pip_index(python_bin: str) -> tuple[str | None, str | None]:
+def _install_runtime_with_index(python_bin: str, *, pip_index_url: str) -> None:
     env = _runtime_env()
-    for key in ("PIP_INDEX_URL", "UV_INDEX_URL"):
-        value = env.get(key, "").strip()
-        if value:
-            return value, f"env:{key}"
-
-    for scope_key in ("global.index-url", "user.index-url", "site.index-url"):
-        result = _run_capture([python_bin, "-m", "pip", "config", "get", scope_key])
-        value = (result.stdout or "").strip()
-        if result.returncode == 0 and value:
-            return value, f"pip config:{scope_key}"
-
-    return None, None
-
-
-def _normalize_index_url(index_url: str | None) -> str:
-    if not index_url:
-        return ""
-    return index_url.strip().rstrip("/").lower()
-
-
-def _is_official_pypi_index(index_url: str | None) -> bool:
-    normalized = _normalize_index_url(index_url)
-    return normalized == "https://pypi.org/simple"
-
-
-def _print_pip_source_hint(python_bin: str) -> None:
-    index_url, source = _configured_pip_index(python_bin)
-    if index_url:
-        print(f"Using pip index from {source}: {index_url}")
-        return
-
-    print(f"Using default pip index: {DEFAULT_PYPI_INDEX}")
-    locale_hint = " ".join(
-        filter(None, [
-            os.environ.get("LANG", ""),
-            os.environ.get("LC_ALL", ""),
-            os.environ.get("LC_MESSAGES", ""),
-        ])
-    ).lower()
-    if "zh" in locale_hint or "cn" in locale_hint:
-        print(
-            "No custom pip mirror is configured. If installation is slow, set PIP_INDEX_URL, "
-            "for example: https://pypi.tuna.tsinghua.edu.cn/simple"
-        )
-
-
-def _probe_pip_index(index_url: str, timeout: int = 6) -> tuple[bool, str | None]:
-    normalized = index_url.strip().rstrip("/")
-    if not normalized:
-        return False, "empty index url"
-
-    probe_url = f"{normalized}/pip/"
-    request = urllib.request.Request(probe_url, method="GET")
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            return 200 <= getattr(response, "status", 0) < 400, None
-    except urllib.error.URLError as exc:
-        return False, str(exc.reason or exc)
-    except Exception as exc:  # pragma: no cover - defensive guard for TLS/proxy oddities
-        return False, str(exc)
-
-
-def _choose_install_index(python_bin: str) -> tuple[str | None, str | None]:
-    configured_index, configured_source = _configured_pip_index(python_bin)
-    if not configured_index or _is_official_pypi_index(configured_index):
-        return None, configured_source
-
-    ok, error = _probe_pip_index(configured_index)
-    if ok:
-        return None, configured_source
-
-    print(
-        "Configured pip mirror looks unavailable before install. "
-        f"Falling back to official PyPI: {DEFAULT_PYPI_INDEX}"
+    env["PIP_INDEX_URL"] = pip_index_url
+    subprocess.run(
+        [python_bin, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"],
+        env=env,
+        check=True,
     )
-    if configured_source:
-        print(f"Unhealthy mirror source: {configured_source}: {configured_index}")
-    if error:
-        print(f"Mirror probe error: {error}")
-    return DEFAULT_PYPI_INDEX, configured_source
-
-
-def _install_runtime_with_index(python_bin: str, *, pip_index_url: str | None = None) -> None:
-    pip_kwargs = {}
-    if pip_index_url is not None:
-        pip_kwargs = {"pip_index_url": pip_index_url, "clear_extra_indexes": True}
-
-    _run([python_bin, "-m", "pip", "install", "--upgrade", "pip", "setuptools", "wheel"], **pip_kwargs)
     subprocess.run(
         [python_bin, "-m", "pip", "uninstall", "-y", "easyicu"],
-        env=_runtime_env(pip_index_url=pip_index_url, clear_extra_indexes=pip_index_url is not None),
+        env=env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
     )
-    _run(
+    subprocess.run(
         [python_bin, "-m", "pip", "install", "--upgrade", "--no-build-isolation", "-e", ".[webapp]"],
         cwd=PROJECT_ROOT,
-        **pip_kwargs,
+        env=env,
+        check=True,
     )
 
 
-def _stop_with_source_tree(port: int) -> int:
+def _stop_with_source_tree(port: int, env: dict[str, str]) -> int:
     stopper = (
         "import sys; "
         f"sys.path.insert(0, {str(PROJECT_ROOT / 'src')!r}); "
         "from easyicu.webserver.__main__ import main; "
         f"sys.exit(main(['stop', '--port', {str(port)!r}]))"
     )
-    return subprocess.run([sys.executable, "-c", stopper], env=_runtime_env(), check=False).returncode
+    return subprocess.run([sys.executable, "-c", stopper], env=env, check=False).returncode
 
 
 def _find_port_owners(port: int) -> list[dict[str, object]]:
@@ -398,7 +298,7 @@ def _open_url(url: str) -> bool:
 
     if os.name == "nt":
         try:
-            os.startfile(url)  # type: ignore[attr-defined]
+            os.startfile(url)  # type: ignore[attr-defined]  # noqa: S606
             return True
         except Exception:
             pass
@@ -440,7 +340,7 @@ def _find_next_available_port(start_port: int, *, max_attempts: int = 20) -> int
     return None
 
 
-def _release_port_before_start(port: int) -> bool:
+def _release_port_before_start(port: int, env: dict[str, str]) -> bool:
     runtime_exists = _venv_python().exists()
     port_busy = _wait_for_health(port, timeout=1)
     port_in_use = False
@@ -459,9 +359,9 @@ def _release_port_before_start(port: int) -> bool:
 
     print(f"Releasing EasyICU processes on port {port} before startup...")
     if runtime_exists:
-        stop_easyicu(port)
+        stop_easyicu(port, env=env)
     else:
-        _stop_with_source_tree(port)
+        _stop_with_source_tree(port, env)
     _wait_until_port_state(port, should_be_free=True, timeout=5.0)
 
     owners = _find_port_owners(port)
@@ -478,7 +378,7 @@ def _release_port_before_start(port: int) -> bool:
     return True
 
 
-def install_easyicu(force: bool = False) -> None:
+def install_easyicu(force: bool = False, *, pip_index_url: str = DEFAULT_PYPI_INDEX) -> None:
     ensure_virtualenv()
     desired_state = _current_install_state()
     installed_state = _load_install_state()
@@ -488,27 +388,19 @@ def install_easyicu(force: bool = False) -> None:
 
     python_bin = str(_venv_python())
     print("Installing EasyICU native web dependencies...")
-    _print_pip_source_hint(python_bin)
-
-    configured_index, configured_source = _configured_pip_index(python_bin)
-    install_index_override, _ = _choose_install_index(python_bin)
-    fallback_to_official = (
-        bool(configured_index)
-        and not _is_official_pypi_index(configured_index)
-        and install_index_override is None
-    )
-
     try:
-        _install_runtime_with_index(python_bin, pip_index_url=install_index_override)
+        _install_runtime_with_index(python_bin, pip_index_url=pip_index_url)
     except subprocess.CalledProcessError:
-        if not fallback_to_official:
+        if urlsplit(pip_index_url).scheme == "file":
+            raise SystemExit(
+                "Installation from the local pip index failed. Check the index and its packages."
+            ) from None
+        if pip_index_url.rstrip("/").lower() == DEFAULT_PYPI_INDEX:
             raise
         print(
             "Configured pip mirror failed during installation. "
             f"Retrying once with official PyPI: {DEFAULT_PYPI_INDEX}"
         )
-        if configured_source:
-            print(f"Failed mirror source: {configured_source}: {configured_index}")
         _install_runtime_with_index(python_bin, pip_index_url=DEFAULT_PYPI_INDEX)
 
     STAMP_FILE.write_text(json.dumps(desired_state, indent=2), encoding="utf-8")
@@ -539,9 +431,12 @@ def start_easyicu(
     force_reinstall: bool = False,
     foreground: bool = False,
     open_browser: bool = True,
+    env: dict[str, str] | None = None,
+    pip_index_url: str = DEFAULT_PYPI_INDEX,
 ) -> int:
+    env = env or _runtime_env()
     resolved_port = port
-    if not _release_port_before_start(resolved_port):
+    if not _release_port_before_start(resolved_port, env):
         fallback_port = _find_next_available_port(resolved_port)
         if fallback_port is None:
             print(
@@ -556,7 +451,7 @@ def start_easyicu(
         )
         resolved_port = fallback_port
 
-    install_easyicu(force=force_reinstall)
+    install_easyicu(force=force_reinstall, pip_index_url=pip_index_url)
 
     python_bin = str(_venv_python())
     cmd = [
@@ -572,11 +467,11 @@ def start_easyicu(
 
     if foreground:
         print("Starting EasyICU native WebApp in the foreground...")
-        return subprocess.run(cmd, env=_runtime_env()).returncode
+        return subprocess.run(cmd, env=env).returncode
 
     cmd.append("--background")
     print("Starting EasyICU native WebApp in the background...")
-    _run(cmd)
+    subprocess.run(cmd, env=env, check=True)
 
     if not _wait_for_health(resolved_port, timeout=60):
         log_path = RUNTIME_DIR / "easyicu_webserver.log"
@@ -595,22 +490,23 @@ def start_easyicu(
     return 0
 
 
-def stop_easyicu(port: int = DEFAULT_PORT) -> int:
+def stop_easyicu(port: int = DEFAULT_PORT, *, env: dict[str, str] | None = None) -> int:
+    env = env or _runtime_env()
     if not _venv_python().exists():
-        return _stop_with_source_tree(port)
+        return _stop_with_source_tree(port, env)
     return subprocess.run(
         [str(_venv_python()), "-m", "easyicu.webserver", "stop", "--port", str(port)],
-        env=_runtime_env(),
+        env=env,
     ).returncode
 
 
-def status_easyicu(port: int) -> int:
+def status_easyicu(port: int, *, env: dict[str, str] | None = None) -> int:
     if not _venv_python().exists():
         print("EasyICU runtime is not installed yet.")
         return 1
     return subprocess.run(
         [str(_venv_python()), "-m", "easyicu.webserver", "status", "--port", str(port)],
-        env=_runtime_env(),
+        env=env or _runtime_env(),
     ).returncode
 
 
@@ -643,8 +539,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Reinstall the EasyICU package into the local runtime environment.",
     )
     parser.add_argument(
+        "--config", type=Path, help="Read a JSON object of EASYICU_* settings for the WebApp."
+    )
+    parser.add_argument(
         "--pip-index-url",
-        default="",
+        default=DEFAULT_PYPI_INDEX,
         help="Override pip index URL used to install the runtime environment.",
     )
     return parser
@@ -654,8 +553,31 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    if args.pip_index_url:
-        os.environ["PIP_INDEX_URL"] = args.pip_index_url.strip()
+    settings = None
+    if args.config is not None:
+        try:
+            settings = json.loads(
+                args.config.read_text(encoding="utf-8"), object_pairs_hook=_settings_object
+            )
+            if not isinstance(settings, dict):
+                raise ValueError("expected an object")
+        except (OSError, ValueError, RecursionError):
+            parser.error(
+                "--config must contain unique EASYICU_* string settings (excluding EASYICU_RUNTIME_DIR)."
+            )
+    pip_index_url = args.pip_index_url.strip()
+    try:
+        if any(ord(char) < 32 or ord(char) == 127 for char in args.pip_index_url):
+            raise ValueError("control character in index URL")
+        index = urlsplit(pip_index_url)
+        if not (
+            (index.scheme in {"http", "https"} and index.hostname)
+            or (index.scheme == "file" and index.path.startswith("/"))
+        ):
+            raise ValueError("invalid index URL")
+    except ValueError:
+        parser.error("--pip-index-url must be an HTTP(S) or absolute file URL without control characters.")
+    env = _runtime_env(settings, report_ignored=True)
 
     if not _python_is_supported((sys.version_info.major, sys.version_info.minor)):
         print(
@@ -665,7 +587,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.command == "install":
-        install_easyicu(force=args.force_reinstall)
+        install_easyicu(force=args.force_reinstall, pip_index_url=pip_index_url)
         print(f"EasyICU runtime is ready in {RUNTIME_DIR}")
         return 0
 
@@ -676,13 +598,15 @@ def main(argv: list[str] | None = None) -> int:
             force_reinstall=args.force_reinstall,
             foreground=args.foreground,
             open_browser=not args.no_browser,
+            env=env,
+            pip_index_url=pip_index_url,
         )
 
     if args.command == "stop":
-        return stop_easyicu(args.port)
+        return stop_easyicu(args.port, env=env)
 
     if args.command == "status":
-        return status_easyicu(args.port)
+        return status_easyicu(args.port, env=env)
 
     parser.error(f"Unsupported command: {args.command}")
     return 2
