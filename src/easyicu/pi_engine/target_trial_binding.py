@@ -130,7 +130,8 @@ def recorded_inputs(protocol, ctx):
             )
         )
         bounds = f"{window['start_hours']:g},{window['end_hours']:g}"
-        eligibility.append(dict(name=key, dtype="bool", analysis_window=f"icu_admission[{bounds}]h"))
+        descriptor = dict(name=key, dtype="bool", observed_domain={"is_binary": True})
+        eligibility.append(descriptor | {"analysis_window": f"icu_admission[{bounds}]h"})
     for key, v in variables.items():
         if v.get("role") == "other":
             v["role"] = classify_variable(key, v["dtype"]).role
