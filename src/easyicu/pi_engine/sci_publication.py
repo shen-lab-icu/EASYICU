@@ -44,7 +44,7 @@ def review_manuscript(ctx, document, markdown, artifacts=None, *, stage="manuscr
             evidence = b'{"analyses":[]}'
         checks = chain(
             aggregate_findings(document, ctx),
-            text_findings(markdown, ctx, kind="markdown"),
+            text_findings(markdown, ctx),
             bound_findings(document, ctx, _json(evidence)),
         )
         if rule := next(checks, None):

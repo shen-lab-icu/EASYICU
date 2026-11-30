@@ -1,6 +1,5 @@
 """Compare a reported estimate with its own guarded method and build receipts."""
 
-import math
 import re
 from collections.abc import Iterator
 
@@ -13,60 +12,32 @@ from .validators import _resolve_db
 from .validators_w2 import _count_range, _measure
 
 _PIN = re.compile(
-    r"(?<![\w@:-])([\w:-]+)@(v?\d+(?:\.\d+)*|[0-9a-fA-F]{40}|[A-Za-z][\w-]*(?:\.\d+)*)(?![\w@:-]|\.[A-Za-z])"
+    r"(?<![\w@:-])([\w:-]+)@([0-9a-fA-F]{40}|v?\d+(?:\.\d+)*|[A-Za-z][\w-]*(?:\.\d+)*)(?![\w@:-]|\.\w)"
 )
 _FIXED = {"pe_methods_" + m for m in ("cox", "logistic", "linear", "psm", "iptw")}
 
 
-def _dicts(v: object, k: str = "") -> bool:
-    return isinstance(v, list) and all(
-        isinstance(r, dict) and (not k or isinstance(r.get(k), str)) for r in v
+def _records(rows: object, key: str) -> bool:
+    return isinstance(rows, list) and all(
+        isinstance(row, dict) and isinstance(row.get(key), str) and row[key].strip()
+        for row in rows
     )
-
-
-def _pin_issue(ex: dict, call: dict, concept: str, pin: str) -> str | None:
-    cl = ex.get("rule_elements", {}).get("code_list", {})
-    if not isinstance(cl, dict) or not cl.get("applied"):
-        return "evidence_unavailable"
-    pv, refs = str(_pub(pin)), ex.get("definition_references")
-    if isinstance(refs, dict):
-        p = f"{concept}@"
-        if rv := {str(_pub(k[len(p) :])) for k in refs if k.startswith(p)}:
-            return None if pv in rv else "definition_mismatch"
-    ident, _, default = (ex.get("definition_id") or "").partition("@")
-    tbl = call.get("table") if isinstance(call.get("table"), dict) else {}
-    cols = (*tbl.get("concepts", ()), *tbl.get("outcomes", ()))
-    by_k = {c.get("as_name") or c.get("key"): c for c in cols if isinstance(c, dict)}
-    key = ex.get("key")
-    col_pins = by_k.get(key, {}).get("definition_versions")
-    if cl.get("origin") == "engine_default":
-        ver = None if col_pins else default or None
-    elif isinstance(val := cl.get("value"), dict):
-        ci, _, cv = (val.get("definition_id") or "").partition("@")
-        ident, ver = ci or ident, cv or default or None
-    else:
-        ver = str(val) if val is not None else None
-    cp = col_pins if isinstance(col_pins, dict) else {}
-    req = cp.get(ident) or cp.get(key)
-    if ver and req is not None and str(_pub(req)) != str(_pub(ver)):
-        ver = None
-    if not ident or not ver:
-        return "evidence_unavailable"
-    return None if concept == ident and pv == str(_pub(ver)) else "definition_mismatch"
 
 
 def bound_findings(
     doc: ResultsDocument, ctx: ToolContext, journal: dict
 ) -> Iterator[str]:
-    is_d = isinstance(journal, dict)
-    calls = journal.get("analyses") if is_d else None
-    builds = journal.get("builder_definitions", []) if is_d else None
-    bad = not (_dicts(calls, "tool") and _dicts(builds, "path"))
-    bad = bad or any(not _dicts(b.get("definitions"), "key") for b in builds)
-    for c in () if bad else calls:
-        t, ea = c["tool"].strip(), c.get("effective_arguments")
-        ok_e = isinstance(ea, dict) and _dicts(c.get("estimates"))
-        bad |= not t or (t != "pe_sandbox_run_python" and not ok_e)
+    journal = journal if isinstance(journal, dict) else {}
+    calls, builds = journal.get("analyses"), journal.get("builder_definitions", [])
+    bad = not (_records(calls, "tool") and _records(builds, "path"))
+    bad = bad or any(not _records(b.get("definitions"), "key") for b in builds)
+    for call in () if bad else calls:
+        if call["tool"] == "pe_sandbox_run_python":
+            bad |= "estimates" in call
+        else:
+            bad |= not isinstance(
+                call.get("effective_arguments"), dict
+            ) or not _records(call.get("estimates"), "id")
     if bad:
         yield "evidence_unavailable"
         return
@@ -94,7 +65,7 @@ def bound_findings(
             yield "evidence_unavailable"
             continue
         source = ctx.source.get("registry_entry_sha256")
-        if call.get("source_binding") != source or (
+        if call.get("source_binding", "") != source or (
             call.get("database")
             and _resolve_db(call["database"]) != _resolve_db(doc.database)
         ):
@@ -129,21 +100,55 @@ def bound_findings(
             yield "evidence_unavailable"
             continue
         build = next((b for b in reversed(builds[:ordinal]) if b["path"] == path), None)
-        if not build or build.get("source_binding") != source:
+        if (
+            not build
+            or build.get("source_binding", "") != source
+            or not build["definitions"]
+        ):
             yield "evidence_unavailable"
             continue
         definitions = {r["key"]: r for r in build["definitions"]}
         for index, (definition, tokens) in enumerate(pins):
-            ex = definitions.get(definition.variant) or definitions.get(definition.key)
-            if not ex:
+            executed = definitions.get(definition.variant) or definitions.get(
+                definition.key
+            )
+            if not executed:
                 continue
             checked.add(index)
+            identity, _, default = executed.get("definition_id", "").partition("@")
+            code_list = executed.get("rule_elements", {}).get("code_list", {})
+            version = code_list.get("value")
+            if tokens and code_list.get("origin") == "engine_default":
+                table = call.get("table") or {}
+                columns = (*table.get("concepts", ()), *table.get("outcomes", ()))
+                version = (
+                    None
+                    if any(
+                        (c.get("as_name") or c.get("key")) == executed["key"]
+                        and (c.get("definition_versions") or {}).get(identity)
+                        is not None
+                        for c in columns
+                    )
+                    else default
+                )
+            elif isinstance(version, dict):
+                identity, _, version = version.get("definition_id", "").partition("@")
+            references = dict(
+                ref.split("@", 1) for ref in executed.get("definition_references", {})
+            )
             for concept, pin in tokens:
-                if issue := _pin_issue(ex, call, concept, pin):
-                    yield issue
+                actual = references.get(concept, version if concept == identity else "")
+                if (
+                    not code_list.get("applied")
+                    or not version
+                    and concept not in references
+                ):
+                    yield "evidence_unavailable"
+                elif str(_pub(pin)) != str(_pub(actual)):
+                    yield "definition_mismatch"
             if (
                 definition.absence_coded_negative
-                and ex.get("absence_semantics") == "missing_is_unknown"
+                and executed.get("absence_semantics") == "missing_is_unknown"
             ):
                 yield "definition_mismatch"
         if call["tool"] in _FIXED:
@@ -157,8 +162,8 @@ def bound_findings(
                     and exposure["basis"] == outcome.get("basis")
                 ):
                     end, start = exposure.get("end_hours"), outcome.get("start_hours")
-                    vals, nums = (start,) if end is None else (start, end), (int, float)
-                    if not all(type(x) in nums and math.isfinite(x) for x in vals):
+                    values = (start,) if end is None else (start, end)
+                    if any(type(x) not in (int, float) for x in values):
                         yield "evidence_unavailable"
                     elif end is None or end > start:
                         yield "outcome_before_exposure"

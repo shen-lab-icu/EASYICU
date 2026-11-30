@@ -19,38 +19,39 @@ _SCALE_CODES = {
 }
 _DOI = r"10\.\d{4,9}/(?:\\[_&%#$]|[\w.()/:-])+"
 _BIB_ID = re.compile(
-    rf"(?i)\bPMID\s*:\s*\d{{5,10}}\b|\bDOI\s*:\s*{_DOI}|https?://(?:(?:www\.)?ncbi\.nlm\.nih\.gov/(?:pubmed/\d{{5,10}}|pmc/articles/PMC\d{{5,10}})|(?:pubmed|pmc)\.ncbi\.nlm\.nih\.gov/(?:\d{{5,10}}|articles/PMC\d{{5,10}})|(?:dx\.)?doi\.org/{_DOI})/?(?![\w?=&])"
+    rf"(?i)\b(?:PMID\s*:\s*\d{{5,10}}\b|DOI\s*:\s*{_DOI}|https?://"
+    rf"(?:(?:www\.ncbi\.nlm\.nih\.gov/pubmed|pubmed\.ncbi\.nlm\.nih\.gov)/\d{{5,10}}"
+    rf"|(?:dx\.)?doi\.org/{_DOI})/?)(?![\w/?=&])"
 )
-_HEAD = re.compile(r"(?i)^@[a-z]+\s*\{\s*[^,\s{}]+\s*,$")
-_FLD = re.compile(
-    r"(?i)^(doi|url|note|howpublished|pmid)\s*=\s*[\{\"'](.*)[\}\"']\s*,?$"
-)
-_REF = re.compile(r"(?i)^(?:references|bibliography|参考文献)$")
-_SEC = re.compile(
-    r"(?i)^(?:cohort accounting|tables?|figures?|appendix|队列核对说明|附表|\d+\. [A-Z])$"
-)
+_BIB_ENTRY = re.compile(r"@[a-z]+\s*\{\s*[^,\s{}]+\s*,", re.I)
+_BIB_FIELD = re.compile(r"(doi|url|note)\s*=\s*\{(.*)\},?", re.I)
+_BIB_BRACE = re.compile(r"\\.|[{}]")
 
 
-def _clean(lines: list[str], kind: str) -> list[str]:
-    if kind == "auto":
-        first = next((s.strip() for s in lines if s.lstrip()[:1] not in ("", "%")), "")
-        kind = "bibtex" if _HEAD.match(first) else "markdown"
-    if kind not in {"bibtex", "pdf"}:
-        return lines
-    on, out = False, []
-    for s in lines:
-        t = s.strip()
+def _citation_lines(text: str, kind: str) -> Iterator[str]:
+    depth, bibliography = 0, False
+    for line in text.splitlines():
+        stripped = line.strip()
         if kind == "bibtex":
-            on = bool(_HEAD.match(t)) or (on and t != "}")
-            if on and (m := _FLD.match(t)):
-                f = m[1].lower()
-                s = f"{f} = {{{_BIB_ID.sub('', f'{f}:{m[2]}' if f in {'doi', 'pmid'} else m[2])}}}"
-        else:
-            on = bool(_REF.match(t)) or (on and not _SEC.match(t))
-            if on or re.match(r"^\[\d+\]\s+", t):
-                s = _BIB_ID.sub("", s)
-        out.append(s)
-    return out
+            field = _BIB_FIELD.fullmatch(stripped) if depth == 1 else None
+            if depth or _BIB_ENTRY.fullmatch(stripped):
+                braces = _BIB_BRACE.findall(line)
+                depth += braces.count("{") - braces.count("}")
+            if field:
+                name, value = field.groups()
+                tagged = f"doi:{value}" if name.lower() == "doi" else value
+                if name.lower() == "note" or _BIB_ID.fullmatch(tagged):
+                    line = _BIB_ID.sub("", tagged)
+        elif kind == "pdf" and stripped:
+            if bibliography and re.match(r"^\s*\[\d+\]\s+|^ {3,}\S", line):
+                line = _BIB_ID.sub("", line)
+            else:
+                bibliography = stripped.casefold() in (
+                    "references",
+                    "bibliography",
+                    "参考文献",
+                )
+        yield line
 
 
 def aggregate_findings(doc: ResultsDocument, ctx: ToolContext) -> Iterator[str]:
@@ -79,15 +80,20 @@ def aggregate_findings(doc: ResultsDocument, ctx: ToolContext) -> Iterator[str]:
         if issue["code"] in _SCALE_CODES:
             yield "unit_scale_mismatch"
     floor = max(ctx.config.min_cell, doc.min_cell)
-    nums = validators._result_numbers(doc)
-    small = any(s == "count" and 0 < v < floor and v == int(v) for v, s, _ in nums)
-    issues = validators._small_cell_issues(doc, ctx)
-    undecl = any(i["code"] == "disclosure_profile_undeclared" for i in issues)
-    if next(validators._privacy_issues(doc, ctx), None) or small or undecl:
+    counts = validators._result_numbers(doc)
+    issue = next(validators._small_cell_issues(doc, ctx), {})
+    small = any(s == "count" and 0 < v < floor and v == int(v) for v, s, _ in counts)
+    if (
+        small
+        or issue.get("location", "").endswith("#/database")
+        or next(validators._privacy_issues(doc, ctx), None)
+    ):
         yield "aggregate_disclosure"
 
 
-def text_findings(text: str, ctx: ToolContext, *, kind: str = "auto") -> Iterator[str]:
+def text_findings(
+    text: str, ctx: ToolContext, *, kind: str = "markdown"
+) -> Iterator[str]:
     if (
         not isinstance(text, str)
         or not text.strip()
@@ -95,7 +101,7 @@ def text_findings(text: str, ctx: ToolContext, *, kind: str = "auto") -> Iterato
     ):
         yield "evidence_unavailable"
     elif next(validators._metadata_privacy(text, ""), None) or guard.scan_text_lines(
-        _clean(text.splitlines(), kind), min_cell=ctx.config.min_cell
+        _citation_lines(text, kind), min_cell=ctx.config.min_cell
     ):
         yield "aggregate_disclosure"
 

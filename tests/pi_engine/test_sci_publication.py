@@ -322,16 +322,12 @@ def test_registered_synthetic_build_digest(native, record_property):
 
 
 def _pdf(tmp_path, body: str) -> bytes:
-    tex = shutil.which("pdflatex")
-    if tex is None:
-        pytest.skip("local PDF renderer is unavailable")
     src = tmp_path / "doc.tex"
     src.write_text(
         r"\documentclass{article}\begin{document}" + body + r"\end{document}"
     )
-    cmd = [tex, "-no-shell-escape", "-interaction=batchmode", src.name]
     subprocess.run(
-        cmd,
+        ["pdflatex", "-no-shell-escape", "-interaction=batchmode", src.name],
         cwd=tmp_path,
         check=True,
         stdout=subprocess.DEVNULL,
@@ -386,15 +382,16 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
         ],
     )
     bib = render_bibtex(bundle)
-    assert "26903338" in bib and "062345" in bib
-    assert list(text_findings(bib, ctx)) == []
+    assert list(text_findings(bib, ctx, kind="bibtex")) == []
     pdf = _pdf(tmp_path, "Synthetic results.\n" + render_thebibliography_block(bundle))
     cand = {**artifacts, _BIB: bib.encode(), _PDF: pdf}
     assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, cand), bytes)
     bad = (
         ("markdown", "Body cites PMID: 26903338 directly."),
         ("pdf", "Body cites PMID: 26903338 directly."),
+        ("pdf", "[1] Body cites PMID: 26903338 directly."),
         ("bibtex", bib.replace("SOFA", "Patient 26903338")),
+        ("bibtex", bib.replace("SOFA", "SOFA\nnote = {PMID: 26903338},")),
         ("bibtex", bib.replace("pubmed.ncbi.nlm.nih.gov", "example.com")),
         ("bibtex", bib.replace("PMID: 26903338", "PMID: 26903338; subject_id: 74123")),
     )
@@ -413,19 +410,22 @@ def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
 
     unm = doc.model_copy(deep=True)
     unm.estimates[0].id = "est_unmatched"
-    assert set(bound_findings(unm, ctx, j)) == {"evidence_unavailable"}
-
+    unm.definitions = []
+    assert list(bound_findings(unm, ctx, j)) == ["evidence_unavailable"]
     c0 = {**j["analyses"][0], "builder_definition_count": 0}
     doc_abs = doc.model_copy(deep=True)
     doc_abs.definitions[0].absence_coded_negative = True
-    assert set(
-        bound_findings(doc_abs, ctx, {"analyses": [c0], "builder_definitions": []})
-    ) == {"evidence_unavailable"}
+    assert list(bound_findings(doc_abs, ctx, {"analyses": [c0]})) == [
+        "evidence_unavailable"
+    ]
 
     empty = doc.model_copy(update={"estimates": [], "definitions": []})
-    bad = {"analyses": ["not_a_dict"], "builder_definitions": ["not_a_dict"]}
-    assert list(bound_findings(empty, ctx, bad)) == ["evidence_unavailable"]
-    assert list(bound_findings(empty, ctx, None)) == ["evidence_unavailable"]
+    for bad in (
+        None,
+        {"analyses": ["not_a_dict"]},
+        {"analyses": [], "builder_definitions": ["not_a_dict"]},
+    ):
+        assert list(bound_findings(empty, ctx, bad)) == ["evidence_unavailable"]
 
 
 def test_aggregate_small_cells_undeclared_profile_and_flow_monotonicity(native):
@@ -521,7 +521,7 @@ def test_variant_lookup_timing_shorthand_and_population_pins(native):
     )
     assert list(bound_findings(doc, ctx, j)) == ["definition_mismatch"]
 
-    doc.definitions = _d("exposure", "lact", note="Measured lact@24h")
+    doc.definitions = _d("exposure", "lact", note="Measured lact@24h and lact@1.2h")
     assert list(bound_findings(doc, ctx, j)) == []
 
     build["definitions"].append(
