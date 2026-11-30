@@ -218,10 +218,11 @@ def project_run_review_report(
             design = fields(spec["method"], "tool")
             design.update(fields(spec, "question kind discovery_db"))
             if isinstance(estimand := spec.get("estimand"), dict):
-                design["estimand"] = fields(
-                    estimand, "population_summary contrast measure intercurrent"
-                )
-            if design.get("tool") and isinstance(estimand, (dict, type(None))):
+                labels = "population_summary contrast measure intercurrent"
+                summary = fields(estimand, labels)
+                if all(summary.get(key) for key in labels.split()):
+                    design["estimand"] = summary
+            if design.get("tool") and (estimand is None or "estimand" in design):
                 specs.append(dict(idea=idea, **design))
             else:
                 corr.append("frozen_spec")
@@ -295,13 +296,13 @@ def project_run_review_report(
             if isinstance(reason, dict) and reason.get("code") == "privacy_suppressed":
                 safe[key], status = "suppressed", "redacted"
         if (small or isinstance(safe["excluded"], str)) and type(safe["n"]) is int:
-            safe["n"] = "suppressed"
+            safe["n"], status = "suppressed", "redacted"
         hidden_n = isinstance(safe["n"], str)
         if (hidden or hidden_n) and type(safe["excluded"]) is int:
             safe["excluded"] = "suppressed"
         previous, hidden = n, hidden_n
     if any(isinstance(r.get("n"), str) for r in evidence["cohort_flow"]):
-        evidence["cohort_status"], status = "suppressed", "redacted"
+        evidence["cohort_status"] = "suppressed"
     plan = {"specs": specs}
     confirms = rec.get("confirmations")
     plan["confirmations"] = records(confirms, "point confirmed_by mode confirm_point")

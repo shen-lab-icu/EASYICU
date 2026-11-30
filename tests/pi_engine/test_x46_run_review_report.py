@@ -650,7 +650,7 @@ def test_cohort_attrition_protects_subtraction(
         ("result_tables", "estimates", "not a list"),
         ("deliverables", "analysis_status", False),
         ("deliverables", "endpoints", {"delivered": ["primary"], "open": ["primary"]}),
-        ("frozen_spec", "estimand", False),
+        ("frozen_spec", "estimand", {"measure": False}),
         ("frozen_spec", "method", {"tool": False}),
         ("advisory_review", "aggregated_recommendation", 1),
         ("advisory_review", "advisory_only", False),
