@@ -5,7 +5,7 @@ from importlib import import_module
 from pkgutil import iter_modules
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from ..contracts import ToolContext, ToolResult, ToolSpec
 from . import __path__
@@ -21,10 +21,15 @@ _Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 class Method(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     key: _Name
-    hub_keys: list[_Name]
+    hub_keys: tuple[_Name, ...]
     params_model: type[BaseModel]
-    run: Callable[[ToolContext, BaseModel], ToolResult]
+    run: Callable[[ToolContext, BaseModel], dict[str, Any] | ToolResult]
     summary: _Name = Field(max_length=120)
+
+    @field_validator("hub_keys", mode="before")
+    @classmethod
+    def _normalize_hub_keys(cls, value):
+        return tuple(value) if isinstance(value, list) else value
 
 
 def discover() -> tuple[dict[str, Method], list[RegistryError]]:
@@ -76,7 +81,7 @@ def _run(args: _Params, ctx: ToolContext) -> ToolResult:
     methods, errors = discover()
     if args.method == "list":
         rows = [
-            m.model_dump(include={"key", "summary", "hub_keys"})
+            m.model_dump(mode="json", include={"key", "summary", "hub_keys"})
             for m in methods.values()
         ]
         issues = [
@@ -96,7 +101,12 @@ def _run(args: _Params, ctx: ToolContext) -> ToolResult:
     params = method.params_model.model_validate(
         args.params, context={"min_cell": ctx.config.min_cell}
     )
-    return _execute(params, ctx, run=lambda params, ctx: method.run(ctx, params))
+
+    def execute(params, ctx):
+        result = method.run(ctx, params)
+        return ToolResult.model_validate(result) if isinstance(result, dict) else result
+
+    return _execute(params, ctx, run=execute)
 
 
 _TOOL = ToolSpec(
