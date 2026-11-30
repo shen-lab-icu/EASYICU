@@ -217,6 +217,19 @@ def test_cif_includes_tied_events_at_the_reporting_time(ctx):
     assert reported[12] == pytest.approx(estimate, rel=1e-6, abs=1e-10)
 
 
+def test_workflow_without_r_keeps_independent_results(ctx, monkeypatch):
+    monkeypatch.setenv("PATH", str(ctx.workspace / "tables"))
+    assert shutil.which("Rscript") is None
+    write_table(ctx, survival_fixture(True))
+    result = guarded_run(k, ctx, k_model(True))
+    assert result["status"] == "ok"
+    data = result["data"]
+    assert data["group_comparison"]["fine_gray"] == {"status": "unavailable"}
+    expected = reference("k")["competing"]
+    del expected["group_comparison"]["fine_gray"]
+    approx_payload(data, expected)
+
+
 @pytest.mark.parametrize(
     "invalid", [None, {}, [], {"table_path": TABLE, "model": None}]
 )

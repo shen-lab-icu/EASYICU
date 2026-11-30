@@ -182,12 +182,13 @@ def _comparisons(ctx, rows, spec, groups, coded, terms):
         spec.evaluation_times, duration, coded, groups, ctx, require
     )
     gray = gray_test(duration, coded, groups)
-    fine_gray = competing_risks.fit_fine_gray(
-        rows.assign(**{spec.event_column: coded}),
-        duration_col=spec.duration,
-        event_col=spec.event_column,
-        covariates=terms,
-    )
+    columns = {"duration_col": spec.duration, "event_col": spec.event_column}
+    try:
+        fine_gray = competing_risks.fit_fine_gray(
+            rows.assign(**{spec.event_column: coded}), covariates=terms, **columns
+        )
+    except competing_risks.FineGrayError:
+        fine_gray = None
     cif = {}
     for label, mask in zip(GROUPS, (first, ~first), strict=True):
         if times:
@@ -213,7 +214,9 @@ def _comparisons(ctx, rows, spec, groups, coded, terms):
             "estimand": "subdistribution_hazard_ratio",
             "censoring_weights": "pooled",
             "terms": coefficients(fine_gray.estimates, "Fine Gray"),
-        },
+        }
+        if fine_gray is not None
+        else {"status": "unavailable"},
     }
 
 
