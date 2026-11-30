@@ -1,0 +1,102 @@
+{
+  "metrics": [
+    {
+      "prediction_time_hours": 4.0,
+      "target_horizon_hours": 4.0,
+      "n": 585,
+      "events": 103,
+      "auroc": 0.59579825162148,
+      "brier_score": 0.1432326681837134,
+      "observed_event_rate": 0.17606837606837608,
+      "mean_predicted_probability": 0.16218637295734636
+    },
+    {
+      "prediction_time_hours": 4.0,
+      "target_horizon_hours": 8.0,
+      "n": 577,
+      "events": 228,
+      "auroc": 0.6017568994118534,
+      "brier_score": 0.2323682823068167,
+      "observed_event_rate": 0.3951473136915078,
+      "mean_predicted_probability": 0.4111116835582948
+    },
+    {
+      "prediction_time_hours": 8.0,
+      "target_horizon_hours": 4.0,
+      "n": 474,
+      "events": 125,
+      "auroc": 0.5887449856733524,
+      "brier_score": 0.1929751078607926,
+      "observed_event_rate": 0.26371308016877637,
+      "mean_predicted_probability": 0.2985950207309428
+    },
+    {
+      "prediction_time_hours": 8.0,
+      "target_horizon_hours": 8.0,
+      "n": 455,
+      "events": 262,
+      "auroc": 0.5372780128940395,
+      "brier_score": 0.24512723252154123,
+      "observed_event_rate": 0.5758241758241758,
+      "mean_predicted_probability": 0.6002946460888324
+    }
+  ],
+  "calibration": [
+    {
+      "prediction_time_hours": 4.0,
+      "target_horizon_hours": 4.0,
+      "bin_index": 1,
+      "mean_predicted_probability": 0.13759408720963018,
+      "observed_event_rate": 0.1296928327645051
+    },
+    {
+      "prediction_time_hours": 4.0,
+      "target_horizon_hours": 4.0,
+      "bin_index": 2,
+      "mean_predicted_probability": 0.1868628788617327,
+      "observed_event_rate": 0.2226027397260274
+    },
+    {
+      "prediction_time_hours": 4.0,
+      "target_horizon_hours": 8.0,
+      "bin_index": 1,
+      "mean_predicted_probability": 0.353657554361219,
+      "observed_event_rate": 0.31141868512110726
+    },
+    {
+      "prediction_time_hours": 4.0,
+      "target_horizon_hours": 8.0,
+      "bin_index": 2,
+      "mean_predicted_probability": 0.4687653062595269,
+      "observed_event_rate": 0.4791666666666667
+    },
+    {
+      "prediction_time_hours": 8.0,
+      "target_horizon_hours": 4.0,
+      "bin_index": 1,
+      "mean_predicted_probability": 0.23498565448015277,
+      "observed_event_rate": 0.21940928270042195
+    },
+    {
+      "prediction_time_hours": 8.0,
+      "target_horizon_hours": 4.0,
+      "bin_index": 2,
+      "mean_predicted_probability": 0.36220438698173235,
+      "observed_event_rate": 0.3080168776371308
+    },
+    {
+      "prediction_time_hours": 8.0,
+      "target_horizon_hours": 8.0,
+      "bin_index": 1,
+      "mean_predicted_probability": 0.5329945344836872,
+      "observed_event_rate": 0.5657894736842105
+    },
+    {
+      "prediction_time_hours": 8.0,
+      "target_horizon_hours": 8.0,
+      "bin_index": 2,
+      "mean_predicted_probability": 0.6678912339565554,
+      "observed_event_rate": 0.5859030837004405
+    }
+  ]
+}
