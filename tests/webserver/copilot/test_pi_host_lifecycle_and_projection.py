@@ -195,9 +195,10 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
     for bad in (None, "raw", {"type": "thinking_delta", "delta": "x"}, {"type": "model_changed"}, {"type": "debug_dump"}):
         assert project_browser_pi_event(bad) is None
     assert project_browser_pi_event({"type": "run_start", "at": "t", "job_id": "job_1", "host_path": "/etc/passwd"}) == {
-        "type": "run_start", "at": "t",
+        "type": "run_start", "at": "",
     }
-    assert project_browser_pi_event({"type": "tool_end", "at": "t", "tool_call_id": "c", "tool_name": "x", "status": "ok", "code": "ok", "owner": "/Users/a/b"}) is None
+    unsafe_owner = project_browser_pi_event({"type": "tool_end", "at": "t", "tool_call_id": "c", "tool_name": "x", "status": "ok", "code": "ok", "owner": "/Users/a/b"})
+    assert unsafe_owner == {"type": "tool_end", "at": "", "tool_call_id": "c", "status": "ok", "code": "ok"}
 
     tool_ev = project_browser_pi_event({
         "type": "tool_end", "at": "2026-11-30T00:00:00Z", "tool_call_id": "tc-1",
@@ -233,15 +234,14 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
     })
     assert tool_ev is not None and "job_id" not in tool_ev and "host_path" not in tool_ev
     assert tool_ev["required_action"] == "run" and tool_ev["grantable_by_turn"] is True
-    assert len(tool_ev["resources"]) == 3
-    assert tool_ev["resources"][0] == {"kind": "file", "file": "work/table1.csv", "label": "table1.csv", "media_type": ""}
-    assert tool_ev["resources"][1]["artifact"] == "agent_plan.json" and tool_ev["resources"][1]["sha256"] == _SHA
-    assert tool_ev["resources"][2]["url"] == "https://pubmed.ncbi.nlm.nih.gov/42/"
+    assert len(tool_ev["resources"]) == 2
+    assert tool_ev["resources"][0]["artifact"] == "agent_plan.json" and tool_ev["resources"][0]["sha256"] == _SHA
+    assert tool_ev["resources"][1]["url"] == "https://pubmed.ncbi.nlm.nih.gov/42/"
     ds = tool_ev["idea_mining"]["idea"]["design_support"]
     assert "file_sha256" not in ds and ds["citations"][0]["url"] == "https://doi.org/10.1000/icu.42" and "url" not in ds["citations"][1]
 
     delta_ev = project_browser_pi_event(
-        {"type": "text_delta", "at": "t", "delta": f"Checked /Users/alice/raw.csv ../secret.csv job_9b80fa4c {_SHA} lactate cohort.", "extra_path": "/private/leak"}
+        {"type": "text_complete", "at": "t", "delta": f"Checked /Users/alice/raw.csv ../secret.csv job_9b80fa4c {_SHA} lactate cohort.", "extra_path": "/private/leak"}
     )
     assert delta_ev is not None and "extra_path" not in delta_ev and "lactate cohort." in delta_ev["delta"]
     assert all(tok not in delta_ev["delta"] for tok in ("/Users/", "../secret", "job_9b80fa4c", _SHA))
@@ -249,23 +249,37 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
     node = _node()
     mjs = f"""
       import {{ normalizePiEvent }} from {json.dumps((NODE_SRC / "event-projection.mjs").as_uri())};
-      console.log(JSON.stringify(normalizePiEvent({{
+      const receipt = normalizePiEvent({{
         type: "tool_execution_end", toolCallId: "t1", toolName: "pe_results_record", isError: false,
         result: {{ details: {{ job_id: "job..bad", resources: [
           {{ kind: "file", file: "C:\\\\Users\\\\alice\\\\raw.csv", sha256: {_SHA!r} }},
           {{ kind: "research_artifact", run_id: "run_1", artifact: "..json", sha256: {_SHA!r} }},
           {{ kind: "literature_source", url: "https://doi.org/10.1000/../../x", title: "bad" }},
         ] }} }}
-      }})));
+      }});
+      const update = (event) => normalizePiEvent({{ type: "message_update", assistantMessageEvent: event }});
+      const pathParts = ["/fixture/pri", "vate.csv"];
+      const digestParts = [{_SHA[:32]!r}, {_SHA[32:]!r}];
+      const fragments = [...pathParts, ...digestParts].map(delta => update({{type: "text_delta", delta}}));
+      const complete = update({{type: "text_end", content: "Lactate " + pathParts.join("") + " " + digestParts.join("")}});
+      const start = normalizePiEvent({{type: "tool_execution_start", toolName: "easyicu_read_project_file",
+        toolCallId: "call-fixture", args: {{file: "fixture/private.csv"}}}});
+      console.log(JSON.stringify({{receipt, fragments, complete, start}}));
     """
     node_ev = json.loads(run_node(node, mjs, module=True, check=True).stdout)
-    assert "job_id" not in node_ev and not node_ev.get("resources")
+    assert "job_id" not in node_ev["receipt"] and not node_ev["receipt"].get("resources")
+    assert node_ev["fragments"] == [None] * 4 and "resource" not in node_ev["start"]
+    completed = project_browser_pi_event(node_ev["complete"])
+    assert completed["delta"].strip() == "Lactate"
 
     emitted: list[dict[str, Any]] = []
     orig_emit = web_jobs.Job.emit
     monkeypatch.setattr(web_jobs.Job, "emit", lambda self, ev: (emitted.append(ev), orig_emit(self, ev))[1])
     monkeypatch.setattr(settings, "load_settings", lambda: {"ai_enabled": True})
     monkeypatch.setattr(study_contexts, "get_context", lambda cid: {"id": cid, "revision": 0})
+    tracked = []
+    monkeypatch.setattr(PiCopilotService, "_watch_child_job_for_replay",
+                        lambda self, **coordinates: tracked.append(coordinates["job_id"]))
 
     class _EmitGW:
         environ = {"EASYICU_PI_PROVIDER": "easyicu-local", "EASYICU_PI_API_KEY": "k"}
@@ -274,7 +288,14 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
         def request(self, method: str, params: dict[str, Any], **kw: Any) -> dict[str, Any]:
             if method == "session.prompt" and kw.get("event_sink"):
                 kw["event_sink"]({"type": "tool_end", "at": "t", "tool_call_id": "c1", "tool_name": "x", "status": "ok", "code": "ok", "host_path": "/Users/a/b", "job_id": "../bad"})
-                kw["event_sink"]({"type": "text_delta", "at": "t", "delta": f"Read /Users/a/b {_SHA} ok."})
+                kw["event_sink"]({"type": "text_complete", "at": "t", "delta": f"Read /Users/a/b {_SHA} ok."})
+                kw["event_sink"]({
+                    "type": "tool_end", "tool_name": "easyicu_request_replan",
+                    "status": "ok", "is_error": False, "code": "easyicu_full_run_submitted",
+                    "job_id": "child-synthetic",
+                    "receipt": {"study_family": "descriptive_epidemiology",
+                                "question_evidence": ["/fixture/private.csv"]},
+                })
             return {"session_id": params.get("session_id"), "transcript": [{"role": "assistant", "stop_reason": "stop", "content": [{"type": "text", "text": "ok"}]}], "message_count": 1}
 
         def close(self) -> None:
@@ -293,6 +314,8 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
     while time.monotonic() < deadline and web_jobs.MANAGER.get(res["job_id"]).status == "running":
         threading.Event().wait(0.02)
     pi_events = [row["event"] for row in emitted if row.get("type") == "pi_event"]
-    assert len(pi_events) == 2
+    assert len(pi_events) == 3
+    assert tracked == ["child-synthetic"]
+    assert pi_events[2]["receipt"]["question_evidence"] == []
     assert "host_path" not in pi_events[0] and "job_id" not in pi_events[0]
     assert "/Users/" not in pi_events[1]["delta"] and _SHA not in pi_events[1]["delta"]

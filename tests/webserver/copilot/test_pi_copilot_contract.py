@@ -3174,7 +3174,6 @@ def test_pi_replay_projection_excludes_text_deltas_and_sensitive_shapes() -> Non
         "status": "ok",
         "code": "easyicu_data_package_review_ready",
         "owner": "easyicu.webserver.data_package_review",
-        "job_id": "job_1",
     }
 
 

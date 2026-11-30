@@ -555,12 +555,19 @@ class PiConversationReplayStore:
             "next_cursor": str(start) if start > 0 else None,
         }
 
+    @staticmethod
+    def _public_events(turn: Mapping[str, Any]) -> list[Dict[str, Any]]:
+        events = turn.get("events")
+        return [
+            projected for raw in (events if isinstance(events, list) else [])[-MAX_EVENTS_PER_TURN:]
+            if (projected := project_pi_replay_event(raw)) is not None
+        ]
+
     def prior_failed_attempts(self, *, session_id: str, project_id: str) -> list[Dict[str, Any]]:
         """Read replaced attempt diagnostics without reviving branch authority."""
         with self._lock:
             payload = self._read(session_id, project_id)
         event_keys = {"type", "at", "tool_call_id", "tool_name", "status", "code", "error_code", "message_id", "stop_reason", "aborted"}
-        event_types = {"run_start", "run_end", "thinking_start", "thinking_end", "message_start", "message_end", "tool_start", "tool_end", "auto_retry_start", "auto_retry_end"}
         return [
             {
                 "job_id": str(turn.get("job_id") or ""),
@@ -569,8 +576,7 @@ class PiConversationReplayStore:
                 "ended_at": turn.get("ended_at"),
                 "events": [
                     {key: value for key, value in event.items() if key in event_keys}
-                    for event in (turn.get("events") or [])[-MAX_EVENTS_PER_TURN:]
-                    if isinstance(event, Mapping) and event.get("type") in event_types
+                    for event in self._public_events(turn)
                 ],
             }
             for turn in payload["turns"]
@@ -591,6 +597,7 @@ class PiConversationReplayStore:
         active_turns = [
             {key: value for key, value in row.items()
              if key not in {"user_message", "message_origin", "assistant_reply"}}
+            | {"events": self._public_events(row)}
             for row in payload["turns"]
             if isinstance(row, dict) and not row.get("superseded")
         ]

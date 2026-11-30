@@ -55,10 +55,7 @@ from easyicu.webserver import (
 from easyicu.webserver.data_package_review import DataPackageReviewSnapshotStore
 from easyicu.webserver.host_action_contracts import host_action_id
 from easyicu.webserver.personal_preferences import PersonalPreferencesStore
-from easyicu.webserver.target_trial_setup import (
-    TARGET_TRIAL_COMPILE_SUBMITTED,
-    TargetTrialSetupError,
-)
+from easyicu.webserver.target_trial_setup import TargetTrialSetupError
 from easyicu.webserver.research_launch_scientific import source_authority_export_path
 from easyicu.webserver.copilot_data_workbench import (
     CopilotDataWorkbenchError,
@@ -119,9 +116,10 @@ from .source_recommendation import registered_sources_named_in_question
 from .projections import (
     project_archived_job_stop,
     project_job_for_replay as project_job,
-    project_pi_replay_event,
+    project_browser_pi_event,
     project_transcript,
     reject_sensitive_message,
+    submitted_pi_event_job,
 )
 from .replay_store import PiConversationReplayStore
 from .session_storage import SessionStorageMaintenance
@@ -3563,49 +3561,23 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             def emit(event: Dict[str, Any]) -> None:
                 if job.cancel_requested:
                     return
-                from .projections import project_browser_pi_event
-
-                browser_event = project_browser_pi_event(event)
-                if browser_event is None:
-                    return
-                job.emit({"type": "pi_event", "event": browser_event})
-                projected = project_pi_replay_event(browser_event)
-                if projected is None:
-                    return
-                if (
-                    projected.get("type") == "tool_end"
-                    and projected.get("tool_name") == "easyicu_request_replan"
-                    and projected.get("status") == "ok"
-                    and not projected.get("is_error")
-                    and projected.get("code") == "easyicu_full_run_submitted"
-                    and projected.get("job_id")
-                ):
+                child_job_id = submitted_pi_event_job(event)
+                if child_job_id and event.get("tool_name") == "easyicu_request_replan":
                     revision_receipt["submitted"] = True
                 self.replay_store.append_event(
                     session_id=record.session_id,
                     project_id=str(record.project_id),
                     job_id=job.id,
-                    event=projected,
+                    event=event,
                 )
-                child_job_id = str(projected.get("job_id") or "").strip()
-                if (
-                    projected.get("type") == "tool_end"
-                    and child_job_id
-                    and projected.get("code")
-                    in {
-                        "easyicu_extraction_submitted",
-                        "easyicu_demo_source_preparation_submitted",
-                        "easyicu_run_submitted",
-                        "easyicu_full_run_submitted",
-                        "easyicu_report_repair_submitted",
-                        TARGET_TRIAL_COMPILE_SUBMITTED,
-                    }
-                ):
+                if child_job_id:
                     self._watch_child_job_for_replay(
                         session_id=record.session_id,
                         project_id=str(record.project_id),
                         job_id=child_job_id,
                     )
+                if browser_event := project_browser_pi_event(event):
+                    job.emit({"type": "pi_event", "event": browser_event})
 
             terminal_assistant = None
             engine_receipt = None
@@ -3765,7 +3737,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 elif host_study_extraction:
                     params["host_receipt"] = submit_host_study_extraction(
                         active_tool_context,
-                        call_id=f"host-study-extraction-{job.id}",
+                        call_id=f"host-study-extraction-{secrets.token_hex(8)}",
                         emit=emit,
                     )
                 elif host_exposure_replan:
@@ -3776,7 +3748,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                             "reason": "Apply the exposure arrangement.",
                         },
                         active_tool_context,
-                        call_id=f"host-exposure-replan-{job.id}",
+                        call_id=f"host-exposure-replan-{secrets.token_hex(8)}",
                         emit=emit,
                     )
                 if engine_pi and job.cancel_requested:
