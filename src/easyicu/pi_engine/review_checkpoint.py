@@ -1,5 +1,6 @@
 """Private authority for clinician approval of native research calls."""
 
+import hashlib
 import json
 from contextvars import ContextVar
 from dataclasses import replace
@@ -7,25 +8,21 @@ from math import lcm
 from time import time
 from uuid import uuid4
 
-from easyicu.research_agent.authority.filesystem import (
-    AnchoredDirectory,
-    AuthorityFilesystemError,
-)
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
 from easyicu.research_agent.canonical_json import canonical_sha256
 
-from .contracts import EngineConfig, ToolContext, ToolResult
-from .guard import guard_output
+from .contracts import ToolResult
+from .guard import _reject_constant, _unique_pairs, guard_output
 
 REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
 OUTPUTS = ["ZIP", "figures", "tables", "manuscript"]
 STATE = "clinical_review.json"
 active = ContextVar("clinical_review", default=None)
+_ERRORS = (AuthorityFilesystemError, OSError, ValueError, KeyError, TypeError, RecursionError)
 
 
 def refusal(code=REFUSED):
-    return ToolResult(
-        status="error", error_code=code, summary="Clinician review is required."
-    )
+    return ToolResult(status="error", error_code=code, summary="Clinician review is required.")
 
 
 def load(folder):
@@ -33,160 +30,111 @@ def load(folder):
 
     try:
         with _open_artifact(folder, STATE) as handle:
-            return json.loads(handle.read(262145))
+            state = json.loads(handle.read(262145), object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
     except FileNotFoundError:
-        return {"pending": None, "cohort": None, "export": None}
+        return dict(pending=None, cohort=None, export=None)
+    if (
+        not isinstance(state, dict)
+        or state.keys() != {"pending", "cohort", "export"}
+        or any(item is not None and (not isinstance(item, dict) or type(item.get("expires")) is not int) for item in state.values())
+    ):
+        raise ValueError("Invalid review state.")
+    json.dumps(state, allow_nan=False)
+    return state
 
 
-def offer(ctx, kind, tool, args, binding, display=None):
+def offer(ctx, kind, tool, args, binding, display, files=None):
     state, approved = active.get()
     call = [tool, args, canonical_sha256(binding)]
     if approved and approved["call"] == call:
         return None
-    if display is None:
-        display = state["cohort"]["display"]
-    else:
+    if kind == "cohort":
         config = ctx.config.model_copy(update={"round_to": lcm(10, ctx.config.round_to)})
         guarded, status = guard_output({"data": display}, replace(ctx, config=config))
         if status == "blocked":
             return refusal()
         display = guarded["data"]
-    state["pending"] = {
-        "kind": kind,
-        "call": call,
-        "display": display,
-        "context": _scope(ctx),
-        "expires": int(time()) + 86400,
-        "revision": uuid4().hex,
-    }
+    state["pending"] = dict(kind=kind, call=call, display=display, files=files or {}, context=_scope(ctx), expires=int(time()) + 86400, revision=uuid4().hex)
     return refusal(REQUIRED)
 
 
 def _scope(ctx):
-    return [
-        ctx.session_id,
-        ctx.run_id,
-        dict(ctx.source),
-        ctx.config.model_dump(mode="json"),
-        str(ctx.workspace),
-        str(ctx.private_dir),
-    ]
+    return [ctx.session_id, ctx.run_id, dict(ctx.source), ctx.config.model_dump(mode="json"),
+            *map(str, (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir))]
 
 
 def transact(ctx, dispatch, tool=None, args=None, *, decision=None):
-    from .tools_results import _workspace_lock
+    from .tools_results import _open_artifact, _workspace_lock
 
-    if ctx.private_dir is None and decision is None:
+    if ctx.review_mode == "off" and decision is None:
         return dispatch(tool, args, ctx)
     try:
         ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
-        with (
-            _workspace_lock(ctx.private_dir),
-            AnchoredDirectory.open(ctx.private_dir) as directory,
-        ):
+        with _workspace_lock(ctx.private_dir), AnchoredDirectory.open(ctx.private_dir) as directory:
             state = load(ctx.private_dir)
             item = state["pending"]
-            approved = None
+            if decision is None and (item or (tool == "pe_export_package" and not state["cohort"])):
+                return _error(REQUIRED if item else REFUSED)
+            action = decision and decision.get("action")
             if decision is not None:
-                if (
-                    not isinstance(decision, dict)
-                    or not item
-                    or item["context"] != _scope(ctx)
-                    or item["expires"] <= time()
-                    or decision.get("digest") != canonical_sha256(item)
-                ):
+                if (not item or item["context"] != _scope(ctx) or decision.get("digest") != canonical_sha256(item)
+                        or (action != "cancel" and item["expires"] <= time())):
                     raise ValueError
                 tool, args, _ = item["call"]
-                match decision:
-                    case {"action": "confirm", "digest": _} if len(decision) == 2:
-                        approved = item
-                    case {
-                        "action": "edit",
-                        "digest": _,
-                        "changes": dict() as edits,
-                    } if len(decision) == 3:
-                        if (
-                            not edits
-                            or (
-                                item["kind"] == "cohort"
-                                and edits.keys() != {"population"}
-                            )
-                            or args | edits == args
-                        ):
-                            raise ValueError
-                        args = args | edits
-                    case _:
+                keys = {"action", "digest"}
+                if action == "edit" and decision.keys() == keys | {"changes"}:
+                    edits = decision["changes"]
+                    if not isinstance(edits, dict) or not edits or (item["kind"] == "cohort" and edits.keys() != {"population"}) or args | edits == args:
                         raise ValueError
-            elif item or (tool == "pe_export_package" and not state["cohort"]):
-                return dict(
-                    refusal(REQUIRED if item else REFUSED).model_dump(), guard="passed"
-                )
+                    args = args | edits
+                elif action not in {"confirm", "cancel"} or decision.keys() != keys:
+                    raise ValueError
+            approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:
-                result = dispatch(tool, args, ctx)
+                result = {"status": "ok", "guard": "passed"} if action == "cancel" else dispatch(tool, args, ctx)
             finally:
                 active.reset(token)
-            if approved and state["pending"] is item and result["status"] == "ok":
-                state[item["kind"]] = item
-                state["pending"] = None
-            if (
-                state["pending"] is not item
-                and (state["pending"] or {}).get("kind") == "cohort"
-            ):
-                state.update(cohort=None, export=None)
+            if state["pending"] is item:
+                if approved and result["status"] == "ok":
+                    if item["kind"] == "export":
+                        for path in result["files"]:
+                            with _open_artifact(ctx.workspace, path) as handle:
+                                item["files"][path] = hashlib.file_digest(handle, "sha256").hexdigest()
+                    state[item["kind"]] = item
+                if approved or action == "cancel":
+                    state["pending"] = None
+            else:
+                state["export"] = None
+                if state["pending"]["kind"] == "cohort":
+                    state["cohort"] = None
+                if approved:
+                    result = _error(REFUSED)
             if item or state["pending"]:
                 raw = json.dumps(state, allow_nan=False).encode()
                 if len(raw) > 262144:
                     raise ValueError
                 directory.replace_bytes(STATE, raw)
-            if approved and state["pending"] is not None:
-                return dict(refusal().model_dump(), guard="blocked")
             return result
-    except (
-        AuthorityFilesystemError,
-        OSError,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-        RecursionError,
-    ):
-        return dict(refusal().model_dump(), guard="blocked")
+    except (*_ERRORS, AttributeError):
+        return _error(REFUSED)
 
 
-def card(folder):
-    item = load(folder)["pending"]
-    return (
-        item["display"] | {"digest": canonical_sha256(item), "kind": item["kind"]}
-        if item
-        else None
-    )
+def _error(code):
+    return dict(refusal(code).model_dump(), guard="passed" if code == REQUIRED else "blocked")
 
 
-def operator(folder, decision=None):
-    """Read a guarded card or resume its exact call from the host filesystem."""
-    from pathlib import Path
-    from .receipts import dispatch_unpaused
-
+def pending(folder):
     try:
-        folder = Path(folder).absolute()
-        if decision is None:
-            return card(folder)
-        session, run, source, config, work, _ = load(folder)["pending"]["context"]
-        work = Path(work)
-        ctx = ToolContext(
-            session,
-            run,
-            work,
-            source,
-            EngineConfig.model_validate(config),
-            work / "guard_log.jsonl",
-            private_dir=folder,
-        )
-        return {
-            "code": transact(ctx, dispatch_unpaused, decision=decision).get(
-                "error_code"
-            )
-        }
-    except (AuthorityFilesystemError, OSError, ValueError, KeyError, TypeError):
-        return {"code": REFUSED}
+        item = load(folder)["pending"]
+        return item["display"] | {"digest": canonical_sha256(item), "kind": item["kind"]} if item else None
+    except _ERRORS:
+        return {"error_code": REFUSED}
+
+
+def permits(folder, name, digest):
+    try:
+        state = load(folder)
+        return not state["pending"] and (state["export"] or {}).get("files", {}).get(name) == digest
+    except (*_ERRORS, AttributeError):
+        return False

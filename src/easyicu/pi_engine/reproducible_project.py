@@ -10,7 +10,7 @@ import tomllib
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from importlib.metadata import distribution, version
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from packaging.version import Version
 
@@ -295,9 +295,9 @@ def _manifest(path):
 
 
 def finish_export(ctx, arguments, result):
-    from .review_checkpoint import REFUSED, REQUIRED
+    from .review_checkpoint import active
 
-    if result.get("error_code") in {REFUSED, REQUIRED}:
+    if active.get():
         return result
     try:
         results = ctx.workspace / "results"
@@ -309,7 +309,7 @@ def finish_export(ctx, arguments, result):
         if guard.guard_output(result | {"files": files}, ctx)[1] == "blocked":
             raise Refusal("project_privacy_blocked")
         with delivery._workspace_lock(ctx.workspace):
-            _export(ctx, delivery.ExportPackageParams.model_validate(arguments))
+            delivery._write_artifact(ctx.workspace, ARCHIVE, project_payload(ctx, delivery.ExportPackageParams.model_validate(arguments)))
         return result | {"files": files}
     except (Refusal, concept_dict_audit.ConceptDictDriftError) as exc:
         code = str(exc) if isinstance(exc, Refusal) else _VERSIONS
@@ -318,7 +318,7 @@ def finish_export(ctx, arguments, result):
     return result | {"data": result["data"] | {"project_error_code": code}}
 
 
-def _export(ctx, params):
+def project_payload(ctx, params, saved=None):
     document = delivery._read_results(ctx)
     if next(ctx.workspace.glob("code/sandbox-*/analysis.py"), None):
         raise Refusal("project_sandbox_code")
@@ -332,7 +332,8 @@ def _export(ctx, params):
     if latest_protocol(ctx):
         raise Refusal(_FROZEN)
     projected = delivery._delivery_results(document, params, ctx)
-    saved = _read(ctx.workspace, delivery._EXPORT_RESULTS)
+    if saved is None:
+        saved = _read(ctx.workspace, delivery._EXPORT_RESULTS)
     if document.cohort_flow != delivery._builder_flow(ctx) or projected != saved:
         raise Refusal("project_unattributed_numbers")
     extras = ("definition_keys", "intervals", "landmark_hours")
@@ -385,8 +386,8 @@ def _export(ctx, params):
             "requirements.txt": requirements,
             "config.example.toml": 'path = "local-parquet-directory"\nformat = "parquet"\n',
         }.items():
-            archive.writestr(path, text)
-    delivery._write_artifact(ctx.workspace, ARCHIVE, buffer.getvalue())
+            archive.writestr(ZipInfo(path), text)
+    return buffer.getvalue()
 
 
 def _read(root, path):

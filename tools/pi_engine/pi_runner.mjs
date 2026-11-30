@@ -118,7 +118,6 @@ function recordStopReason(reason, env = process.env) {
 // with a completed analysis. An export marked not completed is honest, but while budget remains it is not an end.
 let exported = false;
 let incomplete = false;
-let reviewPaused = false;
 const MAX_NUDGES = Number(process.env.PI_ENGINE_MAX_NUDGES || 8);
 const deadline = Date.now() + Number(process.env.PI_ENGINE_WALL_S || 1800) * 1000;
 const NUDGE = "The study is not finished: pe_export_package has not succeeded yet. Continue with the pe_* tools now. "
@@ -137,7 +136,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
     async execute(_callId, args) {
       const invoke = () => callToolBridge(e.name, args);
       const text = await (e.name === "pe_spec_freeze" ? (freezing = freezing.then(invoke, invoke)) : invoke());
-      reviewPaused ||= /"error_code"\s*:\s*"pi_review_required"/.test(text);
     if (e.name === "pe_export_package") {
       let result;
       try {
@@ -176,7 +174,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
     let input = fs.readFileSync(0, "utf8");
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
-      if (exported || reviewPaused) break;
+      if (exported) break;
       const last = session.messages.at(-1);
       if (last?.stopReason === "error" && /\bbudget_exhausted\b/.test(last.errorMessage ?? "")) { recordStopReason("budget_exhausted"); break; }
       if (last?.role !== "assistant" || ["error", "aborted"].includes(last.stopReason)) { process.exitCode = 1; break; }
