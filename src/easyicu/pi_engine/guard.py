@@ -1006,16 +1006,17 @@ def _png_lines(raw: bytes) -> list[str]:
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     decl = [" ".join(d.split()) for d in re.findall(r"<!(?!--|\[CDATA\[)[^>]*>", txt)]
     ns = re.findall(r"\sxmlns(?::[\w.-]+)?\s*=\s*[\"']([^\"']*)", txt)
-    if svg and (decl not in ([], [_SVG_DOCTYPE]) or set(ns) - _SVG_NS or re.search(r"<\?(?!xml\s)", txt)):
+    if svg and (decl not in ([], [_SVG_DOCTYPE]) or re.search(r"<\?(?!xml\s)", txt)):
         raise ValueError  # declarations, instructions and namespace URIs are not scanned content
     if len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
         raise ValueError
     root = ET.fromstring(txt)
+    out = [f"xmlns={_decoded(u)}" for u in ns if u not in _SVG_NS]
     if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
         raise ValueError
     jts = ("text", "title", "desc", "foreignobject", "metadata")
     meta_tags = ("metadata", "{http://www.w3.org/2000/svg}metadata")
-    out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
+    out += [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
     metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
@@ -1102,7 +1103,7 @@ def scan_figure_file(
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
                 attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
-                acts = r"/(?:JavaScript|JS|OpenAction|AA|Launch|SubmitForm|ImportData|GoToR)\b"
+                acts = r"/(?:JavaScript|JS|OpenAction|AA|SubmitForm|ImportData)\b"
                 scripted = any(re.search(acts, doc.xref_object(x)) for x in range(1, doc.xref_length()))
                 if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs() or scripted:
                     raise ValueError

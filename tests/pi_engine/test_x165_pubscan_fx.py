@@ -89,7 +89,7 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
         ("figures", "heat.svg", _imshow(), None),
         ("figures", "doctype.svg", b'<!DOCTYPE svg PUBLIC "deaths n=3" "x">' + SVG.format("<text>A</text>").encode(), "unsafe_artifact"),
         ("figures", "attlist.svg", b'<!DOCTYPE svg [<!ATTLIST g n CDATA "3">]>' + SVG.format("<g/>").encode(), "unsafe_artifact"),
-        ("figures", "ns.svg", SVG.format('<g xmlns:q="urn:n=3"/>').encode(), "unsafe_artifact"),
+        ("figures", "ns.svg", SVG.format('<g xmlns:q="urn:n=3"/>').encode(), "small_cell"),
         ("figures", "upper.svg", SVG.format('<a href="DATA:text/plain;base64,bj0z"><text>A</text></a>').encode(), "unsafe_artifact"),
         ("figures", "style.svg", SVG.format('<g style="background:url(data:text/plain;base64,bj0z)"/>').encode(), "unsafe_artifact"),
         ("figures", "badpng.svg", SVG.format('<image href="data:image/png;base64,bj0z"/>').encode(), "unsafe_artifact"),
@@ -128,6 +128,19 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
 )
 def test_publication_probe(tmp_path, area, name, body, rule):
     assert _scan(tmp_path, area, name, body) == rule
+
+
+def test_embedded_png_needs_the_file_checks(tmp_path):
+    import base64
+    import io
+
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGB", (2, 2)).save(buf, format="PNG")
+    forged = b"n=3;n=3;" + buf.getvalue()[8:]  # signature bytes are free payload unless checked
+    svg = SVG.format(f'<image href="data:image/png;base64,{base64.b64encode(forged).decode()}"/>')
+    assert _scan(tmp_path, "figures", "sig.svg", svg.encode()) == "unsafe_artifact"
 
 
 @pytest.mark.parametrize("kind", ["imshow", "scatter"])
