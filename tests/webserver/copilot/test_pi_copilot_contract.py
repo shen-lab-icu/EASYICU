@@ -1444,6 +1444,17 @@ def test_explicit_prepared_source_reference_preserves_agent_default_scope(
         project_id="project-prepared-source-choice",
     )["session"]
     authorization = session["data_source_authorization"]
+    if research_engine == "pi":
+        # TA36: on Pi the text binds nothing; the typed host action confirms.
+        assert authorization["status"] == "pending"
+        assert authorization["reason"] == "project_source_confirmation_required"
+        assert authorization["confirmation_mode"] is None
+        session = service.authorize_data_source(
+            created["session"]["session_id"],
+            project_id="project-prepared-source-choice",
+            action="reuse_project_source",
+        )["session"]
+        authorization = session["data_source_authorization"]
     assert authorization["status"] == "confirmed"
     assert authorization["confirmation_mode"] == "reuse_project_source"
     assert authorization.get("reason") is None
@@ -1481,20 +1492,37 @@ def test_prepared_project_source_is_available_in_the_same_provider_turn(
         external_llm_opt_in=True,
     )
 
-    submitted = service.send_message(
-        created["session"]["session_id"],
-        project_id="project-prepared-local-same-turn",
-        message="确认使用已准备好的完整本地 MIMIC-IV v3.1，并生成新的分析计划。",
-    )
-    deadline = time.monotonic() + 3
-    job = None
-    while time.monotonic() < deadline:
-        job = service_module.jobs.MANAGER.get(submitted["job_id"])
-        if job and job.status != "running":
-            break
-        time.sleep(0.01)
+    session_id = created["session"]["session_id"]
 
-    assert job is not None and job.status == "done"
+    def turn(message: str) -> None:
+        submitted = service.send_message(
+            session_id,
+            project_id="project-prepared-local-same-turn",
+            message=message,
+        )
+        deadline = time.monotonic() + 3
+        job = None
+        while time.monotonic() < deadline:
+            job = service_module.jobs.MANAGER.get(submitted["job_id"])
+            if job and job.status != "running":
+                break
+            time.sleep(0.01)
+        assert job is not None and job.status == "done"
+
+    message = "确认使用已准备好的完整本地 MIMIC-IV v3.1，并生成新的分析计划。"
+    turn(message)
+    if research_engine == "pi":
+        # TA36: on Pi this text binds nothing in its own turn; after the typed
+        # host action the next turn carries the prepared source.
+        text_only = gateway.tool_contexts[-1]
+        assert text_only.session.data_source_authorization.status == "pending"
+        assert text_only.pi_engine_receipt.run.source == {}
+        service.authorize_data_source(
+            session_id,
+            project_id="project-prepared-local-same-turn",
+            action="reuse_project_source",
+        )
+        turn(message)
     turn_context = gateway.tool_contexts[-1]
     authorization = turn_context.session.data_source_authorization
     assert authorization.status == "confirmed"
