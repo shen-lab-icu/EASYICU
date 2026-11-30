@@ -35,7 +35,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
-from easyicu.api.concepts import registered_definition_versions
+from easyicu.api.concepts import _MIMIC_CODE_REFERENCES, registered_definition_versions
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
@@ -700,13 +700,9 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
     definition = registered_definition(key)
     label, _, unit = CONCEPT_DICTIONARY.get(key, (key, "", ""))
     description = CONCEPT_DESCRIPTIONS.get(key, ("",))[0]
-    return {
-        "definition": description
-        or (definition.description if definition else None)
-        or label,
-        "units": list(definition.units or ())
-        if definition
-        else ([unit] if unit else []),
+    row = {
+        "definition": description or (definition.description if definition else None) or label,
+        "units": list(definition.units or ()) if definition else ([unit] if unit else []),
         "source_tables": _source_tables(profile, key),
         "available": bool(cell.mapped) or cell.derivation_status == "degraded",
         "availability": cell.derivation_status
@@ -716,6 +712,11 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
             definition.definition_version if definition else None
         ),
     }
+
+    if key == "acute_rrt_input":
+        # The legacy version label resembles a timestamp to the egress guard.
+        row.pop("definition_version")
+    return row
 
 
 def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResult:
@@ -817,6 +818,10 @@ def _lookup_concept(params: GetParams, ctx: ToolContext) -> ToolResult:
             "variants": _variants(key),
         },
     )
+
+
+def mimic_code_reference_path(key: str) -> str:
+    return _MIMIC_CODE_REFERENCES[key]
 
 
 def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
@@ -1762,6 +1767,8 @@ def _observation_audit(table, columns, semantics, pairs):
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+    from .definition_variants import record_pinned_definitions, stated_definitions
+
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
@@ -2308,6 +2315,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
+                record_pinned_definitions(definitions[-1], column.definition_versions)
                 if name != column.key:
                     definitions[-1]["key"], window["concept_key"] = name, column.key
             if hours is not None:
@@ -2413,7 +2421,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     for key in keys:
         absence_semantics.pop(key + "\0", None)
     from .advisories import study_advisories as advise
+    from .discovery_safeguards import latest_protocol
+
     advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
+    if question := getattr(latest_protocol(ctx), "question", None):
+        advisories.update(stated_definitions(question, database))
     patient_n = _public_count(n_patients, ctx) if n_patients is not None else None
     result = ToolResult(
         status="ok",

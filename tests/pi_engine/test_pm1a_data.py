@@ -380,14 +380,19 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
     sep3 = None if source == "hirid" else "zero_baseline"
     expected.update(sep3=sep3, age="raw_anchor_age" if nee else None, norepi_equiv=nee)
     expected["vent_ind"] = CHART_VENT_DEFINITION if source == "miiv" else None
+    expected["acute_rrt_input"] = "crrt_only" if source == "miiv" else None
     for key, variant in expected.items():
         result = dispatch("pe_concepts_get", {"key": key}, context)
         data = result["data"]
-        if status and key.endswith("_input"):
+        if key == "acute_rrt_input" and source != "miiv":
+            assert result["status"] == "ok"
+            assert data["available"] is True
+        stock_input = key in {"kdigo_creatinine_input", "kdigo_urine_input"}
+        if status and stock_input:
             result = dict(status=status, error_code=None, data=data)
             pytest.MonkeyPatch().setitem(data, "definition_versions", pins(key, source))
             data["definition_versions_parameter"] = "ConceptColumn.definition_versions"
-        if source == "miiv" and key.endswith("_input") and result["status"] != "ok":
+        if source == "miiv" and stock_input and result["status"] != "ok":
             # Freeze the U2c egress result for both KDIGO inputs.
             assert (result["status"], result["error_code"], data) == (
                 "error",
@@ -398,9 +403,24 @@ def test_concept_pin_discovery_matches_bound_source(context, source):
         if source == "hirid" and key == "sep3":
             assert data["available"] is False
         versions = data.get("definition_versions", {})
+        if source in {"miiv", "miiv_demo"} and key in {"sep3", "kdigo_aki"}:
+            added = "mimic_code_v3_0_1" + ("_crrt" if key == "kdigo_aki" else "")
+            receipt = versions.pop(added)
+            assert receipt["pin"] == {key: added}
+            assert "c7e07560" in receipt["reference"]
+            assert (
+                data["definition_versions_parameter"]
+                == "ConceptColumn.definition_versions"
+            )
+            if not versions:
+                assert not variant
+                continue
+        if key == "kdigo_aki" and source == "miiv":
+            assert versions.pop("crrt_only")["pin"] == {"kdigo_aki": "crrt_only"}
         param = data.get("definition_versions_parameter")
         if variant:
             if key == "age":
+                assert "c7e07560" in versions[variant].pop("reference")
                 assert "age_min and age_max" in versions[variant].pop("description")
             assert versions == {
                 variant: {"definition_id": f"{key}@{variant}", "pin": {key: variant}}
@@ -465,3 +485,18 @@ def test_discovered_sepsis_pin_survives_the_pi_builder(
         "concepts": [model.model_dump()],
     }
     assert dispatch("pe_data_build_table", args, context)["status"] == "ok"
+
+
+
+@pytest.mark.parametrize("source", ["miiv_demo", "eicu", "hirid"])
+def test_acute_rrt_discovery_uses_the_same_source_scope(context, source):
+    from easyicu.pi_engine.registry import dispatch
+
+    context.source["database"] = source
+    key = "acute_rrt_input"
+    get = dispatch("pe_concepts_get", {"key": key}, context)
+    search = dispatch("pe_concepts_search", {"query": key}, context)
+    assert get["status"] == search["status"] == "ok"
+    row = search["data"]["concepts"][key]
+    assert "definition_version" not in row
+    assert row == {field: get["data"][field] for field in row}

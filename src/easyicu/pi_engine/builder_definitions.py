@@ -160,7 +160,7 @@ _REQUIRED = frozenset({
 })
 _OPTIONAL = frozenset({
     "terminal_clipping", "unit_validation", "availability", "missing_components",
-    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements", "definition_id",
+    "criterion_combinations", "rrt_scope", "profile", "smoothing", "rule_elements", "definition_id", "definition_references",
 })
 _ABSENCE_FIELDS = ("absence", "absence_rule", "absence_assessment", "sepsis_definition")
 _OPTIONAL |= frozenset((*_ABSENCE_FIELDS, "defaults", "source_support", "timing"))
