@@ -43,12 +43,23 @@ def _frame(stderr, script):
 
 
 def propose(source, stderr, script):
+    if not isinstance(source, str) or not isinstance(stderr, bytes) or script is None:
+        return None
     try:
         lines, diagnostic = _frame(stderr, script)
         try:
             compile(source, "<sandbox>", "exec", dont_inherit=True)
             tree = parse(source)
         except SyntaxError as error:
+            head = source.splitlines()[:1]
+            if not (
+                head
+                and stderr.startswith(f'  File "{script}", line 1\n'.encode())
+                and stderr.count(b"  File ") == 1
+                and b"\n    " + head[0].strip().encode() + b"\n" in stderr
+                and stderr.rstrip(b"\r\n").endswith(b"\nSyntaxError: invalid syntax")
+            ):
+                return None
             rule, candidate = _PREFIX, mechanical.strip_prefix(source, error)
         else:
             if len(lines) != 1 or stderr.count(b"\n  File ") != 1:
@@ -75,6 +86,8 @@ def propose(source, stderr, script):
 
 
 def advisories(source, stderr, script):
+    if not isinstance(source, str) or not isinstance(stderr, bytes):
+        return ()
     try:
         tree = parse(source)
     except (SyntaxError, ValueError, RecursionError):
