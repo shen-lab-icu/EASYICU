@@ -1,0 +1,24 @@
+{
+  "availability": {
+    "comparison_n": 40,
+    "measured_n": 20,
+    "missing_n": 20
+  },
+  "sensitivity": {
+    "complete_case": 20,
+    "mean_imputation": 40,
+    "median_imputation": 40
+  },
+  "windows": [
+    {
+      "measured_n": 20,
+      "measurements_used_n": 40,
+      "units_without_observation_n": 20
+    },
+    {
+      "measured_n": 20,
+      "measurements_used_n": 20,
+      "units_without_observation_n": 20
+    }
+  ]
+}
