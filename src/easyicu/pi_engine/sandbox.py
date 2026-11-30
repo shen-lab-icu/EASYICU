@@ -217,7 +217,7 @@ class SandboxPublishBlockedError(ValueError):
         )
 
 
-_FIGURES, _SOURCE = {".svg", ".png", ".pdf"}, {".py", ".r", ".sql"}
+_FIGURES = {".svg", ".png", ".pdf"}
 _COUNT_SUFFIXES = re.compile(r"(?:_(?:n|count|events|records))+$")
 
 
@@ -251,8 +251,6 @@ def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
         return guard.scan_figure_file(Path("artifact" + kind), min_cell=min_cell, payload=payload)
     if path.stat().st_size > 32 * 1024**2:
         return ["unsafe_artifact"]
-    if area == "code" and kind in _SOURCE:
-        return []
     return _scan_text(path.read_text("utf-8-sig"), kind, min_cell)
 
 

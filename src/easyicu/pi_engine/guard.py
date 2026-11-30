@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 import html
 import json
@@ -920,10 +921,17 @@ def publication_hits(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
     """Scan published text: normalize quoted, Markdown and signed counts; an explicit zero count is a small cell."""
     lines = [re.sub(r"([:=]\s*)\+(?=\d)", r"\1", re.sub(r"[\"'`*]", "", s)) for s in lines if isinstance(s, str)]
     hits = set(scan_text_lines(lines, min_cell=min_cell))
-    zero = (m for s in lines for m in _SMALL_TEXT.finditer(s) if not re.search("missing|excluded", m[0], re.I))
-    if any(int(m[1] or m[2]) == 0 for m in zero):
+    if any(_zero_count(s, m) for s in lines for m in _SMALL_TEXT.finditer(s)):
         hits.add("small_cell")
     return sorted(hits)
+
+
+def _zero_count(line: str, m: re.Match) -> bool:
+    key, after = re.match(r"\w*", m[0])[0].lower(), line[m.end():]
+    if int(m[1] or m[2]) or re.match(r"[.,]\d", after):
+        return False
+    absent = re.search(r"(?:^|_)(?:missing|excluded)$", key) and not re.search(r"non_?missing$", key)
+    return not (absent or m[2] is not None and re.match(r"\s+(?:missing|excluded)\b", after, re.I))
 
 
 def _decoded(value: str) -> str:
@@ -978,7 +986,12 @@ def _nt(e, d):
     return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
 
 
+_SVG_REFS = re.compile(r"#(?:[mp][0-9a-f]{10}|[0-9a-fA-F]{3,8})\b")  # clip/marker ids, colours
+
+
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
+    if re.search(r"<!ENTITY|<\?(?!xml\s)", txt, re.I) or len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
+        raise ValueError  # declarations and instructions are not scanned content
     root = ET.fromstring(txt)
     if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
         raise ValueError
@@ -1005,12 +1018,17 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
+            elif al == "href" and av.startswith("data:"):
+                if not av.startswith("data:image/png;base64,"):
+                    raise ValueError
+                out += _png_text(base64.b64decode(re.sub(r"\s", "", av[22:]), validate=True))
+                continue
             elif al in ("id", "class", "title", "desc", "href") or al[:5] in ("data-", "aria-"):
                 if al in ("id", "href") and re.fullmatch(r"#?[mp][0-9a-f]{10}", av):
                     continue
                 v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
-            else:
-                continue
+            else:  # presentation attributes too: name=value, minus matplotlib's random clip/marker refs
+                v = f"{_normalize(an)}={_SVG_REFS.sub('#ref', av)}"
             out.append(v.removeprefix("resource=http://purl.org/dc/dcmitype/"))
             if _identifier(av) or _time_key(av):
                 out.append(f"{_normalize(av)}=1")
@@ -1072,7 +1090,7 @@ def scan_figure_file(
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
                 attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
-                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached:
+                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs():
                     raise ValueError
                 lines = _pdf_lines(doc)
     except Exception:

@@ -14,15 +14,34 @@ from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _artifacts, _p
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{}</svg>'
 
 
-def _pdf(text: str, attach: bool = False) -> bytes:
+def _pdf(text: str, attach: bool = False, hidden: str = "") -> bytes:
     doc = pymupdf.open()
     page = doc.new_page()
     page.insert_text((72, 72), text)
+    if hidden:
+        page.insert_text((72, 144), hidden, oc=doc.add_ocg("layer", on=False))
     if attach:
         doc.embfile_add("fixture.txt", b"synthetic n=3")
     raw = doc.tobytes()
     doc.close()
     return raw
+
+
+def _imshow() -> bytes:
+    import io
+
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    fig, ax = plt.subplots()
+    ax.imshow([[1, 2], [3, 4]])
+    ax.set_title("Summary")
+    buffer = io.BytesIO()
+    fig.savefig(buffer, format="svg")
+    plt.close(fig)
+    return buffer.getvalue()
 
 
 def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
@@ -46,7 +65,18 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
         ("code", "chart.svg.py", SVG.format('<g data-n="&#51;"/>').encode(), "small_cell"),
         ("code", "blob.bin", b"synthetic", "unsafe_artifact"),
         ("code", "notes.txt", b"count: 3\n", "small_cell"),
-        ("code", "helper.py", b"# synthetic helper\n", None),
+        ("code", "helper.py", b"# synthetic helper\n", "unsafe_artifact"),
+        ("code", "leak.py", b"deaths_n = 3\n", "unsafe_artifact"),
+        ("results", "anchor.md", b"# Summary\ndeaths_nonmissing_n: 0\n", "small_cell"),
+        ("results", "nmiss.md", b"# Summary\nn_missing: 0, n=20\n", None),
+        ("results", "recmiss.md", b"# Summary\n0 records missing, n=20\n", None),
+        ("figures", "prop.svg", SVG.format("<text>events: 0.25</text>").encode(), None),
+        ("figures", "attr.svg", SVG.format('<g n="3"/>').encode(), "small_cell"),
+        ("figures", "ent.svg", b'<!DOCTYPE svg [<!ENTITY a "n=3">]>' + SVG.format("<text>A</text>").encode(), "unsafe_artifact"),
+        ("figures", "pi.svg", b'<?xml version="1.0"?><?note n=3?>' + SVG.format("<text>A</text>").encode(), "unsafe_artifact"),
+        ("figures", "datauri.svg", SVG.format('<a href="data:text/plain;base64,bj0z"><text>A</text></a>').encode(), "unsafe_artifact"),
+        ("figures", "hidden.pdf", _pdf("Summary n=20", hidden="n=3"), "unsafe_artifact"),
+        ("figures", "heat.svg", _imshow(), None),
         ("results", "chart.svg", SVG.format("<text>Summary</text>").encode(), None),
         ("results", "bad.svg", SVG.format("<text>n=3</text>").encode(), "small_cell"),
         ("results", "q.svg", SVG.format('<g data-n="&quot;3&quot;"/>').encode(), "small_cell"),

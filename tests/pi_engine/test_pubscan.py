@@ -595,7 +595,6 @@ def test_sandbox_run_python_publishes_clean_batch_including_code_figure(tmp_path
         "Path('results/summary.md').write_text('# Summary\\nAt hour 0, mean was 0.0, n=20.\\n')\n"
         "Path('figures/chart.svg').write_text('<svg/>')\n"
         "Path('code/clean.svg').write_text('<svg/>')\n"
-        "Path('code/helper.py').write_text('# synthetic\\n')\n"
         'print(\'{"aggregates":{"alpha":{"n":20}}}\')'
     )
     result = dispatch("pe_sandbox_run_python", {"code": code}, _ctx(tmp_path))
@@ -607,7 +606,6 @@ def test_sandbox_run_python_publishes_clean_batch_including_code_figure(tmp_path
         "summary.md",
         "chart.svg",
         "clean.svg",
-        "helper.py",
     }
     assert {Path(p).name for p in result["files"]} == expected
     assert any("/generated/clean.svg" in p for p in result["files"])
