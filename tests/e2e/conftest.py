@@ -1,0 +1,204 @@
+"""Loopback dependencies for the opt-in release browser gate."""
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+import pytest
+
+AUTH_URL = "https://auth.openai.com/authorize?state=easyicu-e2e"
+DEVICE_URL = "https://auth.openai.com/codex/device"
+DEVICE_CODE = "TEST-1234"
+MODEL = "gpt-5-easyicu-e2e"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def pytest_addoption(parser):
+    parser.addoption("--release-v018-artifacts", type=Path)
+
+
+@pytest.fixture
+def artifacts(request):
+    path = request.config.getoption("--release-v018-artifacts")
+    if path is None:
+        pytest.skip(
+            "Opt in with --release-v018-artifacts and the installed Playwright driver"
+        )
+    path = path.resolve()
+    path.mkdir(parents=True, exist_ok=True)
+    return path
+
+
+class ModelHandler(BaseHTTPRequestHandler):
+    def log_message(self, *_args):
+        pass
+
+    def reply(self, status, body):
+        payload = json.dumps(body).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def do_GET(self):
+        if self.path != "/v1/models":
+            self.reply(404, {})
+            return
+        self.reply(200, {"object": "list", "data": [{"id": MODEL, "object": "model"}]})
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if self.path != "/v1/chat/completions" or body.get("model") != MODEL:
+            self.reply(404, {})
+            return
+        self.reply(
+            200, {"choices": [{"message": {"role": "assistant", "content": "OK"}}]}
+        )
+
+
+@pytest.fixture(scope="session")
+def model_server():
+    with ThreadingHTTPServer(("127.0.0.1", 0), ModelHandler) as server:
+        worker = threading.Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}/v1"
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def write_codex(directory):
+    """Stub both CLI login and the App Server login over stdio."""
+    directory.mkdir()
+    executable = directory / "codex"
+    executable.write_text(
+        f"""#!{sys.executable}
+import json, os, sys
+
+if sys.argv[1:2] == ["login"]:
+    print({AUTH_URL!r}, {DEVICE_CODE!r}, sep="\\n", flush=True)
+    sys.stdin.read()
+elif sys.argv[1:] == ["app-server"]:
+    for line in sys.stdin:
+        request = json.loads(line)
+        if "id" not in request:
+            continue
+        method = request["method"]
+        params = request.get("params", {{}})
+        if method == "initialize":
+            result = {{"codexHome": os.environ["CODEX_HOME"]}}
+        elif method == "account/read":
+            result = {{"account": None, "requiresOpenaiAuth": True}}
+        elif method == "account/login/start":
+            result = {{"loginId": "release-e2e", "type": params["type"]}}
+            if params["type"] == "chatgptDeviceCode":
+                result.update(verificationUrl={DEVICE_URL!r}, userCode={DEVICE_CODE!r})
+            else:
+                result.update(authUrl={AUTH_URL!r})
+        elif method == "account/login/cancel":
+            result = {{"status": "canceled"}}
+        else:
+            print(json.dumps({{"id": request["id"], "error": {{"code": -32601, "message": "Not scripted"}}}}), flush=True)
+            continue
+        print(json.dumps({{"id": request["id"], "result": result}}), flush=True)
+else:
+    raise SystemExit(1)
+""",
+        encoding="utf-8",
+    )
+    executable.chmod(0o700)
+
+
+@pytest.fixture(params=["en", "zh"])
+def locale(request):
+    return request.param
+
+
+@pytest.fixture
+def web(artifacts, request, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    inherited = ("RUN_WW3_GUARD", "READ_GUARD_LOG", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
+    env = {key: os.environ[key] for key in inherited if key in os.environ}
+    env.update(
+        HOME=str(home),
+        EASYICU_HOME=str(home),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local" / "share"),
+        TMPDIR=str(tmp_path),
+        PATH="/usr/bin:/bin",
+        OPENBLAS_NUM_THREADS="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONPATH=f"{ROOT / 'src'}:{env['RUN_WW3_GUARD']}:{os.environ.get('PYTHONPATH', '')}",
+    )
+    if request.node.originalname != "test_a4_missing_codex":
+        write_codex(tmp_path / "bin")
+        env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
+    else:
+        # Check actual discovery, including absolute Finder fallback candidates,
+        # before any UI action could accidentally launch a real binary.
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from easyicu.research_agent.providers.codex_app_server import "
+                "resolve_codex_app_server_executable as resolve, CodexAppServerError; "
+                "import os\n"
+                "try: resolve(os.environ)\n"
+                "except CodexAppServerError as error: "
+                "assert error.code == 'codex_auth_executable_missing'\n"
+                "else: raise SystemExit('A real Codex is discoverable on this host')",
+            ],
+            check=True,
+            env=env,
+        )
+    output = (
+        artifacts.parent.parent / f"{artifacts.name}-{request.node.name}.server.log"
+    )
+    with socket.socket() as listener, output.open("w") as log:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        url = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        command = [sys.executable, "-m", "uvicorn", "easyicu.webserver.app:app"]
+        command += ["--fd", str(listener.fileno()), "--no-access-log"]
+        process = subprocess.Popen(
+            command,
+            cwd=ROOT,
+            env=env,
+            pass_fds=(listener.fileno(),),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            print(f"Webserver PID {process.pid}", flush=True)
+            deadline = time.monotonic() + 75
+            while process.poll() is None and time.monotonic() < deadline:
+                try:
+                    with urlopen(f"{url}/api/health", timeout=0.5):
+                        break
+                except (URLError, TimeoutError):
+                    time.sleep(0.1)
+            else:
+                pytest.fail(
+                    f"Uvicorn readiness failed for recorded PID {process.pid}; see {output}"
+                )
+            yield url, env
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
