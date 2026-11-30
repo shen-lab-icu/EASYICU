@@ -107,7 +107,7 @@ def recorded_inputs(protocol, ctx):
     context = to_research_context(record, Path(path), protocol, protocol.question or "")
     context["cohort"]["database"] = protocol.discovery_db
     variables = {v["name"]: v for v in context["variables"]}
-    criteria = []
+    criteria, eligibility = [], []
     applied = record["population"]["criteria"]
     for i, (rule, criterion) in enumerate(
         zip(applied, params.population.criteria, strict=True), 1
@@ -129,10 +129,10 @@ def recorded_inputs(protocol, ctx):
                 else "exclude",
             )
         )
-        defs.setdefault(key, {"window": window | {"basis": "hours_from_icu_admission"}})
-        variables.setdefault(
-            key, dict(name=key, dtype="bool", observed_domain={"is_binary": True})
-        )
+        eligibility.append(dict(
+            name=key, dtype="bool", observed_domain={"is_binary": True},
+            analysis_window=f"icu_admission[{window['start_hours']:g},{window['end_hours']:g}]h",
+        ))
     for key, v in variables.items():
         if v.get("role") == "other":
             v["role"] = classify_variable(key, v["dtype"]).role
@@ -143,4 +143,4 @@ def recorded_inputs(protocol, ctx):
             v["observed_domain"] = {"is_binary": True}
     context["variables"] = list(variables.values())
     context["cohort"]["provenance"]["analysis_unit"] = build["analysis_unit"]
-    return context, criteria
+    return context, criteria, context | {"variables": eligibility}

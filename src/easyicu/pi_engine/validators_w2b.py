@@ -803,10 +803,10 @@ def _trajectory(
             )
 
 
-def _trial(params: _Trial, _ctx: ToolContext) -> ToolResult:
+def _trial(params: _Trial, _ctx: ToolContext, *, eligibility=None) -> ToolResult:
     population = compile_population(
         params.population,
-        params.context,
+        eligibility or params.context,
         time_zero_hours=params.trial.time_zero.hours_after_icu_admission,
     )
     trial = compile_target_trial(params.trial, params.context, population=population)
@@ -1605,11 +1605,11 @@ def review_recorded_trial(ctx, spec=None):
         spec = spec or latest_protocol(ctx)
         if spec is None or spec.target_trial is None:
             return _feedback([_missing(_MISSING_PRODUCERS["target_trial"])])
-        context, criteria = _trial_bind.recorded_inputs(spec, ctx)
+        context, criteria, eligibility = _trial_bind.recorded_inputs(spec, ctx)
         args = _Trial(trial=spec.target_trial, population=PopulationSpec(criteria=criteria), context=context)
         first = spec.population.index_stay == "first"
         with dependence_authority.host_independent_units_scope(lambda _: first or None):
-            return _trial(args, ctx)
+            return _trial(args, ctx, eligibility=type(args.context).model_validate(eligibility))
     except _trial_bind.TRIAL_RECORD_ERRORS:
         return _error("pe_invalid_arguments", "Invalid recorded target trial.")
 

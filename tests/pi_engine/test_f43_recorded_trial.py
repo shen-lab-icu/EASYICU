@@ -365,6 +365,24 @@ def test_clock_descriptor_requires_native_projection(synthetic_trial):
     assert guard.guard_output(payload, ctx)[1] == "blocked"
 
 
+def test_freeze_keeps_eligibility_and_analysis_windows_separate(synthetic_trial):
+    from easyicu.pi_engine.discovery_safeguards import Spec
+    from easyicu.pi_engine.target_trial_binding import recorded_inputs
+
+    ctx, _ = synthetic_trial
+    spec = protocol()
+    spec["covariates"].append(
+        {"key": "rrt", "window": {"start_hours": 0, "end_hours": 3}, "aggregation": "max"}
+    )
+    assert build(ctx, concepts=spec["covariates"])["guard"] == "passed"
+    assert freeze(ctx, spec)["status"] == "ok"
+    context, criteria, eligibility = recorded_inputs(Spec.model_validate(spec), ctx)
+    rrt = next(v for v in context["variables"] if v["name"] == "rrt")
+    assert rrt["analysis_window"] == "icu_admission[0,3]h"
+    assert eligibility["variables"][0]["analysis_window"] == "icu_admission[0,6]h"
+    assert criteria[0]["window"] == BASELINE
+
+
 def test_interrupted_freeze_rechecks_a_rebuilt_table(synthetic_trial):
     ctx, _ = synthetic_trial
     assert build(ctx)["status"] == "ok"
