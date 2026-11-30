@@ -173,6 +173,7 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 key.as_str(),
                 "PATH" | "HOME" | "USERPROFILE" | "HOMEDRIVE" | "HOMEPATH"
                     | "SYSTEMROOT" | "WINDIR" | "LANG" | "LANGUAGE" | "TZ" | "TMPDIR" | "TEMP" | "TMP"
+                    | "APPDATA" | "LOCALAPPDATA" | "COMSPEC" | "PATHEXT"
             ) || key.starts_with("LC_")
         })
     });

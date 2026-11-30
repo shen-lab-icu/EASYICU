@@ -24,13 +24,15 @@ def test_desktop_launch_filters_the_parent_for_both_docker_modes():
         re.S,
     )
     assert flags
+    assert "let key = key.to_ascii_uppercase();" in start
     allowed = set(re.findall(r'"([A-Z]+)"', flags["names"]))
+    windows = {"APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT", "SystemRoot", "windir", "USERPROFILE"}
     parent = {
         "PATH", "HOME", "LC_MESSAGES", "TEMP", "EASYICU_PROD_DATA",
         "EASYICU_PROVIDER", "EASYICU_RUNNER_IMAGE", "DOCKER_HOST", "OPENAI_API_KEY",
-    }
-    kept = {name for name in parent if name in allowed or name.startswith("LC_")}
-    assert kept == {"PATH", "HOME", "LC_MESSAGES", "TEMP"}
+    } | windows
+    kept = {name for name in parent if name.upper() in allowed or name.upper().startswith("LC_")}
+    assert kept == {"PATH", "HOME", "LC_MESSAGES", "TEMP"} | windows
     install = re.sub(r"\s+", "", start)
     assert "letdocker_runtime=matchruntime_config::load(&runtime_dir)" in install
     assert (
