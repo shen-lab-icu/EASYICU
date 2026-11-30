@@ -105,7 +105,7 @@
           <section class="gpi-provider-shell gpi-connect-dialog" role="dialog" aria-modal="true" aria-labelledby="gpi-connect-title" data-gpi-connect-dialog tabindex="-1">
             <header class="gpi-connect-head">
               <div>
-                <h2 id="gpi-connect-title">${options.wizard && !manual ? '1 / 3 · ' : ''}${manual ? tr('Connect a model', '连接模型') : tr('Connect a model to continue', '连接模型后继续')}</h2>
+                <h2 id="gpi-connect-title">${manual ? tr('Connect a model', '连接模型') : tr('Connect a model to continue', '连接模型后继续')}</h2>
                 <p>${esc(tr(reasonEn, reasonZh))}</p>
               </div>
               <button class="gpi-connect-close" type="button" data-gpi-connect-dismiss aria-label="${tr('Close', '关闭')}" ${busy ? 'disabled' : ''}>×</button>

@@ -28,6 +28,8 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -368,6 +370,38 @@ def _has_glob(path: Path, pattern: str) -> bool:
         return next(path.glob(pattern), None) is not None
     except OSError:
         return False
+
+
+def _setup_entries(folder: Path, check: Callable[[Path], bool]) -> Iterator[Path]:
+    with suppress(OSError):
+        if not folder.is_symlink():
+            for path in folder.glob("*"):
+                with suppress(OSError):
+                    if not path.is_symlink() and check(path):
+                        yield path
+
+
+def setup_data_candidates() -> Dict[str, Any]:
+    """Check immediate children of the home folders named in setup."""
+    try:
+        home = Path.home().resolve()
+    except OSError:
+        return {"candidates": []}
+    candidates = []
+    for root in (home, home / "Data", home / "Documents", home / "Downloads"):
+        for path in sorted(_setup_entries(root, Path.is_dir)):
+            if path.name.startswith("."):
+                continue
+            tables = {
+                entry.name.casefold().split(".", 1)[0]
+                for folder in (path, path / "icu", path / "hosp")
+                for entry in _setup_entries(folder, Path.is_file)
+                if entry.name.casefold().endswith((".csv", ".csv.gz", ".parquet"))
+            }
+            matches = [db for db, signature in _CORE_TABLES.items() if db != "miii" and tables.issuperset(signature)]
+            if len(matches) == 1:
+                candidates.append({"path": str(path), "db": _database_label(matches[0])})
+    return {"candidates": candidates}
 
 
 def _detect_database(path: Path) -> str:

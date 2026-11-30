@@ -8,6 +8,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from easyicu.webserver import settings
@@ -51,3 +52,66 @@ def test_new_setup_strings_have_english_and_chinese_values():
     settings_ui = (assets / "screens-settings.js").read_text()
     used = re.findall(r"\bt\('([a-zA-Z]+)'\)", wizard) + re.findall(r"\btext\('([a-zA-Z]+)'\)", settings_ui)
     assert set(used) <= translations.keys()
+
+
+def test_setup_scan_uses_only_listed_folder_signatures(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    demo = tmp_path / "Documents" / "mimic-iv-demo"
+    for relative in ("icu/icustays.csv.gz", "hosp/patients.csv", "hosp/admissions.parquet"):
+        table = demo / relative
+        table.parent.mkdir(parents=True, exist_ok=True)
+        table.touch()  # The suggestion uses names and never opens table contents.
+    (tmp_path / "Downloads" / "mimic-iv-empty").mkdir(parents=True)
+    (tmp_path / "another" / "eicu").mkdir(parents=True)
+    for name in ("patient.csv", "apachepatientresult.csv"):
+        (tmp_path / "another" / "eicu" / name).touch()
+    (tmp_path / "duplicate").symlink_to(demo, target_is_directory=True)
+    (tmp_path / "Data").symlink_to(tmp_path / "another", target_is_directory=True)
+    response = TestClient(app).post("/api/data/setup-candidates", json={})
+    assert response.status_code == 200
+    assert response.json() == {"candidates": [{"path": str(demo), "db": "MIMIC-IV"}]}
+    monkeypatch.setenv("EASYICU_HOSTED", "1")
+    assert TestClient(app).post("/api/data/setup-candidates", json={}).status_code == 403
+
+
+@pytest.mark.parametrize("deny", ["root", "child"])
+def test_setup_scan_skips_unreadable_locations(tmp_path, monkeypatch, deny):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    locked = tmp_path / ("Data" if deny == "root" else "PrivateLocked")
+    locked.mkdir()
+    demo = tmp_path / "Documents" / "mimic-iv-demo"
+    demo.mkdir(parents=True)
+    for name in ("icustays.csv.gz", "patients.csv", "admissions.parquet"):
+        (demo / name).touch()
+    glob, is_symlink = Path.glob, Path.is_symlink
+
+    def guarded_glob(path, pattern):
+        if deny == "root" and path == locked:
+            raise PermissionError
+        return glob(path, pattern)
+
+    def guarded_is_symlink(path):
+        if deny == "child" and path == locked / "icu":
+            raise PermissionError
+        return is_symlink(path)
+
+    monkeypatch.setattr(Path, "glob", guarded_glob)
+    monkeypatch.setattr(Path, "is_symlink", guarded_is_symlink)
+    response = TestClient(app).post("/api/data/setup-candidates")
+    assert response.status_code == 200
+    assert response.json() == {"candidates": [{"path": str(demo), "db": "MIMIC-IV"}]}
+
+
+def test_inference_preference_and_setup_completion_are_independent(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "_CONFIG_PATH", tmp_path / "setup.json")
+    client = TestClient(app)
+    assert client.get("/api/settings").json()["inference_location"] == "online"
+    for malformed in (None, "", [], "on_device"):
+        assert client.post("/api/settings", json={"inference_location": malformed}).status_code == 400
+    saved = client.post("/api/settings", json={"inference_location": "local", "first_run_completed": True}).json()
+    assert saved["inference_location"] == "local"
+    assert saved["ai_enabled"] is False
+    assert settings.load_settings()["inference_location"] == "local"
+    assert client.post("/api/settings/reset").json()["first_run_completed"] is True
+    assert client.post("/api/settings", json={"first_run_completed": False}).json()["first_run_completed"] is False

@@ -539,7 +539,7 @@
     const config = runtime.configuration || {};
     const blockers = runtime.blockers || [];
     return {
-      state, runtime, config, blockers, tr, esc, option,
+      state: MODULES.optional('firstRun')?.providerState(state, config) || state, runtime, config, blockers, tr, esc, option,
       providerPreset, runtimeReady: runtimeReady(), apiResearchReady: apiResearchReady(),
       connectionConfigured: connectionConfigured(), connectionReady: connectionReady(),
       staticPreview: isStaticPreview(),

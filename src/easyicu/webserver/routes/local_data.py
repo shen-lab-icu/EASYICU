@@ -57,6 +57,13 @@ def data_scan(body: Any = Body(None)) -> dict:
     return dataio.scan_path(path or "", body.get("source"))
 
 
+@router.post("/api/data/setup-candidates")
+def data_setup_candidates() -> dict:
+    if hosted.is_hosted():
+        raise HTTPException(status_code=403, detail="local_setup_only")
+    return dataio.setup_data_candidates()
+
+
 @router.post("/api/workspace/summary")
 def workspace_summary(body: Dict[str, Any]) -> dict:
     """Summarise an EasyICU export folder for Patient/Cohort review screens."""

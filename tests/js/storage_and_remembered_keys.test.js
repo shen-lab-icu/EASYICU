@@ -8,6 +8,7 @@ const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 const settle = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
 const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
 const tr = (en, zh) => zh;
+const setupText = key => ({ data_dir: '数据目录', project_dir: '默认项目目录', export_dir: '默认导出文件夹' })[key] || key;
 function storage() {
   const values = new Map();
   return { getItem: key => values.get(key) || null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
@@ -126,7 +127,7 @@ test('Settings lists and deletes remembered credentials using only their IDs', a
   const calls = [];
   let refuse = true;
   const row = { id: 'synthetic-id', provider: 'Synthetic provider', base_url: 'https://fixture.invalid' };
-  const window = { EU_SETTINGS: { about: { deployment: 'desktop' } }, EU_DATABASE_NAMES: { keys: () => [], name: value => value },
+  const window = { EU_FIRST_RUN_TEXT: setupText, EU_SETTINGS: { about: { deployment: 'desktop' } }, EU_DATABASE_NAMES: { keys: () => [], name: value => value },
     sessionStorage: storage(), __euRender() {}, EU_API: {
       loadRememberedProviderKeys: async () => ({ credentials: [row] }),
       deleteRememberedProviderKey: async id => { calls.push(id); if (refuse) throw new Error('系统凭据库已锁定'); return { credentials: [] }; },
@@ -164,7 +165,7 @@ test('an unavailable desktop store disables remembering and explains why', () =>
 });
 
 test('a rejected storage location stays editable and is reported as an error', async () => {
-  const window = { EU_SETTINGS: { data_dir: '/synthetic/old', about: {} },
+  const window = { EU_FIRST_RUN_TEXT: setupText, EU_SETTINGS: { data_dir: '/synthetic/old', about: {} },
     EU_DATABASE_NAMES: { keys: () => [], name: value => value }, sessionStorage: storage(), __euRender() {},
     EU_API: { saveSettings: async () => { throw new Error('没有此文件夹的写入权限。'); } } };
   class FormData { constructor(form) { this.data = form.data; } get(key) { return this.data[key] ?? null; } }
@@ -187,7 +188,7 @@ test('a rejected storage location stays editable and is reported as an error', a
 
 test('Settings saves both paths and returns to the card without a popup', async () => {
   const sent = [];
-  const window = { EU_SETTINGS: { data_dir: '/synthetic/数据<&', project_dir: '/synthetic/项目', about: {} },
+  const window = { EU_FIRST_RUN_TEXT: setupText, EU_SETTINGS: { data_dir: '/synthetic/数据<&', project_dir: '/synthetic/项目', about: {} },
     EU_DATABASE_NAMES: { keys: () => [], name: value => value }, sessionStorage: storage(), location: { hash: '#settings' },
     EU_API: { saveSettings: async patch => { sent.push(JSON.parse(JSON.stringify(patch))); Object.assign(window.EU_SETTINGS, patch); } },
     __euRender() {} };
@@ -220,4 +221,21 @@ test('a project picker uses the latest saved default after leaving Settings', ()
   const context = vm.createContext({ window, localStorage: storage() });
   load('screens-guided-projects.js', context);
   assert.equal(window.EU_GUIDED_PROJECTS.defaultParentDir({ guidedDrafts: { data: { default_parent_dir: '/synthetic/old-projects' } } }), '/synthetic/new-projects');
+});
+
+test('a browser remembers only a valid export registered in this install', () => {
+  const localStorage = storage();
+  const path = '/synthetic/remembered-export';
+  localStorage.setItem('easyicu_last_export_dir', ` ${path} `);
+  let contextConfig;
+  const window = { EU_HTML: { esc }, VIZ_DEMO: {}, EU_VIZ_COHORT: { init() {} }, EU_VIZ_PATIENT: { init() {} },
+    EU_WORKSPACE_REGISTRY: { sources: [] }, EU_VIZ_CONTEXT_OWNER: { init: value => { contextConfig = value; } } };
+  load('screens-viz.js', vm.createContext({ window, localStorage, t: tr, icon: () => '' }));
+  assert.equal(contextConfig.defaultExportPath(), '');
+  window.EU_WORKSPACE_REGISTRY.sources = [{ path, ok: true }];
+  assert.equal(contextConfig.defaultExportPath(), '');
+  window.EU_WORKSPACE_REGISTRY.sources[0].registration_nonce = 'synthetic-registration';
+  assert.equal(contextConfig.defaultExportPath(), path);
+  window.EU_WORKSPACE_REGISTRY.sources[0].ok = false;
+  assert.equal(contextConfig.defaultExportPath(), '');
 });

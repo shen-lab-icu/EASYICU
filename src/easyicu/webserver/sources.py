@@ -374,12 +374,9 @@ def _raw_removed_paths(raw: Dict[str, Any]) -> List[str]:
 
 def _autodiscovery_bases() -> List[Path]:
     settings = settings_store.load_settings()
-    raw_bases = [
-        settings.get("export_dir"),
-        state_paths.user_home() / "easyicu_export",
-        state_paths.exports_root(),
-        state_paths.state_root() / "exports",
-    ]
+    raw_bases = [settings.get("export_dir")]
+    if settings.get("discover_legacy_exports") is True:
+        raw_bases.extend([state_paths.user_home() / "easyicu_export", state_paths.exports_root()])
     bases: List[Path] = []
     seen = set()
     for raw in raw_bases:
@@ -390,8 +387,10 @@ def _autodiscovery_bases() -> List[Path]:
             continue
         try:
             base = base.resolve()
-        except OSError:
-            pass
+            if _path_is_within(str(base), state_paths.state_root() / "exports"):
+                continue
+        except (OSError, RuntimeError):
+            continue
         key = str(base)
         if key in seen:
             continue
@@ -423,6 +422,8 @@ def _autodiscovered_paths(*, planning_metadata_only: bool = False) -> List[str]:
             if not path_allowed(child, instance_owned=True):
                 continue
             try:
+                if _path_is_within(str(child), state_paths.state_root() / "exports"):
+                    continue
                 if child.is_dir() and describe(str(child)).get("ok"):
                     paths.append(str(child))
             except (

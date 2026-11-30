@@ -15,7 +15,7 @@ from typing import Any
 from easyicu.webserver import hosted, state_paths
 
 PATH_KEYS = frozenset({"data_dir", "project_dir"})
-STORAGE_KEYS = PATH_KEYS | {"data_dir_confirmed", "data_dir_history"}
+STORAGE_KEYS = PATH_KEYS | {"data_dir_confirmed", "data_dir_history", "export_dir"}
 
 
 class StorageLocationError(ValueError):
@@ -96,7 +96,7 @@ def prepare_settings_patch(patch: dict[str, Any], current: dict[str, Any]) -> di
                 raise StorageLocationError("storage_managed_by_administrator", "The administrator sets storage locations on this server.")
             if key == "data_dir_history":
                 raise StorageLocationError("storage_history_read_only", "Earlier data locations are kept by EasyICU and cannot be edited.")
-            if key in PATH_KEYS:
+            if key in PATH_KEYS or (key == "export_dir" and patch[key] is not None):
                 result[key] = str(validate_directory(patch[key]))
             elif key == "data_dir_confirmed" and patch[key]:
                 validate_directory(patch.get("data_dir", current["data_dir"]))
