@@ -144,8 +144,8 @@
       nodes += `<rect x="${x2}" y="${box.y}" width="${nodeW}" height="${box.h}" fill="${colorOf.get(group)}" class="dtb-node is-group${dim}" data-dtb-group="${esc(group)}"/>`;
       nodes += `<text x="${x2 + nodeW + 8}" y="${box.y + box.h / 2 + 4}" class="dtb-g${dim}" data-dtb-group="${esc(group)}">${esc(groupName(group))} · ${box.n}</text>`;
     }
-    return `<figure class="dtb-flow" data-dtb-flow tabindex="0">
-      <figcaption>${esc(tr('Table → value field → variable group (number of variables). Press a group to filter the list below.', '表 → 值字段 → 变量分组（变量数）。点击分组可筛选下方列表。'))}</figcaption>
+    return `<figure class="dtb-flow" data-dtb-flow tabindex="0" role="region" aria-labelledby="dtb-flow-caption">
+      <figcaption id="dtb-flow-caption">${esc(tr('Table → value field → variable group (number of variables). Press a group to filter the list below.', '表 → 值字段 → 变量分组（变量数）。点击分组可筛选下方列表。'))}</figcaption>
       <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(tr(`${table.table}: fields and variable groups`, `${table.table}：字段与变量分组`))}" preserveAspectRatio="xMinYMin meet" style="max-height:${Math.min(height, 560)}px">${paths}${nodes}</svg>
     </figure>`;
   }
@@ -182,7 +182,7 @@
   function rowsTable(table) {
     const rows = (table.rows || []).filter(row => (!state.group || groupOf(row.concept) === state.group) && filterMatch(row.concept));
     const field = value => value ? `<span class="mono">${esc(value)}</span>` : `<span class="dtb-muted">${esc(tr('not declared', '未声明'))}</span>`;
-    return `<div class="dtb-scroll" tabindex="0"><table class="dtb-rows">
+    return `<div class="dtb-scroll" tabindex="0" role="region" aria-labelledby="dtb-detail-title dtb-detail-summary"><table class="dtb-rows">
       <thead><tr><th>${esc(tr('Variable', '变量'))}</th><th>${esc(tr('Row selection', '行选择'))}</th><th>${esc(tr('Value', '值'))}</th><th>${esc(tr('Unit', '单位'))}</th><th>${esc(tr('Time', '时间'))}</th><th>${esc(tr('Transformation', '转换'))}</th></tr></thead>
       <tbody>${rows.map(row => `<tr><td>${conceptButton(row.concept)}</td><td>${selection(row)}</td><td>${field(row.value_field)}</td><td>${field(row.unit_field)}</td><td>${field(row.time_field)}</td><td>${row.callback ? `<span class="mono">${esc(row.callback)}</span>` : '<span class="dtb-muted">—</span>'}</td></tr>`).join('')
         || `<tr><td colspan="6" class="dtb-muted">${esc(tr('No variable matches.', '没有匹配的变量。'))}</td></tr>`}</tbody>
@@ -191,14 +191,14 @@
 
   function derivedView(map) {
     const rows = (map.derived || []).filter(row => filterMatch(row.concept));
-    return `<div class="dtb-detail-head"><h3>${esc(tr('Derived from other variables', '由其他变量计算'))}</h3><p>${esc(tr('These variables read no table themselves; their callback computes them from the input variables.', '这些变量本身不读表，由回调根据输入变量计算。'))}</p></div>
-      <div class="dtb-scroll" tabindex="0"><table class="dtb-rows"><thead><tr><th>${esc(tr('Variable', '变量'))}</th><th>${esc(tr('Computed from', '输入变量'))}</th><th>${esc(tr('Transformation', '转换'))}</th></tr></thead>
+    return `<div class="dtb-detail-head"><h3 id="dtb-detail-title">${esc(tr('Derived from other variables', '由其他变量计算'))}</h3><p>${esc(tr('These variables read no table themselves; their callback computes them from the input variables.', '这些变量本身不读表，由回调根据输入变量计算。'))}</p></div>
+      <div class="dtb-scroll" tabindex="0" role="region" aria-labelledby="dtb-detail-title"><table class="dtb-rows"><thead><tr><th>${esc(tr('Variable', '变量'))}</th><th>${esc(tr('Computed from', '输入变量'))}</th><th>${esc(tr('Transformation', '转换'))}</th></tr></thead>
       <tbody>${rows.map(row => `<tr><td>${conceptButton(row.concept)}</td><td><div class="dtb-inputs">${row.inputs.map(input => `<button type="button" class="dtb-input" data-dtb-concept="${esc(input)}">${esc(conceptName(input))}</button>`).join('')}</div></td><td>${row.callback ? `<span class="mono">${esc(row.callback)}</span>` : '<span class="dtb-muted">—</span>'}</td></tr>`).join('')}</tbody></table></div>`;
   }
   function functionView(map) {
     const rows = (map.functions || []).filter(row => filterMatch(row.concept));
-    return `<div class="dtb-detail-head"><h3>${esc(tr('Computed from the stay record', '由住院记录计算'))}</h3><p>${esc(tr('The dictionary names no single table for these; the callback reads the stay record itself, for example the admission and discharge times.', '字典没有为这些变量指定单一的表；回调直接读取住院记录，例如入院和出院时间。'))}</p></div>
-      <div class="dtb-scroll" tabindex="0"><table class="dtb-rows"><thead><tr><th>${esc(tr('Variable', '变量'))}</th><th>${esc(tr('Transformation', '转换'))}</th></tr></thead>
+    return `<div class="dtb-detail-head"><h3 id="dtb-detail-title">${esc(tr('Computed from the stay record', '由住院记录计算'))}</h3><p>${esc(tr('The dictionary names no single table for these; the callback reads the stay record itself, for example the admission and discharge times.', '字典没有为这些变量指定单一的表；回调直接读取住院记录，例如入院和出院时间。'))}</p></div>
+      <div class="dtb-scroll" tabindex="0" role="region" aria-labelledby="dtb-detail-title"><table class="dtb-rows"><thead><tr><th>${esc(tr('Variable', '变量'))}</th><th>${esc(tr('Transformation', '转换'))}</th></tr></thead>
       <tbody>${rows.map(row => `<tr><td>${conceptButton(row.concept)}</td><td><span class="mono">${esc(row.callback || '—')}</span></td></tr>`).join('')}</tbody></table></div>`;
   }
 
@@ -207,8 +207,8 @@
     if (state.table === FUNCTIONS) return functionView(map);
     const table = selectedTable(map);
     if (!table) return `<p class="dtb-muted">${esc(tr('No source table is declared for this database.', '这个数据库没有声明来源表。'))}</p>`;
-    return `<div class="dtb-detail-head"><h3><span class="mono">${esc(table.table)}</span></h3>
-        <p>${esc(tr(`${table.concepts.length} variables read from this table`, `从这张表读取 ${table.concepts.length} 个变量`))}${state.group ? ` · ${esc(groupName(state.group))} <button type="button" class="btn sm ghost" data-dtb-group="">${esc(tr('Show all groups', '显示全部分组'))}</button>` : ''}</p></div>
+    return `<div class="dtb-detail-head"><h3 id="dtb-detail-title"><span class="mono">${esc(table.table)}</span></h3>
+        <p id="dtb-detail-summary">${esc(tr(`${table.concepts.length} variables read from this table`, `从这张表读取 ${table.concepts.length} 个变量`))}${state.group ? ` · ${esc(groupName(state.group))} <button type="button" class="btn sm ghost" data-dtb-group="">${esc(tr('Show all groups', '显示全部分组'))}</button>` : ''}</p></div>
       ${flow(table)}
       ${columnStrip(table)}
       ${rowsTable(table)}`;
