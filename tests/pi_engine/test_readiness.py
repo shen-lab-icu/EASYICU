@@ -129,6 +129,39 @@ def test_flow_finding_blocks_and_replacement_supersedes_it(ctx):
     assert matrix(ctx)["status"] == "analysis_only"
 
 
+def test_definition_validator_blocks_publication_even_after_flow_passes(ctx):
+    manuscript(ctx)
+    observed(ctx, PRIVACY, CLEAN)
+    observed(ctx, EXPORT, COVERAGE)
+    assert matrix(ctx)["status"] == "publication_ready"
+    definitions = dispatch_recorded("pe_validators_definitions", {}, ctx)
+    assert definitions["status"] == "ok"
+    assert any(
+        finding["code"] == "definition_disclosure_missing"
+        and finding["finding_class"] == "integrity"
+        for finding in definitions["data"]["findings"]
+    )
+    assert matrix(ctx)["blocking_gate"] == "scientific_block"
+    dispatch_recorded(SCIENTIFIC, {}, ctx)
+    assert matrix(ctx)["gates"]["scientific_block"] == "blocked"
+    aggregate(ctx)
+    assert matrix(ctx)["gates"]["scientific_block"] == "pending"
+
+
+@pytest.mark.parametrize(
+    ("stage", "code"),
+    [
+        (MANUSCRIPT, "scientific_review_blocked"),
+        (EXPORT, "scientific_review_unavailable"),
+    ],
+)
+def test_scientific_preflight_refusal_blocks_scientific_gate(ctx, stage, code):
+    manuscript(ctx)
+    observed(ctx, stage, status="error", error_code=code)
+    dispatch_recorded(SCIENTIFIC, {}, ctx)
+    assert matrix(ctx)["blocking_gate"] == "scientific_block"
+
+
 @pytest.mark.parametrize(
     "incomplete",
     [

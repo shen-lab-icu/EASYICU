@@ -15,11 +15,13 @@ from .guard import _unique_pairs
 
 READINESS_FILE = "receipts/readiness.json"
 _ANALYSIS = "pe_results_record"
+_DEFINITIONS = "definition_integrity"
 _MANUSCRIPT = "pe_results_write_manuscript"
 _EXPORT = "pe_export_package"
 _GATES = {
     _ANALYSIS: "analysis",
     "pe_validators_flow": "scientific_block",
+    "pe_validators_definitions": _DEFINITIONS,
     "pe_numeric_audit_manuscript": "evidence_checks",
     _MANUSCRIPT: "manuscript",
     "pe_validators_privacy": "artifact_privacy",
@@ -36,8 +38,15 @@ _ANALYSIS_WRITES = (
 )
 
 
-def _matrix(gates: dict[str, str]) -> dict:
-    blocking = next((key for key in _EMPTY if gates[key] == "blocked"), None)
+def _matrix(observations: dict[str, str]) -> dict:
+    gates = {
+        key: "blocked" if value == "refused" else value
+        for key, value in observations.items()
+        if key != _DEFINITIONS
+    }
+    if observations[_DEFINITIONS] == "blocked" or "refused" in observations.values():
+        gates["scientific_block"] = "blocked"
+    blocking = next((key for key, value in gates.items() if value == "blocked"), None)
     if blocking:
         status = "blocked"
     elif gates["analysis"] != "passed":
@@ -57,12 +66,14 @@ def _load(root: Path) -> dict[str, str]:
             raw = handle.read(4097)
         if len(raw) > 4096:
             return _EMPTY.copy()
-        gates = json.loads(raw, object_pairs_hook=_unique_pairs)["gates"]
+        saved = json.loads(raw, object_pairs_hook=_unique_pairs)
+        gates = saved.get("observations", saved["gates"] | {_DEFINITIONS: "pending"})
         if (
             isinstance(gates, dict)
             and gates.keys() == _EMPTY.keys()
             and all(
-                value in ("pending", "passed", "blocked") for value in gates.values()
+                value in ("pending", "passed", "blocked", "refused")
+                for value in gates.values()
             )
         ):
             return gates
@@ -92,6 +103,11 @@ def _audit(data: dict, guard: str) -> str:
 
 def _observed(name: str, result: dict, ctx: ToolContext) -> str:
     guard, data = result.get("guard"), result.get("data")
+    if result.get("error_code") in (
+        "scientific_review_blocked",
+        "scientific_review_unavailable",
+    ):
+        return "refused"
     if guard == "blocked" or result.get("error_code") in (
         "disclosure_incomplete",
         "pdf_render_failed",
@@ -164,5 +180,7 @@ def record_readiness(
 
 def _save(root: Path, gates: dict[str, str]) -> None:
     tools._write_artifact(
-        root, READINESS_FILE, (json.dumps(_matrix(gates)) + "\n").encode()
+        root,
+        READINESS_FILE,
+        (json.dumps(_matrix(gates) | {"observations": gates}) + "\n").encode(),
     )
