@@ -46,7 +46,7 @@ def _matrix(observations: dict[str, str]) -> dict:
     }
     if observations[_DEFINITIONS] == "blocked" or "refused" in observations.values():
         gates["scientific_block"] = "blocked"
-    blocking = next((key for key, value in gates.items() if value == "blocked"), None)
+    blocking = next((key for key in _EMPTY if gates.get(key) == "blocked"), None)
     if blocking:
         status = "blocked"
     elif gates["analysis"] != "passed":
@@ -67,14 +67,12 @@ def _load(root: Path) -> dict[str, str]:
         if len(raw) > 4096:
             return _EMPTY.copy()
         saved = json.loads(raw, object_pairs_hook=_unique_pairs)
-        gates = saved.get("observations", saved["gates"] | {_DEFINITIONS: "pending"})
+        legacy = saved["gates"] | {_DEFINITIONS: "pending"}
+        gates = saved.get("observations", legacy)
         if (
             isinstance(gates, dict)
             and gates.keys() == _EMPTY.keys()
-            and all(
-                value in ("pending", "passed", "blocked", "refused")
-                for value in gates.values()
-            )
+            and set(gates.values()) <= {"pending", "passed", "blocked", "refused"}
         ):
             return gates
     except (*tools._IO_ERRORS, ValueError, KeyError, TypeError, RecursionError):
@@ -102,17 +100,11 @@ def _audit(data: dict, guard: str) -> str:
 
 
 def _observed(name: str, result: dict, ctx: ToolContext) -> str:
-    guard, data, code = (
-        result.get("guard"),
-        result.get("data"),
-        result.get("error_code"),
-    )
+    guard, data = result.get("guard"), result.get("data")
+    code = result.get("error_code")
     if code == "pe_invalid_arguments":
         return "pending"
-    if code in (
-        "scientific_review_blocked",
-        "scientific_review_unavailable",
-    ):
+    if code in {"scientific_review_blocked", "scientific_review_unavailable"}:
         return "refused"
     if guard == "blocked" or code in (
         "disclosure_incomplete",
@@ -128,9 +120,17 @@ def _observed(name: str, result: dict, ctx: ToolContext) -> str:
         return _audit(data, guard)
     if name == _ANALYSIS:
         try:
+            calls = tools.read_analysis(ctx).get("analyses", [])
+            if not isinstance(calls, list) or any(
+                not isinstance(call, dict) for call in calls
+            ):
+                raise ValueError("Invalid analysis-call journal.")
             coverage = tools._analysis_status(tools._read_results(ctx), ctx)
-        except (*tools._IO_ERRORS, ValueError, TypeError, KeyError):
-            return "pending"
+        except Exception:
+            # Readiness projection must preserve the completed producer result.
+            coverage = {"reason": "endpoint_records_unreadable"}
+        if coverage.get("reason") == "endpoint_records_unreadable":
+            data["readiness_note"] = coverage["reason"]
         if coverage.get("analysis_status") in {"completed", "completed_not_estimable"}:
             return "passed"
         return "pending"
@@ -174,7 +174,7 @@ def record_readiness(
         result = dispatch()
         if gate:
             observed = _observed(name, result, ctx)
-            if observed != "pending" or gates[gate] != "blocked":
+            if observed != "pending" or gates[gate] not in {"blocked", "refused"}:
                 gates[gate] = observed
             _save(ctx.workspace, gates)
         if gate or prior != gates:

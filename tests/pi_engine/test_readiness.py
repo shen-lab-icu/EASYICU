@@ -246,6 +246,32 @@ def test_nonprivate_state_is_never_used(ctx, kind):
     assert json.loads(other.read_bytes())["status"] == "manuscript_ready"
 
 
+@pytest.mark.parametrize("position", [0, 1])
+def test_malformed_journal_leaves_analysis_pending(ctx, position):
+    from test_g2_endpoint_coverage import analysis, estimate, freeze
+
+    (ctx.workspace / "receipts").mkdir()
+    freeze(ctx, "response")
+    row = estimate(endpoint_id="response", n=40)
+    analysis(ctx, row)
+    path = ctx.workspace / "receipts/analysis_calls.json"
+    journal = json.loads(path.read_bytes())
+    journal["analyses"].insert(position, None)
+    path.write_text(json.dumps(journal), encoding="utf-8")
+    result = dispatch_recorded(
+        RESULTS,
+        {
+            "question": "Summarize the synthetic contrast",
+            "database": "miiv",
+            "estimates": [row],
+        },
+        ctx,
+    )
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert result["data"]["readiness_note"] == "endpoint_records_unreadable"
+    assert matrix(ctx)["gates"]["analysis"] == "pending"
+
+
 def _render_publication(ctx, monkeypatch):
     import fitz
     from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
@@ -299,9 +325,7 @@ def test_real_manuscript_and_evidence_producers(ctx, monkeypatch):
     _render_publication(ctx, monkeypatch)
 
 
-def test_hosted_readiness_download_refreshes_after_render_failure(
-    tmp_path, monkeypatch
-):
+def test_hosted_readiness_after_render_failure(tmp_path, monkeypatch):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
