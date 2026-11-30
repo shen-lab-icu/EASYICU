@@ -1561,8 +1561,8 @@ def project_pi_replay_event(event, *, live=False, private=False, handle=_new_han
         if key == "tool_name":
             payload[key] = value if value in _EVENT_TOOL_NAMES else "tool"
         elif key == "tool_call_id":
-            if isinstance(value, str) and value.strip():
-                payload[key] = handle("call", value)
+            if isinstance(value, str) and value.strip() and (call := handle("call", value)):
+                payload[key] = call
         elif key in _EVENT_TOKENS:
             if token := _safe_token(value, _EVENT_TOKENS[key]):
                 payload[key] = token

@@ -57,9 +57,12 @@ def test_incomplete_text_never_becomes_a_browser_delta(pieces):
 
 def test_metadata_vocabulary_and_handoff(tmp_path):
     store = PiConversationReplayStore(tmp_path)
-    handle = store.event_handle("pi-demo")
+    turn = {"session_id": "pi-demo", "project_id": "project-demo", "job_id": "message-demo"}
+    store.start_turn(**turn, allowed_actions=[])
+    handle = store.event_handle(turn["session_id"])
     event = tool_end(code="ok", job_id=JOB, owner="fixture owner", is_error="false")
     event.update(at=DIGEST, tool_call_id=f"host-study-extraction-{JOB}", stop_reason="stop")
+    store.append_event(**turn, event=event)
     projected = project_browser_pi_event(event, handle=handle)
     call = projected["tool_call_id"]
     assert call.startswith("call-") and JOB not in call
@@ -69,12 +72,19 @@ def test_metadata_vocabulary_and_handoff(tmp_path):
     event.update(status="ok", code="easyicu_extraction_submitted", is_error=False)
     assert "job_id" not in project_browser_pi_event(event)
     event.update(tool_name="easyicu_start_extraction", tool_call_id=f"host_study_extraction_{JOB}")
+    store.append_event(**turn, event=event)
     projected = project_browser_pi_event(event, handle=handle)
     assert projected["job_id"].startswith("job-") and JOB not in projected["job_id"]
     assert projected["tool_call_id"] != call and JOB not in projected["tool_call_id"]
     start = {**event, "type": "tool_start"}
     assert project_browser_pi_event(start, handle=handle)["tool_call_id"] == projected["tool_call_id"]
-    assert project_browser_pi_event(start, handle=store.event_handle("another-session"))["tool_call_id"] != projected["tool_call_id"]
+    other = {**turn, "session_id": "another-session"}
+    store.start_turn(**other, allowed_actions=[])
+    other_handle = store.event_handle(other["session_id"])
+    assert "tool_call_id" not in project_browser_pi_event(start, handle=other_handle)
+    store.append_event(**other, event=start)
+    assert project_browser_pi_event(start, handle=other_handle)["tool_call_id"] == "call-1"
+    assert projected["tool_call_id"] == "call-2"
     assert submitted_pi_event_job(event) == JOB
 
 

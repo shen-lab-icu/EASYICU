@@ -12,7 +12,8 @@ import pytest
 from easyicu.webserver import study_contexts
 from easyicu.webserver.data_package_review import DataPackageReviewSnapshotStore
 from easyicu.webserver.pi_copilot.contracts import AuthorityBinding, PiCopilotError, PiSessionRecord
-from easyicu.webserver.pi_copilot.projections import project_job, project_pi_replay_event
+from easyicu.webserver.pi_copilot import replay_store
+from easyicu.webserver.pi_copilot.projections import project_browser_pi_event, project_job, project_pi_replay_event
 from easyicu.webserver.pi_copilot.replay_store import PiConversationReplayStore
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 
@@ -94,6 +95,36 @@ def _review_snapshot(*, study_id: str, revision: int) -> dict[str, Any]:
         ).encode("utf-8")
     ).hexdigest()
     return payload
+
+
+def test_call_ordinals_survive_reopen_and_replay_retention(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay_store, "MAX_TURNS", 2)
+    monkeypatch.setattr(replay_store, "MAX_EVENTS_PER_TURN", 2)
+    store = PiConversationReplayStore(tmp_path)
+    scope = {"session_id": "pi-demo", "project_id": "project-demo"}
+    handle = store.event_handle(scope["session_id"])
+    for index in range(3):
+        turn = {**scope, "job_id": f"message-{index}"}
+        store.start_turn(**turn, allowed_actions=[])
+        raw = f"host_study_extraction_fixture_{index}"
+        for event_type in ("tool_start", "tool_progress", "tool_end"):
+            event = {"type": event_type, "tool_call_id": raw}
+            store.append_event(**turn, event=event)
+            assert project_browser_pi_event(event, handle=handle)["tool_call_id"] == f"call-{index + 1}"
+        assert raw not in store._path(scope["session_id"]).read_text()
+
+    reopened = PiConversationReplayStore(tmp_path)
+    assert reopened.snapshot(**scope) == store.snapshot(**scope)
+    page = reopened.snapshot(**scope, limit=1)["turn_page"]
+    assert [event["tool_call_id"] for event in page["items"][0]["events"]] == ["call-3", "call-3"]
+    older = reopened.snapshot(**scope, limit=1, cursor=page["next_cursor"])["turns"][0]
+    assert [event["tool_call_id"] for event in older["events"]] == ["call-2", "call-2"]
+    after_restart = reopened.event_handle(scope["session_id"])
+    assert after_restart("call", raw) == "call-3"
+    assert after_restart("call", "host_study_extraction_fixture_0") is None
+    new = {"type": "tool_end", "tool_call_id": "fixture-next"}
+    reopened.append_event(**turn, event=new)
+    assert project_browser_pi_event(new, handle=after_restart)["tool_call_id"] == "call-4"
 
 
 def test_replay_store_pages_from_latest_without_dropping_earlier_turns(
