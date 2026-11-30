@@ -20,7 +20,7 @@ _PREFIX = "time_anchor:"
 
 
 def normalize_anchor(value: str) -> str:
-    return normalise_time_anchor(value).strip("_")
+    return normalise_time_anchor(value.replace("-", " ").replace("_", " "))
 
 
 def time_anchor_findings(

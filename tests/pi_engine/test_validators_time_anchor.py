@@ -82,6 +82,15 @@ def test_agreeing_anchors_pass(timing, windows):
     assert result["data"]["findings"] == []
 
 
+@pytest.mark.parametrize("origin", ["_admission_", " -\tAdmission_ - "])
+def test_surrounding_separators_preserve_admission_alias(timing, windows, origin):
+    run, _, _ = timing
+    windows["time_anchor:operational_definition"]["origin"] = origin
+    result = run(windows)
+    assert _errors(result) == set()
+    assert result["data"]["findings"] == []
+
+
 @pytest.mark.parametrize("key", list(_VIEWS), ids=list(_VIEWS.values()))
 @pytest.mark.parametrize("blank", [False, True], ids=["absent", "blank"])
 def test_unavailable_view_blocks(timing, windows, key, blank):
