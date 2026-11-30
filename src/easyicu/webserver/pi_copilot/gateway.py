@@ -896,10 +896,11 @@ class PiGatewayClient:
                     # UI progress rendering cannot alter the Pi/scientific
                     # authority result. The final response still arrives.
                     pass
-            if event.get("type") == "tool_start":
-                pending.tool_calls[str(event.get("tool_name"))] = str(
-                    event.get("tool_call_id") or ""
-                )
+            if call_id := event.get("tool_call_id"):
+                if event.get("type") == "tool_start":
+                    pending.tool_calls[str(call_id)] = str(event.get("tool_name"))
+                elif event.get("type") == "tool_end":
+                    pending.tool_calls.pop(str(call_id), None)
             return
         if not isinstance(payload.get("ok"), bool):
             pending.error = PiCopilotError(
@@ -987,7 +988,8 @@ class PiGatewayClient:
         )
         tool_context = pending.tool_context
         session_id = tool_context.session.session_id
-        call_id = pending.tool_calls.pop(tool_name, "")
+        call_id = next((key for key, name in pending.tool_calls.items() if name == tool_name), "")
+        pending.tool_calls.pop(call_id, None)
         gate = getattr(tool_context, "review_gate", None)
         deadline = time.monotonic() + HOST_TOOL_SIDECAR_TIMEOUT_SECONDS - 10
         with self._state_lock:
@@ -1016,7 +1018,7 @@ class PiGatewayClient:
                 return not pending.done.is_set() and time.monotonic() < deadline
 
             if gate and (outcome.result or {}).get("error_code") == REQUIRED:
-                if call_id and gate(
+                if gate(
                     tool_name, call_id, live,
                     lambda result: respond(HostToolOutcome(result=result)),
                 ):

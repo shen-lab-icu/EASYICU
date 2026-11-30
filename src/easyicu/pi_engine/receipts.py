@@ -147,11 +147,12 @@ class RunReceipt:
         atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
-        if name == "pe_spec_freeze" and result["status"] == "ok":
+        data = result.get("data")
+        if name == "pe_spec_freeze" and result.get("status") == "ok" and isinstance(data, dict) and (digest := data.get("sha256")):
             run = self.run
             sources = sorted((k, v) for k, v in run.source.items() if k != "path")
-            plan = [run.run_id, sources, result["data"]["sha256"]]
-            result["data"]["plan_digest"] = canonical_sha256(plan)
+            plan = [run.run_id, sources, digest]
+            data["plan_digest"] = canonical_sha256(plan)
         with self._lock:
             guard = (
                 result.get("guard")

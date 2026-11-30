@@ -3779,25 +3779,31 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         def park_review(tool, call_id, live, release):
                             folder = engine_receipt.run.private_dir
                             card = review.pending(folder, after=review.time()) or {}
+                            def refuse():
+                                with self._lock:
+                                    if job.id not in self._engine_reviews and card.get("digest"):
+                                        review.transact(engine_receipt.run, decision={"action": "cancel", "digest": card["digest"]})
+                                return False
+
                             try:
                                 state = conversation_gateway.request(
                                     "session.state", {"session_id": record.session_id}, timeout=5,
                                 )
                                 messages = project_transcript(state.get("transcript"))
                                 _check_projection_privacy(messages)
-                            except PiCopilotError:
-                                return False
+                            except (OSError, PiCopilotError):
+                                return refuse()
                             with self._lock:
                                 if (
                                     job.id in self._engine_reviews or card.get("tool") != tool
                                     or job.cancel_requested
                                 ):
-                                    return False
+                                    return refuse()
                                 digest = review.save_provider_context(
                                     folder, messages, call_id
                                 )
                                 if not digest:
-                                    return False
+                                    return refuse()
                                 self._engine_reviews[job.id] = (
                                     engine_receipt, active_tool_context, digest,
                                     lambda: live() and not job.cancel_requested, release,

@@ -168,11 +168,13 @@ def transact(ctx, tool=None, args=None, *, decision=None):
 
 
 def save_provider_context(folder, messages, call_id):
-    body = dict(messages=messages, tool_call_id=call_id)
-    digest = canonical_sha256(body)
-    payload = json.dumps(dict(body, digest=digest), ensure_ascii=False).encode()
     with suppress(*_INVALID):
-        if messages and len(payload) <= 262144:
+        if not (isinstance(messages, list) and messages and isinstance(call_id, str) and call_id.strip()):
+            return None
+        body = dict(messages=messages, tool_call_id=call_id)
+        digest = canonical_sha256(body)
+        payload = json.dumps(dict(body, digest=digest), ensure_ascii=False).encode()
+        if len(payload) <= 262144:
             with AnchoredDirectory.open(folder) as directory:
                 directory.replace_bytes(PROVIDER_CONTEXT, payload)
             return digest
