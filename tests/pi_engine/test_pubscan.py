@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -465,7 +466,8 @@ def test_publish_scans_batch(tmp_path, area, name, body, rule):
     if rule:
         with pytest.raises(SandboxPublishBlockedError) as blocked:
             list(_publish(stage, workspace, "synthetic", files, min_cell=15))
-        assert str(blocked.value) == f"{area}/{name}: {rule}"
+        assert blocked.value.rule == rule and name not in str(blocked.value)
+        assert re.fullmatch(rf"{area}/artifact-\d+", blocked.value.artifact)
         assert not workspace.exists()
         assert all(
             (stage / folder / filename).read_bytes() == payload
@@ -491,7 +493,7 @@ def test_publish_rejects_invalid_min_cell(tmp_path, floor, count):
 
     workspace = tmp_path / "workspace"
     with pytest.raises(
-        SandboxPublishBlockedError, match=r"results/floor\.csv: unsafe_artifact"
+        SandboxPublishBlockedError, match=r"^results/artifact-1: unsafe_artifact$"
     ):
         list(
             _publish(
@@ -575,7 +577,9 @@ def test_sandbox_run_python_blocks_unsafe_publication(
     result = dispatch("pe_sandbox_run_python", {"code": code}, _ctx(tmp_path))
     assert result["status"] == "error" and result["guard"] == "blocked"
     assert result["error_code"] == "sandbox_artifact_blocked"
-    assert result["data"] == {"artifact": target, "reason": rule}
+    area = target.split("/")[0]
+    assert result["data"]["reason"] == rule and Path(target).name not in json.dumps(result)
+    assert re.fullmatch(rf"{area}/artifact-\d+", result["data"]["artifact"])
     assert len(result["files"]) == 1 and result["files"][0].endswith("/analysis.py")
     assert not any(list((tmp_path / d).rglob("*.*")) for d in ("results", "figures"))
     assert not list((tmp_path / "code").rglob("generated/*"))
@@ -618,6 +622,8 @@ def test_sandbox_run_python_publishes_clean_batch_including_code_figure(tmp_path
         "results/subject_id.csv",
         "results/2024-01-01.csv",
         "results/api_key.csv",
+        "results/small.csv",
+        "results/artifact-1/x",
         "results/",
         None,
         123,
@@ -645,7 +651,7 @@ def test_repair_rollback_preserves_typed_publish_refusal(tmp_path):
         result["status"] == "error"
         and result["error_code"] == "sandbox_artifact_blocked"
     )
-    assert result["data"] == {"artifact": "code/sneaky.svg", "reason": "small_cell"}
+    assert result["data"] == {"artifact": "code/artifact-1", "reason": "small_cell"}
     script = tmp_path / result["files"][0]
     assert script.read_text(encoding="utf-8") == source
     records = [

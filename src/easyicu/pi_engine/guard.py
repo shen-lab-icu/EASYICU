@@ -747,14 +747,7 @@ def guard_output(
                 if isinstance(reason, str) and reason in _REASONS
                 else "unsafe_artifact",
             }
-            if (
-                isinstance(artifact, str)
-                and len(artifact) <= 420
-                and not _time_val(artifact)
-                and (parts := artifact.split("/"))[0] in {"code", "results", "figures"}
-                and 2 <= len(parts) <= 7
-                and all(safe_file_part(part) for part in parts)
-            ):
+            if isinstance(artifact, str) and re.fullmatch(r"(?:code|results|figures)/artifact-\d{1,3}", artifact):
                 blocked["data"]["artifact"] = artifact
         return blocked, decision
     if status == "error" and code == "sandbox_output_rejected":
@@ -923,6 +916,24 @@ def scan_text_lines(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
     return sorted(hits)
 
 
+def publication_hits(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
+    """Scan published text: normalize quoted, Markdown and signed counts; an explicit zero count is a small cell."""
+    lines = [re.sub(r"([:=]\s*)\+(?=\d)", r"\1", re.sub(r"[\"'`*]", "", s)) for s in lines if isinstance(s, str)]
+    hits = set(scan_text_lines(lines, min_cell=min_cell))
+    zero = (m for s in lines for m in _SMALL_TEXT.finditer(s) if not re.search("missing|excluded", m[0], re.I))
+    if any(int(m[1] or m[2]) == 0 for m in zero):
+        hits.add("small_cell")
+    return sorted(hits)
+
+
+def _decoded(value: str) -> str:
+    for _ in range(6):
+        if (nxt := html.unescape(unquote(value))) == value:
+            return value
+        value = nxt
+    raise ValueError
+
+
 def _png_text(raw: bytes) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
     while p + 12 <= len(raw):
@@ -989,13 +1000,13 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
             t = ""
         out.extend(s for s in (t, el.tail) if s)
         for ak, av in el.attrib.items():
-            an, al = (x := ak.rsplit("}", 1)[-1]), x.lower()
+            an, al, av = (x := ak.rsplit("}", 1)[-1]), x.lower(), _decoded(av)
             if not svg or el in metadata:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
-            elif al in ("id", "class", "title", "desc") or al[:5] in ("data-", "aria-"):
-                if al == "id" and re.fullmatch(r"[mp][0-9a-f]{10}", av):
+            elif al in ("id", "class", "title", "desc", "href") or al[:5] in ("data-", "aria-"):
+                if al in ("id", "href") and re.fullmatch(r"#?[mp][0-9a-f]{10}", av):
                     continue
                 v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
             else:
@@ -1060,12 +1071,13 @@ def scan_figure_file(
             import pymupdf
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
-                if doc.is_repaired or doc.needs_pass or not len(doc):
+                attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
+                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached:
                     raise ValueError
                 lines = _pdf_lines(doc)
     except Exception:
         return ["unsafe_artifact"]
-    return scan_text_lines(lines, min_cell=min_cell)
+    return publication_hits(lines, min_cell=min_cell)
 
 
 def guard_figure_file(path, *, min_cell: int = 10) -> tuple[dict, GuardStatus]:

@@ -1,0 +1,122 @@
+"""X165 fix round: reviewer probes for the sandbox publication scan (synthetic fixtures only)."""
+
+import json
+import re
+from pathlib import Path
+
+import pymupdf
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
+from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _artifacts, _prepare_stage, _publish
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{}</svg>'
+
+
+def _pdf(text: str, attach: bool = False) -> bytes:
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((72, 72), text)
+    if attach:
+        doc.embfile_add("fixture.txt", b"synthetic n=3")
+    raw = doc.tobytes()
+    doc.close()
+    return raw
+
+
+def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
+    stage = tmp_path / "stage"
+    path = stage / area / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    try:
+        list(_publish(stage, tmp_path / "ws", "syn", [(area, Path(name))], min_cell=10))
+    except SandboxPublishBlockedError as exc:
+        assert exc.artifact == f"{area}/artifact-1" and name not in str(exc)
+        return exc.rule
+    return None
+
+
+@pytest.mark.parametrize(
+    ("area", "name", "body", "rule"),
+    [
+        ("code", "sub/chart.svg.txt", SVG.format("<text>n=3</text>").encode(), "small_cell"),
+        ("code", "chart.pdf.txt", _pdf("n=3"), "small_cell"),
+        ("code", "blob.bin", b"synthetic", "unsafe_artifact"),
+        ("code", "notes.txt", b"count: 3\n", "small_cell"),
+        ("code", "helper.py", b"# synthetic helper\n", None),
+        ("results", "chart.svg", SVG.format("<text>Summary</text>").encode(), None),
+        ("results", "bad.svg", SVG.format("<text>n=3</text>").encode(), "small_cell"),
+        ("results", "q.svg", SVG.format('<g data-n="&quot;3&quot;"/>').encode(), "small_cell"),
+        ("results", "p.svg", SVG.format('<g aria-label="n%3D3"/>').encode(), "small_cell"),
+        ("results", "h.svg", SVG.format('<a href="#n=3"><text>A</text></a>').encode(), "small_cell"),
+        ("results", "x.svg", SVG.format('<a xlink:href="#n%3D3"><text>A</text></a>').encode(), "small_cell"),
+        ("results", "z.svg", SVG.format('<g data-n="&#48;"/>').encode(), "small_cell"),
+        ("figures", "z2.svg", SVG.format("<text>count: 0</text>").encode(), "small_cell"),
+        ("figures", "zero.pdf", _pdf("count: 0"), "small_cell"),
+        ("figures", "att.pdf", _pdf("n=20", attach=True), "unsafe_artifact"),
+        ("figures", "ok.pdf", _pdf("Summary n=20"), None),
+        ("results", "signed.txt", b"count: +0\n", "small_cell"),
+        ("results", "bold.md", b"# Summary\n**count:** 0\n", "small_cell"),
+        ("results", "code.md", b"# Summary\n`count`: `0`\n", "small_cell"),
+        ("results", "json.md", b'{"n": "+0"}\n', "small_cell"),
+        ("results", "benign.md", b"# Summary\nAt hour 0, mean was 0.0 (IQR 0-2), n=20.\n", None),
+        ("results", "t1.json", b'{"admit_time_n_count":45658}', "timestamp_blocked"),
+        ("results", "t2.json", b'{"ADMIT_TIME_COUNT_N":45658}', "timestamp_blocked"),
+        ("results", "t3.txt", b"ADMIT_TIME_COUNT_N=45658\n", "timestamp_blocked"),
+        ("results", "dur.json", b'{"time_hours_n":20}', None),
+        ("results", "mix1.csv", b"time_hours_events_count,mean\n25,1.2\n", None),
+        ("results", "mix2.csv", b"time_hours_records_n,mean\n25,1.2\n", None),
+        ("figures", "mk.svg", SVG.format('<use xlink:href="#m0123456789"/><text>Summary</text>').encode(), None),
+        ("figures", "miss.svg", SVG.format('<g data-missing="0" data-n="20"/>').encode(), None),
+    ],
+)
+def test_publication_probe(tmp_path, area, name, body, rule):
+    assert _scan(tmp_path, area, name, body) == rule
+
+
+def test_structural_refusal_keeps_opaque_token(tmp_path):
+    stage = tmp_path / "stage"
+    stage.mkdir()
+    _prepare_stage(stage)
+    (stage / "results" / "report.csv").symlink_to(stage / "results" / "missing.csv")
+    with pytest.raises(SandboxPublishBlockedError) as blocked:
+        _artifacts(stage)
+    assert (blocked.value.artifact, blocked.value.rule) == ("results/artifact-1", "unsafe_artifact")
+
+
+def _ctx(tmp_path: Path) -> ToolContext:
+    (tmp_path / "tables").mkdir(exist_ok=True)
+    return ToolContext("session", "run", tmp_path, {}, EngineConfig(engine="pi", min_cell=15), tmp_path / "guard.jsonl")
+
+
+@pytest.mark.parametrize(
+    ("target", "body", "secret"),
+    [
+        ("results/nested/mean_3.71.csv", "group,n\nalpha,3\n", "3.71"),
+        ("results/report.subject_id.SYN12345.json", '{"subject_id":"SYN12345"}', "SYN12345"),
+        ("code/sub/chart.svg.txt", "<svg><text>n=3</text></svg>", "chart"),
+    ],
+)
+def test_dispatch_refusal_never_echoes_filename(tmp_path, target, body, secret):
+    code = (
+        "from pathlib import Path\n"
+        f"p = Path({target!r}); p.parent.mkdir(parents=True, exist_ok=True); p.write_text({body!r})\n"
+        'print(\'{"aggregates":{"alpha":{"n":20}}}\')'
+    )
+    result = dispatch("pe_sandbox_run_python", {"code": code}, _ctx(tmp_path))
+    assert result["status"] == "error" and result["error_code"] == "sandbox_artifact_blocked"
+    assert secret not in json.dumps(result)
+    assert re.fullmatch(r"(code|results)/artifact-\d+", result["data"].get("artifact", "results/artifact-1"))
+    assert not list((tmp_path / "results").rglob("*.*")) and not list((tmp_path / "code").rglob("generated/*"))
+
+
+def test_dispatch_publishes_results_figure(tmp_path):
+    code = (
+        "from pathlib import Path\n"
+        "Path('results/chart.svg').write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Summary</text></svg>')\n"
+        'print(\'{"aggregates":{"alpha":{"n":20}}}\')'
+    )
+    result = dispatch("pe_sandbox_run_python", {"code": code}, _ctx(tmp_path))
+    assert result["status"] == "ok" and any(p.endswith("/chart.svg") for p in result["files"])

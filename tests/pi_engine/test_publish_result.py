@@ -22,7 +22,7 @@ def test_publish_result_respects_configured_floor(tmp_path, count):
         assert result["error_code"] == "sandbox_artifact_blocked"
         assert result["guard"] == "blocked"
         assert result["data"] == {
-            "artifact": "results/groups.csv",
+            "artifact": "results/artifact-2",
             "reason": "small_cell",
         }
         assert published == [] and len(result["files"]) == 1
