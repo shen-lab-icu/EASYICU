@@ -20,6 +20,7 @@ evidence, the release remains blocked or its scope and claims must be reduced.
 - [ ] Run the supported Python and operating-system matrix.
 - [ ] Run one full exact-head CI against the frozen candidate and retain its URL
       or exported result. Focused tests do not satisfy this gate.
+- [ ] Publish no tag until `release_e2e` is green on both macOS and Windows for the exact release SHA and a person on a real Mac has ticked all applicable HUMAN steps in [RELEASE_QA.md](release/RELEASE_QA.md); attach the completed tick sheet to the release record.
 - [ ] Dev9 final aggregate: batch in-scope merges first, then dispatch CI once
       with `checkpoint_reason: final_aggregate_merge` for the exact aggregate
       SHA, and retain that run URL in the release record. A green `nightly`
