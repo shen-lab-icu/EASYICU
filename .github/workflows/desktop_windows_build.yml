@@ -111,16 +111,26 @@ jobs:
       # Cargo.lock without moving any existing pin, then upload both locks for review.
       - name: Add the updater crates to Cargo.lock (dispatch only)
         if: ${{ github.event_name == 'workflow_dispatch' }}
-        working-directory: desktop/src-tauri
         run: |
           mkdir -p "$RUNNER_TEMP/cargo-lock"
-          cp Cargo.lock "$RUNNER_TEMP/cargo-lock/Cargo.lock.before"
+          cp desktop/src-tauri/Cargo.lock "$RUNNER_TEMP/cargo-lock/Cargo.lock.before"
           cargo --version
-          cargo update --workspace
-          git diff --stat -- Cargo.lock
-          cp Cargo.lock "$RUNNER_TEMP/cargo-lock/Cargo.lock"
-      - name: Upload the refreshed Cargo.lock
+          python -I desktop/scripts/x36_minimal_lock.py "$RUNNER_TEMP/cargo-lock"
+          git diff --stat -- desktop/src-tauri/Cargo.lock
+          cp desktop/src-tauri/Cargo.lock "$RUNNER_TEMP/cargo-lock/Cargo.lock"
+      - name: Compile-check the updater code against that lock (dispatch only)
         if: ${{ github.event_name == 'workflow_dispatch' }}
+        continue-on-error: true
+        working-directory: desktop/src-tauri
+        run: |
+          set -o pipefail
+          # tauri-build checks that bundle resources exist; the real build stages them.
+          mkdir -p resources/backend resources/node resources/codex
+          [ -e resources/NODE_LICENSE ] || touch resources/NODE_LICENSE
+          [ -e p ] || touch p
+          cargo check --locked 2>&1 | tail -n 60 | tee "$RUNNER_TEMP/cargo-lock/cargo-check.log"
+      - name: Upload the refreshed Cargo.lock
+        if: ${{ always() && github.event_name == 'workflow_dispatch' }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: x36-cargo-lock

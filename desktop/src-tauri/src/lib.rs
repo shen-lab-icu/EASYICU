@@ -2,7 +2,8 @@ use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::process::{ChildStdin, Command, Stdio};
+use std::sync::{mpsc, Mutex};
 use std::time::{Duration, Instant};
 
 use tauri::{Manager, RunEvent, Url};
@@ -14,12 +15,30 @@ use uuid::Uuid;
 mod windows;
 
 mod runtime_config;
+mod update;
 
 const DESKTOP_TOKEN_ENV: &str = "EASYICU_DESKTOP_SESSION_TOKEN";
 const DOCKER_CONFIG_ERROR_JS: &str = "if (typeof window.easyicuDesktopStatus === 'function') { window.easyicuDesktopStatus('error', 'Docker 运行配置无效或不可读取，请检查 EasyICU 的 runtime/docker-runner.conf 后重新启动。'); }";
 const READY_TIMEOUT: Duration = Duration::from_secs(120);
+const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+const BACKEND_PARENT_ARG: &str = "--easyicu-backend-parent";
 
-struct BackendProcess(Mutex<Option<CommandChild>>);
+struct BackendProcess(Mutex<Option<RunningBackend>>);
+struct RunningBackend {
+    _child: CommandChild,
+    parent_pipe: Option<ChildStdin>,
+    terminated: mpsc::Receiver<()>,
+}
+
+struct BackendLaunch {
+    state_dir: PathBuf,
+    runtime_dir: PathBuf,
+    log_path: PathBuf,
+    node: PathBuf,
+    backend: PathBuf,
+    docker_runtime: Option<runtime_config::DockerRuntime>,
+}
+
 struct DockerConfigError;
 
 fn available_loopback_port() -> Result<u16, String> {
@@ -51,6 +70,17 @@ fn health_check(port: u16, token: &str) -> bool {
     };
     let status = String::from_utf8_lossy(&response[..size]);
     status.starts_with("HTTP/1.1 200") || status.starts_with("HTTP/1.0 200")
+}
+
+fn wait_for_backend(port: u16, token: &str) -> bool {
+    let deadline = Instant::now() + READY_TIMEOUT;
+    while Instant::now() < deadline {
+        if health_check(port, token) {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    false
 }
 
 fn node_binary(resource_dir: &Path) -> Result<PathBuf, String> {
@@ -89,13 +119,15 @@ fn backend_binary(resource_dir: &Path) -> Result<PathBuf, String> {
 fn log_sidecar_events(
     mut receiver: tauri::async_runtime::Receiver<CommandEvent>,
     log_path: PathBuf,
+    terminated: mpsc::Sender<()>,
 ) {
     tauri::async_runtime::spawn(async move {
-        let Ok(mut log) = OpenOptions::new().create(true).append(true).open(log_path) else {
-            while receiver.recv().await.is_some() {}
-            return;
-        };
+        let mut log = OpenOptions::new().create(true).append(true).open(log_path).ok();
         while let Some(event) = receiver.recv().await {
+            if matches!(&event, CommandEvent::Terminated(_)) {
+                let _ = terminated.send(());
+            }
+            let Some(log) = log.as_mut() else { continue };
             match event {
                 CommandEvent::Stdout(bytes) | CommandEvent::Stderr(bytes) => {
                     let _ = log.write_all(&bytes);
@@ -118,9 +150,7 @@ fn log_sidecar_events(
     });
 }
 
-fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let port = available_loopback_port()?;
-    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+fn backend_launch(app: &tauri::AppHandle) -> Result<Option<BackendLaunch>, Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let app_data = windows::data_root()?;
     #[cfg(not(windows))]
@@ -144,59 +174,116 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.eval(DOCKER_CONFIG_ERROR_JS);
             }
-            return Ok(());
+            return Ok(None);
         }
     };
     let resource_dir = app.path().resource_dir()?;
-    let node = node_binary(&resource_dir)?;
-    let backend = backend_binary(&resource_dir)?;
+    Ok(Some(BackendLaunch {
+        state_dir,
+        runtime_dir,
+        log_path: log_dir.join("desktop-backend.log"),
+        node: node_binary(&resource_dir)?,
+        backend: backend_binary(&resource_dir)?,
+        docker_runtime,
+    }))
+}
+
+fn start_backend_parent() -> std::io::Result<(u32, ChildStdin)> {
+    // Closing this pipe exits the helper, triggering the sidecar's existing
+    // parent watcher and Uvicorn shutdown on both Windows and macOS.
+    let mut parent = Command::new(std::env::current_exe()?)
+        .arg(BACKEND_PARENT_ARG)
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let pid = parent.id();
+    let pipe = parent.stdin.take().expect("backend parent stdin is piped");
+    // Reap the helper so the watcher observes exit even on Unix.
+    std::thread::spawn(move || {
+        let _ = parent.wait();
+    });
+    Ok((pid, pipe))
+}
+
+fn spawn_backend(
+    app: &tauri::AppHandle,
+    port: u16,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let launch = app.state::<BackendLaunch>();
+    let process = app.state::<BackendProcess>();
+    let mut running = process.0.lock().map_err(|_| "backend process lock poisoned")?;
+    if running.is_some() {
+        return Err("backend already started".into());
+    }
+    let (parent_pid, parent_pipe) = start_backend_parent()?;
 
     let command = app
         .shell()
-        .command(backend)
+        .command(launch.backend.as_path())
         .args([
             "--port".to_string(),
             port.to_string(),
             "--state-dir".to_string(),
-            state_dir.to_string_lossy().into_owned(),
+            launch.state_dir.to_string_lossy().into_owned(),
             "--runtime-dir".to_string(),
-            runtime_dir.to_string_lossy().into_owned(),
+            launch.runtime_dir.to_string_lossy().into_owned(),
             "--parent-pid".to_string(),
-            std::process::id().to_string(),
+            parent_pid.to_string(),
             "--node-bin".to_string(),
-            node.to_string_lossy().into_owned(),
+            launch.node.to_string_lossy().into_owned(),
         ])
-        .env(DESKTOP_TOKEN_ENV, &token);
-    let command = if let Some(runtime) = docker_runtime {
-        command.env_clear().envs(runtime_config::child_environment(
-            &runtime,
-            std::env::vars_os(),
-        )).env(DESKTOP_TOKEN_ENV, &token)
+        .env(DESKTOP_TOKEN_ENV, token);
+    let command = if let Some(runtime) = &launch.docker_runtime {
+        command
+            .env_clear()
+            .envs(runtime_config::child_environment(runtime, std::env::vars_os()))
+            .env(DESKTOP_TOKEN_ENV, token)
     } else {
         command
     };
     #[cfg(windows)]
     let command = command.env("PYTHONDONTWRITEBYTECODE", "1");
     let (receiver, child) = command.spawn()?;
-    app.manage(BackendProcess(Mutex::new(Some(child))));
-    log_sidecar_events(receiver, log_dir.join("desktop-backend.log"));
+    let (notify, terminated) = mpsc::channel();
+    *running = Some(RunningBackend {
+        _child: child,
+        parent_pipe: Some(parent_pipe),
+        terminated,
+    });
+    log_sidecar_events(receiver, launch.log_path.clone(), notify);
+
+    Ok(())
+}
+
+fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let port = available_loopback_port()?;
+    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    update::grant_access(app, port)?;
+    let Some(launch) = backend_launch(app.handle())? else {
+        return Ok(());
+    };
+    app.manage(launch);
+    app.manage(BackendProcess(Mutex::new(None)));
+    spawn_backend(app.handle(), port, &token)?;
+    app.manage(update::BackendAddress {
+        port,
+        token: token.clone(),
+    });
 
     let window = app
         .get_webview_window("main")
         .ok_or("EasyICU main window was not created")?;
     std::thread::spawn(move || {
-        let deadline = Instant::now() + READY_TIMEOUT;
-        while Instant::now() < deadline {
-            if health_check(port, &token) {
-                let url = format!("http://127.0.0.1:{port}/?desktop_token={token}");
-                if let Ok(parsed) = Url::parse(&url) {
-                    if window.navigate(parsed).is_ok() {
-                        return;
-                    }
+        if wait_for_backend(port, &token) {
+            let url = format!("http://127.0.0.1:{port}/?desktop_token={token}");
+            if let Ok(parsed) = Url::parse(&url) {
+                if window.navigate(parsed).is_ok() {
+                    return;
                 }
-                break;
             }
-            std::thread::sleep(Duration::from_millis(250));
         }
         let _ = window.eval(
             "window.easyicuDesktopStatus('error', '本地服务启动失败。请查看 EasyICU 日志后重试。')",
@@ -205,18 +292,37 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-fn stop_backend(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<BackendProcess>() {
-        if let Ok(mut guard) = state.0.lock() {
-            if let Some(child) = guard.take() {
-                let _ = child.kill();
-            }
-        }
+fn stop_backend(app: &tauri::AppHandle) -> Result<(), &'static str> {
+    let Some(state) = app.try_state::<BackendProcess>() else {
+        return Ok(());
+    };
+    let mut running = state.0.lock().map_err(|_| "backend-stop-failed")?;
+    if let Some(process) = running.as_mut() {
+        drop(process.parent_pipe.take());
+        process
+            .terminated
+            .recv_timeout(STOP_TIMEOUT)
+            .map_err(|_| "backend-stop-failed")?;
+        *running = None;
     }
+    Ok(())
+}
+
+fn restore_backend(app: &tauri::AppHandle) -> Result<(), &'static str> {
+    let address = app.state::<update::BackendAddress>();
+    spawn_backend(app, address.port, &address.token).map_err(|_| "backend-restore-failed")?;
+    if !wait_for_backend(address.port, &address.token) {
+        return Err("backend-restore-failed");
+    }
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new(BACKEND_PARENT_ARG)) {
+        let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+        return;
+    }
     #[cfg(windows)]
     if std::env::args_os().any(|arg| arg == "--smoke-test") {
         match windows::smoke_test() {
@@ -231,6 +337,9 @@ pub fn run() {
     windows::configure_webview_data().expect("cannot create the Windows WebView data directory");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .invoke_handler(tauri::generate_handler![update::install_update])
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && webview.try_state::<DockerConfigError>().is_some()
@@ -246,7 +355,9 @@ pub fn run() {
         .expect("error while building EasyICU Desktop");
 
     app.run(|app_handle, event| match event {
-        RunEvent::Exit | RunEvent::ExitRequested { .. } => stop_backend(app_handle),
+        RunEvent::Exit => {
+            let _ = stop_backend(app_handle);
+        }
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => {
             if let Some(window) = app_handle.get_webview_window("main") {
