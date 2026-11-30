@@ -7037,6 +7037,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             or latest_conversation_turn
             or replay.get("multi_database_batches")
         )
+        transcript = project_transcript(
+            state.get("transcript"),
+            handle=self.replay_store.event_handle(record.session_id, project_id=str(record.project_id)),
+        )
+        page = state.get("transcript_page")
+        transcript_page = dict(page) if isinstance(page, Mapping) else {}
+        if "items" in transcript_page:
+            transcript_page["items"] = transcript
         return {
             "session_id": record.session_id,
             "project_id": record.project_id,
@@ -7066,7 +7074,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # mean something to the model or a developer never reach the
             # browser, and therefore never reach the next-step buttons the
             # front end parses out of this same text.
-            "transcript": project_transcript(state.get("transcript")),
+            "transcript": transcript,
             "reply_continuation": project_recovery_state(self, record, state),
             "quick_answer_offer_retry_available": (
                 record.agent_mode == "research"
@@ -7086,11 +7094,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # Mined ideas await the researcher's choice: no automatic plan.
             "idea_exploration_open": include_replay
             and self._idea_exploration_open(record, replay_turns),
-            "transcript_page": (
-                dict(state.get("transcript_page") or {})
-                if isinstance(state.get("transcript_page"), Mapping)
-                else {}
-            ),
+            "transcript_page": transcript_page,
             "shell_usage": (
                 dict(state.get("shell_usage") or {})
                 if isinstance(state.get("shell_usage"), Mapping)

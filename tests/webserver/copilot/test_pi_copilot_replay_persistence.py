@@ -103,6 +103,9 @@ def test_call_ordinals_survive_reopen_and_replay_retention(tmp_path, monkeypatch
     store = PiConversationReplayStore(tmp_path)
     scope = {"session_id": "pi-demo", "project_id": "project-demo"}
     handle = store.event_handle(scope["session_id"])
+    with pytest.raises(PiCopilotError, match="was not initialized"):
+        store.append_event(**scope, job_id="missing", event={"type": "tool_start", "tool_call_id": "missing-fixture"})
+    assert handle("call", "missing-fixture") is None
     for index in range(3):
         turn = {**scope, "job_id": f"message-{index}"}
         store.start_turn(**turn, allowed_actions=[])
@@ -125,6 +128,19 @@ def test_call_ordinals_survive_reopen_and_replay_retention(tmp_path, monkeypatch
     new = {"type": "tool_end", "tool_call_id": "fixture-next"}
     reopened.append_event(**turn, event=new)
     assert project_browser_pi_event(new, handle=after_restart)["tool_call_id"] == "call-4"
+
+
+def test_call_lookup_rejects_wrong_scope_and_corrupt_replay(tmp_path):
+    store = PiConversationReplayStore(tmp_path)
+    scope = {"session_id": "pi-demo", "project_id": "project-demo"}
+    store.start_turn(**scope, job_id="message-demo", allowed_actions=[])
+    with pytest.raises(PiCopilotError, match="belongs to another"):
+        store.event_handle(scope["session_id"], project_id="other-project")("call", "fixture")
+    path = store._path(scope["session_id"])
+    for invalid in (b"{", b"\xff"):
+        path.write_bytes(invalid)
+        with pytest.raises(PiCopilotError, match="invalid JSON"):
+            store.event_handle(**scope)("call", "fixture")
 
 
 def test_replay_store_pages_from_latest_without_dropping_earlier_turns(
@@ -667,6 +683,40 @@ def test_service_forwards_transcript_cursor_and_pages_replay(tmp_path: Path) -> 
         "message-001"
     ]
     assert public["conversation_replay"]["turn_page"]["next_cursor"] == "1"
+
+
+@pytest.mark.parametrize("include_replay", [True, False])
+def test_public_session_uses_replay_handles_in_transcript_and_page(tmp_path, include_replay):
+    gateway = _Gateway(tmp_path)
+    store = PiConversationReplayStore(tmp_path / "replay")
+    record = PiSessionRecord(session_id="pi-demo", project_id="project-demo")
+    scope = {"session_id": record.session_id, "project_id": str(record.project_id)}
+    turn = {**scope, "job_id": "message-demo"}
+    raw = "host_study_extraction_9b80fa4c2031"
+    store.start_turn(**turn, allowed_actions=[])
+    store.append_event(**turn, event={"type": "tool_end", "tool_call_id": raw})
+    call = {"type": "tool_call", "tool_call_id": raw}
+    receipt = {"type": "tool_result", "tool_call_id": raw, "status": "ok"}
+    rows = [
+        {"role": "assistant", "content": [call]},
+        {"role": "tool", "content": [
+            receipt, *[{**receipt, "tool_call_id": value} for value in ("unrecorded-fixture", " ", None, [])],
+        ]},
+    ]
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway,
+                               replay_store=PiConversationReplayStore(store.root))
+    public = service._public_session(record, include_replay=include_replay, gateway_state={
+        "transcript": rows, "transcript_page": {"items": rows, "total": 2},
+    })
+    transcript = public["transcript"]
+    assert public["transcript_page"] == {"items": transcript, "total": 2}
+    assert transcript[0]["content"] == [{**call, "tool_call_id": "call-1"}]
+    assert transcript[1]["content"] == [{**receipt, "tool_call_id": "call-1"}] + [
+        {"type": "tool_result", "status": "ok"},
+    ] * 4
+    assert raw not in json.dumps(public) and "unrecorded-fixture" not in json.dumps(public)
+    if include_replay:
+        assert public["conversation_replay"]["turns"][0]["events"][0]["tool_call_id"] == "call-1"
 
 
 def test_failed_job_display_overlay_is_project_bound_and_does_not_change_replay(

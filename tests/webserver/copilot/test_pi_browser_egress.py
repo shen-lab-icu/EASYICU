@@ -33,7 +33,7 @@ def tool_end(**fields):
     "fixture/private", "~/fixture/private", r"C:\fixture\private",
     ".fixture/private", "fixture/.private", "fixture/../private", "fixture//private",
     "fixture/@private", "fixture/+private", "fixture/%private", "fixture/$private",
-    "fixture/", "@fixture/+", "fixture\\@private", "P/F@private",
+    "fixture/", "@fixture/+", "fixture\\@private", "fixture/。private", "P/F@private",
 ])
 def test_completed_text_uses_terminal_policy(unsafe):
     text = f"Lactate cohort. {unsafe}\n| Outcome | n |\n|---|---:|\n| ICU-free days | 20 |"
@@ -214,7 +214,7 @@ def test_malformed_and_blank_event_metadata(bad):
     (["before fixture/pri", "vate after"], ["before ", " after"]),
     (["before " + DIGEST[:32], DIGEST[32:] + " after"], ["before ", " after"]),
     (["mg/kg/min, mL/kg/h, mcg/kg/min, mmol/L, PaO2/FiO2, SpO2/FiO2, P/F, S/F, cmH2O, mmHg, 24h/48h, and/or."], None),
-    (["(P/F) **mmol/L** `and/or`"], None),
+    (["(P/F) **mmol/L** `and/or` S/F。"], None),
 ])
 def test_assistant_blocks_preserve_safe_characters_and_boundaries(blocks, expected):
     expected = blocks if expected is None else expected

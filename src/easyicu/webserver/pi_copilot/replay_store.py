@@ -80,7 +80,7 @@ class PiConversationReplayStore:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return self._empty(session_id, project_id or "")
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise PiCopilotError(
                 "pi_replay_store_invalid",
                 "The Copilot conversation replay is invalid JSON.",
@@ -379,9 +379,8 @@ class PiConversationReplayStore:
             key = projected.get("tool_call_id")
             if key:
                 calls = self._index_calls(payload)
-                if key not in calls:
-                    payload["call_count"] += 1
-                ordinal = projected["call_ordinal"] = calls.get(key, payload["call_count"])
+                ordinal = projected["call_ordinal"] = calls.get(key, payload["call_count"] + 1)
+                payload["call_count"] = max(payload["call_count"], ordinal)
             turn["events"] = (list(turn.get("events") or []) + [projected])[
                 -MAX_EVENTS_PER_TURN:
             ]
@@ -589,9 +588,8 @@ class PiConversationReplayStore:
                     continue
                 if type(ordinal) is not int or not 0 < ordinal <= count:
                     key = _call_key(key)
-                    if key not in calls:
-                        count += 1
-                    ordinal = calls.get(key, count)
+                    ordinal = calls.get(key, count + 1)
+                    count = max(count, ordinal)
                     event.update(tool_call_id=key, call_ordinal=ordinal)
                 calls[key] = ordinal
         payload["call_count"] = count
@@ -610,12 +608,9 @@ class PiConversationReplayStore:
                     live_key, ordinal = self._live_calls.get(session_id, ("", 0))
                     if live_key == key:
                         return f"call-{ordinal}"
-                    numbers = self._index_calls(self._read(session_id, None))
-                else:
-                    if calls is None:
-                        calls = self._index_calls(self._read(session_id, project_id))
-                    numbers = calls
-            ordinal = numbers.get(key)
+                if calls is None or project_id is None:
+                    calls = self._index_calls(self._read(session_id, project_id))
+                ordinal = calls.get(key)
             return f"call-{ordinal}" if ordinal is not None else None
 
         return handle

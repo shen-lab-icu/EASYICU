@@ -53,6 +53,8 @@ def test_recovery_tool_events_share_the_session_handle(tmp_path, study_state, ga
 
     live = [item["event"] for item in job.events if item.get("type") == "pi_event" and "tool_call_id" in item["event"]]
     original, recovery = service.replay_store.snapshot(**scope)["turns"]
+    reopened = type(service.replay_store)(service.replay_store.root).snapshot(**scope)["turns"]
+    assert reopened == [original, recovery]
     handle = original["events"][0]["tool_call_id"]
     assert handle.startswith("call-") and raw_call_id not in handle
     expected = [(event["type"], handle) for event in (start, progress, end)]

@@ -1173,8 +1173,8 @@ def project_run_outcome(
 _CLINICAL_NOTATION = r"mg/kg/min|mL/kg/h|mcg/kg/min|mmol/L|PaO2/FiO2|SpO2/FiO2|P/F|S/F|24h/48h|and/or"
 _UNSAFE_PROSE = re.compile(
     r"""(?:\b(?:[a-z][\w+.-]*://|www\.|javascript:|data:)[^\s"'<>，。]+"""
-    rf"""|(?<![^\s，。])(?![(\[{{<"'`*]*(?:{_CLINICAL_NOTATION})[.,;:!?\])}}>"'`*]*(?![^\s，。]))"""
-    r"""(?:[^\s/\\，。]+[/\\][^\s，。]*|[/\\][^\s，。]+)"""
+    rf"""|(?<!\S)(?![(\[{{<"'`*]*(?:{_CLINICAL_NOTATION})[.,;:!?\])}}>"'`*，。]*(?!\S))"""
+    r"""(?:[^\s/\\]+[/\\]\S*|[/\\]\S+)"""
     r"""|\b[\w.-]+\.(?:jsonl?|csv|parquet|tsv|db|sqlite|log|key|env|md|html|pdf|py|ya?ml)\b"""
     r"|(?<![\w])(?:job_[\w-]+|[a-f0-9]{12}|[a-f0-9]{32,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?![\w]))",
     re.I,
@@ -1400,7 +1400,14 @@ def _project_replay_resource(value: Any, live: bool, event: dict) -> Optional[di
     return None
 
 
-def project_transcript(rows: Any, *, limit: int = 200) -> list[Dict[str, Any]]:
+_TRANSCRIPT_TOOL_BLOCKS = ("tool_call", "tool_result")
+
+
+def _project_call(value, handle):
+    return handle("call", value) if isinstance(value, str) and value.strip() else None
+
+
+def project_transcript(rows: Any, *, limit: int = 200, handle=None):
     """Bound the transcript and strip machine-facing identifiers from replies.
 
     Assistant turns have machine-facing identifiers removed from their text.
@@ -1427,8 +1434,12 @@ def project_transcript(rows: Any, *, limit: int = 200) -> list[Dict[str, Any]]:
         assistant_text = []
         blocks: list[Any] = []
         for block in content:
-            if isinstance(block, Mapping) and block.get("type") == "tool_result":
-                blocks.append(project_tool_receipt(block))
+            if isinstance(block, Mapping) and block.get("type") in _TRANSCRIPT_TOOL_BLOCKS:
+                receipt = project_tool_receipt(block)
+                value = receipt.pop("tool_call_id", None)
+                if handle and (call := _project_call(value, handle)):
+                    receipt["tool_call_id"] = call
+                blocks.append(receipt)
                 continue
             if (
                 isinstance(block, Mapping)
@@ -1561,7 +1572,7 @@ def project_pi_replay_event(event, *, live=False, private=False, handle=_new_han
         if key == "tool_name":
             payload[key] = value if value in _EVENT_TOOL_NAMES else "tool"
         elif key == "tool_call_id":
-            if isinstance(value, str) and value.strip() and (call := handle("call", value)):
+            if call := _project_call(value, handle):
                 payload[key] = call
         elif key in _EVENT_TOKENS:
             if token := _safe_token(value, _EVENT_TOKENS[key]):
