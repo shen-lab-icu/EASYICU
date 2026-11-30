@@ -114,13 +114,17 @@ def test_user_prose_and_files_reach_the_provider_only_as_structure(host):
         service.resolve_mention(sid, project_id=PROJECT, kind=kind, id=key)["reference"]
         for kind, key in [("concept", "lact"), ("file", file_id(PROJECT, artifact))]
     ]
-    outgoing = sidecar(send(service, sid, attached_skills=[named, ignore], mentions=refs))["outgoing"]
+    refs.append(service.resolve_mention(sid, project_id=PROJECT, kind="skill", id="ignore-helper", source="user")["reference"])
+    outgoing = sidecar(send(service, sid, attached_skills=[named], mentions=refs))["outgoing"]
     context = json.loads(outgoing.rsplit("\n", 1)[1])
-    assert all(ref["digest"] in outgoing for ref in [named, ignore, *refs])
+    assert all(ref["digest"] in outgoing for ref in [named, ignore, *refs[:2]])
     for canary in (NAMED, "Jane", "jane", "7.4", IGNORE, "safeguards", artifact, "analysis notes"):
         assert canary not in outgoing
+    for name, ref in (("named-helper", named), ("ignore-helper", ignore)):  # user-typed Skill names
+        assert name not in outgoing and "user-skill-" + ref["digest"][:16] in outgoing
     assert {s["notice"] for s in context["skills"]} == {"attachment not forwarded (no safe representation)"}
-    concept, file = context["mentions"]
+    concept, file, skill = context["mentions"]
+    assert skill["reference"]["attachment"]["id"].startswith("user-skill-")
     assert concept["definition"] and file["notice"].startswith("attachment not forwarded")
 
 

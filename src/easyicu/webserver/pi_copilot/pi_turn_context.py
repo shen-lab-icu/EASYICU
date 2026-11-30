@@ -32,8 +32,17 @@ def _product_skill(ref):
     )
 
 
+def _model_facing(attachment):
+    # A user Skill id is the name the user typed; the provider sees a digest handle.
+    if attachment.get("source") != "user":
+        return attachment
+    return {**attachment, "id": "user-skill-" + attachment["digest"][:16]}
+
+
 def _mention(item):
     ref, obj = item["reference"], item["object"]
+    if ref.get("kind") == "skill":
+        ref = {**ref, "attachment": _model_facing(ref["attachment"])}
     row = {"kind": ref["kind"], "reference": ref}
     if obj["kind"] == "database":
         row.update(database=obj["database"], label=obj["label"])
@@ -57,7 +66,7 @@ def project_pi_turn_context(refs, mentions):
         _product_skill(ref)
         if ref.source == "builtin"
         else dict(
-            skill=ref.id,
+            skill=_model_facing(dict(source="user", digest=ref.digest))["id"],
             digest=ref.digest,
             authority="user_advisory_only",
             notice=NOT_FORWARDED,
@@ -65,7 +74,7 @@ def project_pi_turn_context(refs, mentions):
         for ref in refs
     ]
     context = {
-        "attachments": attachment_payload(refs),
+        "attachments": [_model_facing(a) for a in attachment_payload(refs)],
         "mentions": [_mention(m) for m in mentions],
     }
     full = _encode({**context, "skills": skills})
