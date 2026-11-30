@@ -42,6 +42,19 @@ class PlanLockIntegrityError(ValueError):
     """The live frozen spec lacks matching private authority."""
 
 
+def plan_authority_available(ctx):
+    try:
+        private, workspace = ctx.private_dir.resolve(), ctx.workspace.resolve()
+        with AnchoredDirectory.open(ctx.private_dir):
+            return (
+                private == ctx.private_dir.absolute()
+                and not private.is_relative_to(workspace)
+                and not workspace.is_relative_to(private)
+            )
+    except _INVALID + (RuntimeError,):
+        return False
+
+
 def load(folder):
     from .tools_results import _open_artifact
 
@@ -99,8 +112,9 @@ def _scope(ctx):
     config = ctx.config.model_dump_json()
     paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
     scope = [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
-    return canonical_sha256([scope, _source_digest(ctx.source.get("path")),
-                             definitions.dictionary_files_fingerprint(None), definitions.concept_computation_identity()])
+    code = definitions._code_digest(definitions._package_root())
+    dictionary = definitions._packaged_dictionary_fingerprint.__wrapped__()
+    return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
 
 
 def offer(ctx, kind, tool, args, binding, display, files=None):
@@ -141,7 +155,9 @@ def transact(ctx, tool=None, args=None, *, decision=None):
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
 
-    if ctx.review_mode == "off" or (ctx.private_dir is None and tool == "pe_spec_freeze"):
+    if ctx.review_mode == "off" or (
+        tool == "pe_spec_freeze" and not plan_authority_available(ctx)
+    ):
         return dispatch(tool, args, ctx)
     try:
         ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
@@ -159,10 +175,12 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                     or decision["digest"] != canonical_sha256(item)
                 ):
                     raise ValueError
+                tool, args, _ = item["call"]
                 if action != "cancel":
+                    retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
+                    assert_plan_lock_byte_identity(ctx, retry=retry)
                     if item["expires"] <= time() or item["context"] != _scope(ctx):
                         raise ValueError
-                tool, args, _ = item["call"]
                 if action == "edit" and len(decision) == 3:
                     edits = decision["changes"]
                     if item["kind"] == "cohort" and edits.keys() != {"population"}:
@@ -189,8 +207,6 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                         STATE, json.dumps(state, allow_nan=False).encode()
                     )
                     raise
-            if action in {"confirm", "edit"}:
-                assert_plan_lock_byte_identity(ctx)
             approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:

@@ -7,21 +7,21 @@ from contextlib import suppress
 from datetime import datetime
 import json
 import os
-from pathlib import PurePosixPath, Path
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
-from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory
 from easyicu.research_agent.planning import question_requirements as questions
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
 from easyicu.research_agent.methods.multiple_testing import _benjamini_hochberg
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
 from easyicu.resources import registered_derived_outcome_ids, registered_variant_ids
-from easyicu.runtime.platform_compat import secure_directory_tree
+from easyicu.runtime.platform_compat import SecureDirectory, secure_directory_tree
 
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
 from . import review_checkpoint as review
@@ -222,6 +222,19 @@ class _Confirmation(_Params):
 def _append(ctx: ToolContext, relative: str, entry: dict) -> None:
     path = PurePosixPath(relative)
     data = canonical_json(entry, trailing_newline=True)
+    if entry["event"] in {"deviation", "freeze"}:
+        if entry["event"] == "freeze" and any(
+            row["event"] == "freeze" and row["idea_id"] == entry["idea_id"]
+            for row in _events(ctx, relative)
+        ):
+            return
+        previous = b""
+        with suppress(FileNotFoundError):
+            previous = _read(ctx.workspace, relative)
+        if previous and not previous.endswith(b"\n"):
+            previous += b"\n"
+        _write_artifact(ctx.workspace, relative, previous + data.encode())
+        return
     with secure_directory_tree(ctx.workspace, path.parts[:-1], create=True) as directory:
         fd = directory.open(path.name, os.O_WRONLY | os.O_CREAT | os.O_APPEND)
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
@@ -232,7 +245,7 @@ def _append(ctx: ToolContext, relative: str, entry: dict) -> None:
 
 def _events(ctx: ToolContext, relative: str) -> list[dict]:
     try:
-        return [json.loads(line) for line in _read(ctx.workspace, relative).splitlines()]
+        return [json.loads(line, object_pairs_hook=_unique_pairs) for line in _read(ctx.workspace, relative).splitlines()]
     except FileNotFoundError:
         return []
 
@@ -248,30 +261,50 @@ def _spec_path(idea: str) -> str:
     return f"results/specs/{idea}.json"
 
 
-def assert_plan_lock_byte_identity(ctx, idea_id=None) -> dict[str, str]:
+def _spec_names(path):
+    with suppress(FileNotFoundError), SecureDirectory(path) as directory:
+        names = os.listdir(directory.fd if directory.fd is not None else path)
+        return {name.removesuffix(".json") for name in names if name.endswith(".json")}
+    return set()
+
+
+def assert_plan_lock_byte_identity(ctx, idea_id=None, *, retry=None) -> dict[str, str]:
     try:
         index = {}
         if ctx.private_dir is not None:
             with suppress(FileNotFoundError):
                 index = json.loads(_read(ctx.private_dir, "plan_locks/index.json"),
                                    object_pairs_hook=_unique_pairs)
-        live = set()
-        with suppress(FileNotFoundError), secure_directory_tree(ctx.workspace, ("results", "specs"), create=False) as specs:
-            live = {Path(name).stem for name in os.listdir(specs.fd if specs.fd is not None else specs.path)
-                    if name.endswith(".json")}
+        live = _spec_names(ctx.workspace / "results/specs")
         freezes = [row for row in _events(ctx, _BINDINGS) if row["event"] == "freeze"]
         recorded = {row["idea_id"]: row["sha256"] for row in freezes}
-        if not isinstance(index, dict) or index != recorded or live != index.keys() or len(freezes) != len(recorded):
+        if not isinstance(index, dict) or len(freezes) != len(recorded):
             raise ValueError
-        for idea in index if idea_id is None else index.keys() & {idea_id}:
+        anchors = _spec_names(ctx.private_dir / "plan_locks") if ctx.private_dir else set()
+        if anchors and not review.plan_authority_available(ctx):
+            raise ValueError
+        staged = anchors - {"index", *index}
+        if staged:
+            if retry is None or staged != {retry[0]}:
+                raise ValueError
+            idea, expected = retry
+            with _open_artifact(ctx.private_dir, f"plan_locks/{idea}.json") as anchor:
+                digest = sha256_bytes(anchor.read())
+            if idea in recorded and idea not in live:
+                raise ValueError
+            if expected not in (None, digest) or recorded.pop(idea, digest) != digest:
+                raise ValueError
+        if index != recorded or live - staged != index.keys() or index.keys() - anchors:
+            raise ValueError
+        for idea in live if idea_id is None else live & {idea_id}:
             filename = _spec_path(idea)
             with (_open_artifact(ctx.workspace, filename) as spec,
                   _open_artifact(ctx.private_dir, f"plan_locks/{idea}.json") as anchor):
                 payload = spec.read()
-                if payload != anchor.read() or sha256_bytes(payload) != index[idea]:
+                if payload != anchor.read() or sha256_bytes(payload) != (digest if idea in staged else index[idea]):
                     raise ValueError
         return index
-    except (OSError, AuthorityFilesystemError, TypeError, KeyError, ValueError) as exc:
+    except review._INVALID as exc:
         raise PlanLockIntegrityError("Frozen plan lock failed byte-identity verification.") from exc
 
 
@@ -364,10 +397,7 @@ def _build_question_record(
 
 
 def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
-    try:
-        with AnchoredDirectory.open(ctx.private_dir):
-            pass
-    except (AuthorityFilesystemError, TypeError):
+    if not review.plan_authority_available(ctx):
         return _error("plan_lock_authority_unavailable", "Private plan lock authority is unavailable.")
 
     try:
@@ -415,22 +445,22 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError):
         return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
-    if review.active.get():
-        if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
-            return gated
     content = canonical.encode()
     digest = sha256_bytes(content)
     with _workspace_lock(ctx.workspace):
-        index = assert_plan_lock_byte_identity(ctx)
+        index = assert_plan_lock_byte_identity(ctx, retry=(spec.idea_id, digest))
         if spec.idea_id in index and index[spec.idea_id] != digest:
             return _error("spec_already_frozen", "This idea already has a different frozen spec.")
-        receipts = _events(ctx, _BINDINGS)
-        if spec.amends and _registered_spec(ctx, spec.amends, receipts)[0] is None:
+        if spec.amends and spec.amends not in index:
             return _error("amends_not_frozen", "The amendment must name a frozen spec.")
+        if review.active.get():
+            if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
+                return gated
         if spec.idea_id not in index:
             with secure_directory_tree(ctx.private_dir, ("plan_locks",), create=True) as selected, AnchoredDirectory.open(selected.path) as authority:
-                authority.publish_immutable_bytes(f"{spec.idea_id}.json", content)
-                authority.replace_bytes("index.json", canonical_json(index | {spec.idea_id: digest}).encode())
+                # The unindexed anchor authenticates retries until the index commits.
+                if authority.is_absent(anchor := f"{spec.idea_id}.json"):
+                    authority.replace_bytes(anchor, content, require_absent=True)
             _write_artifact(ctx.workspace, relative, content)
             if spec.amends and not any(
                 row["event"] == "deviation" and row["idea_id"] == spec.idea_id
@@ -446,6 +476,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 _append(ctx, _LEDGER, deviation)
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
                                      "sha256": digest, "timestamp": _utc_now()})
+            with AnchoredDirectory.open(ctx.private_dir / "plan_locks") as authority:
+                authority.replace_bytes("index.json", canonical_json(index | {spec.idea_id: digest}).encode())
     return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
                       data={"sha256": digest,
                             "negative_control_status": "declared" if spec.negative_control else "not_declared"},

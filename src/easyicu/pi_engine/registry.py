@@ -388,6 +388,10 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
             tool, advisory = spec.name, spec.group in {"validators", "numeric_audit"} or name == "pe_validators_discovery"
+            if spec.group == "methods":
+                from .discovery_safeguards import assert_plan_lock_byte_identity
+
+                assert_plan_lock_byte_identity(ctx)
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
                 pdf = _MANUSCRIPT_ONLY.get(name)

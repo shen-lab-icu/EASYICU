@@ -499,10 +499,13 @@ def dispatch_recorded(
     if ctx.private_dir is None and ctx.session_id == ctx.run_id == "replay":
         authority = vars(ctx).get("_replay_authority")
         if authority is None and name == "pe_spec_freeze":
-            scratch = Path(gettempdir()).resolve()
-            if not scratch.is_relative_to(ctx.workspace.resolve()):
-                authority = TemporaryDirectory(prefix="easyicu-plan-lock-", dir=scratch)
-                vars(ctx)["_replay_authority"] = authority
+            for candidate in (Path(gettempdir()), Path.home(), Path("/var/tmp")):
+                scratch = candidate.resolve()
+                if not scratch.is_relative_to(ctx.workspace.resolve()):
+                    with suppress(OSError):
+                        authority = TemporaryDirectory(prefix="easyicu-plan-lock-", dir=scratch)
+                        vars(ctx)["_replay_authority"] = authority
+                        break
         if authority is not None:
             ctx = replace(ctx, private_dir=Path(authority.name))
     return transact(ctx, name, arguments)

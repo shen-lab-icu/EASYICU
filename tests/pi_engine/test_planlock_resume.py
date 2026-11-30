@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from easyicu.pi_engine import review_checkpoint as review
+from easyicu.pi_engine import discovery_safeguards as safeguards, review_checkpoint as review
 from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, _ANALYSIS_FILE, dispatch_recorded
+from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT
 from easyicu.research_agent.canonical_json import canonical_sha256
@@ -75,16 +76,116 @@ def test_native_freeze_fit_export(context):
     assert dispatch_recorded(EXPORT, {}, ctx)["status"] == "ok"
 
 
-@pytest.mark.parametrize("invalid", ["absent", "interactive_absent", "link"])
+@pytest.mark.parametrize("invalid", [
+    "absent", "interactive_absent", "link", "child", "interactive_child", "parent", "alias",
+])
 def test_freeze_refuses_without_authority(context, invalid):
     private = None
     if invalid == "link":
         private = context.workspace.parent / "authority-link"
         private.symlink_to(context.private_dir)
-    mode = "interactive" if invalid == "interactive_absent" else "off"
+    elif invalid.endswith("child"):
+        private = context.workspace / "untrusted"
+        if invalid == "child":
+            private.mkdir()
+    elif invalid == "parent":
+        private = context.workspace.parent
+    elif invalid == "alias":
+        private = context.workspace / ".." / context.private_dir.name
+    mode = "interactive" if invalid.startswith("interactive") else "off"
+    before = list(context.workspace.iterdir())
     result = dispatch_recorded(FREEZE, PROPOSAL, replace(context, private_dir=private, review_mode=mode))
     assert result["error_code"] == "plan_lock_authority_unavailable"
-    assert list(context.workspace.iterdir()) == []
+    assert list(context.workspace.iterdir()) == before
+    if invalid == "child":
+        assert not list(private.iterdir())
+    assert list(context.private_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("call", [dispatch, dispatch_recorded])
+def test_unlabelled_method_checks_all_locks(context, call):
+    source = Path(context.source["path"]) / "patient.parquet"
+    pd.DataFrame({"patientunitstayid": range(40), "age": [40, 60] * 20,
+                  "gender": ["Female"] * 20 + ["Male"] * 20}).to_parquet(source, index=False)
+    ctx = replace(bind_fixture(context), review_mode="off")
+    args = PROPOSAL["method"]["arguments"] | {"model": {
+        "group_by": "sex", "group_levels": ["Female", "Male"], "variables": [{"column": "age"}],
+    }}
+    proposal = PROPOSAL | {"exposure": {"key": "sex"}, "method": {"tool": METHOD, "arguments": args}}
+    assert freeze(ctx, proposal)["status"] == "ok"
+    assert freeze(ctx, proposal | {"idea_id": "other"})["status"] == "ok"
+    assert dispatch_recorded(BUILD, ARGS | {"concepts": [*ARGS["concepts"], {"key": "sex"}]}, ctx)["status"] == "ok"
+    result = call(METHOD, args, ctx)
+    assert result["status"] == "ok", result.get("error_code")
+    (ctx.private_dir / "plan_locks/other.json").unlink()
+    for groups in ((), ("safeguards",)):
+        config = ctx.config.model_copy(update={"disabled_tool_groups": groups})
+        result = call(METHOD, args, replace(ctx, config=config))
+        assert (result["error_code"], result["guard"]) == ("plan_lock_mismatch", "blocked")
+
+
+@pytest.mark.parametrize("tamper", ["anchor", "blank", "duplicate", "partial"])
+def test_freeze_checks_locks_before_review_preview(context, monkeypatch, tamper):
+    assert freeze(context)["status"] == "ok"
+    bindings = context.workspace / BINDINGS
+    if tamper == "anchor":
+        (context.private_dir / "plan_locks/review.json").unlink()
+    else:
+        bindings.write_bytes({"blank": b"\n", "duplicate": bindings.read_bytes() * 2,
+                              "partial": b'{"event":"freeze"'}[tamper])
+
+    def preview(*args, **kwargs):
+        pytest.fail("Cohort preview ran on unverified plan locks")
+
+    monkeypatch.setattr(safeguards, "_run_build_table", preview)
+    result = dispatch_recorded(FREEZE, PROPOSAL | {"idea_id": "second"}, context)
+    assert (result["error_code"], result["guard"]) == ("plan_lock_mismatch", "blocked")
+    assert review.pending(context.private_dir) is None
+
+
+@pytest.mark.parametrize("stage", [LOCK, BINDINGS, "index.json"])
+def test_freeze_retries_only_matching_partial_publication(context, monkeypatch, stage):
+    ctx = replace(context, review_mode="off")
+    write = safeguards._write_artifact
+    replace_bytes = safeguards.AnchoredDirectory.replace_bytes
+
+    def fail_workspace(root, relative, payload):
+        if relative == stage:
+            raise OSError("synthetic interruption")
+        write(root, relative, payload)
+
+    def fail_index(directory, name, payload, **kwargs):
+        if name == stage:
+            raise OSError("synthetic interruption")
+        replace_bytes(directory, name, payload, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(safeguards, "_write_artifact", fail_workspace)
+        patch.setattr(safeguards.AnchoredDirectory, "replace_bytes", fail_index)
+        assert freeze(ctx)["status"] == "error"
+    anchor = ctx.private_dir / "plan_locks/review.json"
+    original = anchor.stat().st_ino, anchor.read_bytes()
+    assert not (anchor.parent / "index.json").exists()
+    assert dispatch_recorded(METHOD, PROPOSAL["method"]["arguments"], ctx)["error_code"] == "plan_lock_mismatch"
+    for different in ({"question": "Other synthetic question"}, {"idea_id": "other"}):
+        assert freeze(ctx, PROPOSAL | different)["error_code"] == "plan_lock_mismatch"
+    if stage == "index.json":
+        live = ctx.workspace / LOCK
+        removed = live.rename(live.with_suffix(".staged"))
+        assert freeze(ctx)["error_code"] == "plan_lock_mismatch"
+        removed.rename(live)
+    if stage == LOCK:
+        alias = anchor.with_suffix(".copy")
+        os.link(anchor, alias)
+        assert freeze(ctx)["error_code"] == "plan_lock_mismatch"
+        alias.unlink()
+    card = pause(context, FREEZE, PROPOSAL)
+    assert confirm(context, card["digest"]) == {"code": None}
+    assert freeze(ctx)["status"] == "ok"
+    assert (anchor.stat().st_ino, anchor.read_bytes()) == original
+    assert (ctx.workspace / LOCK).read_bytes() == original[1]
+    receipts = (ctx.workspace / BINDINGS).read_bytes().splitlines()
+    assert len(receipts) == 1 and json.loads(receipts[0])["event"] == "freeze"
 
 
 @pytest.mark.parametrize("tamper", ["bytes", "symlink", "anchor", "deleted_live_and_receipt"])
@@ -120,8 +221,8 @@ def test_tampered_plan_never_dispatches(context, tamper):
     assert not (ctx.workspace / "tables/review.parquet").exists()
 
 
-@pytest.mark.parametrize("mode", ["manifest", "size_mtime", "extra", "missing", "dictionary", "code"])
-def test_review_scope_revalidates_sources_and_definitions(context, monkeypatch, mode):
+@pytest.mark.parametrize("mode", ["manifest", "size_mtime", "extra", "missing"])
+def test_review_scope_revalidates_sources(context, mode):
     source = Path(context.source["path"])
     table = source / "patient.parquet"
     if mode in {"manifest", "extra", "missing"}:
@@ -140,12 +241,34 @@ def test_review_scope_revalidates_sources_and_definitions(context, monkeypatch, 
         (source / "extra").write_text("synthetic")
     elif mode == "missing":
         table.unlink()
-    elif mode == "dictionary":
-        monkeypatch.setattr(review.definitions, "dictionary_files_fingerprint", lambda _: "fixture-drift")
-    else:
-        monkeypatch.setattr(review.definitions, "concept_computation_identity", lambda: "fixture-drift")
     assert confirm(context, card["digest"]) == {"code": review.REFUSED}
     assert not (context.workspace / "tables/review.parquet").exists()
+
+
+@pytest.mark.parametrize("drift", ["dictionary", "code"])
+def test_review_rehashes_cached_definition_files(context, monkeypatch, tmp_path, drift):
+    definitions = review.definitions
+    code, dictionary = tmp_path / "base.py", tmp_path / "concept-dict.json"
+    code.write_text("fixture = 1\n")
+    dictionary.write_text("{}\n")
+    with monkeypatch.context() as patch:
+        patch.setattr(definitions, "_package_root", lambda: tmp_path)
+        patch.setattr(definitions, "resources", SimpleNamespace(files=lambda _: tmp_path))
+        try:
+            definitions.concept_code_digest()
+            definitions.dictionary_files_fingerprint(None)
+            path = code if drift == "code" else dictionary
+            original = path.read_bytes()
+            path.write_bytes(original + b"\n")
+            card = pause(context)
+            path.write_bytes(original)
+            assert confirm(context, card["digest"]) == {"code": review.REFUSED}
+            assert not (context.workspace / "tables/review.parquet").exists()
+            path.write_bytes(original + b"\n")
+            assert confirm(context, card["digest"]) == {"code": None}
+        finally:
+            definitions.concept_code_digest.cache_clear()
+            definitions._packaged_dictionary_fingerprint.cache_clear()
 
 
 def test_wrong_manifest_digest_cannot_open_review(context):
@@ -156,20 +279,27 @@ def test_wrong_manifest_digest_cannot_open_review(context):
     assert review.pending(context.private_dir) is None
 
 
-def test_existing_generated_replay_cleans_authority(context, tmp_path, monkeypatch):
+@pytest.mark.parametrize("nested_temp", [False, True])
+def test_existing_generated_replay_cleans_authority(context, tmp_path, monkeypatch, nested_temp):
     from gateway_pi import PiGateway
 
     assert freeze(context)["status"] == "ok"
     gateway = SimpleNamespace(call_log=[{"tool": FREEZE, "arguments": PROPOSAL}], source=context.source)
     script = tmp_path / "code" / "analysis.py"
     PiGateway.write_replay(gateway, script)
+    (target := tmp_path / "replay").mkdir()
+    if nested_temp:
+        (target / "temp").mkdir()
+        monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("TMPDIR", str(target / "temp"))
     scratch = Path(os.environ["TMPDIR"])
     monkeypatch.setattr("tempfile.tempdir", str(scratch))
     before = set(scratch.glob("easyicu-plan-lock-*"))
-    (target := tmp_path / "replay").mkdir()
+    home_before = set(tmp_path.glob("easyicu-plan-lock-*"))
     runpy.run_path(str(script))["main"](target, context.source["path"])
     assert (target / LOCK).read_bytes() == (context.workspace / LOCK).read_bytes()
     assert set(scratch.glob("easyicu-plan-lock-*")) == before
+    assert set(tmp_path.glob("easyicu-plan-lock-*")) == home_before
     assert not (target / "plan_locks").exists()
 
 
