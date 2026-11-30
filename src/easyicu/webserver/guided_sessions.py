@@ -1023,11 +1023,21 @@ def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
     lookup_id = payload.get("draft_id")
     if "project_dir" not in payload and isinstance(lookup_id, str) and lookup_id:
         try:
-            rows = json.loads(_CONFIG_PATH.read_bytes())["drafts"]
+            registry = json.loads(_CONFIG_PATH.read_bytes())
         except FileNotFoundError:
-            rows = []
+            registry = {}
+        except (OSError, ValueError, RecursionError):
+            return {"ok": False, "error": "invalid_guided_registry"}
+        rows = registry.get("drafts", []) if isinstance(registry, dict) else None
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("id"), str)
+            or not row["id"].strip()
+            for row in rows
+        ):
+            return {"ok": False, "error": "invalid_guided_registry"}
         matches = [row for row in rows if row["id"] == lookup_id]
-        if not matches and isinstance(rows, list):
+        if not matches:
             return {"ok": False, "error": "guided_draft_not_found"}
         draft = matches[0] if len(matches) == 1 else {}
         if not draft or draft.get("surface_visibility", "product") != "product":

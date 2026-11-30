@@ -34,10 +34,42 @@ def test_exact_registry_authority_and_server_timing(tmp_path, monkeypatch, caplo
     assert lookup("registered").json()["error"] == "invalid_guided_project_dir"
     assert lookup("registered-other").status_code == 404
     registry.write_text('{"drafts":[')
-    assert lookup("registered").status_code >= 400
+    assert lookup("registered").status_code == 400
     timings = [r.getMessage().split() for r in caplog.records if r.getMessage().startswith("guided_restore")]
-    assert [line[:3] for line in timings] == [["guided_restore", "http", code] for code in ("404", "200", "404")]
+    assert [line[:3] for line in timings] == [["guided_restore", "http", code] for code in ("404", "200", "404", "400")]
     assert all(len(line) == 4 and line[3].isdigit() for line in timings)
+
+
+@pytest.mark.parametrize(("contents", "status"), [
+    (b"{}", 404),
+    (b'{"schema_version":2,"sessions":[]}', 404),
+    (b'{"drafts":[', 400),
+    (b'{"drafts":null}', 400),
+    (b'{"drafts":"bad"}', 400),
+    (b'{"drafts":{}}', 400),
+    (b'{"drafts":[{}]}', 400),
+    (b'{"drafts":[null]}', 400),
+    (b'{"drafts":[{"id":"p1"},{"id":" "}]}', 400),
+    (b'{"drafts":[{"id":"p1"},{"id":"p1"}]}', 400),
+    (b'{"drafts":[{"id":"p1","surface_visibility":"internal"}]}', 400),
+    (b"null", 400),
+    (b"\xff", 400),
+])
+def test_registry_shape_returns_typed_status_and_timing(contents, status, tmp_path, monkeypatch, caplog):
+    registry = tmp_path / "registry.json"
+    registry.write_bytes(contents)
+    monkeypatch.setattr(guided_sessions, "_CONFIG_PATH", registry)
+    caplog.set_level("INFO")
+    client = TestClient(app, raise_server_exceptions=False, headers={"X-EasyICU-Restore": "1"})
+    response = client.post("/api/guided/project/open", json={"draft_id": "p1"})
+    assert response.status_code == status
+    error = "guided_draft_not_found" if status == 404 else "invalid_guided_registry"
+    assert response.json() == {"detail": {"ok": False, "error": error}}
+    timings = [r.getMessage().split() for r in caplog.records if r.getMessage().startswith("guided_restore")]
+    assert len(timings) == 1
+    assert timings[0][:3] == ["guided_restore", "http", str(status)]
+    assert len(timings[0]) == 4 and timings[0][3].isdigit()
+    assert registry.read_bytes() == contents
 
 
 @pytest.fixture(scope="module")
