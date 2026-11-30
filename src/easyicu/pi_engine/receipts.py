@@ -289,6 +289,10 @@ def record_analysis(
     discovery = result.get("data", {}).get("discovery", {})
     if figures and discovery.get("status") == "frozen":
         figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
+    selector = arguments["method"] if name == "pe_methods_ext" else None
+    is_ext = selector is not None
+    if is_ext and (selector == "list" or selector.startswith("describe:")):
+        return
     is_describe = name == "pe_methods_describe"
     advisory_method = not estimates and name in {
         "pe_methods_competing_risks",
@@ -301,6 +305,7 @@ def record_analysis(
         or is_sandbox
         or estimates
         or is_describe
+        or is_ext
         or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
@@ -392,7 +397,8 @@ def record_analysis(
                         }
                     )
             else:
-                table = journal["tables"].get(typed["table_path"])
+                path = typed["params"].get("table_path") if is_ext else typed["table_path"]
+                table = journal["tables"].get(path) if isinstance(path, str) else None
                 journal["analyses"].append(
                     {
                         "tool": name,
