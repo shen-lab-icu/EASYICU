@@ -4,7 +4,7 @@ import re
 
 from .guard import _ID_TOKEN, _identifier, _normalize
 
-_ENTITY = re.compile(r"(?:^|_)(?:patient|subject|(?:icu_?)?stay|hadm|person)(?:_|$)")
+_ENTITY = re.compile(r"(?:^|_)(?:(?:patient|subject|(?:icu_?)?stay|hadm|person|mrn)(?:_?id)?|id)(?:_|$)")
 _LETTER_DIGIT = re.compile(r"(?<=[a-z])(?=[0-9])|(?<=[0-9])(?=[a-z])")
 
 

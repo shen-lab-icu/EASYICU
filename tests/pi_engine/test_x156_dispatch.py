@@ -179,6 +179,11 @@ def test_dispatch(method, fixture_name, options, request):
         None,
         # Reviewer probe rvlb_x156hkfx4 (logs/name_probe.log): guard identifier vocabulary.
         "caseid123",
+        "mrnid",
+        "mrnid7",
+        "x_mrnid",
+        "batch_mrnid_7",
+        "x2mrnid",
         "admissionid42",
         "patientunitstayid7",
         "uniquepid3",
@@ -251,17 +256,18 @@ def test_native_builder_safe_names_resolve_by_key(reconciliation_inputs, name):
     assert path not in json.dumps([result, read_analysis(ctx)["analyses"]])
 
 
+@pytest.mark.parametrize("journal_name", ["caseid123", "mrnid7"])
 def test_prefix_journal_identifier_name_refuses_by_key(
-    reconciliation_inputs, monkeypatch
+    reconciliation_inputs, monkeypatch, journal_name
 ):
     ctx, params = reconciliation_inputs
     monkeypatch.setattr(tools_data, "identifier_table_name", lambda name: False)
-    args = read_analysis(ctx)["tables"][survival.TABLE] | {"name": "caseid123"}
+    args = read_analysis(ctx)["tables"][survival.TABLE] | {"name": journal_name}
     assert dispatch_recorded("pe_data_build_table", args, ctx)["status"] == "ok"
     key = survival.build_table_key(
-        read_analysis(ctx)["tables"]["tables/caseid123.parquet"]
+        read_analysis(ctx)["tables"][f"tables/{journal_name}.parquet"]
     )
     assert resolve_build_table(ctx, key) == ""
     result = call(ctx, "event_time_reconciliation", params | {"table_path": key})
     assert (result["status"], result["error_code"]) == ("error", "pe_invalid_arguments")
-    assert "caseid123" not in json.dumps(result)
+    assert journal_name not in json.dumps(result)
