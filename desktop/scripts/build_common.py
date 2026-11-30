@@ -579,6 +579,16 @@ def _pinned_download(url: str, digest: str, target: Path, *, fetch=None) -> Path
     return target
 
 
+def declares_codex(desktop_root: Path, *, windows=False) -> bool:
+    """Stage Codex exactly when the platform's Tauri config bundles resources/codex."""
+    tauri = desktop_root / "src-tauri"
+    resources = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))["bundle"]["resources"]
+    if windows:
+        override = json.loads((tauri / "tauri.windows.conf.json").read_text(encoding="utf-8"))
+        resources = override.get("bundle", {}).get("resources", resources)
+    return any(str(source).rstrip("/") == "resources/codex" for source in resources)
+
+
 def stage_codex(desktop_root: Path, build_root: Path, *, windows=False, fetch=None, run_version=True) -> dict:
     """Place the pinned Codex CLI and its license at src-tauri/resources/codex."""
     archive_name, archive_digest, member_name, installed = CODEX_ARCHIVES[windows]
@@ -645,7 +655,7 @@ def prepare_bundle(*, desktop_root, build_root, run, windows=False) -> dict:
     shutil.copy2(original.parent.parent / "static/js/screens-guided-pi-research-draft.js", shared)
     hoisted = hoist_node_modules(short)
     launchers = normalize_node_bin_links(short)
-    codex = stage_codex(desktop_root, build_root, windows=windows)
+    codex = stage_codex(desktop_root, build_root, windows=windows) if declares_codex(desktop_root, windows=windows) else {}
     report = check_bundle_paths(desktop_root, build_root / "longest-paths.json", windows=windows)
     bundled_node = resources / ("node.exe" if windows else "node")
     run([str(bundled_node), "--check", "src/main.mjs"], cwd=short)

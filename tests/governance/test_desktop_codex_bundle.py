@@ -101,3 +101,21 @@ def test_both_installers_declare_the_codex_resource_and_real_pins():
             and member.startswith("codex-")
         )
         assert installed == ("codex.exe" if windows else "codex")
+
+
+def test_the_real_configs_stage_codex_and_synthetic_ones_do_not(tmp_path):
+    desktop = ROOT / "desktop"
+    assert build_common.declares_codex(desktop) and build_common.declares_codex(
+        desktop, windows=True
+    )
+    synthetic = tmp_path / "desktop"
+    (synthetic / "src-tauri").mkdir(parents=True)
+    (synthetic / "src-tauri/tauri.conf.json").write_text(
+        json.dumps({"bundle": {"resources": {"p": "p"}}})
+    )
+    (synthetic / "src-tauri/tauri.windows.conf.json").write_text("{}")
+    assert not build_common.declares_codex(synthetic, windows=True)
+    (synthetic / "src-tauri/tauri.windows.conf.json").write_text(
+        json.dumps({"bundle": {"resources": ["resources/codex/", "p"]}})
+    )
+    assert build_common.declares_codex(synthetic, windows=True)
