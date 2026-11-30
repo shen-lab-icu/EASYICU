@@ -1,8 +1,8 @@
 def metadata_text(value):
     if isinstance(value, dict):
         value = [*value, *value.values()]
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         for item in value:
             yield from metadata_text(item)
-    elif isinstance(value, str):
+    else:  # every leaf (str, number, bool, None) is checked
         yield value

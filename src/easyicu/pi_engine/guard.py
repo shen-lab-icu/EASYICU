@@ -450,10 +450,13 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
     if _time_val(value, name):
         raise ValueError("timestamp_blocked")
     if name == b"extension_catalog":
-        for text in metadata_text(value):
-            if _secret_text(text) or _time_val(text) or "traceback" in text.lower():
+        for leaf in metadata_text(value):
+            text = str(leaf)
+            if _time_val(leaf) or _secret_text(text) or _time_val(text) or "traceback" in text.lower():
                 raise ValueError("unsafe_text")
-            if _ID_TOKEN.search(text) or _INLINE_COUNT.search(text):
+            if _ID_TOKEN.search(text) or _INLINE_COUNT.search(text) or _blob(text) or len(text) > 2000:
+                raise ValueError("unsafe_text")
+            if any(ord(c) < 32 and c not in "\n\r\t" or ord(c) == 127 for c in text):
                 raise ValueError("unsafe_text")
         return value
     if (

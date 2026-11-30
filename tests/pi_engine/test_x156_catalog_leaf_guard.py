@@ -1,0 +1,59 @@
+"""X227 fix round: every extension-catalog metadata leaf passes the standard text checks (synthetic schemas)."""
+
+from types import SimpleNamespace
+
+import pytest
+from pydantic import Field
+
+from tests.pi_engine.test_methods_ext import (  # noqa: F401
+    KEY,
+    Aggregate,
+    Params,
+    call,
+    ctx,
+    declaration,
+    modules,
+)
+
+
+def _schema_with(**field_kwargs):
+    class A(Aggregate):
+        n: int = Field(ge=0, strict=True, **field_kwargs)
+
+    class P(Params):
+        aggregate: A
+
+    return P
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        pytest.param(dict(default=1700000000), id="int-epoch-default"),
+        pytest.param(dict(default=1.7e9), id="float-epoch-default"),
+        pytest.param(dict(examples=[12345678]), id="int-idlike-example"),
+        pytest.param(dict(description="Synthetic " + "ab12" * 8), id="hex-blob"),
+        pytest.param(dict(description="Synthetic\x07marker"), id="control-char"),
+        pytest.param(dict(description="Synthetic " + "word " * 420), id="over-length"),
+    ],
+)
+def test_describe_blocks_unsafe_metadata_leaf(ctx, modules, declaration, kwargs):
+    declaration["params_model"] = _schema_with(**kwargs)
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
+    result = call(ctx, f"describe:{KEY}")
+    assert result["guard"] == "blocked"
+
+
+def test_list_blocks_blob_summary(ctx, modules, declaration):
+    declaration["summary"] = "Synthetic " + "ab12" * 8
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
+    assert call(ctx, "list")["guard"] == "blocked"
+
+
+def test_describe_keeps_clean_multiline_numeric_schema(ctx, modules, declaration):
+    declaration["params_model"] = _schema_with(
+        default=20, examples=[20, 0.5, True], description="Synthetic count.\nAt least 10."
+    )
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
+    result = call(ctx, f"describe:{KEY}")
+    assert result["guard"] == "passed" and result["data"]
