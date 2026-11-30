@@ -1,6 +1,7 @@
 """Reach the installed X156 ports through native PI dispatch and receipts."""
 
 import json
+from unittest.mock import Mock
 
 import pandas as pd
 import pytest
@@ -14,7 +15,12 @@ import test_x156r_sensitivity as sensitivity
 
 from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.guard import guard_output
-from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.receipts import (
+    RunReceipt,
+    dispatch_recorded,
+    read_analysis,
+    read_receipt,
+)
 
 TOOL = "pe_methods_ext"
 survival_ctx = survival.ctx
@@ -146,3 +152,83 @@ def test_dispatch(method, fixture_name, options, request):
         audit = result["data"]["time_to_event_reconciliation"]
         assert audit["table_path"] == params["table_path"]
         assert survival.TABLE not in json.dumps([result, receipt])
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "batch42patient_id123",
+        "batch42patientid123",
+        "patient42id123",
+        "batch_subject",
+        "batch2stay3",
+        "batch_hadmid42",
+        "batch_icustay7",
+        "batch_icu_stay7",
+        "batch2person3",
+        "batch_mrn3",
+        "batch2id3",
+        "study_Batch",
+        "study-arm",
+        "study/name",
+        "study\n",
+        "7study",
+        "study_" + "z" * 43,
+        "",
+        None,
+    ],
+)
+def test_native_builder_refuses_unsafe_names(synthetic, name, monkeypatch):
+    tool = "pe_data_build_table"
+    (synthetic.workspace / "receipts").mkdir()
+    tracker = RunReceipt(synthetic, {}, [tool])
+    select = Mock(wraps=tools_data._select_stays)
+    monkeypatch.setattr(tools_data, "_select_stays", select)
+    args = survival.BUILD | {"name": name}
+
+    built = dispatch_recorded(tool, args, synthetic)
+    tracker.record_tool(tool, built)
+    assert (built["status"], built["error_code"], built["guard"]) == (
+        "error",
+        "pe_invalid_arguments",
+        "passed",
+    )
+    assert built["files"] == []
+    assert not (synthetic.workspace / "tables").exists()
+    select.assert_not_called()
+
+    opened = Mock(wraps=survival.h.SecureDirectory)
+    monkeypatch.setattr(survival.h, "SecureDirectory", opened)
+    model = survival.h_model() | {"event_column": "age", "time_column": "weight"}
+    result = call(
+        synthetic,
+        "event_time_reconciliation",
+        {"table_path": survival.build_table_key(args), "model": model},
+    )
+    assert result["error_code"] == "pe_invalid_arguments"
+    opened.assert_not_called()
+    journal = read_analysis(synthetic)
+    receipt = read_receipt(synthetic.workspace)
+    assert journal == {"tables": {}, "analyses": []}
+    assert receipt["deliverables"] == []
+    assert "path" not in receipt["tools_called"][0]
+    if name:
+        payload = json.dumps([built, result, journal, receipt])
+        assert json.dumps(name)[1:-1] not in payload
+        assert f"tables/{name}.parquet" not in payload
+
+
+@pytest.mark.parametrize(
+    "name", ["x", "outpatient_staying_valid2", "study_" + "z" * 42]
+)
+def test_native_builder_safe_names_resolve_by_key(reconciliation_inputs, name):
+    ctx, params = reconciliation_inputs
+    args = read_analysis(ctx)["tables"][survival.TABLE] | {"name": name}
+    built = dispatch_recorded("pe_data_build_table", args, ctx)
+    assert (built["status"], built["guard"]) == ("ok", "passed")
+    path = f"tables/{name}.parquet"
+    key = survival.build_table_key(read_analysis(ctx)["tables"][path])
+    result = call(ctx, "event_time_reconciliation", params | {"table_path": key})
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert result["data"]["time_to_event_reconciliation"]["table_path"] == key
+    assert path not in json.dumps([result, read_analysis(ctx)["analyses"]])

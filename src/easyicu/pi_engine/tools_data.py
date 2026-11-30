@@ -1766,6 +1766,15 @@ def _observation_audit(table, columns, semantics, pairs):
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or re.search(
+        r"(?<![a-z])(?:(?:patient|subject|(?:icu_?)?stay|hadm|person|mrn)(?:_?id)?|id)(?![a-z])",
+        params.name,
+    ):
+        return ToolResult(
+            status="error",
+            error_code="pe_invalid_arguments",
+            summary="Use a lowercase table name of up to forty-eight characters without identifier tokens.",
+        )
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
