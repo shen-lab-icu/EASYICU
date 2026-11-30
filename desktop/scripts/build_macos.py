@@ -91,10 +91,7 @@ def _build_backend(python: Path) -> Path:
 
 def _build_tauri() -> Path:
     _run(["npm", "ci"], cwd=DESKTOP_ROOT)
-    config = []
-    if os.environ.get("EASYICU_TAURI_UPDATER") == "true":
-        config = ["--config", '{"bundle":{"createUpdaterArtifacts":true}}']
-    _run(["npm", "run", "tauri", "--", "build", "--bundles", "app", *config, "--", "--locked"], cwd=DESKTOP_ROOT)
+    _run(["npm", "run", "tauri", "--", "build", "--bundles", "app", "--", "--locked"], cwd=DESKTOP_ROOT)
     target_root = Path(
         os.environ.get("CARGO_TARGET_DIR") or DESKTOP_ROOT / "src-tauri" / "target"
     ).expanduser().resolve()
@@ -103,6 +100,10 @@ def _build_tauri() -> Path:
     if not app.is_dir():
         raise RuntimeError(f"Tauri did not create {app}")
 
+    archive = app.with_name(f"{app.name}.tar.gz")
+    signature = archive.with_name(f"{archive.name}.sig")
+    archive.unlink(missing_ok=True)
+    signature.unlink(missing_ok=True)
     identity = str(os.environ.get("APPLE_SIGNING_IDENTITY") or "-").strip() or "-"
 
     dmg_dir = bundle_root / "dmg"
@@ -119,6 +120,12 @@ def _build_tauri() -> Path:
         _run(["xattr", "-crs", str(staged_app)])
         _run(["codesign", "--force", "--deep", "--sign", identity, str(staged_app)])
         _run(["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(staged_app)])
+        if os.environ.get("EASYICU_TAURI_UPDATER") == "true":
+            # Package exactly the app that passed verification for the DMG.
+            _run(["tar", "-czf", str(archive), "-C", str(staging), staged_app.name])
+            _run(["npm", "run", "tauri", "--", "signer", "sign", str(archive)], cwd=DESKTOP_ROOT)
+            if not signature.is_file():
+                raise RuntimeError("Tauri did not create the updater signature")
         os.symlink("/Applications", staging / "Applications")
         _run(
             [

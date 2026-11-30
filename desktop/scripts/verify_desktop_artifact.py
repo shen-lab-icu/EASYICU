@@ -9,6 +9,9 @@ import json
 from pathlib import Path
 import re
 import shutil
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 # Each platform's installer file and the build target its receipt must name.
 PLATFORMS = {
@@ -113,7 +116,7 @@ def verify_updates(release_dir: Path, tag: str, config: Path) -> None:
     ):
         return
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    if manifest.get("version") != tag_version(tag):
+    if not isinstance(manifest, dict) or manifest.get("version") != tag_version(tag):
         raise ValueError("latest.json version does not match the release tag")
     if manifest.get("platforms") != release_platforms(release_dir, tag):
         raise ValueError("latest.json platforms do not match release assets and signatures")

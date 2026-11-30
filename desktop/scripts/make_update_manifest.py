@@ -2,15 +2,18 @@
 import argparse
 import json
 import re
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from verify_desktop_artifact import release_name  # noqa: E402
 
 RELEASES = "https://github.com/shen-lab-icu/EASYICU/releases/download"
 VERSION = r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
 UPDATERS = {
-    ".app.tar.gz": "darwin-aarch64",
-    ".exe": "windows-x86_64",
+    ".app.tar.gz": ("darwin-aarch64", "aarch64"),
+    ".exe": ("windows-x86_64", "x64-setup"),
 }
 
 
@@ -28,19 +31,23 @@ def release_platforms(release_dir: Path, tag: str) -> dict:
         suffix = next((suffix for suffix in UPDATERS if asset.name.endswith(suffix)), None)
         if suffix is None:
             raise ValueError(f"unexpected updater signature: {signature.name}")
-        platform = UPDATERS[suffix]
-        versions = re.findall(rf"(?<![\d.]){VERSION}(?![\d.])", asset.name.removesuffix(suffix))
-        if versions != [version]:
+        platform, artifact_target = UPDATERS[suffix]
+        stem = asset.name.removesuffix(suffix)
+        match = re.fullmatch(rf".+_({VERSION})_{artifact_target}", stem)
+        if match is None or match[1] != version:
             raise ValueError(f"asset version does not match {tag}: {asset.name}")
+        if asset.name != release_name(asset.name):
+            raise ValueError(f"noncanonical release asset name: {asset.name}")
         if platform in platforms or not asset.is_file():
             raise ValueError(f"unexpected, duplicate or missing updater asset: {asset.name}")
         contents = signature.read_text(encoding="utf-8").strip()
         if not contents:
             raise ValueError(f"empty signature: {signature.name}")
-        platforms[platform] = {"signature": contents, "url": f"{RELEASES}/{tag}/{quote(asset.name)}"}
-    for asset in release_dir.glob("*.app.tar.gz"):
-        if not (release_dir / f"{asset.name}.sig").is_file():
-            raise ValueError(f"missing signature for {asset.name}")
+        platforms[platform] = {"signature": contents, "url": f"{RELEASES}/{tag}/{asset.name}"}
+    for suffix in UPDATERS:
+        for asset in release_dir.glob(f"*{suffix}"):
+            if not (release_dir / f"{asset.name}.sig").is_file():
+                raise ValueError(f"missing signature for {asset.name}")
     if not platforms:
         raise ValueError("no updater artifacts")
     return platforms

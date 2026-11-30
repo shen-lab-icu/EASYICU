@@ -8,7 +8,7 @@ import pytest
 import yaml
 
 from tests.support.desktop_bundle import ROOT
-from tools.ci_trigger_table import CASES, cell, guard
+from tools.ci_trigger_table import CASES, cell, guard, trigger
 
 
 def workflow(name):
@@ -33,6 +33,32 @@ def test_every_installer_trigger_calls_acceptance_after_the_windows_build():
     assert caller["with"]["installer_run_id"] == "${{ format('{0}', github.run_id) }}"
     assert caller["with"]["ref"] == "${{ github.sha }}"
     assert "secrets" not in caller
+
+
+@pytest.mark.parametrize(("event", "ref"), [
+    ("schedule", "refs/heads/main"), ("push", "refs/tags/v0.1.11"),
+])
+def test_automatic_acceptance_uses_the_reviewed_script_without_dispatch_inputs(event, ref):
+    installer = workflow("desktop_windows_build")
+    assert trigger(installer[True], event, ref) == "yes"
+    inputs = installer["jobs"]["acceptance"]["with"]
+    cassette_expr = inputs["model_cassette"].removeprefix("${{").removesuffix("}}").strip()
+    guarded, fallback = cassette_expr.split(" || ", 1)
+    condition, quoted_path = guarded.split(" && ", 1)
+    assert fallback == "inputs.model_cassette || ''"
+    assert guard(condition, event, ref) and guard(inputs["synthetic_source"], event, ref)
+    assert not guard(condition, "workflow_dispatch", ref)
+    assert not guard(inputs["synthetic_source"], "workflow_dispatch", ref)
+    path = quoted_path.strip("'")
+    assert path == "tests/fixtures/desktop_m1/scripted_cassette.json"
+    assert (ROOT / path).is_file()
+    called = workflow("windows_laptop_acceptance")
+    assert called[True]["workflow_call"]["inputs"]["synthetic_source"] == {"type": "boolean", "default": False}
+    step = next(s for s in called["jobs"]["acceptance"]["steps"] if "--desktop-first-result" in s.get("run", ""))
+    assert step["env"]["MODEL_CASSETTE_PATH"] == "${{ inputs.model_cassette }}"
+    assert step["env"]["SYNTHETIC_SOURCE"] == "${{ inputs.synthetic_source }}"
+    assert "@('--model-cassette', $env:MODEL_CASSETTE_PATH)" in step["run"]
+    assert "$replayArgs += '--synthetic-source'" in step["run"] and "exit $result" in step["run"]
 
 
 def test_acceptance_downloads_the_completed_runs_artifact_and_matching_sources():
@@ -119,7 +145,12 @@ def test_macos_dmg_is_smoked_from_the_installed_app_before_it_is_retained():
 
 
 def test_ci_has_a_nightly_exhaustive_run():
-    assert workflow("ci")[True]["schedule"] == [{"cron": "17 19 * * *"}]
+    ci = workflow("ci")
+    assert ci[True]["schedule"] == [{"cron": "17 19 * * *"}]
+    assert ci["run-name"] == (
+        "CI · ${{ github.event_name == 'workflow_dispatch' && inputs.checkpoint_reason || github.event_name }}"
+        " · ${{ github.ref_name }}"
+    )
 
 
 @pytest.mark.parametrize(("case", "matrix"), enumerate((
