@@ -130,13 +130,21 @@ evidence, the release remains blocked or its scope and claims must be reduced.
 
 ## Optional desktop signing
 
-Paste the `env` entries into the bundle job's environment and the steps after
-bundling, before checksum generation and upload. Set absolute `MAC_APP`, `MAC_DMG`
-and `WINDOWS_INSTALLER` paths on the respective runners. Certificates are
-base64-encoded PKCS#12 files. GitHub Actions evaluates the secret expressions
-in `env` so the step conditions can use `env` instead of `secrets` directly.
-Pass any required target-specific entitlements when signing the corresponding app
-or helper. Repeat the Windows step for each installer that will ship.
+In `.github/workflows/desktop_windows_build.yml`, add `MAC_SIGN_READY` to the
+`macos` job and `WINDOWS_SIGN_READY` to the `installer` job. Insert the matching
+signing step and then the receipt refresh step immediately after that job's build
+step, before its smoke step. Set absolute `MAC_APP`, `MAC_DMG`, and
+`WINDOWS_INSTALLER` paths for the app and installer produced by those builds.
+Certificates are base64-encoded PKCS#12 files. GitHub Actions evaluates the
+secret expressions in `env` for use in the step conditions. Pass any required
+target-specific entitlements when signing the corresponding app or helper.
+
+Smoke the final signed DMG and EXE at those same paths, then upload those exact
+bytes with their refreshed `build-inputs.json` receipts. The tag job verifies
+the downloaded receipts and generates `SHA256SUMS.txt` from the verified bytes.
+If updater artifacts are enabled, regenerate the Windows `.exe.sig` over the
+final EXE and build and sign the macOS updater archive from the final stapled app
+before uploading the updater assets with the installers.
 
 ```yaml
 env:
@@ -211,6 +219,25 @@ steps:
       } finally {
         Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
       }
+  - name: Bind build receipt to the signed installer
+    if: ${{ (runner.os == 'macOS' && env.MAC_SIGN_READY == 'true') || (runner.os == 'Windows' && env.WINDOWS_SIGN_READY == 'true') }}
+    shell: python
+    run: |
+      import hashlib
+      import json
+      import os
+      from pathlib import Path
+
+      installer_vars = {"macOS": "MAC_DMG", "Windows": "WINDOWS_INSTALLER"}
+      installer = Path(os.environ[installer_vars[os.environ["RUNNER_OS"]]])
+      receipt_path = Path(os.environ["EASYICU_DESKTOP_BUILD_DIR"]) / "build-inputs.json"
+      receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+      with installer.open("rb") as handle:
+          digest = hashlib.file_digest(handle, "sha256").hexdigest()
+      receipt["installer"] = {"name": installer.name, "sha256": digest}
+      updated = receipt_path.with_suffix(".json.new")
+      updated.write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+      updated.replace(receipt_path)
 ```
 
 ## Release decision

@@ -40,24 +40,42 @@ fi
 mkdir -p -- "$install_dir" || die 'Cannot create the install directory. / 无法创建安装目录。'
 install_dir=$(cd -- "$install_dir" && pwd -P)
 app=$install_dir/EasyICU.app
-stage= tmp= mounted= lock=
+stage=$app.new
+pending=$app.install-pending
+tmp= mounted=
+
+# Keep the advisory lock on fd 9 until the shell exits, even on interruption.
+exec 9<"$install_dir"
+ruby -e 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)' ||
+    die 'Cannot lock the install directory. / 无法锁定安装目录。'
+
+discard_pending() {
+    # Preserve any trailing newline in the target for the exact comparison.
+    [[ -L $pending && $(readlink -n "$pending" && printf .) == "${stage##*/}." ]] &&
+        rm -rf -- "$stage" && rm -- "$pending"
+}
+
+# A published bundle has already passed quarantine cleanup. In either phase,
+# the pending marker owns only the disposable entry at the staging path.
+if [[ -e $pending || -L $pending ]]; then
+    discard_pending || die 'Cannot recover the pending install. / 无法恢复未完成的安装。'
+fi
 
 cleanup() {
     local rc=$?
-    [[ -z $stage ]] || rm -rf -- "$stage" || rc=1
+    if [[ -e $pending || -L $pending ]]; then
+        discard_pending || rc=1
+    fi
     if [[ -n $mounted ]] && ! hdiutil detach "$mounted" >/dev/null; then
         say "Could not detach / 无法卸载: $mounted" >&2
         rc=1
     else
         [[ -z $tmp ]] || rm -rf -- "$tmp" || rc=1
     fi
-    [[ -z $lock ]] || rmdir -- "$lock" || rc=1
     exit "$rc"
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-mkdir -- "$app.install-lock" 2>/dev/null || die 'Cannot lock the install directory. / 无法锁定安装目录。'
-lock=$app.install-lock
 if [[ -e $app || -L $app ]]; then
     installed=$(defaults read "$app/Contents/Info" CFBundleShortVersionString 2>/dev/null) || installed=
     [[ -d $app && ! -L $app && $installed =~ $release_version ]] ||
@@ -71,8 +89,7 @@ if [[ -e $app || -L $app ]]; then
         die 'A newer EasyICU is installed. / 已安装较新版本的 EasyICU。'
     fi
 fi
-[[ ! -e $app.new && ! -L $app.new ]] || die 'A staged app already exists. / 暂存应用已存在。'
-stage=$app.new
+[[ ! -e $stage && ! -L $stage ]] || die 'A staged app already exists. / 暂存应用已存在。'
 
 base=${EASYICU_RELEASE_BASE:-https://github.com/shen-lab-icu/EASYICU/releases/download/v${VERSION}}
 dmg=EasyICU_${VERSION}_aarch64.dmg
@@ -96,7 +113,12 @@ fi
 mounted=$(awk '$1 ~ /^\/dev\/disk[0-9]+$/ { print $1; exit }' <<< "$disks")
 mounted=${mounted:-$mount}
 [[ -n $mount && -d $mount/EasyICU.app ]] || die 'EasyICU.app is missing from the DMG. / DMG 中没有 EasyICU.app。'
+ln -s -- "${stage##*/}" "$pending" || die 'Cannot record the pending install. / 无法记录未完成的安装。'
 ditto "$mount/EasyICU.app" "$stage" || die 'App copy failed. / 复制应用失败。'
+if ! xattr -drs com.apple.quarantine "$stage" &&
+   { ! attrs=$(xattr -rs "$stage") || grep -Eq '(^|: )com\.apple\.quarantine$' <<< "$attrs"; }; then
+    die 'Cannot clear app quarantine. / 无法移除应用的隔离属性。'
+fi
 check_running
 if [[ -e $app ]]; then
     exchange_apps || die 'Atomic upgrade failed. / 原子替换失败。'
@@ -104,13 +126,4 @@ else
     mv -- "$stage" "$app" || die 'App installation failed. / 安装应用失败。'
 fi
 
-if ! xattr -dr com.apple.quarantine "$app" &&
-   { ! attrs=$(xattr -r "$app") || grep -Eq '(^|: )com\.apple\.quarantine$' <<< "$attrs"; }; then
-    if [[ -e $stage ]]; then
-        exchange_apps || stage=  # Retain the previous app if rollback fails.
-    else
-        mv -- "$app" "$stage" || true
-    fi
-    die 'Cannot clear app quarantine. / 无法移除应用的隔离属性。'
-fi
 printf 'Open / 打开: open -a %q  (Unsigned clinician preview / 未签名的临床预览版)\n' "$app"

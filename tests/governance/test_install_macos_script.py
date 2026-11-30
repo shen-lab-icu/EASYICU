@@ -1,19 +1,26 @@
+import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+import yaml
+
+from tests.support.desktop_bundle import load_script
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "install_macos.sh"
 STUB = r'''
+import fcntl
 import json
 import os
 import shutil
+import signal
 import sys
 from pathlib import Path
 
@@ -55,6 +62,8 @@ elif name == "hdiutil":
         source = mount / "EasyICU.app"
         source.mkdir(parents=True)
         (source / "version").write_text(Path(args[-1]).name.split("_")[1])
+        if env.get("EXTERNAL_QUARANTINE"):
+            (source / "external").symlink_to(env["EXTERNAL_QUARANTINE"])
         print(f"/dev/disk9\tGUID_partition_scheme\t\n/dev/disk9s1\tApple_HFS\t{mount}")
     else:
         assert args == ["detach", "/dev/disk9"]
@@ -66,8 +75,15 @@ elif name == "ditto":
     if env.get("FAIL_COPY"):
         destination.mkdir()
         sys.exit(1)
-    shutil.copytree(source, destination)
+    shutil.copytree(source, destination, symlinks=True)
 elif name == "ruby":
+    if args[0] == "-e":
+        assert args[1] == 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)'
+        try:
+            fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(1)
+        sys.exit(0)
     assert args[:2] == ["-rfiddle/import", "-e"] and args[3] == "--"
     assert "renamex_np(*ARGV, 2)" in args[2]
     staged, installed = map(Path, args[4:])
@@ -75,10 +91,25 @@ elif name == "ruby":
     installed.rename(old)
     staged.rename(installed)
     old.rename(staged)
+    if env.get("INTERRUPT_AFTER_SWAP"):
+        os.kill(os.getppid(), signal.SIGKILL)
 elif name == "xattr":
-    assert Path(args[-1]).is_dir()
+    bundle = Path(args[-1])
+    assert bundle.is_dir()
+    if env.get("INTERRUPT_XATTR"):
+        os.kill(os.getppid(), signal.SIGTERM)
+        sys.exit(1)
+    external = bundle / "external"
+    if external.is_symlink():
+        quarantined = external.resolve().with_suffix(".quarantine")
+        if "d" in args[0]:
+            if "s" in args[0]:
+                sys.exit(1)
+            quarantined.unlink()
+        elif "s" not in args[0] and quarantined.exists():
+            print(f"{external}: com.apple.quarantine")
     if env.get("FAIL_XATTR"):
-        if args[0] == "-dr":
+        if "d" in args[0]:
             sys.exit(1)
         print(f"{args[-1]}: com.apple.quarantine")
 else:
@@ -99,10 +130,10 @@ def installer(tmp_path):
     stub.chmod(0o700)
     for name in "uname sysctl curl shasum hdiutil ditto xattr defaults pgrep open ruby sudo kill".split():
         (bin_dir / name).symlink_to(stub)
-    for name in "awk grep mkdir mktemp mv rm rmdir".split():
+    for name in "awk grep ln mkdir mktemp mv readlink rm rmdir".split():
         (bin_dir / name).symlink_to(shutil.which(name))
 
-    def run(installed=None, **overrides):
+    def run(installed=None, *, retains_pending=False, **overrides):
         if installed:
             app.mkdir(parents=True)
             (app / "version").write_text(installed)
@@ -113,11 +144,15 @@ def installer(tmp_path):
             "CALLS": str(calls), "OS": "Darwin", "ARCH": "arm64",
             **overrides,
         }
+        existing_temp = set(temp.iterdir())
+        calls.write_text("")
         result = subprocess.run(["/bin/bash", SCRIPT], env=env, capture_output=True, text=True, timeout=20)
         records = [json.loads(line) for line in calls.read_text().splitlines()]
         assert not {"sudo", "kill", "open"}.intersection(record[0] for record in records)
-        assert not list(temp.iterdir())
-        assert not app.with_suffix(".app.new").exists()
+        if not retains_pending:
+            assert set(temp.iterdir()) == existing_temp
+            assert not app.with_suffix(".app.new").exists()
+            assert not app.with_suffix(".app.install-pending").is_symlink()
         assert not app.with_suffix(".app.install-lock").exists()
         return result, records, app
 
@@ -159,10 +194,10 @@ def test_install_and_upgrade(installer, upgrade):
     assert "-mountpoint" in mounts[0] and "-mountpoint" not in mounts[1]
     copies = [call for call in calls if call[0] == "ditto"]
     assert len(copies) == 1 and copies[0][-1] == str(app) + ".new"
-    exchanges = [call[-2:] for call in calls if call[0] == "ruby"]
+    exchanges = [call[-2:] for call in calls if call[:2] == ["ruby", "-rfiddle/import"]]
     assert exchanges == ([[str(app) + ".new", str(app)]] if upgrade else [])
     clears = [call for call in calls if call[0] == "xattr"]
-    assert clears == [["xattr", "-dr", "com.apple.quarantine", str(app)]]
+    assert clears == [["xattr", "-drs", "com.apple.quarantine", str(app) + ".new"]]
     final_line = result.stdout.splitlines()[-1]
     assert shlex.split(final_line.split("open -a ", 1)[1])[0] == str(app)
     assert "Unsigned clinician preview" in final_line
@@ -190,6 +225,133 @@ def test_failed_upgrade_preserves_original(installer, failure):
     assert result.returncode != 0
     assert (app / "version").read_text() == "0.1.0"
     assert calls[-1] == ["hdiutil", "detach", "/dev/disk9"]
+
+
+def test_sigterm_during_quarantine_preserves_original_and_allows_retry(installer):
+    result, calls, app = installer(installed="0.1.0", EASYICU_VERSION="0.2.0", INTERRUPT_XATTR="1")
+    assert result.returncode != 0
+    assert (app / "version").read_text() == "0.1.0"
+    assert not any(call[:2] == ["ruby", "-rfiddle/import"] for call in calls)
+    assert calls[-1] == ["hdiutil", "detach", "/dev/disk9"]
+
+    retry, calls, _ = installer(EASYICU_VERSION="0.2.0")
+    assert retry.returncode == 0, retry.stderr
+    assert (app / "version").read_text() == "0.2.0"
+    assert any(call[0] == "xattr" for call in calls)
+
+
+def test_recovers_pending_install_before_same_version_fast_path(installer):
+    result, calls, app = installer(
+        installed="0.1.0", retains_pending=True, EASYICU_VERSION="0.2.0", INTERRUPT_AFTER_SWAP="1",
+    )
+    assert result.returncode == -signal.SIGKILL
+    assert (app / "version").read_text() == "0.2.0"
+    assert (app.with_suffix(".app.new") / "version").read_text() == "0.1.0"
+    assert app.with_suffix(".app.install-pending").is_symlink()
+    assert [call[0] for call in calls][-2:] == ["pgrep", "ruby"]
+    assert any(call[0] == "xattr" for call in calls)
+
+    retry, calls, _ = installer(EASYICU_VERSION="0.2.0")
+    assert retry.returncode == 0, retry.stderr
+    assert "already installed" in retry.stdout
+    assert not {"curl", "xattr"}.intersection(call[0] for call in calls)
+
+
+def test_lock_blocks_recovery_while_another_installer_is_active(installer):
+    import fcntl
+
+    _, _, app = installer(installed="0.2.0", EASYICU_VERSION="0.2.0")
+    stage = app.with_suffix(".app.new")
+    stage.mkdir()
+    pending = app.with_suffix(".app.install-pending")
+    pending.symlink_to(stage.name)
+
+    descriptor = os.open(app.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX)
+        result, calls, _ = installer(EASYICU_VERSION="0.2.0", retains_pending=True)
+    finally:
+        os.close(descriptor)
+
+    assert result.returncode != 0
+    assert "Cannot lock the install directory" in result.stderr
+    assert pending.is_symlink() and stage.is_dir()
+    assert not {"curl", "defaults", "xattr"}.intersection(call[0] for call in calls)
+
+
+@pytest.mark.parametrize("target", [None, "unrelated", "EasyICU.app.new\n"])
+def test_invalid_pending_marker_preserves_unowned_stage(installer, target):
+    _, _, app = installer(installed="0.2.0", EASYICU_VERSION="0.2.0")
+    stage = app.with_suffix(".app.new")
+    stage.mkdir()
+    pending = app.with_suffix(".app.install-pending")
+    if target is None:
+        pending.touch()
+    else:
+        pending.symlink_to(target)
+
+    result, calls, _ = installer(EASYICU_VERSION="0.2.0", retains_pending=True)
+    assert result.returncode != 0
+    assert "Cannot recover the pending install" in result.stderr
+    assert stage.is_dir()
+    assert not {"curl", "defaults", "xattr"}.intersection(call[0] for call in calls)
+
+
+def test_quarantine_operations_do_not_follow_bundle_symlinks(installer, tmp_path):
+    external = tmp_path / "external.dat"
+    external.touch()
+    quarantine = external.with_suffix(".quarantine")
+    quarantine.touch()
+
+    result, calls, app = installer(EXTERNAL_QUARANTINE=str(external))
+    assert result.returncode == 0, result.stderr
+    assert (app / "external").is_symlink()
+    assert (app / "external").resolve() == external
+    assert quarantine.exists()
+    assert [call[1:3] for call in calls if call[0] == "xattr"] == [
+        ["-drs", "com.apple.quarantine"], ["-rs", str(app) + ".new"],
+    ]
+
+
+@pytest.mark.parametrize(("platform", "runner", "artifact_var", "name", "target"), [
+    ("macos", "macOS", "MAC_DMG", "EasyICU_0.2.0_aarch64.dmg", "aarch64-apple-darwin"),
+    ("windows", "Windows", "WINDOWS_INSTALLER", "EasyICU_0.2.0_x64-setup.exe", "x86_64-pc-windows-msvc"),
+])
+def test_signing_checklist_refreshes_receipt_for_final_bytes(tmp_path, platform, runner, artifact_var, name, target):
+    checklist = SCRIPT.parents[1] / "docs" / "release_checklist.md"
+    _, yaml_block = checklist.read_text(encoding="utf-8").split("```yaml\n", 1)
+    steps = yaml.safe_load(yaml_block.split("\n```", 1)[0])["steps"]
+    assert ["Sign and notarize macOS desktop bundle", "Authenticode-sign Windows installer"] == [
+        step["name"] for step in steps[:-1]
+    ]
+    receipt_step = steps[-1]
+    assert receipt_step["shell"] == "python"
+
+    artifact = tmp_path / name
+    unsigned = b"synthetic unsigned installer"
+    signed = b"synthetic signed installer"
+    artifact.write_bytes(signed)
+    receipt_path = tmp_path / "build-inputs.json"
+    original = {
+        "source_commit": "a" * 40, "source_dirty": False, "target": target,
+        "lock_hashes": {"synthetic": "b" * 64},
+        "installer": {"name": "unsigned-" + name, "sha256": hashlib.sha256(unsigned).hexdigest()},
+    }
+    receipt_path.write_text(json.dumps(original), encoding="utf-8")
+    verify = load_script("verify_desktop_artifact").verify_installer
+    with pytest.raises(ValueError, match=f"{platform}_artifact_digest_mismatch"):
+        verify(tmp_path, original["source_commit"], platform)
+
+    env = {
+        "PYTHONPATH": os.environ.get("PYTHONPATH", ""), "RUNNER_OS": runner, artifact_var: str(artifact),
+        "EASYICU_DESKTOP_BUILD_DIR": str(tmp_path),
+    }
+    subprocess.run([sys.executable, "-c", receipt_step["run"]], env=env, check=True, timeout=20)
+    digest = hashlib.sha256(signed).hexdigest()
+    assert verify(tmp_path, original["source_commit"], platform) == (artifact.resolve(), digest)
+    assert json.loads(receipt_path.read_text(encoding="utf-8")) == {
+        **original, "installer": {"name": name, "sha256": digest},
+    }
 
 
 def test_shell_static_checks():
