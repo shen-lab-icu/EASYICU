@@ -102,11 +102,24 @@ def test_source_launcher_rejects_invalid_config_before_install(tmp_path, monkeyp
     assert "--config must contain unique EASYICU_* string settings" in capsys.readouterr().err
 
 
-def test_source_launcher_rejects_blank_package_index(monkeypatch, capsys):
+@pytest.mark.parametrize(
+    "index",
+    [
+        " ",
+        "https:///simple",
+        "file:relative",
+        "https://mirror.example/simple\x00evil",
+        "https://mirror.example/simple\nevil",
+        "\rhttps://mirror.example/simple",
+        "https://mirror.example/simple\t",
+        "https://mirror.example/simple\x7f",
+    ],
+)
+def test_source_launcher_rejects_invalid_package_index(monkeypatch, capsys, index):
     run = Mock()
     monkeypatch.setattr(launcher.subprocess, "run", run)
     with pytest.raises(SystemExit, match="2"):
-        launcher.main(["install", "--pip-index-url", " "])
+        launcher.main(["install", "--force-reinstall", "--pip-index-url", index])
     run.assert_not_called()
     assert "--pip-index-url must be" in capsys.readouterr().err
 

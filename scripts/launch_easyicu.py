@@ -567,6 +567,8 @@ def main(argv: list[str] | None = None) -> int:
             )
     pip_index_url = args.pip_index_url.strip()
     try:
+        if any(ord(char) < 32 or ord(char) == 127 for char in args.pip_index_url):
+            raise ValueError("control character in index URL")
         index = urlsplit(pip_index_url)
         if not (
             (index.scheme in {"http", "https"} and index.hostname)
@@ -574,7 +576,7 @@ def main(argv: list[str] | None = None) -> int:
         ):
             raise ValueError("invalid index URL")
     except ValueError:
-        parser.error("--pip-index-url must be an HTTP(S) or absolute file URL.")
+        parser.error("--pip-index-url must be an HTTP(S) or absolute file URL without control characters.")
     env = _runtime_env(settings, report_ignored=True)
 
     if not _python_is_supported((sys.version_info.major, sys.version_info.minor)):
