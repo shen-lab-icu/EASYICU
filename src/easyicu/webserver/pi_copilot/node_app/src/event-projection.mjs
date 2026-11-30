@@ -4,6 +4,7 @@
    in the SDK session; only lifecycle times and typed receipt facts cross. */
 
 const MAX_TEXT_CHARS = 12000;
+const DOCUMENT_MEDIA_TYPES = { pdf: "application/pdf", md: "text/markdown", html: "text/html" };
 function boundedText(value, limit = MAX_TEXT_CHARS) {
   return String(value ?? "").slice(0, limit);
 }
@@ -179,7 +180,7 @@ function projectedResource(value) {
       run_id: runId,
       artifact,
       label: boundedText(value.label || artifact, 160),
-      media_type: boundedText(value.media_type || "application/octet-stream", 120),
+      media_type: DOCUMENT_MEDIA_TYPES[artifact.split(".").at(-1)] || "application/octet-stream",
       ...(sha256 ? { sha256 } : {}),
     };
   }
@@ -407,10 +408,6 @@ export function normalizePiEvent(event) {
   }
   if (event.type === "message_update") {
     const update = event.assistantMessageEvent || {};
-    // Pi assembles deltas in its SDK message before issuing text_end.
-    if (update.type === "text_end" && typeof update.content === "string") {
-      return { type: "text_complete", at, delta: update.content };
-    }
     if (update.type === "thinking_start") return { type: "thinking_start", at };
     if (update.type === "thinking_delta") {
       return undefined;
@@ -449,10 +446,12 @@ export function normalizePiEvent(event) {
   }
   if (event.type === "message_end" && event.message?.role === "assistant") {
     const errorCode = modelErrorCode(event.message);
+    const content = event.message.content;
     return {
       type: "message_end",
       at,
       stop_reason: boundedText(event.message.stopReason || "complete", 80),
+      ...(Array.isArray(content) && content.length ? { text_blocks: content.filter(item => item?.type === "text").map(item => item.text) } : {}),
       ...(errorCode ? { error_code: errorCode } : {}),
     };
   }
@@ -512,7 +511,7 @@ export function projectTranscriptMessage(message) {
   }
 
   const parts = [];
-  for (const item of content.slice(0, 80)) {
+  for (const item of (role === "assistant" ? content : content.slice(0, 80))) {
     if (!item || typeof item !== "object") continue;
     if (item.type === "text") {
       parts.push({ type: "text", text: role === "assistant" ? item.text : boundedText(item.text, MAX_TEXT_CHARS) });

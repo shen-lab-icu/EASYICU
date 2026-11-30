@@ -8,13 +8,14 @@ import logging
 import os
 import tempfile
 import threading
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 from easyicu.extensions.skill_attachments import attachment_payload
 from easyicu.webserver.mention_objects import resolved_payload
 
 from .contracts import PiCopilotError, utc_now
-from .projections import project_pi_replay_event
+from .projections import _new_handle, project_pi_replay_event, submitted_pi_event_job
 
 from easyicu.webserver import state_paths
 from easyicu.webserver.attention_store import AttentionStore, AttentionUnavailable
@@ -44,6 +45,7 @@ class PiConversationReplayStore:
             else state_paths.state_root() / "pi-copilot-replay"
         )
         self._lock = threading.RLock()
+        self._event_handles: dict[tuple[str, str, str], str] = {}
         self.attention = AttentionStore(self.root.with_name(f"{self.root.name}.attention.sqlite3"))
 
     def _path(self, session_id: str) -> Path:
@@ -347,7 +349,9 @@ class PiConversationReplayStore:
         job_id: str,
         event: Mapping[str, Any],
     ) -> None:
-        projected = project_pi_replay_event(event)
+        projected = project_pi_replay_event(
+            event, private=True, handle=self.event_handle(session_id)
+        )
         if projected is None:
             return
         with self._lock:
@@ -555,12 +559,21 @@ class PiConversationReplayStore:
             "next_cursor": str(start) if start > 0 else None,
         }
 
-    @staticmethod
-    def _public_events(turn: Mapping[str, Any]) -> list[Dict[str, Any]]:
+    def event_handle(self, session_id: str):
+        return partial(self._event_handle, session_id)
+
+    def _event_handle(self, session_id: str, kind: str, value: str) -> str:
+        with self._lock:
+            handle = self._event_handles.setdefault((session_id, kind, value), _new_handle(kind, value))
+            self._event_handles[session_id, kind, handle] = handle
+            return handle
+
+    def _public_events(self, session_id: str, turn: Mapping[str, Any]):
         events = turn.get("events")
+        handle = self.event_handle(session_id)
         return [
             projected for raw in (events if isinstance(events, list) else [])[-MAX_EVENTS_PER_TURN:]
-            if (projected := project_pi_replay_event(raw)) is not None
+            if (projected := project_pi_replay_event(raw, handle=handle)) is not None
         ]
 
     def prior_failed_attempts(self, *, session_id: str, project_id: str) -> list[Dict[str, Any]]:
@@ -576,7 +589,7 @@ class PiConversationReplayStore:
                 "ended_at": turn.get("ended_at"),
                 "events": [
                     {key: value for key, value in event.items() if key in event_keys}
-                    for event in self._public_events(turn)
+                    for event in self._public_events(session_id, turn)
                 ],
             }
             for turn in payload["turns"]
@@ -597,15 +610,15 @@ class PiConversationReplayStore:
         active_turns = [
             {key: value for key, value in row.items()
              if key not in {"user_message", "message_origin", "assistant_reply"}}
-            | {"events": self._public_events(row)}
+            | {"events": self._public_events(session_id, row)}
             for row in payload["turns"]
             if isinstance(row, dict) and not row.get("superseded")
         ]
         active_child_job_ids = {
-            str(event.get("job_id") or "").strip()
-            for turn in active_turns
-            for event in (turn.get("events") or [])
-            if isinstance(event, Mapping) and str(event.get("job_id") or "").strip()
+            job_id
+            for turn in payload["turns"] if isinstance(turn, Mapping) and not turn.get("superseded")
+            for event in (turn["events"] if isinstance(turn.get("events"), list) else ())
+            if isinstance(event, Mapping) and (job_id := submitted_pi_event_job(event))
         }
         active_child_job_ids.update(
             str(turn.get("child_job_id") or "").strip()

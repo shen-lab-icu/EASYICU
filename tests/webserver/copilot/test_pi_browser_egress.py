@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
+from tests.support.node import run_node
 
 from easyicu.webserver.pi_copilot.projections import (
     project_browser_pi_event,
@@ -28,6 +30,8 @@ def tool_end(**fields):
     "fixture/private.csv", "/fixture/private", "C:/fixture/private",
     "agent_plan.json", JOB, "https://off-list.example/synthetic",
     "work/private/fixture", DIGEST, "Bearer synthetic_token", "subject_id: 123456",
+    "fixture/private", "~/fixture/private", r"C:\fixture\private",
+    ".fixture/private", "fixture/.private", "fixture/../private", "fixture//private",
 ])
 def test_completed_text_uses_terminal_policy(unsafe):
     text = f"Lactate cohort. {unsafe}\n| Outcome | n |\n|---|---:|\n| ICU-free days | 20 |"
@@ -35,7 +39,7 @@ def test_completed_text_uses_terminal_policy(unsafe):
     terminal = project_transcript([
         {"role": "assistant", "content": [{"type": "text", "text": text}]}
     ])[0]["content"][0]["text"]
-    assert live == {"type": "text_delta", "at": AT, "delta": terminal + "\n"}
+    assert live == {"type": "text_delta", "at": AT, "delta": terminal}
     assert unsafe not in terminal
     if unsafe not in ("Bearer synthetic_token", "subject_id: 123456"):
         assert "Lactate cohort." in terminal and "| ICU-free days | 20 |" in terminal
@@ -49,18 +53,26 @@ def test_incomplete_text_never_becomes_a_browser_delta(pieces):
     assert projected["delta"].strip() == ""
 
 
-def test_metadata_vocabulary_and_handoff():
+def test_metadata_vocabulary_and_handoff(tmp_path):
+    store = PiConversationReplayStore(tmp_path)
+    handle = store.event_handle("pi-demo")
     event = tool_end(code="ok", job_id=JOB, owner="fixture owner", is_error="false")
     event.update(at=DIGEST, tool_call_id=f"host-study-extraction-{JOB}", stop_reason="stop")
-    projected = project_browser_pi_event(event)
+    projected = project_browser_pi_event(event, handle=handle)
+    call = projected["tool_call_id"]
+    assert call.startswith("call-") and JOB not in call
     assert projected == {"type": "tool_end", "at": "", "tool_name": "easyicu_inspect_plan",
-                         "status": "ok", "code": "ok"}
+                         "status": "ok", "code": "ok", "tool_call_id": call}
     assert submitted_pi_event_job(event) is None
     event.update(status="ok", code="easyicu_extraction_submitted", is_error=False)
     assert "job_id" not in project_browser_pi_event(event)
-    event.update(tool_name="easyicu_start_extraction", tool_call_id="host-study-extraction-safe")
-    assert project_browser_pi_event(event)["job_id"] == JOB
-    assert project_browser_pi_event(event)["tool_call_id"] == "host-study-extraction-safe"
+    event.update(tool_name="easyicu_start_extraction", tool_call_id=f"host_study_extraction_{JOB}")
+    projected = project_browser_pi_event(event, handle=handle)
+    assert projected["job_id"].startswith("job-") and JOB not in projected["job_id"]
+    assert projected["tool_call_id"] != call and JOB not in projected["tool_call_id"]
+    start = {**event, "type": "tool_start"}
+    assert project_browser_pi_event(start, handle=handle)["tool_call_id"] == projected["tool_call_id"]
+    assert project_browser_pi_event(start, handle=store.event_handle("another-session"))["tool_call_id"] != projected["tool_call_id"]
     assert submitted_pi_event_job(event) == JOB
 
 
@@ -124,7 +136,13 @@ def test_receipt_and_child_binding_survive_rejected_fields(tmp_path):
     store.append_event(**turn, event=event)
     store.archive_child_job(**scope, job={"job_id": JOB, "kind": "agent-run", "status": "done"})
     projected = store.snapshot(**scope)["turns"][0]["events"][0]
-    assert projected["job_id"] == JOB and "resources" not in projected
+    live = project_browser_pi_event(event, handle=store.event_handle(scope["session_id"]))
+    assert {key: projected[key] for key in ("tool_call_id", "job_id")} == {
+        key: live[key] for key in ("tool_call_id", "job_id")
+    }
+    assert projected["job_id"].startswith("job-") and JOB not in projected["job_id"]
+    assert store.snapshot(**scope)["child_jobs"][0]["job_id"] == JOB
+    assert "resources" not in projected
     assert "lactate cohort" in projected["receipt"]["question_evidence"]
     assert "/home/fixture/" not in json.dumps(projected)
 
@@ -145,8 +163,98 @@ def test_legacy_replay_and_failed_diagnostics_are_sanitized_on_read(tmp_path):
         turn["events"] = [
             legacy, None, {"type": "text_delta", "delta": "fixture/private.csv"},
             {"type": "tool_start", "resource": {"kind": "file", "file": "fixture/private.csv"}},
+            {"type": "model_changed", "model": DIGEST, "previous_model": "deepseek-chat"},
         ]
     path.write_text(json.dumps(saved))
     for turn in (store.snapshot(**scope)["turns"][0], store.prior_failed_attempts(**scope)[0]):
-        assert [event["type"] for event in turn["events"]] == ["tool_end", "tool_start"]
+        assert [event["type"] for event in turn["events"]] == ["tool_end", "tool_start", "model_changed"]
         assert all(value not in json.dumps(turn) for value in (DIGEST, JOB, "fixture/private.csv"))
+    assert store.snapshot(**scope)["turns"][0]["events"][-1] == {
+        "type": "model_changed", "role": "system", "model": "model", "previous_model": "deepseek-chat",
+    }
+
+
+def test_underscore_identifiers_do_not_cross_metadata():
+    joined = f"host_study_extraction_{JOB}"
+    event = tool_end(code=joined, owner=f"easyicu.{joined}", error_code=f"pi_model_{joined}")
+    event.update(at=DIGEST, tool_call_id=joined, tool_name=f"easyicu_{DIGEST}")
+    projected = project_browser_pi_event(event)
+    assert projected["tool_name"] == "tool"
+    assert all(value not in json.dumps(projected) for value in (joined, DIGEST, JOB))
+    assert project_browser_pi_event({**event, "type": "message_end"}) == {"type": "message_end", "at": ""}
+
+
+@pytest.mark.parametrize("bad", [None, "", {}, [], 12])
+def test_malformed_and_blank_event_metadata(bad):
+    projected = project_browser_pi_event({
+        "type": "tool_progress", "tool_call_id": bad, "tool_name": bad, "at": bad,
+    })
+    assert projected == {"type": "tool_progress", "at": "", "tool_name": "tool"}
+    assert project_pi_replay_event({"type": "model_changed", "model": bad}) == {
+        "type": "model_changed", "role": "system", "previous_model": "model", "model": "model",
+    }
+
+
+@pytest.mark.parametrize(("blocks", "expected"), [
+    (["Alpha ", "Beta"], ["Alpha ", "Beta"]),
+    (["X" * 12001], ["X" * 12001]),
+    (["  Markdown  \n", "\n\t  item  ,\n"], ["  Markdown  \n", "\n\t  item  ,\n"]),
+    (["before fixture/pri", "vate after"], ["before ", " after"]),
+    (["before " + DIGEST[:32], DIGEST[32:] + " after"], ["before ", " after"]),
+    (["mg/kg/min, mL/kg/h, mcg/kg/min, mmol/L, PaO2/FiO2, SpO2/FiO2, P/F, S/F, cmH2O, mmHg, 24h/48h, and/or."], None),
+])
+def test_assistant_blocks_preserve_safe_characters_and_boundaries(blocks, expected):
+    expected = blocks if expected is None else expected
+    terminal = project_transcript([{"role": "assistant", "content": [
+        {"type": "text", "text": block} for block in blocks
+    ]}])[0]["content"]
+    live = project_browser_pi_event({"type": "message_end", "at": AT, "text_blocks": blocks})
+    assert live["text_blocks"] == [block["text"] for block in terminal] == expected
+
+
+def test_resource_mime_is_derived_in_python_and_node():
+    off_list = "https://off-list.example/synthetic"
+    resources = [
+        {"kind": kind, "run_id": "run_demo", "artifact": name, "media_type": off_list, "sha256": DIGEST}
+        for kind, name in (("research_artifact", "agent_plan.json"),
+                           ("research_document", "manuscript_scaffold.pdf"),
+                           ("research_document", "manuscript_scaffold.tex"))
+    ]
+    expected = ["application/json", "application/pdf", "application/octet-stream"]
+    for project in (project_browser_pi_event, project_pi_replay_event):
+        assert [ref["media_type"] for ref in project(tool_end(resources=resources))["resources"]] == expected
+    module = Path("src/easyicu/webserver/pi_copilot/node_app/src/event-projection.mjs").resolve().as_uri()
+    result = run_node("node", f"""
+      (async () => {{
+        const {{normalizePiEvent}} = await import({json.dumps(module)});
+        const event = normalizePiEvent({{type: "tool_execution_end", toolName: "easyicu_inspect_plan",
+          result: {{details: {{status: "ok", resources: {json.dumps(resources)}}}}}}});
+        const reply = normalizePiEvent({{type: "message_end", message: {{role: "assistant", content: [
+          {{type: "text", text: "Alpha "}}, {{type: "thinking"}}, {{type: "text", text: "Beta"}},
+        ]}}}});
+        console.log(JSON.stringify([event.resources.map(ref => ref.media_type), reply.text_blocks]));
+      }})().catch(error => {{ console.error(error); process.exitCode = 1; }});
+    """, check=True)
+    assert json.loads(result.stdout) == [expected, ["Alpha ", "Beta"]]
+
+
+def test_browser_consumes_all_projected_blocks_in_order():
+    blocks = ["Alpha ", "Beta", "x" * 12001]
+    event = project_browser_pi_event({"type": "message_end", "text_blocks": blocks})
+    module = Path("src/easyicu/webserver/static/js/screens-guided-pi-live-stream.js").resolve()
+    result = run_node("node", f"""
+      const fs = require("node:fs"), vm = require("node:vm");
+      let stream;
+      const row = {{role: "assistant", text: "", complete: false}};
+      const activity = {{steps: []}}, chunks = [];
+      const state = {{messages: [row]}}, noop = () => {{}};
+      global.window = {{EasyICU: {{guidedPi: {{declare: (_, value) => stream = value}}}}}};
+      vm.runInThisContext(fs.readFileSync({json.dumps(str(module))}, "utf8"));
+      stream.create({{
+        state, timeMs: () => 0, ensureActivity: () => activity, assistantRow: () => row,
+        upsertActivityStep: noop, render: noop, completeLatestAssistant: noop,
+        activity: {{appendPublicDelta: (_, text) => chunks.push(text)}},
+      }}).handlePiEvent({json.dumps(event)});
+      console.log(JSON.stringify([row.text, chunks]));
+    """, check=True)
+    assert json.loads(result.stdout) == ["".join(blocks), blocks]

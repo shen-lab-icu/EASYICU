@@ -19,8 +19,8 @@
       state, timeMs, ensureActivity, upsertActivityStep, finishActivity,
       assistantRow, addAssistantResources, completeLatestAssistant,
       activityHasCompletedAction, modelErrorText, activity: ACTIVITY,
-      modules: MODULES, projectId, loadWorkflow, render, watchChildJob,
-      hostJobs: HOST_JOBS, assistantTextHtml, publicAssistantText, followUps: FOLLOW_UPS,
+      modules: MODULES, projectId, loadWorkflow, render,
+      assistantTextHtml, publicAssistantText, followUps: FOLLOW_UPS,
     } = host;
     let submittedJobId = '';
     let failedReply = false;
@@ -69,6 +69,7 @@
         // for every token made long transcripts stutter and reset selections.
         if (patchStreamingMessage(streamingRow)) return;
       } else if (event.type === 'message_end') {
+        for (const delta of event.text_blocks || []) handlePiEvent({ type: 'text_delta', at: event.at, delta }, jobId);
         failedReply = Boolean(event.error_code);
         let row = state.messages.slice().reverse().find(item => item.role === 'assistant' && !item.complete);
         if (event.error_code && !submittedJobId) {
@@ -124,9 +125,7 @@
         }
         if (!event.is_error && event.job_id && SUBMITTED_JOB_CODES.has(String(event.code || ''))) {
           submittedJobId = String(event.job_id);
-          watchChildJob(String(event.job_id), String(event.code || ''));
         }
-        HOST_JOBS.noteToolResult(event);
       } else if (event.type === 'turn_end') {
         ACTIVITY.finishTurn(activity, at);
       } else if (event.type === 'retry') {

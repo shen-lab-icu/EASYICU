@@ -3166,14 +3166,15 @@ def test_pi_replay_projection_excludes_text_deltas_and_sensitive_shapes() -> Non
             "resource": {"path": "/private/source"},
         }
     )
+    call = projected["tool_call_id"]
+    assert call.startswith("call-") and call != "call_1"
     assert projected == {
         "type": "tool_end",
         "at": "2026-08-13T00:00:01Z",
-        "tool_call_id": "call_1",
+        "tool_call_id": call,
         "tool_name": "easyicu_inspect_data_package",
         "status": "ok",
         "code": "easyicu_data_package_review_ready",
-        "owner": "easyicu.webserver.data_package_review",
     }
 
 

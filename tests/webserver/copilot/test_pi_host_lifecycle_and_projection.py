@@ -198,7 +198,9 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
         "type": "run_start", "at": "",
     }
     unsafe_owner = project_browser_pi_event({"type": "tool_end", "at": "t", "tool_call_id": "c", "tool_name": "x", "status": "ok", "code": "ok", "owner": "/Users/a/b"})
-    assert unsafe_owner == {"type": "tool_end", "at": "", "tool_call_id": "c", "status": "ok", "code": "ok"}
+    assert unsafe_owner["tool_call_id"].startswith("call-")
+    assert unsafe_owner == {"type": "tool_end", "at": "", "tool_call_id": unsafe_owner["tool_call_id"],
+                            "tool_name": "tool", "status": "ok", "code": "ok"}
 
     tool_ev = project_browser_pi_event({
         "type": "tool_end", "at": "2026-11-30T00:00:00Z", "tool_call_id": "tc-1",
@@ -261,7 +263,9 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
       const pathParts = ["/fixture/pri", "vate.csv"];
       const digestParts = [{_SHA[:32]!r}, {_SHA[32:]!r}];
       const fragments = [...pathParts, ...digestParts].map(delta => update({{type: "text_delta", delta}}));
-      const complete = update({{type: "text_end", content: "Lactate " + pathParts.join("") + " " + digestParts.join("")}});
+      const complete = normalizePiEvent({{type: "message_end", message: {{role: "assistant", content: [
+        {{type: "text", text: "Lactate " + pathParts.join("") + " " + digestParts.join("")}},
+      ]}}}});
       const start = normalizePiEvent({{type: "tool_execution_start", toolName: "easyicu_read_project_file",
         toolCallId: "call-fixture", args: {{file: "fixture/private.csv"}}}});
       console.log(JSON.stringify({{receipt, fragments, complete, start}}));
@@ -270,7 +274,7 @@ def test_browser_event_sanitiser_strips_all_five_leak_kinds_and_wires_live_emit(
     assert "job_id" not in node_ev["receipt"] and not node_ev["receipt"].get("resources")
     assert node_ev["fragments"] == [None] * 4 and "resource" not in node_ev["start"]
     completed = project_browser_pi_event(node_ev["complete"])
-    assert completed["delta"].strip() == "Lactate"
+    assert [block.strip() for block in completed["text_blocks"]] == ["Lactate"]
 
     emitted: list[dict[str, Any]] = []
     orig_emit = web_jobs.Job.emit

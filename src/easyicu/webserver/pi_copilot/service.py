@@ -116,8 +116,8 @@ from .source_recommendation import registered_sources_named_in_question
 from .projections import (
     project_archived_job_stop,
     project_job_for_replay as project_job,
-    project_browser_pi_event,
     project_transcript,
+    project_browser_pi_event,
     reject_sensitive_message,
     submitted_pi_event_job,
 )
@@ -3557,6 +3557,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             started.last_turn_allowed_actions = sorted(requested_actions)
             self._save_record(started)
             revision_receipt = {"submitted": False}
+            event_handle = self.replay_store.event_handle(record.session_id)
 
             def emit(event: Dict[str, Any]) -> None:
                 if job.cancel_requested:
@@ -3576,7 +3577,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         project_id=str(record.project_id),
                         job_id=child_job_id,
                     )
-                if browser_event := project_browser_pi_event(event):
+                if browser_event := project_browser_pi_event(event, handle=event_handle):
                     job.emit({"type": "pi_event", "event": browser_event})
 
             terminal_assistant = None
@@ -3819,7 +3820,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     if terminal_assistant
                     else []
                 )
-                assistant_reply = "\n".join(
+                assistant_reply = "".join(
                     str(part.get("text") or "")
                     for row in visible_reply
                     for part in row.get("content", [])

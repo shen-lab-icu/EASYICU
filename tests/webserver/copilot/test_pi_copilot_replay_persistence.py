@@ -510,11 +510,13 @@ def test_replay_store_itself_drops_text_deltas_and_private_event_fields(
 
     replay = store.snapshot(session_id="pi-demo", project_id="project-demo")
 
+    call = replay["turns"][0]["events"][0]["tool_call_id"]
+    assert call.startswith("call-") and call != "call-safe"
     assert replay["turns"][0]["events"] == [
         {
             "type": "tool_end",
             "at": "2026-08-13T00:00:01Z",
-            "tool_call_id": "call-safe",
+            "tool_call_id": call,
             "tool_name": "easyicu_inspect_plan",
             "status": "ok",
             "code": "easyicu_plan_projected",
