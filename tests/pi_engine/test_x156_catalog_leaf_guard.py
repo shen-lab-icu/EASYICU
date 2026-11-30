@@ -27,6 +27,8 @@ def _schema_with(**field_kwargs):
         pytest.param(dict(default=1700000000), id="int-epoch-default"),
         pytest.param(dict(default=1.7e9), id="float-epoch-default"),
         pytest.param(dict(examples=[12345678]), id="int-idlike-example"),
+        pytest.param(dict(examples=[1.7e18]), id="exponent-form-epoch-like"),
+        pytest.param(dict(description="Synthetic", examples=["QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo0NTY3"]), id="base64-example"),
         pytest.param(dict(description="Synthetic " + "ab12" * 8), id="hex-blob"),
         pytest.param(dict(description="Synthetic\x07marker"), id="control-char"),
         pytest.param(dict(description="Synthetic " + "word " * 420), id="over-length"),
@@ -54,3 +56,24 @@ def test_describe_keeps_clean_multiline_numeric_schema(ctx, modules, declaration
     modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
     result = call(ctx, f"describe:{KEY}")
     assert result["guard"] == "passed" and result["data"]
+
+
+def test_describe_keeps_schema_bounds_and_enum_names(ctx, modules, declaration):
+    class A(Aggregate):
+        n: int = Field(ge=0, le=2**32 - 1, strict=True)
+        rate: float = Field(gt=0, lt=1e6)
+        model: str = Field(default="HistGradientBoostingRegressor", pattern="^[A-Za-z]+$")
+
+    class P(Params):
+        aggregate: A
+
+    declaration["params_model"] = P
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
+    assert call(ctx, f"describe:{KEY}")["guard"] == "passed"
+
+
+def test_real_installed_catalog_describes_every_method(ctx):
+    listed = call(ctx, "list")
+    keys = [m["key"] for m in listed["data"]["methods"]]
+    assert listed["guard"] == "passed" and len(keys) >= 30
+    assert [k for k in keys if call(ctx, f"describe:{k}")["guard"] != "passed"] == []
