@@ -18,7 +18,8 @@ def test_default_discovery_requires_confirmation(tmp_path, monkeypatch):
     config = tmp_path / "sources.json"
     monkeypatch.setattr(sources, "_CONFIG_PATH", config)
     monkeypatch.setattr(sources.state_paths, "user_home", lambda: tmp_path)
-    monkeypatch.setattr(sources.settings_store, "load_settings", lambda: {})
+    # firstrun3c: legacy ~/easyicu_export discovery is opt-in; discovered candidates still need admission.
+    monkeypatch.setattr(sources.settings_store, "load_settings", lambda: {"discover_legacy_exports": True})
     export = tmp_path / "easyicu_export" / "easyicu_export_miiv"
     export.mkdir(parents=True)
     tables = ["demographics", "vitals", "labs", "sofa2_score"]
