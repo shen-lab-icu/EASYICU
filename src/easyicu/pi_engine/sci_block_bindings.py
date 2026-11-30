@@ -35,9 +35,12 @@ def bound_findings(
         if call["tool"] == "pe_sandbox_run_python":
             bad |= "estimates" in call
         else:
-            bad |= not isinstance(
-                call.get("effective_arguments"), dict
-            ) or not _records(call.get("estimates"), "id")
+            args = call.get("effective_arguments")
+            bad |= not isinstance(args, dict) or not args.get("table_path")
+            bad |= not _records(call.get("estimates"), "id")
+            bad |= (
+                "builder_definition_count" not in call or "source_binding" not in call
+            )
     if bad:
         yield "evidence_unavailable"
         return

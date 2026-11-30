@@ -415,9 +415,8 @@ def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
     c0 = {**j["analyses"][0], "builder_definition_count": 0}
     doc_abs = doc.model_copy(deep=True)
     doc_abs.definitions[0].absence_coded_negative = True
-    assert list(bound_findings(doc_abs, ctx, {"analyses": [c0]})) == [
-        "evidence_unavailable"
-    ]
+    journal = {"analyses": [c0], "builder_definitions": []}
+    assert set(bound_findings(doc_abs, ctx, journal)) == {"evidence_unavailable"}
 
     empty = doc.model_copy(update={"estimates": [], "definitions": []})
     for bad in (
