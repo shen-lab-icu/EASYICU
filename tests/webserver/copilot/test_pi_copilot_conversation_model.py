@@ -1,6 +1,7 @@
 """Conversation-only model changes, with synthetic transports and ASGI requests."""
 
 import os
+import re
 import sys
 import time
 from copy import deepcopy
@@ -289,7 +290,7 @@ def test_account_catalogue_is_resolved_from_the_saved_account(model_session, mon
 
 
 @pytest.mark.skipif(os.name == "nt", reason="fake App Server uses a POSIX executable")
-def test_account_picker_and_status_stay_fast_during_live_refresh(model_session, monkeypatch, tmp_path):
+def test_account_picker_and_status_stay_fast_during_live_refresh(model_session, monkeypatch, tmp_path, caplog):
     from easyicu.webserver import codex_account_sessions as accounts
 
     client, service, gateway, _, _, _ = model_session
@@ -323,6 +324,7 @@ for line in sys.stdin:
     monkeypatch.setenv("EASYICU_CODEX_MODEL", older)
     monkeypatch.setattr(accounts, "_sessions_root", lambda: tmp_path / "account-sessions")
     monkeypatch.setattr(service.codex_gateway_pool, "gateway_for", lambda *a, **kw: gateway)
+    caplog.set_level("INFO", logger=accounts.__name__)
     prefix = "/api/copilot/pi/research-provider/codex"
     try:
         assert client.post(prefix + "/login", json={"flow": "browser"}).status_code == 200
@@ -358,16 +360,33 @@ for line in sys.stdin:
         while requests_log.read_text().count("model/list") < refresh_count and time.monotonic() < deadline:
             time.sleep(0.01)
         assert requests_log.read_text().count("model/list") == refresh_count
+        managed, = accounts._RUNTIMES.values()
+        with managed.lock:
+            managed.account_checked_at = time.monotonic() - 0.75 * accounts._ACCOUNT_TTL_SECONDS
         assert quick("GET", prefix + "/status")["auth"]["model_selection"]["model"] == older
+        with managed.lock:
+            assert managed.account_update is not None
+            managed.account_checked_at = time.monotonic() - accounts._ACCOUNT_TTL_SECONDS
+        assert quick("GET", path + "/models", params=params)["models"] == [newer, older]
+        caplog.clear()
         switched = quick("POST", path + "/model", json={**params, "model": newer})
         assert switched["session"]["model_connection"]["model"] == newer
         assert switched["session"]["conversation_model"] == newer
         switch_params = [row for method, row, _ in gateway.calls if method == "session.set_model"][-1]
         assert switch_params["account_models"] == [newer, older]
+        assert any(
+            re.fullmatch(r"model_select_ms=\d+\.\d+", row.getMessage())
+            for row in caplog.records if row.name == accounts.__name__
+        )
+        assert quick("GET", prefix + "/status")["auth"]["authentication_verified"] is True
         assert client.get(path, params=params).json()["session"]["model_connection"]["model"] == newer
+        deadline = time.monotonic() + 4
+        while requests_log.read_text().splitlines().count("account/read") == warmed.count("account/read"):
+            assert time.monotonic() < deadline
+            time.sleep(0.01)
         calls = requests_log.read_text().splitlines()
         assert calls.count("initialize") == 1
-        assert calls.count("account/read") == warmed.count("account/read")
+        assert calls.count("account/read") == warmed.count("account/read") + 1
         assert not any(method.startswith(("thread/", "turn/")) for method in calls)
     finally:
         accounts.shutdown_all()
@@ -427,6 +446,54 @@ def test_account_picker_failure_and_restart_keep_the_acknowledged_model(model_se
         reopened._ensure_open(reopened._get_record(sid))
     assert missing.value.code == "pi_session_model_unavailable"
     assert gateway.calls[-1] == last_call
+
+
+@pytest.mark.parametrize("acknowledgement", ["refused", "wrong_model", "malformed"])
+def test_cold_account_switch_recovers_from_retirement_after_acknowledgement(model_session, monkeypatch, acknowledgement):
+    from easyicu.webserver import codex_account_sessions as accounts
+
+    _, service, gateway, _, session, _ = model_session
+    sid = session["session_id"]
+    binding = ResearchProviderBinding(
+        provider="codex", credential_source="codex_user_auth",
+        authentication_mode="chatgpt_account", model="model-a", account_session_sha256="a" * 64,
+    )
+    record = service._get_record(sid).model_copy(update={"research_provider": binding, "conversation_model": "model-a"})
+    service._save_record(record, model_change=True)
+    monkeypatch.setattr(accounts, "discovered_models_for_binding", lambda _: ["model-b"])
+    monkeypatch.setattr(service.codex_gateway_pool, "gateway_for", lambda *a, **kw: gateway)
+    request = gateway.request
+    creates = []
+    available = False
+
+    def restart(method, params, **kwargs):
+        if method == "session.state":
+            raise PiCopilotError("pi_session_not_open", "Synthetic restart", status_code=409)
+        if method == "session.create":
+            creates.append((params["model"], params["account_models"]))
+            if not available and acknowledgement == "refused":
+                raise PiCopilotError(
+                    "pi_session_model_unavailable", "Synthetic refusal", status_code=502,
+                    details={"reason_code": "account_model_start_failed"},
+                )
+        result = request(method, params, **kwargs)
+        if not available and acknowledgement == "malformed":
+            result["model"] = "model-b"
+        elif not available:
+            result["model"]["id"] = "model-a"
+        return result
+
+    monkeypatch.setattr(gateway, "request", restart)
+    assert switch(model_session, model="model-a").status_code == 422
+    assert not creates
+    failed = switch(model_session)
+    assert failed.status_code == 502
+    assert service._get_record(sid).conversation_model == "model-a"
+    assert not service.replay_store.snapshot(session_id=sid, project_id="project-model")["turns"]
+    available = True
+    assert switch(model_session).json()["session"]["conversation_model"] == "model-b"
+    assert creates == [("model-b", ["model-b"])] * 2
+    assert service._get_record(sid).research_provider == binding
 
 
 @pytest.mark.parametrize("legacy", ["missing_pin", "v1"])

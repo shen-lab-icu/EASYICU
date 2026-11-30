@@ -15,6 +15,9 @@ from easyicu.webserver import codex_account_sessions
 from easyicu.webserver.app import app
 
 
+_PROBE_ACCOUNT_MODEL = codex_account_sessions._probe_account_model
+
+
 def _request(cookie: str = "", *, scheme: str = "http") -> Request:
     headers = []
     if cookie:
@@ -600,6 +603,129 @@ def test_catalog_cache_is_scoped_and_discarded_at_shutdown():
     assert [row["id"] for row in codex_account_sessions.models(requests[0])["models"]] == ["gpt-6.2-sol"]
 
 
+def test_catalog_timeout_preserves_verified_rows_and_retries_on_next_read(monkeypatch):
+    accounts = codex_account_sessions
+    response = Response()
+    accounts.start_login(_request(), response)
+    _FakeRuntime.logged_in = True
+    request = _request(_cookie_from_response(response))
+    binding = accounts.binding_for_request(request)
+    assert accounts.discovered_models_for_binding(binding) == ["gpt-5.6-luna", "gpt-5.6-sol"]
+    managed = accounts._RUNTIMES[binding]
+    entered, release = threading.Event(), threading.Event()
+    read = accounts._model_rows
+
+    def delayed(runtime):
+        entered.set()
+        assert release.wait(2)
+        return read(runtime)
+
+    monkeypatch.setattr(accounts, "_model_rows", delayed)
+    with managed.model_lock:
+        managed.catalog_checked_at = time.monotonic() - accounts._MODEL_CATALOG_TTL_SECONDS
+        expired = managed.catalog_checked_at
+    _FakeRuntime.model_list_error = "codex_auth_app_server_timeout"
+    try:
+        assert accounts.discovered_models_for_binding(binding) == ["gpt-5.6-luna", "gpt-5.6-sol"]
+        assert entered.wait(1)
+        first = managed.catalog_update
+    finally:
+        release.set()
+    first.result(timeout=2)
+    assert managed.catalog_checked_at == expired
+    entered.clear()
+    release.clear()
+    _FakeRuntime.model_list_error = ""
+    _FakeRuntime.model_rows = [{"model": "gpt-6.2-luna"}]
+    try:
+        assert accounts.discovered_models_for_binding(binding) == ["gpt-5.6-luna", "gpt-5.6-sol"]
+        assert entered.wait(1)
+        second = managed.catalog_update
+    finally:
+        release.set()
+    second.result(timeout=2)
+    assert accounts.discovered_models_for_binding(binding) == ["gpt-6.2-luna"]
+
+
+def test_recommendation_starts_from_catalog_warmed_by_a_rejected_manual_pick():
+    accounts = codex_account_sessions
+    response = Response()
+    accounts.start_login(_request(), response)
+    _FakeRuntime.logged_in = True
+    request = _request(_cookie_from_response(response))
+    with pytest.raises(accounts.CodexAccountSessionError, match="codex_auth_model_unavailable"):
+        accounts.validated_model_for_request(request, "absent-model", source="user")
+    runtime = _FakeRuntime.instances[-1]
+    assert sum(method == "model/list" for method, _ in runtime.calls) == 1
+    try:
+        accounts.validated_model_for_request(request, "", source="recommended")
+    except accounts.CodexAccountSessionError as exc:
+        assert exc.code == "codex_auth_model_recommendation_pending"
+    binding = accounts.binding_for_request(request)
+    worker = accounts._RUNTIMES[binding].recommendation_update
+    assert worker is not None
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+    assert accounts.validated_model_for_request(request, "", source="recommended") == "gpt-5.6-luna"
+    assert sum(method == "model/list" for method, _ in runtime.calls) == 1
+
+
+@pytest.mark.parametrize("worker", ["catalog", "recommendation"])
+def test_retired_account_runtime_rejects_delayed_background_requests(monkeypatch, worker):
+    accounts = codex_account_sessions
+    response = Response()
+    accounts.start_login(_request(), response)
+    _FakeRuntime.logged_in = True
+    request = _request(_cookie_from_response(response))
+    binding = accounts.binding_for_request(request)
+    entered, release, completed = threading.Event(), threading.Event(), threading.Event()
+    runtime = _FakeRuntime.instances[-1]
+    request_before_close = runtime.request
+    after_close = []
+
+    def request_after_close(method, params, **kwargs):
+        if runtime.closed:
+            after_close.append(method)
+            raise accounts.CodexAppServerError("synthetic_restarted_runtime")
+        return request_before_close(method, params, **kwargs)
+
+    def delayed(operation):
+        def run(*args):
+            entered.set()
+            try:
+                assert release.wait(2)
+                return operation(*args)
+            finally:
+                completed.set()
+        return run
+
+    monkeypatch.setattr(runtime, "request", request_after_close)
+    if worker == "catalog":
+        monkeypatch.setattr(accounts, "_model_rows", delayed(accounts._model_rows))
+    else:
+        monkeypatch.setattr(accounts, "_probe_account_model", delayed(_PROBE_ACCOUNT_MODEL))
+    try:
+        assert accounts.status(request)["authentication_verified"] is True
+        assert entered.wait(1)
+        accounts.shutdown_all()
+        assert runtime.closed
+    finally:
+        release.set()
+    assert completed.wait(1)
+    assert not after_close
+    assert binding not in accounts._RUNTIMES
+
+
+def test_managed_runtime_repr_omits_unmasked_identity():
+    accounts = codex_account_sessions
+    response = Response()
+    accounts.start_login(_request(), response)
+    _FakeRuntime.logged_in = True
+    request = _request(_cookie_from_response(response))
+    binding = accounts.binding_for_request(request)
+    assert "researcher@example.org" not in repr(accounts._RUNTIMES[binding])
+
+
 def test_account_update_invalidates_live_snapshot_before_a_second_selection():
     response = Response()
     codex_account_sessions.start_login(_request(), response)
@@ -610,6 +736,49 @@ def test_account_update_invalidates_live_snapshot_before_a_second_selection():
     _FakeRuntime.instances[0].notifications.append({"method": "account/updated"})
     with pytest.raises(codex_account_sessions.CodexAccountSessionError, match="codex_auth_login_required"):
         codex_account_sessions.validated_model_for_request(request, "gpt-5.6-sol", source="user")
+
+
+def test_account_update_discards_a_pending_verified_refresh(monkeypatch):
+    accounts = codex_account_sessions
+    response = Response()
+    accounts.start_login(_request(), response)
+    request = _request(_cookie_from_response(response))
+    _FakeRuntime.logged_in = True
+    accounts.validated_model_for_request(request, "gpt-5.6-sol", source="user")
+    binding = accounts.binding_for_request(request)
+    managed = accounts._RUNTIMES[binding]
+    runtime = _FakeRuntime.instances[-1]
+    read = runtime.request
+    started, release, completed = threading.Event(), threading.Event(), threading.Event()
+    refresh = accounts._refresh_account
+
+    def delayed_read(method, params, **kwargs):
+        result = read(method, params, **kwargs)
+        if method == "account/read" and not started.is_set():
+            started.set()
+            assert release.wait(2)
+        return result
+
+    def report_completion(*args):
+        try:
+            refresh(*args)
+        finally:
+            completed.set()
+
+    monkeypatch.setattr(runtime, "request", delayed_read)
+    monkeypatch.setattr(accounts, "_refresh_account", report_completion)
+    with managed.lock:
+        managed.account_checked_at = time.monotonic() - 0.75 * accounts._ACCOUNT_TTL_SECONDS
+    try:
+        assert accounts.status(request)["authentication_verified"] is True
+        assert started.wait(1)
+        _FakeRuntime.logged_in = False
+        runtime.notifications.append({"method": "account/updated"})
+    finally:
+        release.set()
+    assert completed.wait(2)
+    with pytest.raises(accounts.CodexAccountSessionError, match="codex_auth_login_required"):
+        accounts.discovered_models_for_binding(binding)
 
 
 def test_first_run_probe_does_not_hold_the_status_lock(monkeypatch):

@@ -68,19 +68,47 @@ async function fakeRuntime(root) {
     };
     export const SettingsManager = { inMemory: value => value };
     export const SessionManager = {
-      open: file => ({ file, getBranch: () => [], getEntries: () => [] }),
+      open(file) {
+        const entries = [];
+        return {
+          file, getBranch: () => entries, getEntries: () => entries,
+          buildContextEntries: () => entries,
+          appendCustomEntry: (customType, data) => entries.push({ type: "custom", customType, data }),
+        };
+      },
     };
     export const defineTool = tool => tool;
-    export const sessionEntryToContextMessages = () => [];
+    export const sessionEntryToContextMessages = entry => entry.type === "message" ? [entry.message] : [];
     export const createExtensionRuntime = () => ({});
     export const discoverAndLoadExtensions = () => ({ extensions: [] });
     export async function createAgentSession({ model, sessionManager }) {
       if (model.id === ${JSON.stringify(sdkError)}) throw new Error(${JSON.stringify(marker)});
+      const entries = sessionManager.getEntries();
+      let count = 0;
       return { session: {
         model: model.id === ${JSON.stringify(refused)} ? undefined : model,
-        sessionFile: sessionManager.file, agent: {}, messages: [],
+        sessionFile: sessionManager.file, agent: {},
+        get messages() { return entries.filter(entry => entry.type === "message").map(entry => entry.message); },
         thinkingLevel: "medium", isStreaming: false,
         getActiveToolNames: () => [],
+        setActiveToolsByName() {},
+        async prompt(text) {
+          const expectsContext = text.startsWith("Review the project note.");
+          for (const [section, expected] of [
+            ["EASYICU_ATTACHED_SKILLS_V1", "Summarize the fixture note."],
+            ["EASYICU_MENTIONED_OBJECTS_V1", "Synthetic note excerpt."],
+          ]) {
+            if (text.includes(section) !== expectsContext || text.includes(expected) !== expectsContext) {
+              throw new Error("Provider prompt attachment context did not match the fixture.");
+            }
+          }
+          const message = { role: "user", content: text, timestamp: Date.now() };
+          entries.push({ type: "message", id: "turn-" + ++count, message });
+        },
+        async navigateTree(id) {
+          entries.splice(entries.findIndex(entry => entry.id === id));
+          return { cancelled: false };
+        },
         getSessionStats: () => ({ tokens: { total: 0 }, assistantMessages: 0 }),
         subscribe: () => () => {},
         async setModel(next) {
@@ -186,6 +214,49 @@ test("account sidecar registers the live catalog and rejects unavailable models"
       assert.equal((await create("retry", [current])).result.model.id, current);
       assert.equal((await request("session.state", { session_id: "first" })).result.model.id, later);
       assert.equal((await request("session.state", { session_id: "second" })).result.model.id, current);
+
+      const session_id = "context-fixture";
+      const opened = await request("session.create", {
+        session_id, account_models: [current], model: current, pi_engine: { tools: [], skills: [] },
+      });
+      assert.equal(opened.ok, true, opened.error?.code);
+      const message = "Review the project note.";
+      const skill = {
+        skill: "fixture-skill", digest: "a".repeat(64), authority: "user_advisory_only",
+        instructions: "Summarize the fixture note.",
+      };
+      const mention = {
+        reference: { kind: "file", id: "fixture-note", digest: "b".repeat(64) },
+        object: { kind: "file", excerpt: "Synthetic note excerpt." },
+      };
+      const args = {
+        session_id, message, message_origin: "typed",
+        attached_skill_context: [skill], mentioned_objects: [mention],
+      };
+      const supplied = await request("session.prompt", args);
+      assert.equal(supplied.ok, true, supplied.error?.code);
+      const [turn] = supplied.result.transcript;
+      assert.equal(turn.content[0].text, message);
+      const replay = { ...args, user_entry_id: turn.entry_id };
+      for (const [key, value, code] of [
+        ["attached_skill_context", [skill, skill], "skill_attachment_invalid"],
+        ["attached_skill_context", null, "skill_attachment_invalid"],
+        ["mentioned_objects", [{ reference: mention.reference }], "mention_invalid"],
+        ["mentioned_objects", null, "mention_invalid"],
+      ]) {
+        for (const [method, params] of [["session.prompt", args], ["session.regenerate", replay]]) {
+          const result = await request(method, { ...params, [key]: value });
+          assert.equal(result.error?.code, code);
+        }
+        assert.deepEqual((await request("session.state", { session_id })).result.transcript, [turn]);
+      }
+      const regenerated = await request("session.regenerate", replay);
+      assert.equal(regenerated.ok, true, regenerated.error?.code);
+      assert.equal(regenerated.result.transcript[0].content[0].text, message);
+      const laterTurn = await request("session.prompt", {
+        session_id, message: "A separate question.", attached_skill_context: [], mentioned_objects: [],
+      });
+      assert.equal(laterTurn.ok, true, laterTurn.error?.code);
     } finally {
       child.stdin.end();
       await exited;

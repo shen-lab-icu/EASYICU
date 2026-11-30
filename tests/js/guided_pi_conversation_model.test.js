@@ -46,10 +46,15 @@ test('browser API scopes catalogue and selection and preserves typed refusals', 
   const document = { readyState: 'loading', addEventListener() {}, querySelector() { return null; } };
   const fetch = async (url, options) => {
     calls.push([url, options]);
-    return { ok: false, status: 409, json: async () => ({ detail: { error: 'pi_session_busy', reason: 'Wait.' } }) };
+    const detail = options?.method === 'POST'
+      ? { error: 'pi_session_model_unavailable', details: { reason_code: 'account_model_lookup_failed' } }
+      : { error: 'pi_session_busy', reason: 'Wait.' };
+    return { ok: false, status: 409, json: async () => ({ detail }) };
   };
   vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../../src/easyicu/webserver/static/js/api.js'), 'utf8'), { window, document, fetch, URLSearchParams });
-  await assert.rejects(window.EU_API.setPiCopilotConversationModel('session/a', { project_id: 'project-a', model: 'new' }), { code: 'pi_session_busy' });
+  await assert.rejects(window.EU_API.setPiCopilotConversationModel('session/a', { project_id: 'project-a', model: 'new' }), {
+    code: 'pi_session_model_unavailable', details: { reason_code: 'account_model_lookup_failed' },
+  });
   assert.equal(calls[0][0], '/api/copilot/pi/sessions/session%2Fa/model');
   assert.equal(calls[0][1].method, 'POST');
   assert.deepEqual(JSON.parse(calls[0][1].body), { project_id: 'project-a', model: 'new' });
@@ -61,5 +66,5 @@ test('the sidecar wires saved model restore and per-session switching', () => {
   const source = fs.readFileSync(path.join(path.dirname(modulePath), 'main.mjs'), 'utf8');
   assert.match(source, /conversationModel\(modelRuntime, params\.model\)/);
   assert.match(source, /case "session.set_model"/);
-  assert.match(source, /switchConversationModel\(record, activeRequestBySession, await getModelRuntime\(\), params.model\)/);
+  assert.match(source, /const runtime = await getModelRuntime\(params\.account_models, params\.model \?\? null\);\s*try \{\s*await switchConversationModel\(record, activeRequestBySession, runtime, params\.model\)/);
 });

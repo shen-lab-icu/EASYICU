@@ -41,6 +41,7 @@ from easyicu.webserver import state_paths
 from easyicu.webserver.model_recommendation import ModelRecommendation, ModelSelection
 from easyicu.webserver import (
     agent_runs,
+    codex_account_sessions,
     guided_sessions,
     jobs,
     primary_cohort,
@@ -1981,8 +1982,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
     @staticmethod
     def _account_model_catalog(binding: ResearchProviderBinding) -> list[str]:
-        from easyicu.webserver import codex_account_sessions
-
         try:
             return codex_account_sessions.discovered_models_for_binding(
                 str(binding.account_session_sha256)
@@ -2051,6 +2050,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "model_connection": record.conversation_provider.public_projection(),
             }
 
+    @codex_account_sessions._timed("model_select_ms")
     def set_conversation_model(
         self, session_id: str, *, project_id: str, model: str
     ) -> Dict[str, Any]:
@@ -2076,13 +2076,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "Choose a model discovered by this connection.",
                     status_code=422,
                 )
-            state = self._ensure_open(record, account_models=models)
-            if state.get("streaming"):
-                raise PiCopilotError(
-                    "pi_session_busy",
-                    "Wait for the current reply to finish before changing models.",
-                    status_code=409,
-                )
             candidate = record.model_copy(update={"conversation_model": model})
             require_copilot_data_clearance(
                 ToolExecutionContext(
@@ -2091,20 +2084,37 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 )
             )
             previous = record.conversation_provider.model
-            if previous != model:
-                state = self._conversation_gateway(record).request(
-                    "session.set_model",
-                    {
-                        "session_id": session_id,
-                        "model": model,
-                        **(
-                            {"account_models": models}
-                            if record.research_provider.provider == "codex"
-                            else {}
-                        ),
-                    },
-                    timeout=10,
+            account_backed = record.research_provider.provider == "codex"
+            replacement = model if account_backed and previous not in models else None
+            state = self._ensure_open(record, account_models=models, open_model=replacement)
+            if state.get("streaming"):
+                raise PiCopilotError(
+                    "pi_session_busy",
+                    "Wait for the current reply to finish before changing models.",
+                    status_code=409,
                 )
+            if previous != model:
+                acknowledged_model = state.get("model")
+                if replacement is None or not isinstance(acknowledged_model, Mapping) or acknowledged_model.get("id") != model:
+                    state = self._conversation_gateway(record).request(
+                        "session.set_model",
+                        {
+                            "session_id": session_id,
+                            "model": model,
+                            **({"account_models": models} if account_backed else {}),
+                        },
+                        timeout=10,
+                    )
+                    acknowledged_model = state.get("model")
+                if account_backed and (
+                    not isinstance(acknowledged_model, Mapping) or acknowledged_model.get("id") != model
+                ):
+                    raise PiCopilotError(
+                        "pi_session_model_unavailable",
+                        "EasyICU could not load the selected account model.",
+                        status_code=502,
+                        details={"reason_code": "account_model_switch_failed"},
+                    )
                 self._save_record(candidate, model_change=True)
                 action_id = f"model_{secrets.token_hex(10)}"
                 self.replay_store.record_host_action(
@@ -2136,6 +2146,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         transcript_cursor: Optional[str] = None,
         transcript_limit: int = 100,
         account_models: Optional[list[str]] = None,
+        open_model: Optional[str] = None,
     ) -> Dict[str, Any]:
         gateway = self._conversation_gateway(record)
         state_params: Dict[str, Any] = {
@@ -2156,7 +2167,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         model_params = {"model": record.conversation_model} if record.conversation_model else {}
         if record.uses_unified_model_connection:
             model_params.update(self._account_model_params(
-                record.research_provider, record.conversation_provider.model, account_models
+                record.research_provider, open_model or record.conversation_provider.model, account_models
             ))
         opened = gateway.request(
             "session.create",

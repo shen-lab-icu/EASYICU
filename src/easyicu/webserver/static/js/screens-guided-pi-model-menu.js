@@ -132,10 +132,13 @@
     }
   }
   function friendlyError(error) {
+    if (error?.code === 'pi_session_model_unavailable'
+      && ['account_registry_load_failed', 'account_model_lookup_failed', 'account_model_start_failed', 'account_model_switch_failed'].includes(error.details?.reason_code)) {
+      return tr('EasyICU could not load the selected account model. Choose another model or update EasyICU.', 'EasyICU 无法加载所选账户模型。请选择其他模型，或更新 EasyICU。');
+    }
     const messages = {
       pi_session_busy: ['Wait for the current reply to finish.', '请等待当前回复结束。'],
       pi_session_model_unavailable: ['This model is not available on the saved connection.', '已保存的连接中没有此模型。'],
-      pi_codex_model_start_failed: ['Pi could not start this account model. Choose another model or update EasyICU.', 'Pi 无法启动此账户模型。请选择其他模型，或更新 EasyICU。'],
       codex_auth_login_required: ['Sign in again to use the saved account models.', '请重新登录以使用此账户的模型。'],
       pi_session_project_mismatch: ['This conversation belongs to another project.', '本对话属于另一个项目。'],
       pi_session_connection_changed: ['The saved connection changed. Reopen this conversation.', '已保存的连接已变化，请重新打开对话。'],

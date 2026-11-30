@@ -1923,7 +1923,10 @@ def test_session_persists_the_callers_opt_in_without_granting_it(
 def test_new_codex_session_uses_one_account_model_for_chat_and_analysis(
     tmp_path: Path,
     study_state: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from easyicu.webserver import codex_account_sessions
+
     base_gateway = FakeGateway()
     account_gateway = FakeGateway()
 
@@ -1957,6 +1960,11 @@ def test_new_codex_session_uses_one_account_model_for_chat_and_analysis(
         account_session_sha256="a" * 64,
     )
 
+    def live_catalog(binding: str) -> list[str]:
+        assert binding == model_connection.account_session_sha256
+        return [model_connection.model]
+
+    monkeypatch.setattr(codex_account_sessions, "discovered_models_for_binding", live_catalog)
     created = service.create_session(
         project_id="project-one-model",
         language="zh",
@@ -1967,6 +1975,7 @@ def test_new_codex_session_uses_one_account_model_for_chat_and_analysis(
     assert not base_gateway.calls
     assert account_gateway.calls[0][0] == "session.create"
     assert account_gateway.calls[0][1]["language"] == "zh"
+    assert account_gateway.calls[0][1]["account_models"] == [model_connection.model]
     assert pool.calls == [(model_connection, True)]
     assert created["session"]["model_connection"] == (
         model_connection.public_projection()

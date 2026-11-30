@@ -129,12 +129,30 @@ test('account switch is optimistic, then rolls back with a typed runtime error',
   assert.match(node.html(), /gpi-running-spinner/);
   assert.match(node.html(), /data-gpi-pick-model="account-next"[^>]*aria-checked="true"/);
   assert.equal(h.state.session.model.id, 'model-a');
-  pending.reject(Object.assign(new Error('synthetic internal detail'), { code: 'pi_codex_model_start_failed' }));
+  pending.reject(Object.assign(new Error('synthetic internal detail'), {
+    code: 'pi_session_model_unavailable', details: { reason_code: 'account_model_lookup_failed' },
+  }));
   await selection;
   assert.equal(node.span.textContent, 'codex · model-a');
   assert.equal(node.rows[0].ariaBusy, 'false');
-  assert.match(node.html(), /Pi could not start this account model/);
+  assert.match(node.html(), /EasyICU could not load the selected account model/);
   assert.doesNotMatch(node.html(), /unsupported|synthetic internal detail/i);
+});
+
+test('account picker localizes runtime failures separately from catalog absence', async () => {
+  const h = harness('zh', session('codex'));
+  const node = h.control();
+  await h.menu.load(node);
+  for (const reason of ['account_registry_load_failed', 'account_model_start_failed', 'account_model_switch_failed', 'model_not_in_account_catalog']) {
+    h.api.setPiCopilotConversationModel = async () => {
+      throw Object.assign(new Error('synthetic internal detail'), {
+        code: 'pi_session_model_unavailable', details: { reason_code: reason },
+      });
+    };
+    await h.menu.select(node, 'account-next');
+    assert.match(node.html(), reason === 'model_not_in_account_catalog' ? /已保存的连接中没有此模型/ : /EasyICU 无法加载所选账户模型/);
+    assert.equal(node.span.textContent, 'codex · model-a');
+  }
 });
 
 test('legacy, incomplete and incoherent bindings never guess from the printed label', async () => {

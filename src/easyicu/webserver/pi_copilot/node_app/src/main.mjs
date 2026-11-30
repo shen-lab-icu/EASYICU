@@ -543,7 +543,7 @@ function modelConfig() {
 }
 
 function accountModelFailure(reason) {
-  return Object.assign(new Error("Pi could not load the selected account model"), {
+  return Object.assign(new Error("EasyICU could not load the selected account model."), {
     code: "pi_session_model_unavailable",
     details: { reason_code: reason },
   });
@@ -698,7 +698,7 @@ const PLAN_LIFECYCLE_WORKFLOW_CODES = new Set([
 
 import { attachedSkillContext, ATTACHED_SKILL_MARKER, mentionedObjectContext, MENTION_MARKER } from "./attached-skills.mjs";
 
-function modelPrompt(message, language, ownerContext = [], turnIntent = "", ideaSource = undefined, attachedSkills = undefined, mentionedObjects = undefined, quickQuestion = "") {
+function modelPrompt(message, language, ownerContext = [], turnIntent = "", ideaSource = undefined, turnAttachments = "", quickQuestion = "") {
   const explicitChinese = /(?:请|用|改用|使用|以)\s*(?:中文|汉语)(?:回答|回复|说明|输出|翻译)/.test(message)
     || /\b(?:respond|reply|answer|write|translate)(?:\s+\w+){0,6}\s+(?:in|into)\s+(?:simplified\s+)?chinese\b/i.test(message);
   const explicitEnglish = /(?:请|用|改用|使用|以)\s*(?:英文|英语)(?:回答|回复|说明|输出|翻译)/.test(message)
@@ -755,7 +755,7 @@ function modelPrompt(message, language, ownerContext = [], turnIntent = "", idea
     : turnIntent === "clarify_research_entry"
     ? "\n\n[EASYICU_RESEARCH_ENTRY_V1]\nThe researcher bypassed the four explicit starting choices, and this first sentence is only a topic fragment: it does not state a relationship, comparison, effect, or prediction and therefore does not establish whether they want Idea Mining or implementation. Do not call any tool. In Chinese, reply with '我先确认一下你的目标', then ask exactly one question: '你是想先发掘或评估这个方向，还是已经决定研究它并准备往下做？' End with this exact clickable block: '**下一步：**' followed by exactly three hyphen-prefixed choices: '先发掘或评估可能方向', '按当前问题进入研究方案', and '我还不确定，先帮我判断'. Nothing else may follow."
     : "";
-  return `${message}${HOST_LANGUAGE_MARKER}${requirement}${currentContext}${sourceContext}${transition}${attachedSkillContext(attachedSkills)}${mentionedObjectContext(mentionedObjects)}`;
+  return `${message}${HOST_LANGUAGE_MARKER}${requirement}${currentContext}${sourceContext}${transition}${turnAttachments}`;
 }
 
 function appendPromptOrigin(record, origin) {
@@ -1693,7 +1693,7 @@ async function promptSession(requestId, params) {
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
   if (intent && intent !== "confirm_formal_plan_generation" && intent !== "confirm_fresh_plan_generation" && intent !== "request_candidate_plan_revision" && intent !== "confirm_planner_checkpoint_resume" && intent !== "advance_after_data_source_confirmation" && intent !== HOST_STUDY_EXTRACTION_INTENT && intent !== "idea_discovery_entry" && intent !== "idea_mining_entry" && intent !== "idea_mining_candidate_selection" && intent !== "implement_scientific_question" && intent !== "data_first_entry" && intent !== "clarify_research_entry") {
-    throw Object.assign(new Error("unsupported message intent"), { code: "pi_message_intent_invalid" });
+    throw Object.assign(new Error("Invalid message intent."), { code: "pi_message_intent_invalid" });
   }
   // A completed host action replaces the preloaded context with its receipt.
   // The submission changed authority, so this turn only reports the receipt.
@@ -1716,6 +1716,7 @@ async function promptSession(requestId, params) {
   if (activeRequestBySession.has(sessionId)) {
     throw Object.assign(new Error("Copilot session already has an active prompt"), { code: "pi_session_busy" });
   }
+  const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
   sessionLifecycle.admit({ excludeSessionId: sessionId });
   sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
@@ -1730,7 +1731,7 @@ async function promptSession(requestId, params) {
       record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
       record.boundDatabases = boundedText(params.bound_db, 1024).trim();
       appendPromptOrigin(record, params.message_origin);
-      await record.session.prompt(modelPrompt(message, record.language));
+      await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnAttachments));
       return sessionState(record);
     }
     if (hostExtraction || hostReplan) {
@@ -1751,7 +1752,7 @@ async function promptSession(requestId, params) {
       ? [hostOwnerReceipt(hostReceipt, hostReplan ? "easyicu_request_replan" : "easyicu_start_extraction")]
       : await currentTurnOwnerContext(sessionId);
     record.researchContext.beginTurn(ownerContext);
-    const prompt = modelPrompt(message, record.language, ownerContext, hostReplan ? HOST_EXPOSURE_REPLAN_INTENT : intent, params.idea_source, params.attached_skill_context, params.mentioned_objects, quickQuestion);
+    const prompt = modelPrompt(message, record.language, ownerContext, hostReplan ? HOST_EXPOSURE_REPLAN_INTENT : intent, params.idea_source, turnAttachments, quickQuestion);
     if (intent === "advance_after_data_source_confirmation" && params.message_origin !== "typed") {
       await record.session.sendCustomMessage({
         customType: "easyicu_host_transition",
@@ -1814,8 +1815,6 @@ async function regenerateSession(requestId, params) {
   if (activeRequestBySession.has(sessionId) || record.session.isStreaming) {
     throw Object.assign(new Error("Copilot session already has an active prompt"), { code: "pi_session_busy" });
   }
-  sessionLifecycle.admit({ excludeSessionId: sessionId });
-  sessionLifecycle.touch(sessionId);
   const target = regenerateTarget(record, params.user_entry_id);
   const supplied = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1825,10 +1824,10 @@ async function regenerateSession(requestId, params) {
     && intent !== "user_edited_message"
     && intent !== "replace_plan_response_preserve_study"
   ) {
-    throw Object.assign(new Error("unsupported regenerate intent"), { code: "pi_regenerate_intent_invalid" });
+    throw Object.assign(new Error("Invalid regeneration intent."), { code: "pi_regenerate_intent_invalid" });
   }
   if (turnIntent && turnIntent !== "confirm_formal_plan_generation" && turnIntent !== "confirm_fresh_plan_generation" && turnIntent !== "confirm_planner_checkpoint_resume" && turnIntent !== "idea_discovery_entry" && turnIntent !== "idea_mining_entry" && turnIntent !== "idea_mining_candidate_selection" && turnIntent !== "implement_scientific_question" && turnIntent !== "data_first_entry" && turnIntent !== "clarify_research_entry") {
-    throw Object.assign(new Error("unsupported regenerate turn intent"), { code: "pi_message_intent_invalid" });
+    throw Object.assign(new Error("Invalid regeneration turn intent."), { code: "pi_message_intent_invalid" });
   }
   if (
     turnIntent
@@ -1846,6 +1845,9 @@ async function regenerateSession(requestId, params) {
   if (!supplied || (!editedTurn && supplied !== target.message)) {
     throw Object.assign(new Error("regenerate message does not match the active transcript"), { code: "pi_regenerate_message_mismatch" });
   }
+  const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
+  sessionLifecycle.admit({ excludeSessionId: sessionId });
+  sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
   record.providerTurnCommitted = false;
   record.draftRepairAttempted = false;
@@ -1876,8 +1878,7 @@ async function regenerateSession(requestId, params) {
       ownerContext,
       record.piEngine ? "" : turnIntent,
       record.piEngine ? undefined : params.idea_source,
-      record.piEngine ? undefined : params.attached_skill_context,
-      record.piEngine ? undefined : params.mentioned_objects,
+      turnAttachments,
     ));
     if (!record.piEngine && !turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
     return { ...sessionState(record), replaced_turn_index: target.turnIndex };
