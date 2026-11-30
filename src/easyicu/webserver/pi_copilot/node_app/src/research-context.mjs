@@ -212,7 +212,7 @@ export class ResearchContextMemory {
 
   context(messages, reflection) {
     const cleaned = (Array.isArray(messages) ? messages : [])
-      .filter((message) => message?.role !== "custom" || message.customType !== CUSTOM_TYPE);
+      .filter((message) => message?.role !== "custom" || ![CUSTOM_TYPE, MEMORY].includes(message.customType));
     // Preserve the latest prompt's exact host markers for deterministic response
     // finalizers, and never insert between an assistant call and its tool result.
     const latestPrompt = cleaned.findLastIndex((message) => message?.role === "user"
@@ -256,8 +256,8 @@ export class ResearchContextMemory {
             commitJournal(sessionManager.getSessionFile());
           }
         }]],
-        ["context", [(event, { sessionManager }) => {
-          const saved = sessionManager.getBranch().findLast(entry => entry.customType === MEMORY);
+        ["context", [(event, { sessionManager } = {}) => {
+          const saved = sessionManager?.getBranch().findLast(entry => entry.customType === MEMORY);
           return this.context(event.messages, saved?.data);
         }]],
       ]),

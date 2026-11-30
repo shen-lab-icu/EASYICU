@@ -37,7 +37,9 @@ def _utc_batch_id(now: float) -> str:
 
 def _resolved_references(paths: Iterable[str | Path]) -> set[Path]:
     return {
-        Path(path).expanduser().absolute() for path in paths if str(path or "").strip()
+        Path(path).expanduser().absolute()
+        for path in paths
+        if str(path or "").strip()
     }
 
 
