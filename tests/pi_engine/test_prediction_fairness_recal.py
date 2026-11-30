@@ -95,10 +95,55 @@ def test_small_intersection_and_complements_are_suppressed(case):
 
 
 def test_single_small_cell_hides_one_complement(case):
-    frame = case[1].assign(group=np.repeat([1, 2, 3], [23, 42, 4]))
-    axes = [{"column": "group", "levels": [1, 2, 3]}]
-    result = published(case, run((case[0], frame), subgroups=axes))["subgroups"]["axis_1"]
-    assert [r["n"] for r in result.values()] == [None, 40, None]
+    frame = case[1].assign(group=np.repeat([1, 2, 3, 4], [20, 21, 24, 4]))
+    axes = [{"column": "group", "levels": [1, 2, 3, 4]}]
+    payload = published(case, run((case[0], frame), subgroups=axes))
+    assert payload["performance"]["event_rate"] is not None
+    assert [r["n"] for r in payload["subgroups"]["axis_1"].values()] == [None, 20, 20, None]
+
+
+@pytest.mark.parametrize("sizes", [(30, 30, 1), (30, 1, 1), (20, 20, 20, 1)])
+def test_tied_complements_withhold_under_permutations(case, sizes):
+    ctx, source = case
+    labels = ("Alpha", "Bravo", "Charlie", "Delta")[:len(sizes)]
+    aliases = ("Red", "Blue", "Green", "Orange")[:len(sizes)]
+    frame = source.iloc[:sum(sizes)].assign(
+        alias=np.repeat(aliases, sizes), unit_alias=np.arange(sum(sizes))[::-1]
+    )
+    baseline = published((ctx, frame), run((ctx, frame)))["performance"]
+    for renamed, reverse in product(permutations(labels), (False, True)):
+        reordered = frame.assign(group=np.repeat(renamed, sizes))
+        if reverse:
+            reordered = reordered.iloc[::-1, ::-1]
+        reordered.to_parquet(ctx.workspace / TABLE, index=False)
+        group = {"column": "group", "levels": labels}
+        alias = {"column": "alias", "levels": aliases[::-1]}
+        for key, axes in product(
+            ("unit_key", "unit_alias"), ([group], [group, alias], [alias, group])
+        ):
+            result = dispatch(TOOL, {
+                "table_path": TABLE,
+                "model": {"validation": VALIDATION | {"unit_id_column": key}, "subgroups": axes},
+            }, ctx)
+            payload = published((ctx, reordered), result)
+            assert payload["subgroups"] == {"status": "withheld"}
+            assert payload["performance"]["event_rate"] == baseline["event_rate"]
+            assert payload["performance"]["mean_predicted_probability"] == pytest.approx(
+                baseline["mean_predicted_probability"]
+            )
+
+
+def test_single_hidden_populated_margin_withholds_overall(case):
+    ctx, frame = case
+    frame = frame.assign(group=np.repeat([1, 2, 3, 4], [20, 21, 24, 4]), constant=True)
+    axes = [{"column": "group", "levels": [1, 2, 3, 4]},
+            {"column": "constant", "levels": [True, False]}]
+    data = published((ctx, frame), run((ctx, frame), subgroups=axes, recalibration="intercept_only"))
+    assert data["performance"] == {"status": "withheld"}
+    assert not data.keys() & {"n", "events", "subject_n", "bins", "operating_points", "recalibration"}
+    cells = data["subgroups"]["intersection"].values()
+    assert sum(cell["event_rate"] is not None for cell in cells) == 2
+    assert all(value is None for cell in data["subgroups"]["axis_2"].values() for value in cell.values())
 
 
 @pytest.fixture
@@ -117,21 +162,13 @@ def test_same_complement_in_every_roster_order(singleton, unequal):
     ctx, frame, labels = singleton
     if unequal:
         frame.loc[30, "group"] = labels[0]
-    visible = labels[0] if unequal else labels[1]
     baseline = None
     for roster in [*permutations(labels), (*labels, "Unused")]:
         axis = {"column": "group", "levels": roster}
         data = published((ctx, frame), run((ctx, frame), subgroups=[axis]))
-        cells = dict(zip(roster, data["subgroups"]["axis_1"].values(), strict=True))
-        assert {label for label, cell in cells.items() if cell["event_rate"] is not None} == {
-            visible
-        }
-        assert all(
-            all(value is None for value in cell.values())
-            for label, cell in cells.items()
-            if label != visible
-        )
-        disclosed = (data["performance"], cells[visible])
+        assert data["subgroups"] == {"status": "withheld"}
+        disclosed = data["performance"]
+        assert disclosed["event_rate"] is not None
         if baseline is None:
             baseline = disclosed
         assert disclosed == baseline
@@ -157,13 +194,17 @@ def test_equivalent_populated_partitions_share_disclosure(singleton, small_cell)
     }
     axes["a_alias"]["levels"].reverse()
     baseline = published((ctx, frame), run((ctx, frame), subgroups=[axes["group"]]))
-    expected = {
-        i: cell["event_rate"]
-        for i, cell in enumerate(baseline["subgroups"]["axis_1"].values())
-        if cell["event_rate"] is not None
-    }
+    if small_cell:
+        assert baseline["subgroups"] == {"status": "withheld"}
+        expected = {}
+    else:
+        expected = {
+            i: cell["event_rate"]
+            for i, cell in enumerate(baseline["subgroups"]["axis_1"].values())
+            if cell["event_rate"] is not None
+        }
     assert expected.keys() <= {0, 1}
-    assert len(expected) == (1 if small_cell else 2)
+    assert len(expected) == (0 if small_cell else 2)
     group_orders = [("a_alias",), ("z_alias",), ("group", "a_alias")]
     group_orders.extend(permutations(axes))
     for columns in group_orders:
@@ -172,6 +213,9 @@ def test_equivalent_populated_partitions_share_disclosure(singleton, small_cell)
         reordered = (ctx, frame.iloc[::-1])
         data = published(reordered, run(reordered, subgroups=roster))
         assert data["performance"]["event_rate"] == baseline["performance"]["event_rate"]
+        if small_cell:
+            assert data["subgroups"] == {"status": "withheld"}
+            continue
         partitions = {f"axis_{i}": (column,) for i, column in enumerate(columns, 1)}
         if len(columns) > 1:
             partitions["intersection"] = columns
@@ -267,8 +311,9 @@ def test_encounter_cells_require_distinct_subject_support(case):
     model = {"validation": VALIDATION | {"analysis_unit": "encounter"},
              "subgroups": [{"column": "group", "levels": [1, 2, 3]}]}
     result = dispatch(TOOL, {"table_path": TABLE, "model": model}, ctx)
-    cells = published(case, result)["subgroups"]["axis_1"]
-    assert [cell["n"] for cell in cells.values()] == [None, None, 20]
+    payload = published(case, result)
+    assert payload["subgroups"] == {"status": "withheld"}
+    assert payload["performance"]["event_rate"] is not None
 
 
 def test_logistic_separation_returns_typed_unavailability(case):

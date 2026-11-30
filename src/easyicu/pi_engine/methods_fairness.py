@@ -64,7 +64,13 @@ def subgroup_performance(rows, axes, spec, metrics, ctx):
         grid = [np.logical_and.reduce(masks) for masks in product(*partitions.values())]
         partitions = {"intersection": grid, **partitions}
     output = {}
-    for name, shown in disclosure_masks(rows, partitions, spec, ctx, _supported):
+    overall_safe = True
+    for name, shown, suppressed in disclosure_masks(rows, partitions, spec, ctx, _supported):
+        overall_safe &= suppressed != 1
+        if suppressed and not any(shown) and not output:
+            output["status"] = "withheld"
+        if "status" in output:
+            continue
         cells = [rows.loc[mask] for mask in partitions[name]]
         partition = output[name] = {}
         for i, (cell, show) in enumerate(zip(cells, shown), 1):
@@ -72,15 +78,16 @@ def subgroup_performance(rows, axes, spec, metrics, ctx):
             row = {key: getattr(fit, key, None) for key in metrics}
             row.update(rounded(ctx, n=len(cell) if show else 0))
             partition[f"level_{i}"] = row
-    return output
+    return output, overall_safe
 
 
 def extend_prediction(data, rows, options, ctx):
     spec = options.validation
     split = rows[spec.split_column].map(lambda v: str(v).strip())
     rows, metrics = rows.loc[split.eq(spec.evaluation_split)], data["performance"]
+    overall_safe = True
     if axes := options.subgroups:
-        data["subgroups"] = subgroup_performance(rows, axes, spec, metrics, ctx)
+        data["subgroups"], overall_safe = subgroup_performance(rows, axes, spec, metrics, ctx)
     if method := options.recalibration:
         if not _supported(rows, spec, ctx):
             raise ValueError("insufficient recalibration support")
@@ -92,3 +99,7 @@ def extend_prediction(data, rows, options, ctx):
             updated["calibration_intercept"] = updated["calibration_joint_intercept"]
             result["metrics"] = {key: updated[key] for key in metrics}
         data["recalibration"] = result
+    if not overall_safe:
+        for key in ("n", "events", "subject_n", "bins", "operating_points", "recalibration"):
+            data.pop(key, None)
+        data["performance"] = {"status": "withheld"}
