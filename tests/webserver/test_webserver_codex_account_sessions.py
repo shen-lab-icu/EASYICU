@@ -546,3 +546,46 @@ def test_conversation_registry_is_read_from_the_runtime_bundle(tmp_path: Path) -
     registry.parent.mkdir(parents=True)
     registry.write_text('{"openai-codex-responses": {"gpt-5.6-sol": {}, "gpt-5.5": {}}}')
     assert install.codex_conversation_models(tmp_path) == frozenset({"gpt-5.6-sol", "gpt-5.5"})
+
+
+def test_desktop_opens_the_validated_sign_in_page_in_the_system_browser(monkeypatch) -> None:
+    """S3057e: the desktop webview drops window.open, so the backend opens it."""
+    opened: list[str] = []
+    monkeypatch.setenv("EASYICU_DEPLOYMENT", "desktop")
+    monkeypatch.setattr(codex_account_sessions, "_BROWSER_OPENER", lambda url: opened.append(url) or True)
+    response = Response()
+    result = codex_account_sessions.start_login(_request(), response)
+    assert result["browser_opened"] is True
+    assert opened == [result["auth_url"]] and opened[0].startswith("https://auth.openai.com/")
+    # Clicking again re-opens the same page without a second ceremony.
+    again = codex_account_sessions.start_login(_request(_cookie_from_response(response)), Response())
+    assert again["browser_opened"] is True and opened == [result["auth_url"]] * 2
+
+
+def test_desktop_device_code_opens_the_verification_page(monkeypatch) -> None:
+    opened: list[str] = []
+    monkeypatch.setenv("EASYICU_DEPLOYMENT", "desktop")
+    monkeypatch.setattr(codex_account_sessions, "_BROWSER_OPENER", lambda url: opened.append(url) or True)
+    result = codex_account_sessions.start_login(_request(), Response(), flow="device_code")
+    assert opened == ["https://auth.openai.com/codex/device"] and result["browser_opened"] is True
+
+
+@pytest.mark.parametrize("deployment", ["server", "hosted"])
+def test_a_server_never_opens_a_browser_on_its_own_machine(monkeypatch, deployment) -> None:
+    opened: list[str] = []
+    monkeypatch.setenv("EASYICU_DEPLOYMENT", deployment)
+    monkeypatch.setattr(codex_account_sessions, "_BROWSER_OPENER", lambda url: opened.append(url) or True)
+    result = codex_account_sessions.start_login(_request(), Response())
+    assert result["browser_opened"] is False and opened == []
+
+
+def test_a_failing_browser_launch_keeps_the_copyable_address(monkeypatch) -> None:
+    monkeypatch.setenv("EASYICU_DEPLOYMENT", "desktop")
+
+    def broken(url):
+        raise OSError("no browser")
+
+    monkeypatch.setattr(codex_account_sessions, "_BROWSER_OPENER", broken)
+    result = codex_account_sessions.start_login(_request(), Response())
+    assert result["browser_opened"] is False
+    assert result["auth_url"].startswith("https://auth.openai.com/")

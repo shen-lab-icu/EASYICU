@@ -33,6 +33,11 @@ def isolated(tmp_path, monkeypatch):
         codex_app_server, "_CHATGPT_APP_CODEX", tmp_path / "no-chatgpt" / "codex"
     )
     monkeypatch.setattr(codex_app_server, "bundled_codex_executable", lambda: None)
+    monkeypatch.setattr(
+        codex_app_server,
+        "_CHATGPT_APP_CODEX_CLI",
+        tmp_path / "no-chatgpt-cli" / "codex",
+    )
     monkeypatch.setattr(codex_app_server, "_account_home", lambda: home)
     monkeypatch.setattr(codex_app_server, "_login_shell_codex", lambda: None)
     return home
@@ -133,3 +138,14 @@ def test_child_path_keeps_an_existing_entry_once():
         == "/opt/x:/usr/bin"
     )
     assert codex_child_path("/opt/x/codex", {}) == "/opt/x"
+
+
+def test_the_chatgpt_desktop_apps_codex_cli_is_found(tmp_path, monkeypatch, isolated):
+    cli = _executable(
+        tmp_path
+        / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+    )
+    monkeypatch.setattr(codex_app_server, "_CHATGPT_APP_CODEX_CLI", cli)
+    assert resolve_codex_app_server_executable({"PATH": MINIMAL_PATH}) == str(
+        cli.resolve()
+    )

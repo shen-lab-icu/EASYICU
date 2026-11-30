@@ -130,6 +130,7 @@
         state.codexLogin = payload && payload.login_started ? {
           auth_url: payload.auth_url || payload.verification_url || '',
           user_code: payload.user_code || '',
+          browser_opened: payload.browser_opened === true,
         } : null;
         const authUrl = String((payload && (payload.auth_url || payload.verification_url)) || '');
         if (authUrl) {
@@ -137,6 +138,9 @@
           if (!safeUrl) {
             if (popup && !popup.closed) popup.close();
             state.error = errorText({ code: 'codex_auth_url_invalid' });
+          } else if (payload.browser_opened) {
+            // The desktop backend opened the system browser (codex_account_sessions).
+            if (popup && !popup.closed) popup.close();
           } else if (popup && !popup.closed) popup.location.href = safeUrl;
           else window.open(safeUrl, '_blank', 'noopener,noreferrer');
         } else if (popup && !popup.closed) {

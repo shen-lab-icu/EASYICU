@@ -25,6 +25,9 @@ from .subprocess_env import CODEX_APP_SERVER_EXECUTABLE_ENV
 
 
 _CHATGPT_APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
+_CHATGPT_APP_CODEX_CLI = Path(
+    "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
+)
 _CODEX_NAME = "codex.exe" if os.name == "nt" else "codex"
 _LOGIN_SHELL_TIMEOUT_SECONDS = 5.0
 
@@ -290,8 +293,9 @@ def resolve_codex_app_server_executable(
         if _usable(bundled):
             return str(bundled.resolve())
 
-    if _CHATGPT_APP_CODEX.is_file() and os.access(_CHATGPT_APP_CODEX, os.X_OK):
-        return str(_CHATGPT_APP_CODEX.resolve())
+    for chatgpt_codex in (_CHATGPT_APP_CODEX, _CHATGPT_APP_CODEX_CLI):
+        if chatgpt_codex.is_file() and os.access(chatgpt_codex, os.X_OK):
+            return str(chatgpt_codex.resolve())
 
     executable = shutil.which(
         configured_text,
