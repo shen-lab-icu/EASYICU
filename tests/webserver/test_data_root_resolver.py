@@ -303,3 +303,71 @@ def test_picker_reports_invalid_registry_shape(tmp_path, monkeypatch):
     response = TestClient(app).get("/api/data/candidates")
     assert response.status_code == 200
     assert response.json()["error"] == "data_root_registry_invalid"
+
+
+@pytest.mark.parametrize("unsafe", ["table_link", "layout_link", "fifo", "hardlink", "fence"])
+def test_resolver_refuses_unsafe_descendants_before_schema_read(tmp_path, monkeypatch, unsafe):
+    selected = _make_synthetic_db(tmp_path / "allowed", "eicu")
+    outside = _make_synthetic_db(tmp_path / "outside", "eicu")
+    patient = selected / "patient.csv"
+    target = outside / patient.name
+    if unsafe == "table_link":
+        patient.unlink()
+        patient.symlink_to(target)
+    elif unsafe == "layout_link":
+        (selected / "icu").symlink_to(outside, target_is_directory=True)
+    elif unsafe == "fifo":
+        patient.unlink()
+        os.mkfifo(patient)
+    elif unsafe == "hardlink":
+        patient.unlink()
+        os.link(target, patient)
+    opened = []
+    monkeypatch.setattr(data_root.pd, "read_csv", lambda *a, **kw: opened.append(None))
+    with pytest.raises(DataRootError) as caught:
+        resolve_data_root(selected, db="eicu", env={}, allow=lambda p: (
+            p.is_relative_to(selected) and (unsafe != "fence" or p != patient)
+        ))
+    assert caught.value.code == "data_root_disallowed"
+    assert opened == []
+
+
+@pytest.mark.parametrize("database", ["miiv", "eicu"])
+@pytest.mark.parametrize("with_marker", [False, True])
+def test_schema_must_agree_with_requested_and_manifest_database(tmp_path, database, with_marker):
+    root = _make_synthetic_db(tmp_path / "release", "eicu")
+    if not with_marker:
+        (root / "apachepatientresult.csv").unlink()
+    (root / "_manifest.json").write_text(json.dumps({"database": "miiv"}))
+    with pytest.raises(DataRootError) as caught:
+        resolve_data_root(root, db=database, env={})
+    assert caught.value.code == "data_root_database_mismatch"
+    assert discover_data_root_candidates(roots=[(root, "local")])["candidates"] == []
+
+
+@pytest.mark.parametrize("filename", ["notes.csv", "unrelated.parquet", "icustays.notes.csv"])
+def test_manifest_needs_a_recognizable_table_in_the_scan(tmp_path, filename):
+    (tmp_path / "_manifest.json").write_text(json.dumps({"database": "miiv"}))
+    (tmp_path / filename).write_text("notes\n")
+    with pytest.raises(DataRootError) as caught:
+        resolve_data_root(tmp_path, db="miiv", env={})
+    assert caught.value.code == "data_root_database_mismatch"
+    assert discover_data_root_candidates(roots=[(tmp_path, "local")])["candidates"] == []
+
+
+@pytest.mark.parametrize("manifest", ['{"database":', '{"database":[]}', '{"database":""}'])
+def test_corrupt_manifest_leaves_valid_schema_usable(tmp_path, manifest):
+    root = _make_synthetic_db(tmp_path / "release", "mimic")
+    (root / "_manifest.json").write_text(manifest)
+    assert resolve_data_root(root, db="mimic", env={})["path"] == root
+    rows = discover_data_root_candidates(roots=[(root, "local")])["candidates"]
+    assert [row["database"] for row in rows] == ["mimic"]
+
+
+def test_conflicting_canonical_manifests_refuse_an_export(tmp_path):
+    _make_synthetic_db(tmp_path, "export_miiv")
+    (tmp_path / "easyicu_export_manifest.json").write_text(json.dumps({"database": "eicu"}))
+    with pytest.raises(DataRootError) as caught:
+        resolve_data_root(tmp_path, db="miiv", env={})
+    assert caught.value.code == "data_root_database_mismatch"
+    assert discover_data_root_candidates(roots=[(tmp_path, "local")])["candidates"] == []
