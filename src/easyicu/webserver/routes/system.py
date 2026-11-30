@@ -194,10 +194,15 @@ async def post_codex_path(request: Request) -> dict:
     try:
         body = json.loads(await request.body(), object_pairs_hook=tuple)
         ((key, raw),) = body if isinstance(body, tuple) else ()
-        if key != "path" or not isinstance(raw, str):
+        find = test and key == "find_installed" and raw is True
+        if not find and (key != "path" or not isinstance(raw, str)):
             raise ValueError
         code = "path_unavailable"
-        path = codex.selected_codex_path(raw)
+        path = (
+            await run_in_threadpool(codex.find_installed_codex)
+            if find
+            else codex.selected_codex_path(raw)
+        )
         selection = path, path.resolve()
         if test:
             version = await run_in_threadpool(codex.probe_codex_version, path)
@@ -207,7 +212,10 @@ async def post_codex_path(request: Request) -> dict:
             raise ValueError
         else:
             settings_store.update_settings({"codex_executable_path": str(path)})
-        return {"code": "ok", "version": _last_codex_test[1]}
+        result = {"code": "ok", "version": _last_codex_test[1]}
+        if find:
+            result["path"] = str(path)
+        return result
     except (TypeError, ValueError, OSError, codex.CodexAppServerError) as exc:
         if test:
             _last_codex_test = None

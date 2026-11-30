@@ -260,12 +260,27 @@ def codex_failure_is_transient(exc: BaseException) -> bool:
 
 def selected_codex_path(raw: str) -> Path:
     text = re.sub(r"""^(["'])(.*)\1$""", r"\2", raw.strip())
-    path = Path(text).expanduser()
+    try:
+        path = Path(text).expanduser()
+    except RuntimeError:
+        raise CodexAppServerError("not_found") from None
     if not path.is_absolute() or not path.exists():
         raise CodexAppServerError("not_found")
     if not _usable(path) or (os.name == "nt" and path.suffix.lower() != ".exe"):
         raise CodexAppServerError("not_executable")
     return path
+
+
+def find_installed_codex() -> Path:
+    """Find a local candidate after an explicit request from the picker."""
+    candidates = (_CHATGPT_APP_CODEX, _CHATGPT_APP_CODEX_CLI, *_installed_codex_candidates())
+    for candidate in candidates:
+        with suppress(CodexAppServerError):
+            return selected_codex_path(str(candidate))
+    found = _login_shell_codex()
+    if found is None:
+        raise CodexAppServerError("not_found")
+    return selected_codex_path(str(found))
 
 
 def probe_codex_version(path: Path, timeout: float = 5) -> str:
@@ -348,6 +363,9 @@ def resolve_codex_app_server_executable(
         raise CodexAppServerError("codex_auth_executable_missing")
 
     if configured_text == "codex":
+        bundled = bundled_codex_executable()
+        if _usable(bundled):
+            return str(bundled.resolve())
         if os.environ.get("EASYICU_HOSTED") != "1":
             mod = sys.modules.get("easyicu.webserver.settings")
             try:
@@ -361,13 +379,6 @@ def resolve_codex_app_server_executable(
                 pass
             except (AttributeError, OSError, ValueError, CodexAppServerError):
                 raise CodexAppServerError(_SETTING_INVALID) from None
-        bundled = bundled_codex_executable()
-        if _usable(bundled):
-            return str(bundled.resolve())
-
-    for chatgpt_codex in (_CHATGPT_APP_CODEX, _CHATGPT_APP_CODEX_CLI):
-        if chatgpt_codex.is_file() and os.access(chatgpt_codex, os.X_OK):
-            return str(chatgpt_codex.resolve())
 
     executable = shutil.which(
         configured_text,
@@ -375,17 +386,6 @@ def resolve_codex_app_server_executable(
     )
     if executable is not None:
         return str(Path(executable).resolve())
-    if configured_text != "codex":
-        raise CodexAppServerError("codex_auth_executable_missing")
-    # An app opened from Finder or the Start menu inherits a minimal PATH.
-    # These are absolute, unresolved locations: a launcher script there
-    # (npm, nvm) finds its interpreter beside it (see codex_child_path).
-    for candidate in _installed_codex_candidates():
-        if _usable(candidate):
-            return str(candidate)
-    found = _login_shell_codex()
-    if _usable(found):
-        return str(found)
     raise CodexAppServerError("codex_auth_executable_missing")
 
 

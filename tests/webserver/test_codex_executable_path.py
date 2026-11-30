@@ -88,7 +88,10 @@ def test_cheap_path_and_strict_version(picker, tmp_path):
     no_exec.chmod(0o600)
     broken = tmp_path / "broken-link"
     broken.symlink_to(tmp_path / "missing")
-    for path in ("", " ", '""', "codex", "./codex", f"{good}\0", broken, tmp_path / "missing"):
+    for path in (
+        "", " ", '""', "codex", "./codex", f"{good}\0", broken, tmp_path / "missing",
+        "~easyicu-synthetic-no-such-account/bin/codex",
+    ):
         rejected(select(picker, TEST, path), "not_found")
     for path in (fifo, no_exec, tmp_path):
         rejected(select(picker, TEST, path), "not_executable")
@@ -141,7 +144,7 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
     override = executable(tmp_path / "override" / "codex")
     bundled = executable(tmp_path / "bundled" / "codex")
     on_path = executable(tmp_path / "path" / "codex")
-    monkeypatch.setattr(codex, "bundled_codex_executable", lambda: bundled)
+    monkeypatch.setattr(codex, "bundled_codex_executable", lambda: None)
     env = {"PATH": str(on_path.parent)}
     for raw in ("relative/codex", str(tmp_path / "absent"), 12, False, []):
         settings._CONFIG_PATH.write_text(json.dumps({"codex_executable_path": raw}))
@@ -150,6 +153,8 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
         assert codex.resolve_codex_app_server_executable({CODEX_APP_SERVER_EXECUTABLE_ENV: str(override)}) == str(override)
     settings._CONFIG_PATH.write_text(json.dumps({"codex_executable_path": str(user)}) + "trailing")
     assert codex.resolve_codex_app_server_executable(env) == str(user)
+    monkeypatch.setattr(codex, "bundled_codex_executable", lambda: bundled)
+    assert codex.resolve_codex_app_server_executable(env) == str(bundled)
     with monkeypatch.context() as hosted:
         hosted.setenv("EASYICU_HOSTED", "1")
         assert codex.resolve_codex_app_server_executable(env) == str(bundled)
@@ -165,6 +170,69 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
     assert codex.resolve_codex_app_server_executable(env) == str(bundled)
     monkeypatch.setattr(codex, "bundled_codex_executable", lambda: None)
     assert codex.resolve_codex_app_server_executable(env) == str(on_path)
+
+
+@pytest.fixture
+def login_shell_install(picker, tmp_path, monkeypatch):
+    import pwd
+
+    marker = tmp_path / "login-shell-ran"
+    path = executable(tmp_path / "Installed Tools" / "codex")
+    shell = executable(tmp_path / "login-shell", f'''
+: > "{marker}"
+test "$1" = -lc && test "$2" = 'command -v codex' || exit 2
+test "$HOME" = "{tmp_path}" && test -z "$X92_SYNTHETIC_ENV" || exit 3
+printf '%s\\n' 'startup banner' "{path}"
+''')
+    account = SimpleNamespace(pw_dir=str(tmp_path), pw_shell=str(shell))
+    monkeypatch.setattr(pwd, "getpwuid", lambda uid: account)
+    monkeypatch.setenv("X92_SYNTHETIC_ENV", "ambient")
+    monkeypatch.setattr(codex, "bundled_codex_executable", lambda: None)
+    monkeypatch.setattr(codex, "_installed_codex_candidates", lambda: [])
+    return path, marker, {"PATH": str(tmp_path / "empty-path")}, account
+
+
+@POSIX
+def test_automatic_discovery_leaves_login_shell_untouched(login_shell_install):
+    _, marker, env, _ = login_shell_install
+    with pytest.raises(codex.CodexAppServerError, match="^codex_auth_executable_missing$"):
+        codex.resolve_codex_app_server_executable(env)
+    assert not marker.exists()
+
+
+@POSIX
+def test_explicit_find_tests_and_returns_path_for_save(picker, login_shell_install, monkeypatch):
+    path, marker, env, account = login_shell_install
+    action = {"find_installed": True}
+    rejected(select(picker, SAVE, path), "test_required")
+    rejected(picker.post(SAVE, json=action), "invalid_request")
+    for body in (
+        b'{"find_installed":false}', b'{"find_installed":1}', b'{"find_installed":"true"}',
+        b'{"find_installed":null}', b'{"find_installed":true',
+        b'{"find_installed":true,"find_installed":true}',
+        b'{"find_installed":true,"path":""}', b'[["find_installed",true]]',
+    ):
+        rejected(picker.post(TEST, content=body), "invalid_request")
+    with monkeypatch.context() as hosted:
+        hosted.setenv("EASYICU_HOSTED", "1")
+        assert picker.post(TEST, json=action).status_code == 403
+    with monkeypatch.context() as relative:
+        relative.setattr(account, "pw_shell", "login-shell")
+        rejected(picker.post(TEST, json=action), "not_found")
+    assert not marker.exists()
+
+    result = picker.post(TEST, json=action)
+    assert result.status_code == 200
+    expected = {"code": "ok", "version": "0.42.0"}
+    assert result.json() == {**expected, "path": str(path)}
+    assert marker.exists()
+    assert picker.get("/api/settings").json()["codex_executable_path"] is None
+    with pytest.raises(codex.CodexAppServerError, match="^codex_auth_executable_missing$"):
+        codex.resolve_codex_app_server_executable(env)
+    marker.unlink()
+    assert select(picker, SAVE, result.json()["path"]).json() == expected
+    assert not marker.exists()
+    assert codex.resolve_codex_app_server_executable(env) == str(path)
 
 
 @POSIX

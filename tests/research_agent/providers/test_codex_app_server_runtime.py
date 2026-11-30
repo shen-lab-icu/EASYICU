@@ -103,7 +103,7 @@ def test_explicit_codex_runtime_wins_over_app_bundle_and_path(
     assert resolved == str(explicit)
 
 
-def test_official_chatgpt_bundle_wins_over_stale_path_codex(
+def test_automatic_resolution_uses_path_when_only_the_chatgpt_app_has_codex(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -113,7 +113,7 @@ def test_official_chatgpt_bundle_wins_over_stale_path_codex(
 
     resolved = resolve_codex_app_server_executable({"PATH": str(path_codex.parent)})
 
-    assert resolved == str(bundled)
+    assert resolved == str(path_codex)
 
 
 def test_codex_runtime_falls_back_to_reviewed_path(
