@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime
 import json
 import os
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, Path
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
+from easyicu.research_agent.authority.filesystem import AnchoredDirectory, AuthorityFilesystemError
 from easyicu.research_agent.planning import question_requirements as questions
 from easyicu.research_agent.canonical_json import canonical_json, sha256_bytes
 from easyicu.research_agent.contracts.effect_scale import describe_effect_scale
@@ -24,11 +26,11 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
 from . import review_checkpoint as review
 from .tools_data import _run_build_table
-from .guard import safe_file_part, _unsafe_text
+from .guard import safe_file_part, _unsafe_text, _unique_pairs
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_data import _output_names
-from .tools_results import _workspace_lock
+from .tools_results import _open_artifact, _workspace_lock
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
 
@@ -245,6 +247,37 @@ def _spec_path(idea: str) -> str:
     return f"results/specs/{idea}.json"
 
 
+class PlanLockIntegrityError(ValueError):
+    """The live frozen spec lacks matching private authority."""
+
+
+def assert_plan_lock_byte_identity(ctx, idea_id=None) -> dict[str, str]:
+    try:
+        index = {}
+        if ctx.private_dir is not None:
+            with suppress(FileNotFoundError):
+                index = json.loads(_read(ctx.private_dir, "plan_locks/index.json"),
+                                   object_pairs_hook=_unique_pairs)
+        live = set()
+        with suppress(FileNotFoundError), secure_directory_tree(ctx.workspace, ("results", "specs"), create=False) as specs:
+            live = {Path(name).stem for name in os.listdir(specs.fd if specs.fd is not None else specs.path)
+                    if name.endswith(".json")}
+        freezes = [row for row in _events(ctx, _BINDINGS) if row["event"] == "freeze"]
+        recorded = {row["idea_id"]: row["sha256"] for row in freezes}
+        if not isinstance(index, dict) or index != recorded or live != index.keys() or len(freezes) != len(recorded):
+            raise ValueError
+        for idea in index if idea_id is None else index.keys() & {idea_id}:
+            filename = _spec_path(idea)
+            with (_open_artifact(ctx.workspace, filename) as spec,
+                  _open_artifact(ctx.private_dir, f"plan_locks/{idea}.json") as anchor):
+                payload = spec.read()
+                if payload != anchor.read() or sha256_bytes(payload) != index[idea]:
+                    raise ValueError
+        return index
+    except (OSError, AuthorityFilesystemError, TypeError, KeyError, ValueError) as exc:
+        raise PlanLockIntegrityError("Frozen plan lock failed byte-identity verification.") from exc
+
+
 def _methods(ctx):
     from .registry import all_tools
 
@@ -334,10 +367,18 @@ def _build_question_record(
 
 
 def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
-    from .workspace import atomic_write
+    from .tools_results import _write_artifact
+
+    try:
+        with AnchoredDirectory.open(ctx.private_dir):
+            pass
+    except (AuthorityFilesystemError, TypeError):
+        return _error("plan_lock_authority_unavailable", "Private plan lock authority is unavailable.")
 
     try:
         relative = _spec_path(spec.idea_id)
+        if spec.idea_id == "index":
+            raise ValueError
         spec.discovery_db = _db(spec.discovery_db)
         methods = _methods(ctx)
         for endpoint in spec.endpoints or ():
@@ -382,23 +423,20 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
     if review.active.get():
         if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
             return gated
+    content = canonical.encode()
+    digest = sha256_bytes(content)
     with _workspace_lock(ctx.workspace):
-        try:
-            previous = _read(ctx.workspace, relative)
-        except FileNotFoundError:
-            previous = None
-        if previous is not None and previous != canonical.encode():
+        index = assert_plan_lock_byte_identity(ctx)
+        if spec.idea_id in index and index[spec.idea_id] != digest:
             return _error("spec_already_frozen", "This idea already has a different frozen spec.")
         receipts = _events(ctx, _BINDINGS)
         if spec.amends and _registered_spec(ctx, spec.amends, receipts)[0] is None:
             return _error("amends_not_frozen", "The amendment must name a frozen spec.")
-        if previous is None:
-            path = ctx.workspace / relative
-            if path.resolve() != path:
-                raise ValueError("Invalid spec location.")
-            atomic_write(path, canonical)
-        # A retry after interruption can close an unfinished freeze, without moving the original receipt.
-        if not any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts):
+        if spec.idea_id not in index:
+            with secure_directory_tree(ctx.private_dir, ("plan_locks",), create=True) as selected, AnchoredDirectory.open(selected.path) as authority:
+                authority.publish_immutable_bytes(f"{spec.idea_id}.json", content)
+                authority.replace_bytes("index.json", canonical_json(index | {spec.idea_id: digest}).encode())
+            _write_artifact(ctx.workspace, relative, content)
             if spec.amends and not any(
                 row["event"] == "deviation" and row["idea_id"] == spec.idea_id
                 for row in _events(ctx, _LEDGER)
@@ -407,14 +445,14 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                     "event": "deviation",
                     "idea_id": spec.idea_id,
                     "amends": spec.amends,
-                    "spec_hash": sha256_bytes(canonical.encode()),
+                    "spec_hash": digest,
                     "timestamp": _utc_now(),
                 }
                 _append(ctx, _LEDGER, deviation)
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
-                                     "sha256": sha256_bytes(canonical.encode()), "timestamp": _utc_now()})
+                                     "sha256": digest, "timestamp": _utc_now()})
     return ToolResult(status="ok", summary="Saved the immutable discovery spec.",
-                      data={"sha256": sha256_bytes(canonical.encode()),
+                      data={"sha256": digest,
                             "negative_control_status": "declared" if spec.negative_control else "not_declared"},
                       files=[relative])
 
@@ -424,10 +462,11 @@ def _registered_spec(ctx, idea, receipts):
                    if row["event"] == "freeze" and row["idea_id"] == idea), None)
     if frozen is None:
         return None, None, None
+    assert_plan_lock_byte_identity(ctx, idea)
     content = _read(ctx.workspace, _spec_path(idea))
     digest = sha256_bytes(content)
     if digest != receipts[frozen]["sha256"]:
-        raise ValueError("The frozen spec no longer matches its receipt.")
+        raise PlanLockIntegrityError("The frozen spec no longer matches its receipt.")
     payload = json.loads(content)
     record = payload.pop("_question_record", None)
     spec = Spec.model_validate(payload)
@@ -582,6 +621,7 @@ def observe(name, args: Mapping, ctx, dispatch):
     if name in ctx.config.disabled_tools:
         return dispatch(name, args, ctx)
     with _workspace_lock(ctx.workspace):
+        assert_plan_lock_byte_identity(ctx)
         if name == "pe_data_build_table":
             return _observe_build(args, ctx, dispatch)
 

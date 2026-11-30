@@ -1544,9 +1544,11 @@ def _empty_bibliography(root: Path) -> bool:
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     from . import review_checkpoint as review
+    from .discovery_safeguards import PlanLockIntegrityError, assert_plan_lock_byte_identity
     files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
     with _workspace_lock(ctx.workspace):
         try:
+            assert_plan_lock_byte_identity(ctx)
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
             figures = [_figure_path(path).as_posix() for path in document.figures]
@@ -1617,6 +1619,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 _EXPORT_RECEIPT,
                 _json_bytes({**feedback, "files": entries}),
             )
+        except PlanLockIntegrityError as exc:
+            return _error("plan_lock_mismatch", str(exc))
         except (*_IO_ERRORS, ValueError):
             return _error(
                 "export_package_failed",

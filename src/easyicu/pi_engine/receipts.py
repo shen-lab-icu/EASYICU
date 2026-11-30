@@ -3,8 +3,10 @@
 from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
@@ -453,6 +455,14 @@ def dispatch_recorded(
 ) -> dict[str, Any]:
     from .review_checkpoint import transact
 
+    # Exported scripts hold this context for the lifetime of their replay.
+    if ctx.private_dir is None and ctx.session_id == ctx.run_id == "replay":
+        authority = vars(ctx).get("_replay_authority")
+        if authority is None and name == "pe_spec_freeze":
+            authority = TemporaryDirectory(prefix="easyicu-plan-lock-")
+            vars(ctx)["_replay_authority"] = authority
+        if authority is not None:
+            ctx = replace(ctx, private_dir=Path(authority.name))
     return transact(ctx, name, arguments)
 
 
@@ -464,7 +474,10 @@ def dispatch_unpaused(
     if name == "pe_export_package":
         from .reproducible_project import finish_export
         with _DISPATCH_LOCKS[hash(ctx.workspace) % len(_DISPATCH_LOCKS)]:
-            return finish_export(ctx, arguments, dispatch(name, arguments, ctx))
+            result = dispatch(name, arguments, ctx)
+            if result.get("error_code") == "plan_lock_mismatch":
+                return result
+            return finish_export(ctx, arguments, result)
     if not (
         name in {"pe_data_build_table", "pe_sandbox_run_python"}
         or name.startswith("pe_methods_")
