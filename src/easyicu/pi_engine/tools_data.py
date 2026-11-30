@@ -1502,9 +1502,8 @@ def _landmark_followup(table, keys, outcomes, hours):
         )
         time_columns[_ICU_FOLLOWUP] = "hours"
     for key in keys:
-        hf_time = key in _hf.KEYS and key != "hospital_death"
-        if hf_time or key in _FIXED_FOLLOWUP or (key == "los_icu" and key in outcomes):
-            followup = pd.to_numeric(table[key]) - (hours if hf_time else hours / 24)
+        if key in _FIXED_FOLLOWUP or (key == "los_icu" and key in outcomes):
+            followup = pd.to_numeric(table[key]) - hours / 24
             observed = followup.dropna()
             if (~np.isfinite(observed) | observed.le(0)).any():
                 raise _ColumnError(
@@ -1512,7 +1511,7 @@ def _landmark_followup(table, keys, outcomes, hours):
                     column=key,
                 )
             table[key] = followup
-            time_columns[key] = "hours" if hf_time else "days"
+            time_columns[key] = "days"
     return time_columns
 
 
@@ -1635,7 +1634,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
 
 
 def _is_stay_outcome(key: str) -> bool:
-    if key in _OUTCOMES or key in _hf.KEYS:
+    if key in _OUTCOMES or key in _hf.KEYS or key in {_ICU_FOLLOWUP, _ICU_DEATH_TIME}:
         return True
     definition = registered_definition(key)
     category = getattr(definition, "category", None)
@@ -1770,8 +1769,12 @@ def _observation_audit(table, columns, semantics, pairs):
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
-    if err := _hf.check(outcomes, _OUTCOMES, _renal_outcome):
-        return _error(err)
+    if not _hf.valid(outcomes, params.concepts, params.landmark_hours):
+        return _error("Use all hospital follow-up outcomes at ICU admission.")
+    hospital = outcome_keys & _hf.KEYS
+    other = outcome_keys - hospital
+    if any(key not in _OUTCOMES and not _renal_outcome(key) for key in other):
+        return _error("outcomes must be registered outcome or renal concepts")
     terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
@@ -1893,7 +1896,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     except (KeyError, TypeError, ValueError, OSError):
         return _error("A verified, bound analysis source is required.")
     if any(
-        column.key not in (outcome_keys & _hf.KEYS)
+        column.key not in hospital
         and registered_definition(column.key) is None
         and not profile.concept(column.key).defined
         for column in columns
@@ -1975,11 +1978,14 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     absence_semantics = {}
     event_audits, zero_counts, candidates = {}, {}, set()
     definitions = []
-    landmark, hf = {}, None
+    landmark = {}
     try:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
-            hf_res = _hf.derive(source, database, outcome_keys)
+            if hospital:
+                snapshot = ctx.source.get("binding") == "evaluator_snapshot"
+                manifest = entry.manifest if snapshot else None
+                endpoint = _hf.derive(source, database, manifest)
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
@@ -2044,12 +2050,13 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     rules["criteria"][k]["pre_icu_info"] = _pre_icu_info(
                         c, pre, database, ctx
                     )
-            if hf_res is not None:
-                table, hf = _hf.attach(table, flow, hf_res, id_col, ctx, _public_count)
             stays, screen = _screen_dialysis(
                 table[id_col].tolist(), flow, profile, source, id_col, enabled
             )
             table = table.loc[table[id_col].isin(stays)]
+            if hospital:
+                table = _hf.attach(table, flow, endpoint, id_col)
+                stays = table[id_col].tolist()
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
             rules["chronic_dialysis"] = screen
             definitions.append(definition_record("population", rules))
@@ -2445,7 +2452,6 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             "registered_exact_zero_counts": zero_counts,
             **({"advisories": advisories} if advisories else {}),
             **({"landmark": landmark} if landmark else {}),
-            **({"hospital_followup": hf} if hf and type(patient_n) is not str else {}),
             "n_rows": _public_count(len(table), ctx),
             **identity,
             "n_patients": NO_PATIENT_COUNT if patient_n is None else patient_n,

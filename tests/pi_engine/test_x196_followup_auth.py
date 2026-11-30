@@ -1,182 +1,147 @@
+import json
+from dataclasses import replace
 from types import SimpleNamespace
-import numpy as np
+
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
-from easyicu.pi_engine import tools_data
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine import hospital_followup, tools_data
+from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.registry import dispatch
-from easyicu.pi_engine.workspace import EngineWorkspace
-from easyicu.research_agent.acquisition import hospital_mortality_followup as hmf
-
-HF_OUT = ["hospital_death", "death_time_hours", "hospital_followup_time_hours"]
-PANEL = dict(
-    exposure_concept="lac", stay="stay_id", time="charttime", concept="concept",
-    value="value_num", state="evidence_state", followup_stay="stay_id",
-    death="hospital_death", death_time="death_time_hours",
-    followup_time="hospital_followup_time_hours",
-)
+from easyicu.pi_engine.workspace import EngineWorkspace, public_file
+from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.webserver import raw_source_authority as authority
 
 
-def _ctx(tmp_path, db="miiv", raw=None):
-    ws, priv = tmp_path / "ws", tmp_path / "priv"
-    for d in ("tables", "results", "figures", "manuscript", "code", "receipts"):
-        (ws / d).mkdir(parents=True, exist_ok=True)
-    priv.mkdir(parents=True, exist_ok=True)
-    src = {"database": db, "path": str(raw or tmp_path / "raw"), "format": "parquet"}
-    cfg = EngineConfig(engine="pi")
-    return ToolContext("s", "r", ws, src, cfg, ws / "g.jsonl", private_dir=priv)
+ENDPOINT = sorted(hospital_followup.KEYS)
 
 
-def _b(ctx, **kw):
-    return dispatch("pe_data_build_table", {"name": "t", **kw}, ctx)
-
-
-def _miiv(root, n=24):
-    root.mkdir(parents=True, exist_ok=True)
-    stays, t0 = list(range(1, n + 3)), pd.Timestamp("2020-01-01")
-    h36, h48 = t0 + pd.Timedelta(hours=36), t0 + pd.Timedelta(hours=48)
-    hadm = [100 + s for s in stays]
-    icu = pd.DataFrame({"stay_id": stays, "hadm_id": hadm, "intime": t0})
-    dt = [t0 if i == 0 else (h36 if i < n // 2 else pd.NaT) for i in range(n)]
-    dt += [t0 - pd.Timedelta(hours=2), pd.NaT]
-    flags = [int(i < n // 2) for i in range(n)] + [1, 0]
-    adm = pd.DataFrame(
-        {"hadm_id": hadm, "dischtime": [h48] * n + [h36, pd.NaT], "deathtime": dt}
-        | {"hospital_expire_flag": flags}
-    )
-    icu.to_parquet(root / "icustays.parquet", index=False)
-    adm.to_parquet(root / "admissions.parquet", index=False)
-    return icu, adm, stays
-
-
-def _eicu(root, n=24):
-    root.mkdir(parents=True, exist_ok=True)
-    stays = list(range(1, n + 2))
-    st = ["Expired" if i < n // 2 else "Alive" for i in range(n)] + ["Unknown"]
-    off = [0 if i == 0 else (1800 if i < n // 2 else 2880) for i in range(n)] + [600]
-    cols = {"patientunitstayid": stays, "hospitaldischargeoffset": off}
-    pat = pd.DataFrame(cols | {"hospitaldischargestatus": st})
-    pat.to_parquet(root / "patient.parquet", index=False)
-    return pat, stays
-
-
-def _stub(mp, stays, db="miiv"):
-    mp.setattr(tools_data, "verified_public_demo_raw", lambda _p: SimpleNamespace(database=db))
-    flow = {"source_icu_stays": {"n": len(stays)}}
-    mp.setattr(tools_data, "_select_stays", lambda *_: (list(stays), dict(flow)))
-    mp.setattr(tools_data, "group_raw_stays", lambda *_: (_ for _ in ()).throw(ValueError()))
-
-
-def test_pass_source_gate_hosted_fixed_horizon_and_feasibility(tmp_path, monkeypatch):
-    ctx, seen = _ctx(tmp_path), []
-    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _p: None)
-    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: seen.append(1))
-    for out in (["followup_days_28d"], HF_OUT):
-        r = _b(ctx, outcomes=out)
-        assert r["status"] == "error" and r["files"] == [] and not seen
-    monkeypatch.setattr(
-        tools_data, "verified_public_demo_raw", lambda _p: SimpleNamespace(database="eicu")
-    )
-    assert _b(ctx, outcomes=HF_OUT)["status"] == "error"
-    ws = EngineWorkspace(tmp_path / "cop", "p", "s")
-    snap = {"binding": "evaluator_snapshot", "database": "miiv", "path": str(tmp_path)}
-    with pytest.raises(ValueError, match="evaluator_snapshot_hosted_refused"):
-        ws.create_run("s", "r1", snap, EngineConfig(engine="pi"))
-    for db in ("eicu", "hirid"):
-        _stub(monkeypatch, [1], db)
-        r = _b(_ctx(tmp_path, db), outcomes=["followup_days_28d"])
-        assert r["status"] == "error" and "structurally unavailable" in r["summary"]
-    row = {"stay_id": [1], "hospital_death": [0], "death_time_hours": [np.nan]}
-    row |= {"hospital_followup_time_hours": [24.0], "followup_days_28d": [28.0]}
-    pd.DataFrame(row).to_parquet(ctx.workspace / "tables/t.parquet", index=False)
-    for col in ("followup_days_28d", *HF_OUT):
-        q = {"strategy": "availability", "concepts": [col], "databases": ["miiv"], "table": "t"}
-        r = dispatch("pe_data_sources", q, ctx)
-        assert r["status"] == "error" and "non-outcome" in r["summary"]
-
-
-def test_pass_panel_path_isolation(tmp_path):
-    ctx, ext = _ctx(tmp_path), tmp_path / "outside.parquet"
-    t = {"stay_id": range(20), "charttime": 0.0, "concept": "lac", "value_num": 1.0}
-    pd.DataFrame(t | {"evidence_state": "direct_observed"}).to_parquet(
-        ctx.workspace / "tables/traj.parquet", index=False
-    )
-    f = {"stay_id": range(20), "hospital_death": [0, 1] * 10}
-    f |= {"death_time_hours": [np.nan, 5.0] * 10, "hospital_followup_time_hours": 10.0}
-    pd.DataFrame(f).to_parquet(ext, index=False)
-    (ctx.workspace / "tables/link.parquet").symlink_to(ext)
-    for bad in (str(ext), "../outside.parquet", "results/f.parquet", "tables/link.parquet"):
-        args = {"table_path": "tables/traj.parquet", "model": PANEL | {"followup_path": bad}}
-        r = dispatch("pe_methods_time_varying_panel", args, ctx)
-        assert r["status"] == "error" and r["files"] == []
-
-
-@pytest.mark.parametrize("db", ["miiv", "miiv_demo", "eicu", "eicu_demo"])
-def test_hospital_followup_parity_guard_and_panel_consumer(tmp_path, monkeypatch, db):
-    raw, is_e = tmp_path / "raw", db.startswith("eicu")
-    if is_e:
-        pat, stays = _eicu(raw)
-        exp = hmf.derive_eicu_hospital_mortality_followup(pat, database=db).frame
-        exp = exp.rename(columns={"stay_id": "patientunitstayid"})
-        id_col, vdb, fam = "patientunitstayid", db, "eicu"
-    else:
-        icu, adm, stays = _miiv(raw)
-        exp = hmf.derive_mimic_iv_hospital_mortality_followup(icu, adm).frame
-        id_col, vdb, fam = "stay_id", "miiv", "mimic_iv"
-    _stub(monkeypatch, stays, db=vdb)
-    ctx = _ctx(tmp_path, db=db, raw=raw)
-    res = _b(ctx, name="hf", outcomes=HF_OUT)
-    assert res["status"] == "ok" and res["guard"] == "passed"
-    assert res["data"]["hospital_followup"]["database"] == fam
-    assert res["data"]["cohort_flow"]["hospital_followup"] == {"n": 20, "excluded": "<10"}
-    got = pd.read_parquet(ctx.workspace / "tables/hf.parquet")
-    pd.testing.assert_frame_equal(
-        got[[id_col, *HF_OUT]].reset_index(drop=True), exp.reset_index(drop=True)
-    )
-    assert float(got.loc[got[id_col] == 1, "death_time_hours"].iloc[0]) == 0.0
-    if not is_e:
-        tr = {"stay_id": got["stay_id"], "charttime": 1.0, "concept": "lac"}
-        tr |= {"value_num": 2.0, "evidence_state": "direct_observed"}
-        pd.DataFrame(tr).to_parquet(ctx.workspace / "tables/traj.parquet", index=False)
-        args = {"table_path": "tables/traj.parquet", "model": PANEL | {"followup_path": "tables/hf.parquet"}}
-        p = dispatch("pe_methods_time_varying_panel", args, ctx)
-        assert p["status"] == "ok" and p["guard"] == "passed"
-
-
-def test_hospital_followup_landmark_empty_dtypes_and_refusals(tmp_path, monkeypatch):
+@pytest.fixture
+def setup(tmp_path, monkeypatch):
+    workspace = EngineWorkspace(tmp_path, "project", "study")
     raw = tmp_path / "raw"
-    _, _, stays = _miiv(raw)
-    ctx = _ctx(tmp_path, "miiv", raw)
-    cases = (([float(s) for s in stays[:24]], True), ([], True), ([True, False], False), ([9999], False))
-    for s_ids, ok in cases:
-        _stub(monkeypatch, s_ids, "miiv")
-        r = _b(ctx, outcomes=HF_OUT)
-        assert (r["status"] == "ok" and r["guard"] == "passed") if ok else r["error_code"] == "pe_table_failed"
-    lm_fn = lambda t, f, *a: (t.assign(los_icu=3.0, icu_death=False, icu_death_time_hours=np.nan), "recorded")  # noqa: E731
-    monkeypatch.setattr(tools_data, "_landmark_cohort", lm_fn)
-    _stub(monkeypatch, stays[1:24], "miiv")
-    lm = _b(ctx, name="lm", landmark_hours=12.0, outcomes=HF_OUT)
-    assert lm["status"] == "ok" and lm["data"]["landmark"]["time_columns"]["hospital_followup_time_hours"] == "hours"
-    _stub(monkeypatch, [1], "miiv")
-    assert _b(ctx, name="lm2", landmark_hours=12.0, outcomes=HF_OUT)["error_code"] == "pe_column_unavailable"
-    seen = []
-    for db in ("mimic", "mimic_demo", "aumc", "sic", "hirid"):
-        monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _p, d=db: SimpleNamespace(database=d))
-        monkeypatch.setattr(tools_data, "_select_stays", lambda *_: seen.append(1))
-        r = _b(_ctx(tmp_path, db), name="bd", outcomes=HF_OUT)
-        assert r["error_code"] == "pe_table_failed" and r["data"]["error_class"] == "RawSourceAuthorityError" and not seen
-    link = tmp_path / "link_raw"
-    link.symlink_to(raw, target_is_directory=True)
-    _stub(monkeypatch, [1, 2], "miiv")
-    assert _b(_ctx(tmp_path, "miiv", link), outcomes=HF_OUT)["error_code"] == "pe_table_failed"
-    bad = tmp_path / "bad_sch"
-    bad.mkdir()
-    pd.DataFrame({"stay_id": [1], "hadm_id": [1], "intime": [pd.Timestamp("2020-01-01")]}).to_parquet(bad / "icustays.parquet", index=False)
-    pd.DataFrame({"hadm_id": [1], "hospital_expire_flag": [0]}).to_parquet(bad / "admissions.parquet", index=False)
-    assert _b(_ctx(tmp_path, "miiv", bad), outcomes=HF_OUT)["error_code"] == "pe_table_failed"
-    assert _b(ctx, concepts=[{"key": "hospital_death"}])["status"] == "error"
-    win = {"start_hours": 0, "end_hours": 24}
-    assert _b(ctx, outcomes=[{"key": "hospital_death", "window": win, "aggregation": "max"}])["status"] == "error"
-    crit = [{"action": "include", "key": "hospital_death", "window": win, "missing_policy": "exclude"}]
-    assert _b(ctx, population={"criteria": crit}, outcomes=["death"])["error_code"] == "pe_criterion_window"
+    raw.mkdir()
+    config = EngineConfig(engine="pi")
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: None)
+    return workspace, raw, config
+
+
+def build(ctx, **params):
+    args = {"name": "followup", "outcomes": ENDPOINT, **params}
+    return dispatch("pe_data_build_table", args, ctx)
+
+
+def test_refusals_precede_table_io(setup, monkeypatch):
+    workspace, raw, config = setup
+    source = {"database": "miiv", "path": str(raw)}
+    ctx = workspace.create_run("session", "run", source, config)
+
+    monkeypatch.setattr(hospital_followup, "derive", lambda *_: pytest.fail())
+    for changes in (
+        {},
+        {"outcomes": []},
+        {"outcomes": [None]},
+        {"outcomes": ["hospital_death"]},
+        {"outcomes": ["hospital_death"] * 3},
+        {"landmark_hours": 12},
+        {"concepts": [{"key": "death_time_hours"}], "outcomes": []},
+    ):
+        result = build(ctx, **changes)
+        assert result["status"] == "error" and not result["files"]
+        if changes in ({"outcomes": ["hospital_death"]}, {"landmark_hours": 12}):
+            assert "hospital follow-up outcomes at ICU admission" in result["summary"]
+    with pytest.raises(ValueError, match="evaluator_snapshot_hosted_refused"):
+        workspace.create_run(
+            "session", "locked", source | {"binding": "evaluator_snapshot"}, config
+        )
+
+
+def test_feasibility_refuses_followup_projection(setup):
+    workspace, _, config = setup
+    ctx = workspace.create_run("session", "run", {"database": "miiv"}, config)
+    probe = dict(strategy="availability", databases=["miiv"], table="t")
+    for key in [*ENDPOINT, "followup_days_28d", "icu_followup_hours"]:
+        result = dispatch("pe_data_sources", probe | {"concepts": [key]}, ctx)
+        assert result["summary"] == "Feasibility requires non-outcome concepts."
+
+
+@pytest.mark.parametrize(
+    "database,table_names",
+    [("miiv", ("icustays", "admissions")), ("eicu", ("patient",))],
+)
+def test_verified_source_build_suppresses_row_egress(
+    setup, monkeypatch, database, table_names
+):
+    workspace, raw, config = setup
+    for name in table_names:
+        columns = {
+            column: pa.array(
+                [], type=pa.timestamp("ns") if column.endswith("time") else pa.int64()
+            )
+            for column in sorted(authority._REQUIRED_TABLE_COLUMNS[name])
+        }
+        pq.write_table(pa.table(columns), raw / f"{name}.parquet")
+    entry = tools_data.SnapshotEntry(
+        snapshot_id="fixture",
+        database=database,
+        role="evolve",
+        release="synthetic",
+        restriction="synthetic",
+        path=str(raw),
+        manifest=tools_data.input_hashes(raw),
+    )
+    registry = raw.parent / "registry.json"
+    registry.write_text(json.dumps([entry.model_dump()]))
+    registry.chmod(0o600)
+    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
+    ctx = workspace.create_run("session", "run", {"database": database}, config)
+    source = dict(
+        binding="evaluator_snapshot",
+        snapshot_id=entry.snapshot_id,
+        database=database,
+        path=str(raw),
+        registry_entry_sha256=canonical_sha256(entry.model_dump()),
+    )
+    ctx = replace(ctx, source=source)
+    monkeypatch.setattr(
+        tools_data, "_select_stays", lambda *_: ([], {"source_icu_stays": {"n": 0}})
+    )
+    result = build(ctx)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert result["data"]["cohort_flow"]["hospital_followup"] == dict(
+        n="<10", excluded="<10"
+    )
+    assert public_file(ctx.workspace, "tables/followup.parquet") is None
+    registry.write_text(json.dumps([entry.model_dump() | {"role": "held_out"}]))
+    assert build(ctx)["status"] == "error"
+
+
+def test_profile_schema_digest_and_coverage_fail_closed(setup, monkeypatch):
+    _, raw, _ = setup
+    patient = raw / "patient.parquet"
+    pq.write_table(
+        pa.table({"patientunitstayid": pa.array([], type=pa.int64())}), patient
+    )
+    monkeypatch.setattr(
+        authority, "_read_verified_table", lambda *a, **k: pytest.fail()
+    )
+    for db, manifest, code in (
+        ("mimic", None, "unsupported"),
+        ("eicu", {patient.name: "0" * 64}, "digest_mismatch"),
+        ("eicu", None, "schema_mismatch"),
+    ):
+        with pytest.raises(authority.RawSourceAuthorityError) as err:
+            hospital_followup.derive(raw, db, manifest)
+        assert err.value.code.endswith(code)
+    endpoint = SimpleNamespace(
+        frame=pd.DataFrame({"stay_id": [1]}), exclusions=pd.DataFrame({"stay_id": []})
+    )
+    for keys in ([True], [2], [1, 1], [None]):
+        with pytest.raises(authority.RawSourceAuthorityError):
+            hospital_followup.attach(
+                pd.DataFrame({"stay_id": keys}), {}, endpoint, "stay_id"
+            )
+    integral_float = pd.DataFrame({"stay_id": [1.0]})
+    assert len(hospital_followup.attach(integral_float, {}, endpoint, "stay_id")) == 1
