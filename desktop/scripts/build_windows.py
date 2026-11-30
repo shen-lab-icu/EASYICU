@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import build_common as common  # noqa: E402
@@ -83,13 +84,17 @@ def _build_tauri(node: Path) -> Path:
     ).expanduser().resolve()
     bundle = target_root / TARGET / "release/bundle/nsis"
     # Do not let a stale installer masquerade as this build's output.
-    for old in bundle.glob("*.exe"):
-        old.unlink()
-    config = []
+    for pattern in ("*.exe", "*.exe.sig"):
+        for old in bundle.glob(pattern):
+            old.unlink()
+    build = [*npm, "run", "tauri", "--", "build", "--target", TARGET, "--bundles", "nsis"]
     if os.environ.get("EASYICU_TAURI_UPDATER") == "true":
-        config = ["--config", '{"bundle":{"createUpdaterArtifacts":true}}']
-    _run([*npm, "run", "tauri", "--", "build", "--target", TARGET,
-          "--bundles", "nsis", *config, "--", "--locked"], cwd=DESKTOP_ROOT)
+        with tempfile.TemporaryDirectory(prefix="tauri-updater-", dir=BUILD_ROOT) as scratch:
+            config = Path(scratch) / "updater.conf.json"
+            config.write_text(json.dumps({"bundle": {"createUpdaterArtifacts": True}}), encoding="utf-8")
+            _run([*build, "--config", str(config), "--", "--locked"], cwd=DESKTOP_ROOT)
+    else:
+        _run([*build, "--", "--locked"], cwd=DESKTOP_ROOT)
     installers = sorted(bundle.glob("*.exe"))
     if len(installers) != 1:
         raise RuntimeError(f"Expected exactly one NSIS installer in {bundle}, got {len(installers)}")

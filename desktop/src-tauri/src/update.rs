@@ -4,7 +4,7 @@ use semver::Version;
 use tauri::{AppHandle, Emitter, Manager, Url, WebviewWindow};
 use tauri_plugin_updater::UpdaterExt;
 
-use crate::{spawn_backend, stop_backend};
+use crate::{restore_backend, stop_backend};
 
 const RELEASES: &str = "https://github.com/shen-lab-icu/EASYICU/releases/download";
 static INSTALLING: AtomicBool = AtomicBool::new(false);
@@ -57,7 +57,7 @@ pub(super) async fn install_update(
     if INSTALLING.swap(true, Ordering::AcqRel) {
         return Err("already-installing");
     }
-    let result = install(&app, &window, &address, &version, endpoint).await;
+    let result = install(&app, &window, &version, endpoint).await;
     INSTALLING.store(false, Ordering::Release);
     result
 }
@@ -65,7 +65,6 @@ pub(super) async fn install_update(
 async fn install(
     app: &AppHandle,
     window: &WebviewWindow,
-    address: &BackendAddress,
     version: &str,
     endpoint: Url,
 ) -> Result<(), &'static str> {
@@ -98,9 +97,15 @@ async fn install(
         .map_err(|_| "download-or-signature-failed")?;
 
     // Split download_and_install at the verified-download boundary to stop the backend.
-    stop_backend(app);
+    let backend_app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || stop_backend(&backend_app))
+        .await
+        .map_err(|_| "backend-stop-failed")??;
     if update.install(bytes).is_err() {
-        spawn_backend(app, address.port, &address.token).map_err(|_| "backend-restore-failed")?;
+        let backend_app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || restore_backend(&backend_app))
+            .await
+            .map_err(|_| "backend-restore-failed")??;
         return Err("install-failed");
     }
     app.restart();

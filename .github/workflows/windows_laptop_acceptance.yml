@@ -15,6 +15,9 @@ on:
       model_cassette:
         type: string
         default: ""
+      synthetic_source:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       installer_run_id:

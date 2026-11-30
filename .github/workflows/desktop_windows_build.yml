@@ -29,6 +29,7 @@ jobs:
         shell: pwsh
     env:
       PYTHONUTF8: '1'
+      HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       # The runner context is not available in job-level env; set the build
       # and Cargo directories under RUNNER_TEMP for every later step.
@@ -67,8 +68,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Enable updater artifacts when a signing key is configured
         if: env.HAS_UPDATER_SIGNING_KEY == 'true'
-        env:
-          HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: '"EASYICU_TAURI_UPDATER=true" >> $env:GITHUB_ENV'
       - name: Build installer and receipt
         env:
@@ -108,6 +107,7 @@ jobs:
     timeout-minutes: 75
     env:
       PYTHONUTF8: '1'
+      HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
     steps:
       - name: Select build directories
         run: |
@@ -143,8 +143,6 @@ jobs:
         run: rustup default stable-aarch64-apple-darwin
       - name: Enable updater artifacts when a signing key is configured
         if: env.HAS_UPDATER_SIGNING_KEY == 'true'
-        env:
-          HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
         run: echo "EASYICU_TAURI_UPDATER=true" >> "$GITHUB_ENV"
       - name: Build app, DMG and receipt
         env:
@@ -189,7 +187,8 @@ jobs:
     with:
       installer_run_id: ${{ format('{0}', github.run_id) }}
       ref: ${{ github.sha }}
-      model_cassette: ${{ inputs.model_cassette || '' }}
+      model_cassette: ${{ github.event_name != 'workflow_dispatch' && 'tests/fixtures/desktop_m1/scripted_cassette.json' || inputs.model_cassette || '' }}
+      synthetic_source: ${{ github.event_name != 'workflow_dispatch' }}
 
   release:
     needs: [installer, macos]

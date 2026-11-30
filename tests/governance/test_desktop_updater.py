@@ -2,6 +2,8 @@ import base64
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -41,12 +43,61 @@ def test_manifest_contains_both_exact_release_urls_and_signatures(tmp_path):
     }
 
 
-def test_manifest_refuses_mismatched_asset_version(tmp_path):
+@pytest.mark.parametrize("version", ["0.1.10", "0.1.11-rc.1", "0.1.11+build", "00.1.11"])
+def test_manifest_refuses_mismatched_asset_version(tmp_path, version):
     module = load_script("make_update_manifest")
-    write_asset(tmp_path, WINDOWS.replace(VERSION, "0.1.10"), "placeholder")
+    write_asset(tmp_path, WINDOWS.replace(VERSION, version), "placeholder")
     with pytest.raises(ValueError, match="asset version does not match"):
         module.make_manifest(tmp_path, TAG)
     assert not (tmp_path / "latest.json").exists()
+
+
+def test_manifest_rejects_names_github_would_rewrite(tmp_path):
+    module = load_script("make_update_manifest")
+    canonical = WINDOWS.replace("EasyICU", "EasyICU.Desktop")
+    asset = write_asset(tmp_path, canonical.replace(".", " ", 1), "signature")
+    with pytest.raises(ValueError, match="noncanonical release asset name"):
+        module.make_manifest(tmp_path, TAG)
+    asset.rename(tmp_path / canonical)
+    (tmp_path / f"{asset.name}.sig").rename(tmp_path / f"{canonical}.sig")
+    assert json.loads(module.make_manifest(tmp_path, TAG).read_text())["platforms"]["windows-x86_64"]["url"] == (
+        f"{RELEASE}/{canonical}"
+    )
+
+
+@pytest.mark.parametrize("fault", ["unsigned", "blank", "duplicate", "missing"])
+def test_manifest_refuses_incomplete_or_ambiguous_assets(tmp_path, fault):
+    module = load_script("make_update_manifest")
+    write_asset(tmp_path, MACOS, "signature")
+    expected = {
+        "unsigned": "missing signature", "blank": "empty signature",
+        "duplicate": "duplicate", "missing": "missing updater asset",
+    }[fault]
+    if fault == "unsigned":
+        (tmp_path / WINDOWS).touch()
+    elif fault == "blank":
+        write_asset(tmp_path, WINDOWS, " \n")
+    elif fault == "duplicate":
+        write_asset(tmp_path, WINDOWS, "signature")
+        write_asset(tmp_path, WINDOWS.replace("EasyICU", "EasyICU.Desktop"), "other signature")
+    else:
+        (tmp_path / f"{WINDOWS}.sig").write_text("orphan signature")
+    with pytest.raises(ValueError, match=expected):
+        module.make_manifest(tmp_path, TAG)
+    assert not (tmp_path / "latest.json").exists()
+
+
+@pytest.mark.parametrize(("content", "message"), [
+    ("{", "Expecting property name"), ("null", "version does not match"),
+])
+def test_verifier_runs_as_an_isolated_cli(tmp_path, content, message):
+    command = [sys.executable, "-I", "-B", str(ROOT / "desktop/scripts/verify_desktop_artifact.py"),
+               "updates", str(tmp_path), "--tag", TAG]
+    subprocess.run(command, check=True, capture_output=True, timeout=10)
+    (tmp_path / "latest.json").write_text(content)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1
+    assert message in result.stderr and "Traceback" not in result.stderr
 
 
 @pytest.fixture
@@ -119,7 +170,8 @@ def test_signing_and_release_manifest_are_conditional():
         steps = jobs[job]["steps"]
         i = next(i for i, step in enumerate(steps) if step.get("name", "").startswith("Enable updater artifacts"))
         assert steps[i]["if"] == "env.HAS_UPDATER_SIGNING_KEY == 'true'"
-        assert steps[i]["env"]["HAS_UPDATER_SIGNING_KEY"] == "${{ " + key + " != '' }}"
+        assert jobs[job]["env"]["HAS_UPDATER_SIGNING_KEY"] == "${{ " + key + " != '' }}"
+        assert "HAS_UPDATER_SIGNING_KEY" not in steps[i].get("env", {})
         assert "EASYICU_TAURI_UPDATER=true" in steps[i]["run"]
         build = steps[i + 1]
         assert "if" not in build
@@ -135,3 +187,31 @@ def test_signing_and_release_manifest_are_conditional():
     assert "verify_desktop_artifact.py updates $releaseDir --tag $env:RELEASE_TAG" in guarded
     assert "latest.json" in guarded
     assert '@updaterAssets --draft @stage --verify-tag' in release
+
+
+def test_updater_waits_for_the_sidecars_graceful_exit_before_installing():
+    rust = ROOT / "desktop/src-tauri/src"
+    shell = (rust / "lib.rs").read_text()
+    update = (rust / "update.rs").read_text()
+    stop = shell.split("fn stop_backend(", 1)[1].split("fn restore_backend(", 1)[0]
+    assert stop.index("drop(process.parent_pipe.take())") < stop.index(".recv_timeout(STOP_TIMEOUT)")
+    assert '.map_err(|_| "backend-stop-failed")?;' in stop
+    assert "CommandEvent::Terminated(_)" in shell and "terminated.send(())" in shell
+    assert '"--parent-pid".to_string(),\n            parent_pid.to_string()' in shell
+    before_install = update.split("update.install(bytes)", 1)[0]
+    assert before_install.index(".download(") < before_install.index("stop_backend(&backend_app)")
+    assert '.map_err(|_| "backend-stop-failed")??;' in before_install
+
+
+def test_failed_install_waits_for_the_original_backend_to_be_healthy():
+    rust = ROOT / "desktop/src-tauri/src"
+    shell = (rust / "lib.rs").read_text()
+    update = (rust / "update.rs").read_text()
+    restore = shell.split("fn restore_backend(", 1)[1].split("pub fn run()", 1)[0]
+    assert restore.index("spawn_backend(app, address.port, &address.token)") < restore.index(
+        "if !wait_for_backend(address.port, &address.token)"
+    )
+    launch = shell.split("fn spawn_backend(", 1)[1].split("fn start_backend(", 1)[0]
+    assert "app.state::<BackendLaunch>()" in launch and "runtime_config::load" not in launch
+    assert update.index("if update.install(bytes).is_err()") < update.index("restore_backend(&backend_app)")
+    assert update.index("restore_backend(&backend_app)") < update.index('return Err("install-failed")')

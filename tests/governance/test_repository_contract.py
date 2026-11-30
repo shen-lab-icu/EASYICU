@@ -334,7 +334,9 @@ def test_ci_workflow_runs_supported_python_matrix() -> None:
         "nightly",
     ]
     assert dispatch_inputs["expected_head_sha"]["required"] is True
-    assert parsed["concurrency"]["cancel-in-progress"] is True
+    concurrency = parsed["concurrency"]
+    assert concurrency["cancel-in-progress"] == "${{ !startsWith(github.ref, 'refs/tags/') }}"
+    assert "startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref" in concurrency["group"]
     checkpoint = parsed["jobs"]["checkpoint"]
     checkpoint_source = str(checkpoint)
     assert "EXPECTED_HEAD_SHA" in checkpoint_source
@@ -354,10 +356,7 @@ def test_ci_workflow_runs_supported_python_matrix() -> None:
     unfiltered = [
         line.strip()
         for line in workflow.splitlines()
-        if "pytest" in line
-        and not line.strip().startswith("#")
-        and '"pytest' not in line
-        and "pip install" not in line
+        if re.match(r"\s*(?:python(?:3)?\s+-m\s+)?pytest(?:\s|$)", line)
     ]
     assert unfiltered, "ci.yml runs no pytest at all"
     for line in unfiltered:
