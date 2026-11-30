@@ -15,9 +15,10 @@ study_state = _study_state
 
 @pytest.mark.parametrize("origin", [None, "model_option", "typed", "host_prompt", "unknown", "invalid"])
 @pytest.mark.parametrize("intent", [None, "user_edited_message"])
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_unchanged_regeneration_uses_saved_origin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, study_state: dict,
-    origin: str | None, intent: str | None,
+    origin: str | None, intent: str | None, research_engine: str,
 ) -> None:
     class Gateway(FakeGateway):
         def request(self, method: str, params: dict, **kwargs: object) -> dict:
@@ -48,7 +49,8 @@ def test_unchanged_regeneration_uses_saved_origin(
         time.sleep(0.01)
     assert job is not None and job.status == "done"
     context = gateway.tool_contexts[-1]
-    assert ("provider_run" in context.allowed_actions) == (origin == "typed")
+    expected_actions = {"provider_run"} if origin == "typed" and research_engine == "legacy" else set()
+    assert context.allowed_actions == frozenset(expected_actions)
     assert context.user_turns[-1] == {
         "text": "生成分析计划", "message_origin": origin or "unknown",
     }
