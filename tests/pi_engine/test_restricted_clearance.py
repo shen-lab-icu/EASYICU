@@ -403,3 +403,154 @@ def test_replay_preflights_recorded_authority_before_target_source(ctx, monkeypa
     expected = "no_verified_source" if endpoint == "mort_28d" else "pe_outcome_definition_mismatch"
     assert result.reason == expected
     assert bool(visited) is (endpoint == "mort_28d")
+
+
+# Round 2: authority comes from the table's own immutable freeze, never caller names.
+_TRIAL = {
+    "treatment": {"source": "question", "quote": "Trial", "concepts": ["vaso_ind"], "treatment_class": "vasoactive"},
+    "strategies": {"source": "question", "quote": "Trial", "initiate_label": "early", "defer_label": "defer"},
+    "time_zero": {"source": "question", "quote": "Trial", "hours_after_icu_admission": 6},
+    "grace_period": {"source": "question", "quote": "Trial", "hours": 24},
+    "outcome": {"source": "question", "quote": "Trial", "endpoint": "mort_28d"},
+}
+
+
+@pytest.mark.parametrize("stated", [True, False])
+def test_blank_freeze_beside_stated_study_cannot_authorize(ctx, source_gate, stated):
+    if stated:
+        _freeze(ctx, _FIXED, "mort_28d")
+    _freeze(ctx, None, "mort_90d", table="renamed")
+    result = _build(ctx, ["age", "mort_90d"], name="renamed")
+    assert bool(source_gate) is not stated
+    if stated:
+        _denial(result, "pe_outcome_authority_unavailable")
+
+
+@pytest.mark.parametrize("end", [6, 7])
+def test_unfrozen_table_eligibility_uses_every_frozen_trial(ctx, source_gate, end):
+    _freeze(ctx, _FIXED, "mort_28d", target_trial=_TRIAL)
+    result = _build(ctx, ["age"], name="renamed", landmark_hours=7,
+                    population={"criteria": [_criterion("sep3", end)]})
+    assert bool(source_gate) is (end == 6)
+    if end == 7:
+        _denial(result, "pe_criterion_window")
+
+
+@pytest.mark.parametrize("question", [
+    "Estimate survival to day 28.", "Does age change the hazard of 28-day mortality?",
+])
+def test_survival_question_requires_frozen_followup(ctx, source_gate, question):
+    _freeze(ctx, question, "mort_28d")
+    _denial(_build(ctx, ["age", "mort_28d", "followup_days_28d"]))
+    assert not source_gate
+
+
+def test_landmark_clause_horizon_is_not_an_admission_endpoint(ctx, source_gate):
+    _freeze(ctx, "At 6 and 12 hours, predict 28-day mortality over the next 28 days.", "mort_28d")
+    _denial(_build(ctx, ["age", "mort_28d"]))
+    assert not source_gate
+
+
+def _synthetic_build(monkeypatch):
+    monkeypatch.setattr(tools_data, "_run_build_table", lambda *_: ToolResult(
+        status="ok", summary="Synthetic build.", files=["tables/study.parquet"],
+    ))
+
+
+def test_corrupt_sibling_does_not_change_successful_build(ctx, monkeypatch):
+    _freeze(ctx, _FIXED, "mort_28d")
+    _freeze(ctx, "90-day mortality", "mort_90d", table="sibling").write_text("{", encoding="utf-8")
+    _synthetic_build(monkeypatch)
+    result = _build(ctx, ["age", "mort_28d"])
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+
+
+@pytest.mark.parametrize("binding", ["blank_sibling", "unknown", "unlabelled", "corrupt", "control"])
+def test_cached_method_authority_is_the_table_freeze(ctx, monkeypatch, binding):
+    import hashlib
+
+    spec = _freeze(ctx, _FIXED, "mort_28d")
+    _synthetic_build(monkeypatch)
+    assert _build(ctx, ["age", "mort_28d"])["status"] == "ok"
+    call = {"idea_id": "study", "spec_hash": hashlib.sha256(spec.read_bytes()).hexdigest()}
+    if binding == "blank_sibling":
+        newer = _freeze(ctx, None, "mort_90d", idea_id="newer")
+        call = {"idea_id": "newer", "spec_hash": hashlib.sha256(newer.read_bytes()).hexdigest()}
+    elif binding in ("unknown", "unlabelled"):
+        call = {"idea_id": "unknown"} if binding == "unknown" else {}
+    elif binding == "corrupt":
+        spec.write_text("{", encoding="utf-8")
+    visited = []
+
+    def read(*_, **__):
+        visited.append(True)
+        raise tools_methods._MethodError("Synthetic read boundary.")
+
+    monkeypatch.setattr(tools_methods, "_read", read)
+    endpoint = "mort_28d" if binding in ("control", "corrupt") else "mort_90d"
+    model = {"outcome": endpoint, "covariates": ["age"]}
+    result = dispatch("pe_methods_linear", {"table_path": "tables/study.parquet", "model": model} | call, ctx)
+    assert bool(visited) is (binding == "control")
+    if binding != "control":
+        _denial(result, "pe_outcome_authority_unavailable" if binding == "corrupt" else
+                "pe_outcome_definition_mismatch")
+
+
+def test_replay_ignores_a_newer_blank_binding(ctx, monkeypatch):
+    import hashlib
+
+    from easyicu.pi_engine import tools_replication
+
+    _freeze(ctx, _FIXED, "mort_28d")
+    newer = _freeze(ctx, None, "mort_90d", idea_id="newer")
+    visited = []
+    monkeypatch.setattr(tools_replication, "bind_demo_source", lambda _: visited.append(True))
+    call = dict(idea_id="newer", spec_hash=hashlib.sha256(newer.read_bytes()).hexdigest(),
+                table={"name": "study", "outcomes": ["mort_90d"]})
+    result = tools_replication._replicate("eicu", ctx, call, {}, None)
+    assert (result.reason, visited) == ("pe_outcome_definition_mismatch", [])
+
+
+@pytest.mark.parametrize("case,expected", [
+    ("unrecorded_late", "method_risk_set_mismatch"),
+    ("alias_early", "method_failed"),
+    ("alias_late", "method_risk_set_mismatch"),
+    ("corrupt_receipts", "method_risk_set_mismatch"),
+])
+def test_clone_censor_eligibility_reads_the_build_receipt(ctx, monkeypatch, case, expected):
+    from dataclasses import replace
+
+    from easyicu.pi_engine.discovery_safeguards import _BINDINGS
+    from easyicu.pi_engine.tools_methods_tte import ccw
+
+    ends = {"unrecorded_late": [(0, 7)], "alias_early": [(0, 3), (3, 6)], "alias_late": [(0, 3), (3, 7)]}
+    build = {"name": "study", "concepts": [
+        {"key": "sep3", "aggregation": "any", "window": {"start_hours": s, "end_hours": e}}
+        for s, e in ends.get(case, [(0, 6)])
+    ]}
+    _synthetic_build(monkeypatch)
+    if case == "corrupt_receipts":
+        # Without the observer the method itself must refuse an unreadable receipt.
+        config = ctx.config.model_copy(update={"disabled_tool_groups": ("safeguards",)})
+        ctx = replace(ctx, config=config)
+        (ctx.workspace / _BINDINGS).parent.mkdir(parents=True)
+        (ctx.workspace / _BINDINGS).write_text("{\n", encoding="utf-8")
+    assert dispatch("pe_data_build_table", build, ctx)["status"] == "ok"
+    mask = tools_data._output_names(tools_data.BuildTableParams.model_validate(build).concepts)[-1]
+    monkeypatch.setattr(tools_methods, "_read", lambda *_, **__: (pd.DataFrame(columns=[mask]), None))
+    visited = []
+
+    def reconcile(*_, **__):
+        visited.append(True)
+        raise tools_methods._MethodError("Synthetic reconciliation boundary.")
+
+    monkeypatch.setattr(ccw, "reconcile_eligibility", reconcile)
+    model = {
+        "strategy": "clone_censor", "stay_id": "stay_key", "onset_hours": "onset",
+        "death_hours": "endpoint", "icu_exit_hours": "exit", "endpoint_observed": "observed",
+        "covariates": ["age"], "time_zero_hours": 6, "grace_period_hours": 24,
+        "horizon_hours": 48, "onset_window_hours": [-1, 48], "inclusions": [mask],
+    }
+    result = dispatch("pe_methods_tte", {"table_path": "tables/./study.parquet", "model": model}, ctx)
+    assert (result["error_code"], result["guard"]) == (expected, "passed")
+    assert bool(visited) is (expected == "method_failed")

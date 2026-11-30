@@ -138,7 +138,7 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
     table = call["table"]
     columns = [*table.get("concepts", []), *table.get("outcomes", [])]
     design = BuildTableParams.model_validate(table) if columns else None
-    if design and (refusal := outcome_clearance(ctx, design, call)):
+    if design and (refusal := outcome_clearance(ctx, design)):
         return _DatabaseResult(status="not_estimable", reason=refusal.error_code)
     source = bind_demo_source(database)
     if source is None:

@@ -1,5 +1,7 @@
 """Check mortality endpoint bindings using protocol and concept metadata only."""
 
+import re
+from collections.abc import Mapping
 from contextvars import ContextVar
 
 from easyicu.outcome_availability import (
@@ -7,6 +9,7 @@ from easyicu.outcome_availability import (
     HOSPITAL_DEATH,
     ICU_DEATH,
     OUTCOME_CONCEPT_SUPPORTED_DATABASES as _SUPPORTED,
+    stated_mean_survival_mentions,
     stated_mortality_horizon_mentions,
     stated_mortality_setting_mentions,
 )
@@ -24,6 +27,10 @@ _MORTALITY_COLUMNS = (
         for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
     }
 )
+# The legacy time-to-event request words; each needs the paired follow-up.
+_SURVIVAL = re.compile(r"surviv|time[\s-]+to[\s-]+event|\bcox\b|hazard", re.IGNORECASE)
+_CLAUSE = re.compile(r"[^.!?;。！？；]+")
+_UNAVAILABLE = "pe_outcome_authority_unavailable"
 _replay_authority = ContextVar("replay_authority", default=None)
 
 
@@ -34,6 +41,11 @@ def _matches_question(question: str, keys: set[str], primary: str) -> bool:
         # The fixed-horizon registry owns all-cause endpoints. It offers no
         # joint setting and horizon, and two separate endpoints cannot supply one.
         return False
+    for clause in _CLAUSE.finditer(question):
+        # A landmark clause counts its horizon from each landmark, never from admission.
+        inside = any(clause.start() <= h.start < clause.end() for h in horizons)
+        if inside and landmark_prediction_framing(clause.group()):
+            return False
     if not (settings or horizons):
         return not landmark_prediction_framing(question)
     places = {s.endpoint for s in settings}
@@ -57,42 +69,90 @@ def refusal(code="pe_outcome_definition_mismatch"):
     return ToolResult(status="error", error_code=code, summary=summary)
 
 
-def outcome_clearance(ctx: ToolContext, params, call=None) -> ToolResult | None:
+def _frozen(ctx):
+    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
+
+    receipts = _events(ctx, _BINDINGS)
+    rows = [row for row in receipts if row["event"] == "freeze"]
+    return [_registered_spec(ctx, row["idea_id"], receipts)[0] for row in rows]
+
+
+def _clearance(ctx, path, outcomes, columns, population=None) -> ToolResult | None:
     from .discovery_safeguards import latest_protocol
 
-    outcomes = {column.key for column in params.outcome_columns()}
-    columns = outcomes | {column.key for column in params.concepts}
     requested = columns & _MORTALITY_COLUMNS
-    population = params.population
-    eligibility = population.criteria or population.los_min_hours
-    if not (outcomes or requested or eligibility):
-        return None
-    if _replay_authority.get() == (ctx.workspace, params):
+    criteria = population.criteria if population else []
+    stay = population.los_min_hours if population else None
+    if not (outcomes or requested or criteria or stay):
         return None
     try:
-        path = f"tables/{params.name}.parquet"
-        protocol = latest_protocol(ctx, path, call, oldest=True)
-        if protocol is None and requested and latest_protocol(ctx, oldest=True):
-            return refusal("pe_outcome_authority_unavailable")
+        # The table's own first freeze decides. Without it, or when it states no
+        # question beside stated studies, no freeze authorizes a mortality column.
+        protocol = latest_protocol(ctx, path, oldest=True)
+        others = (
+            _frozen(ctx)
+            if protocol is None or requested and not protocol.question
+            else []
+        )
     except (KeyError, OSError, TypeError, ValueError):
-        return refusal("pe_outcome_authority_unavailable")
-    if protocol is None:
-        return None
-    if trial := protocol.target_trial:
-        zero = trial.time_zero.hours_after_icu_admission
-        ends = [c.window.end_hours for c in population.criteria]
-        if max(population.los_min_hours or 0, 0, *ends) > zero:
-            return refusal("pe_criterion_window")
-    if not (outcomes or requested) or not protocol.question:
+        return refusal(_UNAVAILABLE)
+    if requested and others and (protocol is None or any(s.question for s in others)):
+        return refusal(_UNAVAILABLE)
+    trials = [
+        s.target_trial for s in ([protocol] if protocol else others) if s.target_trial
+    ]
+    ends = [c.window.end_hours for c in criteria]
+    zeros = [trial.time_zero.hours_after_icu_admission for trial in trials]
+    if zeros and max(stay or 0, 0, *ends) > min(zeros):
+        return refusal("pe_criterion_window")
+    if protocol is None or not protocol.question or not (outcomes or requested):
         return None
 
     primary = protocol.outcome.key
     declared = {primary, *(ep.outcome.key for ep in protocol.endpoints or ())}
     events = declared & columns
     duration = protocol.method.arguments["model"].get("duration")
-    if duration and (endpoint := _fixed(primary)):
+    question = protocol.question
+    survival = (
+        duration
+        or _SURVIVAL.search(question)
+        or stated_mean_survival_mentions(question)
+    )
+    if survival and (endpoint := _fixed(primary)) and primary in columns:
         if duration != endpoint.followup_concept or duration not in columns:
             return refusal()
-    if requested - events - {duration} or not _matches_question(protocol.question, events, primary):
+    if requested - events - {duration} or not _matches_question(
+        question, events | {primary}, primary
+    ):
         return refusal()
     return None
+
+
+def outcome_clearance(ctx: ToolContext, params) -> ToolResult | None:
+    if _replay_authority.get() == (ctx.workspace, params):
+        return None
+    outcomes = {column.key for column in params.outcome_columns()}
+    columns = outcomes | {column.key for column in params.concepts}
+    path = f"tables/{params.name}.parquet"
+    return _clearance(ctx, path, outcomes, columns, params.population)
+
+
+def method_clearance(ctx: ToolContext, args: Mapping) -> ToolResult | None:
+    """Clear a method's mortality columns against its table's freeze before any read."""
+    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
+
+    model, path = args.get("model"), args.get("table_path")
+    try:
+        if (idea := args.get("idea_id")) is not None:
+            _registered_spec(ctx, idea, _events(ctx, _BINDINGS))
+    except (KeyError, OSError, TypeError, ValueError):
+        return refusal(_UNAVAILABLE)
+    if not isinstance(model, Mapping) or not isinstance(path, str):
+        return None
+    values = [
+        v
+        for item in model.values()
+        for v in (item if isinstance(item, list) else [item])
+    ]
+    used = {value for value in values if isinstance(value, str)} & _MORTALITY_COLUMNS
+    return _clearance(ctx, path, used, used) if used else None

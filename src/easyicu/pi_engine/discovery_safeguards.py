@@ -31,7 +31,7 @@ from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
 from .errors import mask
 from .guard import guard_output, safe_file_part, _unsafe_text
 from .receipts import _utc_now
-from .restricted_clearance import _MORTALITY_COLUMNS, refusal
+from .restricted_clearance import _MORTALITY_COLUMNS, method_clearance, refusal
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_data import _output_names
 from .tools_results import _workspace_lock
@@ -720,7 +720,7 @@ def _observe_build(args, ctx, dispatch):
     if result["status"] == "ok":
         _append(ctx, _BINDINGS, receipt | {"completed": True})
     database = receipt["database"]
-    if database and result["status"] == "ok" and not latest_protocol(ctx):
+    if database and result["status"] == "ok" and not any(row["event"] == "freeze" for row in _events(ctx, _BINDINGS)):
         scaffold = _protocol_scaffold(table, database, registered)
         if scaffold:
             advice = {"protocol_status": "missing", "protocol_scaffold": scaffold}
@@ -742,6 +742,9 @@ def observe(name, args: Mapping, ctx, dispatch):
         args = dict(args)
         if isinstance(path := args.get("table_path"), str):
             args["table_path"] = PurePosixPath(path).as_posix()
+        if (denied := method_clearance(ctx, args)) is not None:
+            public, guard = guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": guard}
         bound = "idea_id" in args or "spec_hash" in args
         idea = args.pop("idea_id", None)
         claimed_hash = args.pop("spec_hash", None)
@@ -752,9 +755,10 @@ def observe(name, args: Mapping, ctx, dispatch):
             # Bind an unlabelled call to its frozen table where unambiguous.
             freezes = [row for row in receipts if idea is None and row["event"] == "freeze"]
             candidates = [row["idea_id"] for row in freezes if row["sha256"] == claimed_hash]
+            key = _table_key(args.get("table_path"))
             if not candidates:
-                candidates = [row["idea_id"] for row in freezes
-                              if _registered_spec(ctx, row["idea_id"], receipts)[0].method.arguments["table_path"]
+                candidates = [row["idea_id"] for row in freezes if row.get("path", key) == key
+                              and _registered_spec(ctx, row["idea_id"], receipts)[0].method.arguments["table_path"]
                               == args.get("table_path")]
             idea = candidates[0] if len(candidates) == 1 else None
         started = _utc_now()
