@@ -8,10 +8,13 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from easyicu.pi_engine import review_checkpoint as review
 from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
+from easyicu.pi_engine.tools_data import input_hashes
+from easyicu.research_agent.canonical_json import canonical_sha256
 from tests.pi_engine.test_review_checkpoint import (
     ARGS, BUILD, EXPORT, confirm, context as context, pause,
 )
@@ -26,7 +29,7 @@ PROPOSAL = {
     "population": ARGS["population"], "outcome": {"key": "age"}, "covariates": [],
     "method": {"tool": METHOD, "arguments": {
         "table_path": "tables/review.parquet",
-        "model": {"variables": [{"column": "age"}]},
+        "model": {"group_by": "age", "group_levels": [40, 60], "variables": [{"column": "age"}]},
     }},
 }
 
@@ -35,8 +38,18 @@ def freeze(ctx):
     return dispatch_recorded(FREEZE, PROPOSAL, replace(ctx, review_mode="off"))
 
 
+def bind_fixture(ctx):
+    registry = Path(os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"])
+    entry, = json.loads(registry.read_bytes())
+    entry["manifest"] = input_hashes(Path(ctx.source["path"]))
+    registry.write_text(json.dumps([entry]))
+    return replace(ctx, source=ctx.source | {"registry_entry_sha256": canonical_sha256(entry)})
+
+
 def test_native_freeze_fit_export(context):
-    ctx = replace(context, review_mode="off")
+    source = Path(context.source["path"]) / "patient.parquet"
+    pd.DataFrame({"patientunitstayid": range(40), "age": [40, 60] * 20}).to_parquet(source, index=False)
+    ctx = replace(bind_fixture(context), review_mode="off")
     result = freeze(ctx)
     assert result["status"] == "ok" and result["guard"] == "passed"
     live = (ctx.workspace / LOCK).read_bytes()
@@ -108,6 +121,7 @@ def test_review_scope_revalidates_sources_and_definitions(context, monkeypatch, 
         (source / "_manifest.json").write_text(json.dumps({"files": [
             {"file": table.name, "sha256": digest}
         ]}))
+        context = bind_fixture(context)
     card = pause(context)
     if mode in {"manifest", "size_mtime"}:
         stamp = table.stat()
@@ -124,6 +138,14 @@ def test_review_scope_revalidates_sources_and_definitions(context, monkeypatch, 
         monkeypatch.setattr(review.definitions, "concept_computation_identity", lambda: "fixture-drift")
     assert confirm(context, card["digest"]) == {"code": review.REFUSED}
     assert not (context.workspace / "tables/review.parquet").exists()
+
+
+def test_wrong_manifest_digest_cannot_open_review(context):
+    manifest = {"files": [{"file": "patient.parquet", "sha256": "0" * 64}]}
+    (Path(context.source["path"]) / "_manifest.json").write_text(json.dumps(manifest))
+    context = bind_fixture(context)
+    assert dispatch_recorded(BUILD, ARGS, context)["status"] == "error"
+    assert review.pending(context.private_dir) is None
 
 
 def test_existing_generated_replay_cleans_authority(context, tmp_path, monkeypatch):
