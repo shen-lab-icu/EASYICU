@@ -2,17 +2,6 @@
   "schema_version": "easyicu.release-notes/1",
   "entries": [
     {
-      "version": "0.1.10",
-      "date": "2026-11-30",
-      "changes": [
-        {
-          "code": "check_for_updates_button",
-          "zh": "现在可以在帮助页面手动检查更新。",
-          "en": "You can now check for updates from the Help page."
-        }
-      ]
-    },
-    {
       "version": "0.1.9",
       "date": "2026-11-30",
       "changes": [
