@@ -645,7 +645,7 @@
     return getJSON('/api/help/whats-new' + (lastSeenVersion ? '?last_seen_version=' + encodeURIComponent(lastSeenVersion) : ''));
   }
   // Desktop only: whether a newer release is published; failures read as 'unavailable'.
-  function loadUpdateCheck() { return getJSON('/api/help/update-check'); }
+  function loadUpdateCheck(refresh = false) { return getJSON('/api/help/update-check' + (refresh ? '?refresh=1' : '')); }
   function snoozeUpdate(version) { return postJSON('/api/help/update-check/snooze', { version }); }
   function openUpdatePage() { return postJSON('/api/help/update-check/open', {}); }
   // A local diagnostic zip of one run's states and reason codes; nothing is uploaded.

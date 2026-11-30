@@ -20,6 +20,7 @@ import os
 import re
 import ssl
 import threading
+import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 import urllib.request
@@ -35,6 +36,7 @@ FEED_ENV = "EASYICU_UPDATE_FEED_URL"  # an IT mirror, or a local QA feed
 SWITCH_ENV = "EASYICU_UPDATE_CHECK"  # "0" turns the check off
 TIMEOUT_SECONDS = 10.0  # behind a proxy the GitHub API can take a few seconds
 RETRY_SECONDS = 60.0
+REFRESH_SECONDS = 30.0
 MAX_BYTES = 2_000_000
 SNOOZE = timedelta(days=1)
 SUMMARY_LINES = 3
@@ -44,6 +46,7 @@ _TAG = re.compile(r"v((?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2})")
 _lock = threading.Lock()
 _cached: dict[str, Any] | None = None
 _retry: threading.Timer | None = None
+_last_refresh_at: float | None = None
 _log = logging.getLogger(__name__)
 
 
@@ -163,10 +166,10 @@ def _snoozed(version: str, now: datetime) -> bool:
 
 
 def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | None = None,
-                  now: datetime | None = None) -> dict[str, Any]:
+                  now: datetime | None = None, refresh: bool = False) -> dict[str, Any]:
     """One answered check per backend process; a failed one is asked again on the
     next page load. Snoozing is read on every call."""
-    global _cached
+    global _cached, _last_refresh_at
     if current is None:
         from easyicu import __version__ as current
     if deployment_kind() != "desktop":
@@ -175,17 +178,27 @@ def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | N
     if os.environ.get(SWITCH_ENV) == "0" or url is None:
         return {"schema_version": SCHEMA, "status": "disabled", "current_version": current}
     with _lock:
-        if _cached is None or _cached.get("current_version") != current:
+        refreshed = False
+        if refresh:
+            checked_at = time.monotonic()
+            refreshed = _last_refresh_at is None or checked_at - _last_refresh_at >= REFRESH_SECONDS
+            if refreshed:
+                _last_refresh_at = checked_at
+        cached = _cached if _cached and _cached.get("current_version") == current else None
+        if refreshed or (not refresh and cached is None):
             try:
                 releases = (fetch or fetch_releases)(url)
             except Exception as exc:  # offline, proxy, TLS, HTTP or JSON failure: quiet in the UI
                 _log.warning("update check failed: %s", type(exc).__name__)
                 _schedule_retry(current, url, fetch)
-                return compare(current, None)
-            _cached = compare(current, newest_release(
-                releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
-        payload = dict(_cached)
-    if payload["status"] == "update_available" and _snoozed(payload["latest_version"], now or datetime.now(timezone.utc)):
+                cached = None
+            else:
+                cached = _cached = compare(current, newest_release(
+                    releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
+        payload = dict(cached) if cached is not None else compare(current, None)
+    if refresh:
+        payload["refreshed"] = refreshed
+    elif payload["status"] == "update_available" and _snoozed(payload["latest_version"], now or datetime.now(timezone.utc)):
         payload["status"] = "snoozed"
     return payload
 
@@ -243,9 +256,10 @@ def open_release_page(*, opener: Callable[[str], bool] = webbrowser.open) -> dic
 
 
 def reset_cache() -> None:
-    global _cached, _retry
+    global _cached, _retry, _last_refresh_at
     with _lock:
         _cached = None
+        _last_refresh_at = None
         if _retry is not None:
             _retry.cancel()
         _retry = None

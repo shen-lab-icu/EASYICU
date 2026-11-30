@@ -171,6 +171,10 @@
         <div class="eyebrow">${t('Get started', '快速上手')}</div>
         <h1 style="margin-top:6px;">${t('One conversation, one ICU study', '用一次对话完成一项 ICU 研究')}</h1>
         <p class="lead">${t('EasyICU runs on your computer, with your model and your data. Say what you want to study; the conversation takes you through the rest, step by step.', 'EasyICU 在你的电脑上运行，用你连接的模型和你的数据。说出想研究的问题，对话会一步步带你完成后面的事。')}</p>
+        <div class="row gap-8 mt-16 eu-help-release">
+          <button type="button" class="btn sm" data-help-whats-new>${t("What's new", '更新内容')}</button>
+          ${window.EU_UPDATE_NOTICE?.buttonHtml() || ''}
+        </div>
       </div>
       <div class="guide-hero">
         <div class="row" style="justify-content:space-between;align-items:flex-start;gap:20px;flex-wrap:wrap;">
@@ -243,6 +247,8 @@
       return localRender();
     },
     afterRender(root) {
+      root.querySelector?.('[data-help-whats-new]')?.addEventListener('click', () => window.EU_WHATS_NEW?.open());
+      window.EU_UPDATE_NOTICE?.bind(root);
       root.querySelectorAll('.faq-q').forEach(q => {
         q.addEventListener('click', () => q.closest('.faq-item').classList.toggle('open'));
       });

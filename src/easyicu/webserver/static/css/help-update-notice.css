@@ -52,3 +52,18 @@
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+
+.eu-help-release, .eu-update-check { flex-wrap: wrap; }
+.eu-update-check-button:disabled::before {
+  content: "";
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: eu-update-spin .8s linear infinite;
+}
+@keyframes eu-update-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .eu-update-check-button:disabled::before { animation: none; }
+}
