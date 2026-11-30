@@ -44,7 +44,7 @@ def review_manuscript(ctx, document, markdown, artifacts=None, *, stage="manuscr
             evidence = b'{"analyses":[]}'
         checks = chain(
             aggregate_findings(document, ctx),
-            text_findings(markdown, ctx),
+            text_findings(markdown, ctx, kind="markdown"),
             bound_findings(document, ctx, _json(evidence)),
         )
         if rule := next(checks, None):
@@ -54,8 +54,10 @@ def review_manuscript(ctx, document, markdown, artifacts=None, *, stage="manuscr
         md, pdf, bib = (artifacts[path] for path in _MANUSCRIPT)
         if md != markdown.encode() or max(len(pdf), len(bib)) > audit._MAX_PDF_BYTES:
             return refusal(_UNAVAILABLE, stage)
-        for text in (audit._pdf_text(pdf), bib.decode()):
-            if text.strip() and (rule := next(text_findings(text, ctx), None)):
+        for kind, text in (("pdf", audit._pdf_text(pdf)), ("bibtex", bib.decode())):
+            if text.strip() and (
+                rule := next(text_findings(text, ctx, kind=kind), None)
+            ):
                 return refusal(rule, stage)
         parts = (document.model_dump_json().encode(), evidence, md, pdf, bib)
         return json.dumps(["scientific-review/1", *map(_digest, parts)]).encode()

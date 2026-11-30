@@ -9,14 +9,22 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine import tools_data, tools_results, validators
-from easyicu.pi_engine.contracts import FlowStep, ToolResult
+from easyicu.pi_engine.contracts import Definition, Estimate, FlowStep, ToolResult
+from easyicu.pi_engine.definition_variants import record_pinned_definitions
 from easyicu.pi_engine.guard import guard_output
-from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.registry import dispatch
+from easyicu.pi_engine.sci_block_bindings import bound_findings
+from easyicu.pi_engine.sci_block_inputs import aggregate_findings, text_findings
 from easyicu.pi_engine.sci_publication import (
     RENDER_SEAL,
     review_export,
     review_manuscript,
+)
+from easyicu.research_agent.literature import CitationRecord, LiteratureBundle
+from easyicu.research_agent.reporting.bibtex import (
+    render_bibtex,
+    render_thebibliography_block,
 )
 from easyicu.table import ICUTable
 
@@ -311,3 +319,242 @@ def test_registered_synthetic_build_digest(native, record_property):
     )
     record_property("definitions", canonical_sha256(definition_digests(build)))
     record_property("synthetic_build", sha256_file(ctx.workspace / build["path"]))
+
+
+def _pdf(tmp_path, body: str) -> bytes:
+    tex = shutil.which("pdflatex")
+    if tex is None:
+        pytest.skip("local PDF renderer is unavailable")
+    src = tmp_path / "doc.tex"
+    src.write_text(
+        r"\documentclass{article}\begin{document}" + body + r"\end{document}"
+    )
+    cmd = [tex, "-no-shell-escape", "-interaction=batchmode", src.name]
+    subprocess.run(
+        cmd,
+        cwd=tmp_path,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return src.with_suffix(".pdf").read_bytes()
+
+
+def _cl(val, origin="producer"):
+    return {"value": val, "origin": origin, "applied": True, "disclosure": ""}
+
+
+def _d(role, key, **kw):
+    return [Definition(role=role, key=key, **kw)]
+
+
+def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
+    native, artifacts, tmp_path
+):
+    ctx, run = native
+    doc = run()
+    c1 = CitationRecord(
+        key="singer2016",
+        title="Sepsis-3",
+        authors=["Singer M"],
+        venue="JAMA",
+        year="2016",
+        pmid="26903338",
+        url="https://pubmed.ncbi.nlm.nih.gov/26903338/",
+        doi="10.1007/s00134-020-062345",
+    )
+    c2 = CitationRecord(
+        key="vincent1996",
+        title="SOFA",
+        authors=["Vincent JL"],
+        venue="ICM",
+        year="1996",
+        pmid="8844239",
+    )
+    bundle = LiteratureBundle(
+        research_question="ICU study",
+        citations=[c1, c2],
+        screening_decisions=[
+            {
+                "citation_key": k,
+                "source": "pubmed",
+                "disposition": "include",
+                "evidence_role": "definition",
+                "rationale": "seed",
+            }
+            for k in ("singer2016", "vincent1996")
+        ],
+    )
+    bib = render_bibtex(bundle)
+    assert "26903338" in bib and "062345" in bib
+    assert list(text_findings(bib, ctx)) == []
+    pdf = _pdf(tmp_path, "Synthetic results.\n" + render_thebibliography_block(bundle))
+    cand = {**artifacts, _BIB: bib.encode(), _PDF: pdf}
+    assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, cand), bytes)
+    bad = (
+        ("markdown", "Body cites PMID: 26903338 directly."),
+        ("pdf", "Body cites PMID: 26903338 directly."),
+        ("bibtex", bib.replace("SOFA", "Patient 26903338")),
+        ("bibtex", bib.replace("pubmed.ncbi.nlm.nih.gov", "example.com")),
+        ("bibtex", bib.replace("PMID: 26903338", "PMID: 26903338; subject_id: 74123")),
+    )
+    for kind, text in bad:
+        assert list(text_findings(text, ctx, kind=kind)) == ["aggregate_disclosure"]
+
+
+def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
+    ctx, run = native
+    doc = run()
+    jp, j = ctx.workspace / "receipts/analysis_calls.json", read_analysis(ctx)
+    jp.write_text('{"analyses": [{"tool": "pe_methods_logistic"}]}')
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
+    jp.unlink()
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
+
+    unm = doc.model_copy(deep=True)
+    unm.estimates[0].id = "est_unmatched"
+    assert set(bound_findings(unm, ctx, j)) == {"evidence_unavailable"}
+
+    c0 = {**j["analyses"][0], "builder_definition_count": 0}
+    doc_abs = doc.model_copy(deep=True)
+    doc_abs.definitions[0].absence_coded_negative = True
+    assert set(
+        bound_findings(doc_abs, ctx, {"analyses": [c0], "builder_definitions": []})
+    ) == {"evidence_unavailable"}
+
+    empty = doc.model_copy(update={"estimates": [], "definitions": []})
+    bad = {"analyses": ["not_a_dict"], "builder_definitions": ["not_a_dict"]}
+    assert list(bound_findings(empty, ctx, bad)) == ["evidence_unavailable"]
+    assert list(bound_findings(empty, ctx, None)) == ["evidence_unavailable"]
+
+
+def test_aggregate_small_cells_undeclared_profile_and_flow_monotonicity(native):
+    ctx, run = native
+    base, fs = run(), FlowStep
+    e = Estimate(
+        id="e1",
+        label="M",
+        measure="OR",
+        method="logistic",
+        estimate=1.2,
+        n=80,
+        events=3,
+        supported=True,
+    )
+    cases = (
+        (
+            {"cohort_flow": [fs(step="A", n=100), fs(step="B", n=97, excluded=3)]},
+            "aggregate_disclosure",
+        ),
+        ({"estimates": [e]}, "aggregate_disclosure"),
+        ({"database": "undeclared_private_db"}, "aggregate_disclosure"),
+        (
+            {"cohort_flow": [fs(step="A", n=100), fs(step="B", n=500, excluded=None)]},
+            "cohort_flow_mismatch",
+        ),
+        (
+            {
+                "cohort_flow": [
+                    fs(step="A", n=100),
+                    fs(step="G", n=None),
+                    fs(step="B", n=500),
+                ]
+            },
+            "cohort_flow_mismatch",
+        ),
+    )
+    for upd, rule in cases:
+        assert rule in list(aggregate_findings(base.model_copy(update=upd), ctx))
+    ok = [
+        fs(step="A", n=100),
+        fs(step="B", n=80, excluded=None),
+        fs(step="C", n=80, excluded=0),
+    ]
+    assert (
+        list(aggregate_findings(base.model_copy(update={"cohort_flow": ok}), ctx)) == []
+    )
+
+
+def test_dx2d_definition_versions_and_pinned_definitions(native):
+    ctx, run = native
+    doc, j = run(), read_analysis(ctx)
+    call, build = j["analyses"][0], j["builder_definitions"][0]
+    lact = next(r for r in build["definitions"] if r["key"] == "lact")
+    call["table"]["concepts"].append(
+        {"key": "other_concept", "definition_versions": {"kdigo_aki": "2012"}}
+    )
+    lact["definition_id"] = "lact@1"
+    lact["rule_elements"]["code_list"] = _cl(
+        "concept_dict_unregistered", "engine_default"
+    )
+    doc.definitions = _d("exposure", "lact", note="Executed lact@1.")
+    assert list(bound_findings(doc, ctx, j)) == []
+
+    lcol = next(c for c in call["table"]["concepts"] if c["key"] == "lact")
+    lcol["definition_versions"] = {"lact": "2"}
+    assert list(bound_findings(doc, ctx, j)) == ["evidence_unavailable"]
+    lcol.pop("definition_versions")
+
+    sep3 = {
+        "key": "sep3",
+        "source_concept": "sep3",
+        "definition_id": "sep3@v1",
+        "rule_elements": {"code_list": _cl({"definition_id": "sep3@v1"})},
+    }
+    record_pinned_definitions(sep3, {"sep3": "zero_baseline"})
+    build["definitions"].append(sep3)
+    doc.definitions = _d("population", "sep3", note="sep3@zero_baseline")
+    assert list(bound_findings(doc, ctx, j)) == []
+    doc.definitions = _d("population", "sep3", note="sep3@v1")
+    assert list(bound_findings(doc, ctx, j)) == ["definition_mismatch"]
+
+
+def test_variant_lookup_timing_shorthand_and_population_pins(native):
+    ctx, run = native
+    doc, j = run(), read_analysis(ctx)
+    build = j["builder_definitions"][0]
+    lact = next(r for r in build["definitions"] if r["key"] == "lact")
+    lact["absence_semantics"] = "missing_is_unknown"
+
+    doc.definitions = _d(
+        "exposure", "lact", variant="high_lactate_v1", absence_coded_negative=True
+    )
+    assert list(bound_findings(doc, ctx, j)) == ["definition_mismatch"]
+
+    doc.definitions = _d("exposure", "lact", note="Measured lact@24h")
+    assert list(bound_findings(doc, ctx, j)) == []
+
+    build["definitions"].append(
+        {
+            "key": "sepsis3",
+            "definition_id": "sepsis3@2016",
+            "rule_elements": {"code_list": _cl("2016")},
+        }
+    )
+    doc.definitions = _d("population", "sepsis3", note="sepsis3@2016")
+    assert list(bound_findings(doc, ctx, j)) == []
+    doc.definitions = _d("population", "sepsis3", note="sepsis3@2012")
+    assert list(bound_findings(doc, ctx, j)) == ["definition_mismatch"]
+
+
+@pytest.mark.parametrize("tool", ["pe_methods_psm", "pe_methods_iptw"])
+def test_psm_iptw_and_open_ended_window_overlap(native, tool):
+    ctx, run = native
+    doc, j = run(), read_analysis(ctx)
+    call, build = j["analyses"][0], j["builder_definitions"][0]
+    lact = next(r for r in build["definitions"] if r["key"] == "lact")
+    out = next(r for r in build["definitions"] if r["key"] == "synthetic_signal")
+    call["tool"] = tool
+    call["effective_arguments"]["model"] = {
+        "treatment": "lact",
+        "outcome": "synthetic_signal",
+        "covariates": [],
+    }
+    b = "hours_from_icu_admission"
+    lact["window"] = {"basis": b, "start_hours": 0, "end_hours": 48}
+    out["window"] = {"basis": b, "start_hours": 24, "end_hours": 72}
+    assert list(bound_findings(doc, ctx, j)) == ["outcome_before_exposure"]
+    lact["window"]["end_hours"] = None
+    assert list(bound_findings(doc, ctx, j)) == ["outcome_before_exposure"]
+    lact["window"]["end_hours"] = True
+    assert list(bound_findings(doc, ctx, j)) == ["evidence_unavailable"]
