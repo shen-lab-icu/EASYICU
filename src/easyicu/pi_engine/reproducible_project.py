@@ -295,6 +295,10 @@ def _manifest(path):
 
 
 def finish_export(ctx, arguments, result):
+    from .review_checkpoint import REFUSED, REQUIRED
+
+    if result.get("error_code") in {REFUSED, REQUIRED}:
+        return result
     try:
         results = ctx.workspace / "results"
         with suppress(FileNotFoundError), delivery.SecureDirectory(results) as folder:

@@ -108,6 +108,7 @@ from .builder_aki import (
 )
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
+from . import review_checkpoint as review
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
@@ -1761,7 +1762,7 @@ def _observation_audit(table, columns, semantics, pairs):
     return dict(observation_semantics_audit=audits, temporal_validity_audit=temporal)
 
 
-def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
@@ -2043,6 +2044,14 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
             rules["chronic_dialysis"] = screen
             definitions.append(definition_record("population", rules))
+            if review._active.get():
+                exact, _ = _reporting_flow({"source_icu_stays": {"n": initial_selection_size}, **flow}, rules, ctx)
+                versions = [definition_record(c.key, None).get("definition_id") for c in (*population.criteria, *columns)]
+                display = review.cohort_display(["population@1", *sorted(set(filter(None, versions)))], exact)
+                tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
+                gate = review.offer(ctx, "cohort", tool, args, [rules, exact, versions, review.OUTPUTS], display)
+                if gate is not None or freeze is not None:
+                    return gate
             units = {
                 unit.unit
                 for unit in getattr(profile, "units", ())

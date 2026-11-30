@@ -22,6 +22,8 @@ from easyicu.resources import registered_derived_outcome_ids, registered_variant
 from easyicu.runtime.platform_compat import secure_directory_tree
 
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from . import review_checkpoint as review
+from .tools_data import _run_build_table
 from .guard import safe_file_part, _unsafe_text
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
@@ -377,6 +379,9 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError):
         return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
+    if review._active.get():
+        if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
+            return gated
     with _workspace_lock(ctx.workspace):
         try:
             previous = _read(ctx.workspace, relative)

@@ -436,6 +436,14 @@ _DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
 def dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
+    from .review_checkpoint import transact
+
+    return transact(ctx, dispatch_unpaused, name, arguments)
+
+
+def dispatch_unpaused(
+    name: str, arguments: Mapping[str, Any], ctx: ToolContext
+) -> dict[str, Any]:
     from .registry import dispatch
 
     if name == "pe_export_package":

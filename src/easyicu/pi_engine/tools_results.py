@@ -1543,6 +1543,8 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from . import review_checkpoint as review
+
     with _workspace_lock(ctx.workspace):
         try:
             document = _read_results(ctx)
@@ -1566,6 +1568,13 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
+            if review._active.get():
+                cohort = review._state(ctx)["cohort"]
+                args = params.model_dump(mode="json", exclude_unset=True)
+                display = (cohort or {}).get("proposal", {}).get("display", {})
+                if gate := review.offer(ctx, "export", "pe_export_package", args, entries,
+                                        display | {"outputs": list(review.OUTPUTS)}):
+                    return gate
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             feedback = _analysis_status(document, ctx)
             if feedback.get("protocol") == "missing":
