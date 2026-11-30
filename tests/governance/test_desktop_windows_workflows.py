@@ -82,8 +82,10 @@ def test_release_is_tag_push_only_draft_and_uses_the_smoked_installers():
     create = next(s for s in steps if "gh release create" in s.get("run", ""))
     assert create["env"]["GH_TOKEN"] == "${{ github.token }}"
     assert create["env"]["RELEASE_TAG"] == "${{ github.ref_name }}"
-    for flag in ("--draft", "--verify-tag", "--generate-notes", '--target "$env:GITHUB_SHA"'):
+    for flag in ("--draft", "--verify-tag", "--generate-notes"):
         assert flag in create["run"]
+    # --verify-tag already pins the release to the pushed tag; --target made the job fail with HTTP 403 (S3089).
+    assert "--target" not in create["run"]
     assert '"$installer" "$dmg" "$releaseDir\\SHA256SUMS.txt"' in create["run"]
     for platform in ("windows", "macos"):
         assert f"verify_desktop_artifact.py {platform}" in create["run"]
