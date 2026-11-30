@@ -255,6 +255,7 @@ def test_invalid_arguments_fail_before_read(case, monkeypatch, args):
         "invalid_event_order",
         "conflicting_tie",
         "datetime",
+        "epoch",
         "boolean",
         "fractional_unit",
         "blank_patient",
@@ -282,6 +283,8 @@ def test_invalid_table_is_masked(case, case_name):
         _write(ctx, "trajectory", trajectory)
     elif case_name == "boolean":
         _write(ctx, "followup", followup.assign(last_assessed_hour=True))
+    elif case_name == "epoch":
+        _write(ctx, "followup", followup.assign(last_assessed_hour=1712345678))
     elif case_name == "fractional_unit":
         trajectory["stay_id"] = trajectory["stay_id"] + 0.5
         _write(ctx, "trajectory", trajectory)

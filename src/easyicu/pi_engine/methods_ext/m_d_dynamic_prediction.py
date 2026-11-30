@@ -4,6 +4,7 @@ import math
 import operator
 import os
 import stat
+import warnings
 from collections.abc import Mapping
 from pathlib import PurePosixPath
 from typing import Annotated, Literal
@@ -18,6 +19,7 @@ from pydantic import (
     ValidationError,
     model_validator,
 )
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import brier_score_loss, roc_auc_score
@@ -36,12 +38,13 @@ SUBJECT = "patient_key"
 HOUR = "charttime"
 CONCEPT = "concept"
 VALUE = "value_num"
+_HOUR_LIMIT = 10**6
 
 TablePath = Annotated[
     str, StringConstraints(pattern=r"^tables/[A-Za-z][A-Za-z0-9_-]{0,63}\.parquet\z")
 ]
-Landmark = Annotated[float, Field(strict=True, ge=0, lt=10**6)]
-Duration = Annotated[float, Field(strict=True, gt=0, lt=10**6)]
+Landmark = Annotated[float, Field(strict=True, ge=0, lt=_HOUR_LIMIT)]
+Duration = Annotated[float, Field(strict=True, gt=0, lt=_HOUR_LIMIT)]
 Aggregation = Literal["last", "mean", "min", "max"]
 _COMPARISONS = {
     ">=": operator.ge,
@@ -138,7 +141,7 @@ def _keys(values):
     return normalized
 
 
-def _numeric(values, *, optional=False):
+def _numeric(values, *, optional=False, hours=False):
     present = values.notna()
     if present.any() and (
         not pd.api.types.is_numeric_dtype(values) or values.dtype.kind not in "iuf"
@@ -149,6 +152,8 @@ def _numeric(values, *, optional=False):
     )
     if not np.isfinite(result[present]).all() or (not optional and not present.all()):
         raise ValueError("Observed hours and measurements must be finite.")
+    if hours and result.abs().ge(_HOUR_LIMIT).any():
+        raise ValueError("Timing requires relative hours.")
     return result
 
 
@@ -163,7 +168,7 @@ def _inputs(ctx, spec):
     followup = _read(ctx, spec.followup_path, list(columns)).rename(columns=columns)
     followup[UNIT] = _keys(followup[UNIT])
     followup[SUBJECT] = _keys(followup[SUBJECT])
-    followup["end"] = _numeric(followup["end"])
+    followup["end"] = _numeric(followup["end"], hours=True)
     if followup[UNIT].duplicated().any():
         raise ValueError("Follow-up requires one record per stay.")
 
@@ -175,7 +180,7 @@ def _inputs(ctx, spec):
     if spec.onset:
         concepts.add(spec.onset.concept)
     rows = trajectory.loc[trajectory[CONCEPT].isin(concepts)].copy()
-    rows[HOUR] = _numeric(rows[HOUR])
+    rows[HOUR] = _numeric(rows[HOUR], hours=True)
     rows[VALUE] = _numeric(rows[VALUE], optional=True)
     if onset := spec.onset:
         event = rows.loc[
@@ -184,7 +189,7 @@ def _inputs(ctx, spec):
             & _COMPARISONS[onset.op](rows[VALUE], onset.threshold)
         ]
         followup["event"] = followup[UNIT].map(event.groupby(UNIT)[HOUR].min())
-    followup["event"] = _numeric(followup["event"], optional=True)
+    followup["event"] = _numeric(followup["event"], optional=True, hours=True)
     if followup["event"].gt(followup["end"]).any():
         raise ValueError("Event timing must precede or equal follow-up end.")
     features = rows.loc[rows[CONCEPT].isin(spec.feature_concepts)].sort_values(
@@ -231,9 +236,8 @@ def _rate_summary(labels, probabilities):
 
 def _calibration(labels, probabilities, patients, bins, minimum):
     # Match sklearn calibration_curve's quantile assignment, including tied edges.
-    edges = np.percentile(
-        probabilities, np.linspace(0, 100, min(bins, len(labels)) + 1)
-    )
+    quantiles = np.linspace(0, 1, min(bins, len(labels)) + 1)
+    edges = np.percentile(probabilities, quantiles * 100)
     membership = np.searchsorted(edges[1:-1], probabilities)
     reported = {}
     for i, cell in enumerate(np.unique(membership), start=1):
@@ -259,7 +263,9 @@ def _evaluate(ctx, features, labels, patients, held_out, bins):
         StandardScaler(),
         LogisticRegression(max_iter=1000),
     )
-    model.fit(features.loc[development], train)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", ConvergenceWarning)
+        model.fit(features.loc[development], train)
     probabilities = model.predict_proba(features.loc[evaluation])[:, 1]
     return {
         "supported": True,
