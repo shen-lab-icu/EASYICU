@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -57,11 +58,17 @@ def _make_run(
         ),
         "guard_summary": {"passed": 3},
         "confirmations": [
-            {"confirm_point": "cp_plan", "auto_accepted": True},
+            {
+                "point": "study_design",
+                "confirmed_by": "system",
+                "mode": "headless_auto_accept",
+            },
         ],
         "validator_findings": findings
         or [{"severity": "info", "code": "OK_CHECK", "message": "Aggregate check ok."}],
     }
+    if not headless:
+        rec["status"] = "done"
     _jwrite(work / "receipts/run_receipt.json", rec)
     _jwrite(
         work / "receipts/deliverables.json",
@@ -82,11 +89,20 @@ def _make_run(
         or {
             "advisory_only": True,
             "aggregated_recommendation": "minor_revision",
+            "counts": {"minor_revision": 1},
             "critiques": [
                 {
                     "reviewer": "methodologist",
                     "recommendation": "minor_revision",
-                    "comments": [{"text": "Clarify sensitivity check."}],
+                    "comments": [
+                        {
+                            "reviewer": "methodologist",
+                            "severity": "minor",
+                            "topic": "sensitivity",
+                            "message": "Clarify sensitivity check.",
+                            "evidence_refs": [],
+                        }
+                    ],
                 }
             ],
         },
@@ -94,7 +110,17 @@ def _make_run(
     spec_path = work / "results/specs/idea_main.json"
     _jwrite(
         spec_path,
-        {"idea_id": "idea_main", "method": {"tool": "run_cox"}},
+        {
+            "idea_id": "idea_main",
+            "method": {"tool": "pe_methods_cox", "arguments": {}},
+            "question": "Compare aggregate outcomes across groups.",
+            "estimand": {
+                "population_summary": "Adult ICU stays",
+                "contrast": "Treated versus untreated groups",
+                "measure": "risk difference",
+                "intercurrent": "Treatment policy",
+            },
+        },
     )
     freeze = {
         "event": "freeze",
@@ -229,7 +255,16 @@ def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
         {"path": "deliverables/result_tables.json", "sha256": _SHA_A, "bytes": 256}
     ]
     rec_path.write_text(json.dumps(rec), encoding="utf-8")
-    _jwrite(run_dir / "receipts/deliverables.json", {"analysis_status": "complete"})
+    _jwrite(
+        run_dir / "receipts/deliverables.json",
+        {
+            "analysis_status": "not_completed",
+            "endpoints": {
+                "delivered": ["primary-outcome"],
+                "open": ["secondary-outcome"],
+            },
+        },
+    )
 
     res, md_txt, html_txt = project_run_review_report(run_dir)
     assert res.status == "complete"
@@ -237,8 +272,23 @@ def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
     assert res.evidence_counts["cohort_status"] == "present"
     assert res.evidence_counts["cohort_flow"][0]["n"] == 40
     assert [s["tool"] for s in res.steps] == ["list_concepts", "run_analysis"]
-    assert res.plan_review["confirmations"][0]["confirm_point"] == "cp_plan"
-    assert res.deliverables[0]["path"] == "deliverables/result_tables.json"
+    assert res.plan_review["confirmations"] == [
+        {
+            "point": "study_design",
+            "confirmed_by": "system",
+            "mode": "headless_auto_accept",
+        }
+    ]
+    spec = res.plan_review["specs"][0]
+    assert spec["question"] == "Compare aggregate outcomes across groups."
+    assert spec["tool"] == "pe_methods_cox"
+    assert spec["estimand"]["population_summary"] == "Adult ICU stays"
+    assert res.gates["endpoints"] == {
+        "primary-outcome": "delivered",
+        "secondary-outcome": "open",
+    }
+    assert res.deliverables == [{"category": "deliverables"}]
+    assert "deliverables/result_tables.json" not in md_txt + html_txt
     assert "Engineering validation only" in md_txt
     assert "engineering_validation_only" in html_txt
 
@@ -285,8 +335,8 @@ def test_payload_sha256_deterministic_and_sensitive(tmp_path: Path) -> None:
         r_mut, _, _ = project_run_review_report(run_dir)
         assert r_mut.payload_sha256 != r1.payload_sha256, rel
         if rel.endswith("idea_main.json"):
-            assert r_mut.status == "partial"
-            assert "results/specs/idea_main.json" in r_mut.corrupt_inputs
+            assert r_mut.status == "incomplete"
+            assert "frozen_spec" in r_mut.corrupt_inputs
         p.write_bytes(orig)
 
     disc = run_dir / "work/receipts/discovery.jsonl"
@@ -307,8 +357,9 @@ def test_blank_partial_and_duplicate_receipts(tmp_path: Path, body: str) -> None
     path = "receipts/run_receipt.json"
     (run / "work" / path).write_text(body, encoding="utf-8")
     result, _, page = project_run_review_report(run)
-    assert result.status == "partial"
-    assert path in result.corrupt_inputs and path in page
+    assert result.status == "incomplete"
+    assert "run_receipt" in result.corrupt_inputs and "run_receipt" in page
+    assert path not in page
 
 
 def test_missing_corrupt_symlink_hardlink_fifo_and_invalid_dirs(tmp_path: Path) -> None:
@@ -333,12 +384,12 @@ def test_missing_corrupt_symlink_hardlink_fifo_and_invalid_dirs(tmp_path: Path) 
     empty_dir = tmp_path / "empty_run"
     empty_dir.mkdir()
     r_empty, _, _ = project_run_review_report(empty_dir)
-    assert r_empty.status == "partial"
+    assert r_empty.status == "incomplete"
     assert set(r_empty.missing_inputs) == {
-        "receipts/run_receipt.json",
-        "results/result_tables.json",
-        "receipts/deliverables.json",
-        "receipts/advisory_review.json",
+        "run_receipt",
+        "result_tables",
+        "deliverables",
+        "advisory_review",
     }
     assert r_empty.evidence_counts["cohort_status"] == "missing"
 
@@ -353,12 +404,12 @@ def test_missing_corrupt_symlink_hardlink_fifo_and_invalid_dirs(tmp_path: Path) 
         "not-json\n", encoding="utf-8"
     )
     r_corr, _, _ = project_run_review_report(bad_run)
-    assert r_corr.status == "partial"
+    assert r_corr.status == "incomplete"
     assert set(r_corr.corrupt_inputs) >= {
-        "receipts/run_receipt.json",
-        "receipts/deliverables.json",
-        "results/result_tables.json",
-        "receipts/discovery.jsonl",
+        "run_receipt",
+        "deliverables",
+        "result_tables",
+        "discovery",
     }
 
     # Symlink, hardlink, and FIFO inside run_dir -> marked corrupt, never hang/crash
@@ -375,11 +426,11 @@ def test_missing_corrupt_symlink_hardlink_fifo_and_invalid_dirs(tmp_path: Path) 
     fifo_p.unlink()
     os.mkfifo(fifo_p)
     r_unsafe, _, _ = project_run_review_report(unsafe_run)
-    assert r_unsafe.status == "partial"
+    assert r_unsafe.status == "incomplete"
     assert set(r_unsafe.corrupt_inputs) >= {
-        "receipts/run_receipt.json",
-        "receipts/deliverables.json",
-        "receipts/advisory_review.json",
+        "run_receipt",
+        "deliverables",
+        "advisory_review",
     }
 
     # Invalid out_dir and unsafe existing output target
@@ -455,6 +506,14 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
         ("iso_date", {"question": "Admitted on 2142-05-14 in ICU"}),
         ("inline_small_cell", {"question": "Subgroup had n=5 patients"}),
         ("private_path", {"question": "Source file /sim/fixture.csv"}),
+        ("relative_csv", {"question": "Compare with data/fixture.csv"}),
+        ("external_url", {"question": "See https://example.test/reference"}),
+        ("standalone_domain", {"question": "See example.test"}),
+        ("run_marker", {"question": "Details from synth_run_alpha."}),
+        (
+            "synthetic_individual",
+            {"question": "One individual received a synthetic intervention."},
+        ),
         ("bool_count", {"cohort_flow": [{"step": "bad", "n": True}]}),
         (
             "pass2_advisory_leak",
@@ -537,6 +596,170 @@ def test_pdf_unavailable_fallbacks(
     assert r_exc.html_path is not None and Path(r_exc.html_path).is_file()
     assert r_exc.pdf_path is None
     assert r_exc.pdf_unavailable == "pdf_render_failed"
+
+
+@pytest.mark.parametrize("denominator", [None, 45, 50])
+def test_cohort_attrition_protects_subtraction(
+    tmp_path: Path, denominator: int | None
+) -> None:
+    terminal = {"step": "eligible cohort", "n": 40, "excluded": 5}
+    if denominator is not None:
+        terminal["denominator"] = denominator
+    run = _make_run(
+        tmp_path / "synthetic",
+        cohort_flow=[
+            {"step": "initial cohort", "n": 45},
+            terminal,
+            {"step": "follow-up cohort", "n": 20, "excluded": 20},
+        ],
+    )
+    receipt = run / "work/receipts/run_receipt.json"
+    obj = json.loads(receipt.read_text())
+    obj["engine_config"]["round_to"] = 1
+    _jwrite(receipt, obj)
+    if denominator == 50:
+        tables = run / "work/results/result_tables.json"
+        data = json.loads(tables.read_text())
+        data["cohort_flow"][0]["n"] = 50
+        data["cohort_flow"][1]["excluded"] = None
+        data["missing_reasons"] = {
+            "cohort_flow.eligible cohort.excluded": {"code": "privacy_suppressed"}
+        }
+        _jwrite(tables, data)
+    res, plain, page = project_run_review_report(run)
+    assert res.status == "complete"
+    assert res.guard_status == "redacted"
+    first, second, third = res.evidence_counts["cohort_flow"]
+    assert first["n"] == (50 if denominator == 50 else 45)
+    assert second["n"] == third["excluded"] == "suppressed"
+    assert second["excluded"] == ("suppressed" if denominator == 50 else "<10")
+    assert "size | 40" not in plain + page
+
+
+@pytest.mark.parametrize(
+    ("file", "changes", "missing", "corrupt"),
+    [
+        (
+            "receipts/run_receipt.json",
+            {"tools_called": "pe_spec_freeze"},
+            None,
+            "run_receipt",
+        ),
+        (
+            "receipts/run_receipt.json",
+            {"status": "running"},
+            "terminal_run_receipt",
+            None,
+        ),
+        ("receipts/discovery.jsonl", None, "discovery", None),
+        (
+            "results/result_tables.json",
+            {"estimates": "not a list"},
+            None,
+            "result_tables",
+        ),
+        (
+            "receipts/deliverables.json",
+            {"endpoints": {"delivered": ["primary"], "open": ["primary"]}},
+            None,
+            "deliverables",
+        ),
+        (
+            "receipts/advisory_review.json",
+            {"aggregated_recommendation": 1},
+            None,
+            "advisory_review",
+        ),
+        (
+            "receipts/advisory_review.json",
+            {"advisory_only": False, "aggregated_recommendation": "accept"},
+            None,
+            "advisory_review",
+        ),
+        (
+            "receipts/advisory_review.json",
+            {"aggregated_recommendation": "Approved for clinical use"},
+            None,
+            "advisory_review",
+        ),
+    ],
+)
+def test_malformed_run_inputs_are_typed(tmp_path, file, changes, missing, corrupt):
+    run = _make_run(tmp_path / "synthetic", headless=False)
+    item = run / file
+    if changes is None:
+        receipt = run / "receipts/run_receipt.json"
+        obj = json.loads(receipt.read_text())
+        obj["tools_called"].append({"tool": "pe_spec_freeze", "guard_status": "passed"})
+        _jwrite(receipt, obj)
+        item.unlink()
+    else:
+        _jwrite(item, json.loads(item.read_text()) | changes)
+    res, plain, page = project_run_review_report(run)
+    assert res.status == "incomplete"
+    assert missing is None or missing in res.missing_inputs
+    assert corrupt is None or corrupt in res.corrupt_inputs
+    if corrupt == "advisory_review":
+        assert res.advisory_review is None
+        assert "Approved for clinical use" not in plain + page
+
+
+def test_manifest_only_projects_artifact_categories(tmp_path: Path) -> None:
+    run = _make_run(tmp_path / "synthetic")
+    _jwrite(
+        run / "work/receipts/deliverables.json",
+        {
+            "analysis_status": "completed",
+            "files": [
+                {"path": "results/private-fixture.csv"},
+                {"path": "/private/demo.csv"},
+                {"path": "https://example.test/private"},
+            ],
+        },
+    )
+    res, plain, page = project_run_review_report(run)
+    assert res.status == "complete"
+    assert res.deliverables == [{"category": "results"}]
+    assert not any(s in plain + page for s in ("private", ".csv", "example.test"))
+    assert "enoxaparin or nadroparin" in plain and "IABP or LVAD" in page
+
+
+def test_real_pdf_is_guarded_and_metadata_is_stripped(tmp_path, monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    if not any(shutil.which(engine) for engine in ("xelatex", "pdflatex")):
+        pytest.skip("A local TeX engine is required for the rendered artifact probe.")
+    run = _make_run(tmp_path / "synthetic")
+    dest = tmp_path / "out"
+    res = write_run_review_report(run, dest)
+    assert res.pdf_unavailable is None and res.pdf_path is not None
+    with pymupdf.open(res.pdf_path) as clean:
+        assert res.payload_sha256 in "".join(page.get_text() for page in clean)
+        assert not any(
+            clean.metadata[k] for k in ("creationDate", "modDate", "producer")
+        )
+        assert not clean.get_xml_metadata()
+        clean.set_toc([[1, "Subgroup had n=5 patients", 1]])
+        raw = clean.tobytes()
+
+    def render_with_unsafe_outline(*, tex_path):
+        pdf = tex_path.with_suffix(".pdf")
+        pdf.write_bytes(raw)
+        return PDFRenderResult(pdf, None, None, "synthetic", True, [])
+
+    monkeypatch.setattr(mod, "render_pdf_for_run", render_with_unsafe_outline)
+    blocked = write_run_review_report(run, dest)
+    assert blocked.pdf_unavailable == "guard_blocked"
+    assert blocked.pdf_path is None and not Path(res.pdf_path).exists()
+    assert blocked.html_path is not None and Path(blocked.html_path).is_file()
+
+
+def test_pdf_unicode_is_typed_and_html_preserves_text(tmp_path):
+    question = "比较合成队列的汇总结果"
+    run = _make_run(tmp_path / "synthetic", question=question)
+    res = write_run_review_report(run, tmp_path / "out")
+    assert res.status == "complete"
+    assert res.pdf_unavailable == "pdf_unsupported_text"
+    assert res.pdf_path is None and question in Path(res.html_path).read_text()
 
 
 def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
