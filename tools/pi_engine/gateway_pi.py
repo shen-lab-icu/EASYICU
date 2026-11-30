@@ -246,7 +246,9 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
     def __init__(self, endpoint: str, *, run: Path, stage: dict[str, Any], config: EngineConfig, allowed_tools: set[str], model: str, stub: bool, relay: str | None, api_key: str | None, proxy_env: Mapping[str, str] | None, node_bin: Path | None, pi_modules: Path | None, event_sink, guard_sink, events_cls, utc_now_fn, source_override: dict[str, str] | None = None, skills_dir: Path | None = None) -> None:
-        self.run, self.stage, self.config, self.stub = run.resolve(), stage, config, stub
+        self.run, self.stage, self.stub = run.resolve(), stage, stub
+        # PI figure publication cannot yet supply checkpoint and audit authority.
+        self.config = config.model_copy(update={"allow_external_figure_upload": False})
         self.source_override, self.skills_dir = source_override, skills_dir
         self.allowed_tools, self.model, self.api_key, self.node_bin, self.pi_modules = set(allowed_tools), model, api_key, node_bin, pi_modules
         self.relay = urlsplit(relay) if relay else None

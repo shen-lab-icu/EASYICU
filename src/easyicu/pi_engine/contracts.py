@@ -48,6 +48,7 @@ class EngineConfig(BaseModel):
     # Concept tools off; raw source tables mounted read-only for the sandbox; still guarded.
     raw_tables_mode: bool = False
     subagents: bool = False
+    allow_external_figure_upload: bool = Field(default=False, strict=True)
     min_cell: int = 10
     round_to: int = 10
 
