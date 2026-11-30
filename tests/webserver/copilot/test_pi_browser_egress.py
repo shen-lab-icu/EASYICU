@@ -32,6 +32,8 @@ def tool_end(**fields):
     "work/private/fixture", DIGEST, "Bearer synthetic_token", "subject_id: 123456",
     "fixture/private", "~/fixture/private", r"C:\fixture\private",
     ".fixture/private", "fixture/.private", "fixture/../private", "fixture//private",
+    "fixture/@private", "fixture/+private", "fixture/%private", "fixture/$private",
+    "fixture/", "@fixture/+", "fixture\\@private", "P/F@private",
 ])
 def test_completed_text_uses_terminal_policy(unsafe):
     text = f"Lactate cohort. {unsafe}\n| Outcome | n |\n|---|---:|\n| ICU-free days | 20 |"
@@ -202,6 +204,7 @@ def test_malformed_and_blank_event_metadata(bad):
     (["before fixture/pri", "vate after"], ["before ", " after"]),
     (["before " + DIGEST[:32], DIGEST[32:] + " after"], ["before ", " after"]),
     (["mg/kg/min, mL/kg/h, mcg/kg/min, mmol/L, PaO2/FiO2, SpO2/FiO2, P/F, S/F, cmH2O, mmHg, 24h/48h, and/or."], None),
+    (["(P/F) **mmol/L** `and/or`"], None),
 ])
 def test_assistant_blocks_preserve_safe_characters_and_boundaries(blocks, expected):
     expected = blocks if expected is None else expected

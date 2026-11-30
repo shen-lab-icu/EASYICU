@@ -1170,11 +1170,11 @@ def project_run_outcome(
     )
 
 
+_CLINICAL_NOTATION = r"mg/kg/min|mL/kg/h|mcg/kg/min|mmol/L|PaO2/FiO2|SpO2/FiO2|P/F|S/F|24h/48h|and/or"
 _UNSAFE_PROSE = re.compile(
     r"""(?:\b(?:[a-z][\w+.-]*://|www\.|javascript:|data:)[^\s"'<>，。]+"""
-    r"""|(?<![\w/\\])(?:[a-z]:|~|\.{1,2})?[/\\][^\s"'<>，。;，]+"""
-    r"""|(?<![\w./\\])(?!(?:mg/kg/min|mL/kg/h|mcg/kg/min|mmol/L|PaO2/FiO2|SpO2/FiO2|P/F|S/F|24h/48h|and/or)(?![\w/\\]|\.[\w]))"""
-    r"""[\w.-]+(?:[/\\]+[\w.-]+)+(?<!\.)"""
+    rf"""|(?<![^\s，。])(?![(\[{{<"'`*]*(?:{_CLINICAL_NOTATION})[.,;:!?\])}}>"'`*]*(?![^\s，。]))"""
+    r"""(?:[^\s/\\，。]+[/\\][^\s，。]*|[/\\][^\s，。]+)"""
     r"""|\b[\w.-]+\.(?:jsonl?|csv|parquet|tsv|db|sqlite|log|key|env|md|html|pdf|py|ya?ml)\b"""
     r"|(?<![\w])(?:job_[\w-]+|[a-f0-9]{12}|[a-f0-9]{32,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?![\w]))",
     re.I,
