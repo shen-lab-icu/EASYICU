@@ -6,6 +6,8 @@ import ast
 import copy
 import hashlib
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -28,6 +30,7 @@ from tests.support.figure2_seal import (
 )
 from tests.support.figure2_successor import ROOT, policy, projected_ast
 from tests.support.figure2_versioned_ci import SEALED_V4_TESTS
+from tools import run_figure2_historical_ci as historical
 from tools.run_figure2_sealed_v4_ci import (
     FIGURE2_ROOT,
     FIGURE2_V4_MANIFEST,
@@ -116,6 +119,88 @@ def test_legacy_rubric_is_unchanged_and_rejects_current_source():
     assert legacy.scorer_tree_sha256() != declaration["legacy_scorer_tree_sha256"]
     with pytest.raises(ValueError, match="scorer tree digest mismatch"):
         legacy.load_figure2_paper_rubric()
+
+
+@pytest.mark.parametrize("shadow_tool", [False, True], ids=["pinned", "shadowed"])
+def test_historical_archive_binds_tools_and_preserves_pins(
+    tmp_path, monkeypatch, shadow_tool
+):
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT, env=git_env(tmp_path))
+
+    guard = tmp_path / "guard"
+    if shadow_tool:
+        (guard / "tools").mkdir(parents=True)
+        (guard / "tools" / "__init__.py").touch()
+        (guard / "tools" / "run_research_agent_bench.py").touch()
+        run = historical._run
+
+        def run_without_archived_tools(command, *, cwd, env):
+            if command[1] == "-c":
+                # Simulate a partial archive before resolving the foreign tool.
+                shutil.rmtree(cwd / "tools")
+            return run(command, cwd=cwd, env=env)
+
+        monkeypatch.setattr(historical, "_run", run_without_archived_tools)
+    guard_paths = [path for path in (os.getenv("RUN_WW3_GUARD"), str(guard)) if path]
+    monkeypatch.setenv("RUN_WW3_GUARD", os.pathsep.join(guard_paths))
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "invoking-only"))
+
+    child_paths = []
+
+    def record_pytest(command, *, cwd, env, **kwargs):
+        assert command[1:3] == ["-m", "pytest"]
+        child_paths.append(env["PYTHONPATH"])
+        return 0
+
+    monkeypatch.setattr(historical.subprocess, "call", record_pytest)
+    receipts = tmp_path / "history"
+    code = historical.main(["--git-root", str(ROOT), "--receipt-dir", str(receipts)])
+    receipt = json.loads((receipts / "historical-v3-receipt.json").read_bytes())
+    if shadow_tool:
+        assert code == 1
+        assert "benchmark tool outside the archive" in receipt["error"]
+        assert not child_paths
+        return
+
+    assert code == 0
+    assert receipt["history_commit"] == "cde6fe4e820564c99275f82d1519cdef7eed6bff"
+    assert receipt["history_tree"] == "b02d4b6a5766e3cd99d282a13dc6edf6e030242f"
+    assert receipt["history_scorer_sha256"] == policy()["legacy_scorer_tree_sha256"]
+    assert (
+        receipt["loaded_identity"]["scorer_sha256"] == receipt["history_scorer_sha256"]
+    )
+    source = Path(receipt["source_root"])
+    assert Path(receipt["loaded_identity"]["bench_tool_origin"]) == (
+        source / "tools" / "run_research_agent_bench.py"
+    )
+    expected_path = os.pathsep.join(
+        [
+            *guard_paths,
+            str(source.parent / "offline_guard"),
+            str(source / "src"),
+            str(source),
+        ]
+    )
+    assert child_paths == [expected_path, expected_path]
+    tool_files = {
+        path.relative_to(source).as_posix() for path in (source / "tools").iterdir()
+    }
+    assert tool_files == {"tools/__init__.py", "tools/run_research_agent_bench.py"}
+    for path in tool_files:
+        assert (source / path).read_bytes() == git(
+            "show", f"{receipt['history_commit']}:{path}"
+        )
+    pinned_policy = json.loads(
+        git(
+            "show",
+            "bf717c8e8:benchmarks/figure2_canonical9/figure2_versioned_ci_v4.json",
+        )
+    )
+    for path, entry in pinned_policy["test_sources"].items():
+        assert (
+            hashlib.sha256((source / path).read_bytes()).hexdigest() == entry["sha256"]
+        )
 
 
 def test_current_manifest_is_engineering_only_and_covers_delegated_owners(

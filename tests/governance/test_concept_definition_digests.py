@@ -1,12 +1,17 @@
 import json
 import os
 import re
+import runpy
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from easyicu.concept.definition_identity import resolve_definition_id
+from easyicu.concept.definition_identity import (
+    _callback_code_digest,
+    resolve_definition_id,
+)
 from tools.reseal_concept_dict import DIGEST_LOCK, render_concept_digests
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -168,6 +173,33 @@ def test_concept_digests_lock_matches_live_definitions():
     assert candidate == rendered, (
         "candidate concept digest LOCK differs from the renderer"
     )
+
+
+def test_callback_digest_normalizes_empty_type_params(tmp_path):
+    source = tmp_path / "callback.py"
+    source.write_text(
+        'def callback():\n    async def nested():\n        return "type_params=[]"\n'
+        "    return nested\n",
+        encoding="utf-8",
+    )
+    callback = runpy.run_path(str(source))["callback"]
+    # Exact Python 3.11 digest, including the unchanged string literal.
+    assert _callback_code_digest(callback) == (
+        "3286c416ef1cef665bc63aae3637217bc51fd904f7351a264da750b079082a4b"
+    )
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="Python 3.12 generic syntax")
+def test_callback_digest_distinguishes_nonempty_type_params(tmp_path):
+    digests = set()
+    for parameter in ("T", "U"):
+        source = tmp_path / f"callback_{parameter}.py"
+        source.write_text(
+            f"def callback[{parameter}]():\n    return None\n", encoding="utf-8"
+        )
+        callback = runpy.run_path(str(source))["callback"]
+        digests.add(_callback_code_digest(callback))
+    assert len(digests) == 2
 
 
 @pytest.mark.parametrize(

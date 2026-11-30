@@ -227,6 +227,10 @@ def _callback_code_digest(callback) -> str:
     callback = inspect.unwrap(callback)
     source = dedent(inspect.getsource(callback))
     tree = ast.parse(f"{{{source}}}" if callback.__name__ == "<lambda>" else source)
+    # Python 3.12 added type_params. Preserve the older dump for non-generics.
+    for node in ast.walk(tree):
+        if getattr(node, "type_params", None) == []:
+            del node.type_params
     bindings = {
         key: _callback_code_digest(value) if inspect.isfunction(value) else value
         for key, value in inspect.getclosurevars(callback).nonlocals.items()
