@@ -159,8 +159,8 @@ out.first = {
   control.handleChange({ target: { value: 'deepseek', closest: () => current.form, matches: sel => sel === '[data-gpi-provider-preset]' } });
   out.serviceChange = {
     keyCleared: current.form.fields.api_key.value === '',
-    addressUnderAdvanced: !markup.split('<details class="gpi-api-advanced">')[0].includes('name="base_url"')
-      && markup.split('<details class="gpi-api-advanced">')[1].includes('value="https://api.deepseek.com/v1"'),
+    address: current.form.fields.base_url.value,
+    model: current.form.fields.model.value,
   };
 
   // The example address is never contacted.
@@ -220,7 +220,9 @@ def test_connecting_lists_models_then_the_choice_is_verified_and_saved() -> None
     }
     assert out["afterSave"] == {"keyCleared": True, "draftHoldsNoKey": True, "catalog": None}
     assert out["closed"] == {"draft": None, "catalog": None, "keyRestored": False}
-    assert out["serviceChange"] == {"keyCleared": True, "addressUnderAdvanced": True}
+    assert out["serviceChange"] == {
+        "keyCleared": True, "address": "https://api.deepseek.com/v1", "model": "deepseek-chat",
+    }
     assert out["exampleRefused"] == {"calls": 0, "keyCleared": True, "error": True}
     assert out["emptyCatalog"] == {"note": True, "noSelect": True, "saves": 1}
 
