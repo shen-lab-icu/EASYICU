@@ -5,15 +5,10 @@ from types import SimpleNamespace
 import pytest
 from pydantic import Field
 
-from tests.pi_engine.test_methods_ext import (  # noqa: F401
-    KEY,
-    Aggregate,
-    Params,
-    call,
-    ctx,
-    declaration,
-    modules,
-)
+from tests.pi_engine import test_methods_ext as base
+
+KEY, Aggregate, Params, call = base.KEY, base.Aggregate, base.Params, base.call
+ctx, declaration, modules = base.ctx, base.declaration, base.modules  # shared fixtures
 
 
 def _schema_with(**field_kwargs):
