@@ -1373,7 +1373,7 @@
     "fields": [
       "query:database"
     ],
-    "reaches": "routes.local_data.data_candidates; local only: sources._read_raw and runtime.data_root.discover_data_root_candidates",
+    "reaches": "routes.local_data.data_candidates; local only: runtime.data_root._json and discover_data_root_candidates",
     "protection": "hosted returns candidates_unavailable_hosted before registry or scan; local reads saved coordinates and a bounded layout probe without file lists or row reads",
     "guarded_fields": [],
     "writes": "none",

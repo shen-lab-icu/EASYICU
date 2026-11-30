@@ -54,10 +54,10 @@ def _json(path, limit):
 
 
 def _manifest(path):
-    with suppress(OSError, ValueError, RecursionError):
+    with suppress(OSError, KeyError, ValueError, RecursionError):
         doc = _json(path, 65_536)
         db = doc.get("database") if isinstance(doc, dict) else None
-        if isinstance(db, str) and db in profiles.DATABASE_ALIASES:
+        if isinstance(db, str) and profiles.normalize_database_key(db) == db:
             return db
     return None
 
@@ -82,9 +82,7 @@ def _dir(p, origin, db, allow, exists=True):
         actual = next(filter(None, (_manifest(p / n) for n in _MANIFESTS)), None)
         actual = actual or detect_database_identity(p, strict=False)
         if actual != db and (exists or actual != "unknown"):
-            raise DataRootError(
-                "data_root_database_mismatch", "Database identity differs."
-            )
+            raise DataRootError("data_root_database_mismatch", "Wrong database.")
     return dict(path=p, origin=origin, database=db)
 
 
@@ -177,8 +175,7 @@ def _probe(folder, entries, depth, deadline):
         db = "miiv" if layout else "mimic"
     if not db and tables & {"apachepatientresult", "vitalperiodic"}:
         db = "eicu"
-    row = dict(database=db, parquet_count=pq, csv_count=csv)
-    return row if db else None, dirs
+    return (dict(database=db, parquet_count=pq, csv_count=csv) if db else None), dirs
 
 
 def discover_data_root_candidates(database=None, roots=None, admitted=(), allow=None):

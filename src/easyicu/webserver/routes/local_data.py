@@ -33,8 +33,11 @@ def data_candidates(database: str | None = None) -> dict:
     if hosted.is_hosted():
         return dict(refusal, error="candidates_unavailable_hosted")
     try:
-        saved = sources._read_raw()
+        config = sources._CONFIG_PATH
+        saved = data_root._json(config, 262_144) if config.is_file() else {}
     except (OSError, ValueError, RecursionError):
+        return dict(refusal, error="data_root_registry_invalid")
+    if not isinstance(saved, dict):
         return dict(refusal, error="data_root_registry_invalid")
     rows, removed = saved.get("sources", []), saved.get("removed_paths", [])
     if not isinstance(rows, list) or not isinstance(removed, list):

@@ -162,7 +162,7 @@ def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     monkeypatch.setattr(sources, "_CONFIG_PATH", cfg)
     with monkeypatch.context() as patch:
         for module, method in [(hosted, "data_roots"), (sources, "_read_raw"),
-                               (sources, "load_registry"), (data_root, "_entries")]:
+                               (sources, "load_registry"), (data_root, "_json"), (data_root, "_entries")]:
             patch.setattr(module, method, lambda *a, **kw: pytest.fail("hosted filesystem probe"))
         resp = TestClient(app).get("/api/data/candidates")
 
