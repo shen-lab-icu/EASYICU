@@ -276,6 +276,24 @@
       if (error.code === 'codex_auth_url_invalid') {
         return tr('The sign-in link was blocked because it is not a valid OpenAI authorization address.', '登录链接不是有效的 OpenAI 授权地址，已被拦截。');
       }
+      if (error.code === 'codex_auth_executable_missing') {
+        return tr(
+          'Codex was not found. Install it (npm i -g @openai/codex), set its path in Settings if available, or enter an API key under “API connection” (DeepSeek preselected).',
+          '未找到 Codex。请安装 Codex（npm i -g @openai/codex），或在设置中填写已有的 Codex 路径（若有此选项），也可改用「API 连接」填入 API key（默认选择 DeepSeek）。',
+        );
+      }
+      if (error.code === 'codex_auth_executable_override_invalid') {
+        return tr(
+          'EASYICU_CODEX_EXECUTABLE must point to an executable codex program. Fix or clear it, then restart EasyICU.',
+          '环境变量 EASYICU_CODEX_EXECUTABLE 必须指向可执行的 codex 程序。请改正或清除它，然后重启 EasyICU。',
+        );
+      }
+      if (error.code === 'codex_auth_app_server_start_failed') {
+        return tr(
+          'The Codex program could not start. Reinstall the latest EasyICU, or switch to “API connection” and enter an API key.',
+          'Codex 程序无法启动。请重新安装最新版 EasyICU，或改用「API 连接」填入 API key。',
+        );
+      }
       // The host's answer to a repeated or stale job-starting decision
       // (webserver/host_action_jobs.py); the page reloads its projection.
       if (error.code === 'host_action_in_progress') {
