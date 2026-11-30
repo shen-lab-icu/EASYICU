@@ -195,7 +195,7 @@ def reconcile(frame, spec, ctx, path, *, withhold_counts=False):
         raise SurvivalMethodError(
             "event_time_unreconciled",
             "Event codes or event times could not be reconciled.",
-            {"event_time_reconciliation": receipt},
+            {"time_to_event_reconciliation": receipt},
         )
     return receipt
 
@@ -205,7 +205,7 @@ def _audit(ctx, params):
     path, frame, _, _ = read_survival_table(
         ctx, params, [spec.event_column, spec.time_column]
     )
-    return {"event_time_reconciliation": reconcile(frame, spec, ctx, path)}
+    return {"time_to_event_reconciliation": reconcile(frame, spec, ctx, path)}
 
 
 def run(ctx, params):

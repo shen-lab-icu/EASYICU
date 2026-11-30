@@ -107,7 +107,11 @@ def write_table(ctx, frame, *, path=TABLE, metadata=None):
 
 
 def guarded_run(module, ctx, model, *, path=TABLE):
-    raw = module.run(ctx, {"table_path": path, "model": model})
+    raw = json.loads(
+        json.dumps(
+            module.run(ctx, {"table_path": path, "model": model}), allow_nan=False
+        )
+    )
     result, rule = guard_output(raw, ctx)
     assert rule == "passed"
     assert result["status"] == raw["status"]
@@ -130,7 +134,7 @@ def reference(name):
 
 def test_reconciliation_legacy_audit(ctx):
     write_table(ctx, reconciliation_fixture())
-    data = guarded_run(h, ctx, h_model())["data"]["event_time_reconciliation"]
+    data = guarded_run(h, ctx, h_model())["data"]["time_to_event_reconciliation"]
     approx_payload(data, reference("h")["receipt"])
     assert data["table_path"] == TABLE
     assert set(data["declared_event_levels"].values()) == {0, 1, 2}
@@ -143,7 +147,7 @@ def test_reconciliation_legacy_invalid_audit(ctx):
     result = guarded_run(h, ctx, h_model())
     assert result["error_code"] == "event_time_unreconciled"
     approx_payload(
-        result["data"]["event_time_reconciliation"], reference("h")["failed_audit"]
+        result["data"]["time_to_event_reconciliation"], reference("h")["failed_audit"]
     )
 
 
@@ -178,10 +182,10 @@ def test_workflow_legacy_parity(ctx, competing):
     approx_payload(data, reference("k")["competing" if competing else "ordinary"])
     assert data["survival_receipt"]["claim_ceiling"] == "analysis_only"
     assert (
-        data["event_time_reconciliation"]["table_path"]
+        data["time_to_event_reconciliation"]["table_path"]
         == data["survival_receipt"]["table_path"]
     )
-    assert data["event_time_reconciliation"]["status"] == "reconciled"
+    assert data["time_to_event_reconciliation"]["status"] == "reconciled"
     assert data["group_comparison"]["levels"] == {"group_1": 0, "group_2": 1}
     assert data["subgroups"]["column"] == SUBGROUP
 
@@ -259,13 +263,13 @@ def test_small_complementary_counts_and_empty_inputs(ctx):
     frame = reconciliation_fixture()
     frame.loc[60, WHEN] = np.nan
     write_table(ctx, frame)
-    audit = guarded_run(h, ctx, h_model())["data"]["event_time_reconciliation"]
+    audit = guarded_run(h, ctx, h_model())["data"]["time_to_event_reconciliation"]
     assert audit["status"] == "unreconciled"
     assert {value for key, value in audit.items() if key.endswith("_n")} == {None}
 
     write_table(ctx, survival_fixture(False).iloc[:0])
     empty = guarded_run(h, ctx, {**h_model(), "event_levels": [0, 1]})
-    assert empty["data"]["event_time_reconciliation"]["row_n"] is None
+    assert empty["data"]["time_to_event_reconciliation"]["row_n"] is None
     assert guarded_run(k, ctx, k_model())["error_code"] == "small_cell"
 
 
@@ -275,7 +279,7 @@ def test_workflow_audits_before_horizon_and_complete_cases(ctx):
     write_table(ctx, frame)
     result = guarded_run(k, ctx, k_model())
     assert result["error_code"] == "event_time_unreconciled"
-    assert set(result["data"]) == {"event_time_reconciliation"}
+    assert set(result["data"]) == {"time_to_event_reconciliation"}
 
     frame.loc[25, EVENT] = 9
     write_table(ctx, frame)

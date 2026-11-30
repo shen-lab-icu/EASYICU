@@ -185,7 +185,7 @@ def _comparisons(ctx, rows, spec, groups, coded, terms):
             cif[label] = _CifGrid(
                 spec.time_unit,
                 {
-                    f"time_{i}": {"time": time, "estimate": value}
+                    f"point_{i}": {"time": time, "estimate": value}
                     for i, (time, value) in enumerate(
                         zip(times, estimates.cif, strict=True), 1
                     )
@@ -346,7 +346,7 @@ def _workflow(ctx, params):
             else "hazard_ratio",
             **disclose_counts(ctx, **counts),
         },
-        "event_time_reconciliation": audit,
+        "time_to_event_reconciliation": audit,
         "effect": _effect(fit, spec.exposure),
         "ph_diagnostics": _ph(fit, rows, spec, terms),
         **products,
