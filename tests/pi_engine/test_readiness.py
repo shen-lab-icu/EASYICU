@@ -232,7 +232,7 @@ def test_nonprivate_state_is_never_used(ctx, kind):
     assert json.loads(other.read_bytes())["status"] == "manuscript_ready"
 
 
-def test_real_manuscript_and_evidence_producers(ctx, monkeypatch):
+def _render_publication(ctx, monkeypatch):
     import fitz
     from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
     from test_g2_endpoint_coverage import analysis, estimate, freeze
@@ -245,7 +245,7 @@ def test_real_manuscript_and_evidence_producers(ctx, monkeypatch):
         return PDFRenderResult(output, None, None, "test", True, [])
 
     monkeypatch.setattr(readiness.tools, "render_pdf_for_run", render)
-    (ctx.workspace / "receipts").mkdir()
+    (ctx.workspace / "receipts").mkdir(exist_ok=True)
     freeze(ctx, "response")
     row = estimate(endpoint_id="response", n=40)
     analysis(ctx, row)
@@ -265,9 +265,10 @@ def test_real_manuscript_and_evidence_producers(ctx, monkeypatch):
         f"**{label}:** {prose}"
         for label in ("Background", "Methods", "Results", "Conclusions")
     )
+    manuscript_arguments = {"sections": sections, "citation_keys": ["strobe_2007"]}
     for tool, args in (
         (SCIENTIFIC, {}),
-        (MANUSCRIPT, {"sections": sections, "citation_keys": ["strobe_2007"]}),
+        (MANUSCRIPT, manuscript_arguments),
         (EVIDENCE, {}),
     ):
         result = dispatch_recorded(tool, args, ctx)
@@ -277,3 +278,48 @@ def test_real_manuscript_and_evidence_producers(ctx, monkeypatch):
         result = dispatch_recorded(tool, {}, ctx)
         assert result["status"] == "ok" and ARTIFACT in result["files"]
     assert matrix(ctx)["status"] == "publication_ready"
+    return manuscript_arguments
+
+
+def test_real_manuscript_and_evidence_producers(ctx, monkeypatch):
+    _render_publication(ctx, monkeypatch)
+
+
+def test_hosted_readiness_download_refreshes_after_render_failure(
+    tmp_path, monkeypatch
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from easyicu.pi_engine.workspace import EngineWorkspace
+    from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+    from easyicu.webserver.routes import pi_copilot
+
+    service = PiCopilotService(store_path=tmp_path / "projects.json")
+    service.workspace_root = tmp_path / "workspaces"
+    workspace = EngineWorkspace(service.workspace_root, "project", "study")
+    run = workspace.create_run("session", "run", {}, EngineConfig(engine="pi"))
+    receipt = RunReceipt(run, {}, {MANUSCRIPT, EXPORT})
+    arguments = _render_publication(run, monkeypatch)
+    receipt.record_tool(EXPORT, dispatch_recorded(EXPORT, {}, run))
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    app = FastAPI()
+    app.include_router(pi_copilot.router)
+    url = f"/api/copilot/pi/engine-runs/run/files/{ARTIFACT}"
+    with TestClient(app) as client:
+        ready = client.get(url)
+        assert (
+            ready.status_code == 200 and ready.json()["status"] == "publication_ready"
+        )
+        monkeypatch.setattr(
+            readiness.tools,
+            "render_pdf_for_run",
+            lambda **_: PDFRenderResult(None, None, None, "test", False, []),
+        )
+        failed = dispatch_recorded(MANUSCRIPT, arguments, run)
+        assert failed["error_code"] == "pdf_render_failed"
+        receipt.record_tool(MANUSCRIPT, failed)
+        blocked = client.get(url)
+        assert blocked.status_code == 200 and blocked.json() == matrix(run)
+        assert blocked.json()["blocking_gate"] == "manuscript"
