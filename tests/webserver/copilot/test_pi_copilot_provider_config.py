@@ -133,6 +133,31 @@ def _models_ok(
     return 200, {"choices": [{"message": {"content": "READY"}}]}
 
 
+@pytest.mark.parametrize("base_url", [None, "", " \t ", "file:///fixture"])
+def test_incomplete_provider_config_does_not_select_a_proxy(tmp_path, base_url):
+    store = PiProviderConfigStore(config_path=tmp_path / "provider.env")
+    environ = {"EASYICU_PI_API_KEY": "synthetic", "EASYICU_PI_MODEL": "fixture"}
+    if base_url is not None:
+        environ["EASYICU_PI_BASE_URL"] = base_url
+    assert store.resolved_config(environ=environ, include_file=False) is None
+    status = store.public_status(environ=environ, include_file=False)
+    assert status["credential_present"] is False
+    assert status["connection_verified"] is False
+
+
+def test_explicit_local_proxy_preset_can_be_saved_and_reloaded(tmp_path):
+    store = PiProviderConfigStore(
+        config_path=tmp_path / "provider.env", receipt_path=tmp_path / "receipt.json"
+    )
+    config, status = store.verify_and_save(
+        provider="easyicu-local", api_key="test-private-key",
+        base_url="http://127.0.0.1:8317/v1", model="gpt5.6 luna",
+        api_transport="openai-completions", verifier=_models_ok, environ={},
+    )
+    assert status["connection_verified"] is True
+    assert store.resolved_config(environ={}).base_url == config.base_url
+
+
 def test_verified_provider_config_is_private_and_never_returns_secret(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
