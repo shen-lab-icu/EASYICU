@@ -64,7 +64,13 @@ def enqueue(service, session_id, message="What happened next?"):
     return service.send_message(session_id, project_id="queue-project", message=message, message_origin="typed", queue_if_busy=True)
 
 
-def test_queue_dispatches_fifo_with_separate_tool_authority(held):
+# TA36 (804439304, S3051 Pi default): on the Pi engine a message's typed
+# allowed_actions grant nothing; Pi authority comes from host confirm points.
+FIRST_TURN_GRANTS = {"legacy": frozenset({"run"}), "pi": frozenset()}
+
+
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
+def test_queue_dispatches_fifo_with_separate_tool_authority(research_engine, held):
     service, gateway, session_id, first = held
     queued = enqueue(service, session_id)
     second = enqueue(service, session_id, "Which evidence is available?")
@@ -73,7 +79,7 @@ def test_queue_dispatches_fifo_with_separate_tool_authority(held):
     gateway.release.set()
     wait_until(lambda: len(gateway.prompts) == 3 and session_id not in service._busy_sessions)
     assert [text for text, _ in gateway.prompts] == ["What is available?", "What happened next?", "Which evidence is available?"]
-    assert gateway.prompts[0][1].allowed_actions == frozenset({"run"})
+    assert gateway.prompts[0][1].allowed_actions == FIRST_TURN_GRANTS[research_engine]
     assert gateway.prompts[1][1].allowed_actions == frozenset()
     assert gateway.prompts[1][1] is not gateway.prompts[0][1]
     items = service.followup_messages(session_id, project_id="queue-project")["queue"]["items"]
@@ -113,14 +119,25 @@ def test_queue_cancellation_and_cross_project_scope(held):
     assert len(gateway.prompts) == 1
 
 
-def test_queue_rejects_embedded_grants_and_bound_source_mutation(held):
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
+def test_queue_rejects_embedded_grants_and_bound_source_mutation(research_engine, held):
     service, gateway, session_id, _ = held
     with pytest.raises(PiCopilotError) as error:
         service.send_message(session_id, project_id="queue-project", message="What happened?", message_origin="typed", allowed_actions=["run"], queue_if_busy=True)
     assert error.value.code == "pi_followup_plain_message_required"
-    with pytest.raises(PiCopilotError) as error:
-        enqueue(service, session_id, "Generate the analysis plan.")
-    assert error.value.code == "pi_followup_action_requires_idle"
+    if research_engine == "legacy":
+        with pytest.raises(PiCopilotError) as error:
+            enqueue(service, session_id, "Generate the analysis plan.")
+        assert error.value.code == "pi_followup_action_requires_idle"
+        return
+    # Pi never infers grants from text (TA36), so the text queues as a plain
+    # follow-up and is delivered with no tool authority of its own.
+    assert enqueue(service, session_id, "Generate the analysis plan.")["status"] == "queued"
+    gateway.release.set()
+    wait_until(lambda: len(gateway.prompts) == 2 and session_id not in service._busy_sessions)
+    assert gateway.prompts[1][0] == "Generate the analysis plan."
+    assert gateway.prompts[1][1].allowed_actions == frozenset()
+    assert gateway.prompts[1][1] is not gateway.prompts[0][1]
 
 
 def test_persisted_queue_restart_is_interrupted_and_bounded(tmp_path: Path):
