@@ -5,6 +5,7 @@ from dataclasses import FrozenInstanceError
 
 import pytest
 
+from easyicu.pi_engine import sandbox
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.repairs.ast_edits import digest
@@ -49,7 +50,12 @@ def ctx(tmp_path):
         "measure,band\n" + "3.71,beta\n" * 23
     )
     return ToolContext(
-        "session", "run", workspace, {}, EngineConfig(), workspace / "guard.jsonl"
+        "session",
+        "run",
+        workspace,
+        {},
+        EngineConfig(engine="pi"),
+        workspace / "guard.jsonl",
     )
 
 
@@ -66,11 +72,22 @@ def run(ctx, source):
 
 
 @pytest.mark.parametrize("source,rule_id", CASES)
-def test_original_case_replays_idempotently(ctx, source, rule_id):
+def test_original_case_replays_idempotently(ctx, source, rule_id, monkeypatch):
+    captures = []
+    capture = sandbox._capture
+
+    def observed(argv):
+        outputs = capture(argv)
+        captures.append((outputs[0], sandbox._ACTIVE_RUN.get()[1]))
+        return outputs
+
+    monkeypatch.setattr(sandbox, "_capture", observed)
     result, effective, records = run(ctx, source)
     assert result["status"] == "ok"
     assert result["guard"] == "passed"
     assert result["data"]["repair"] == rule_id
+    assert [pair[0] for pair in captures] == [1, 0]
+    assert captures[0][1] == captures[1][1]
     (record,) = records
     assert record["rule_id"] == rule_id
     assert record["outcome"] == "APPLIED"
@@ -125,14 +142,21 @@ MUTANTS = [
 ]
 
 
-def trace(path, line, diagnostic):
-    return f'Traceback (most recent call last):\n  File "{path}", line {line}, in <module>\n{diagnostic}\n'.encode()
+def trace(path, line, diagnostic, source_line=""):
+    return f'Traceback (most recent call last):\n  File "{path}", line {line}, in <module>\n    {source_line}\n{diagnostic}\n'.encode()
 
 
 @pytest.mark.parametrize("source,diagnostic,line", MUTANTS)
 def test_trigger_near_misses(source, diagnostic, line):
     path = "/synthetic/analysis.py"
-    assert propose(source, trace(path, line, diagnostic), path) is None
+    assert (
+        propose(
+            source,
+            trace(path, line, diagnostic, source.splitlines()[line - 1].strip()),
+            path,
+        )
+        is None
+    )
 
 
 @pytest.mark.parametrize(

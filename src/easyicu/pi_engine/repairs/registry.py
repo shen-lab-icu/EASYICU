@@ -36,13 +36,10 @@ _RUNTIME = (
 
 def _frame(stderr, script):
     text = stderr.decode(errors="replace")
-    if text.startswith("Traceback (most recent call last):\n"):
-        return re.findall(
-            rf'^  File "{re.escape(str(script))}", line ([1-9][0-9]*), in <module>$',
-            text,
-            re.M,
-        ), text.rstrip("\n").rpartition("\n")[2]
-    return [], ""
+    if not text.startswith("Traceback (most recent call last):\n"):
+        return [], ""
+    frame = rf'^  File "{re.escape(str(script))}", line ([1-9][0-9]*), in <module>$'
+    return re.findall(frame, text, re.M), text.rstrip("\n").rpartition("\n")[2]
 
 
 def propose(source, stderr, script):
@@ -56,9 +53,16 @@ def propose(source, stderr, script):
         else:
             if len(lines) != 1 or stderr.count(b"\n  File ") != 1:
                 return None
+            line = int(lines[0])
+            text = source.splitlines()
+            if (
+                line > len(text)
+                or b"\n    " + text[line - 1].strip().encode() + b"\n" not in stderr
+            ):
+                return None
             for rule, message, patch in _RUNTIME:
                 if diagnostic == message:
-                    candidate = patch(source, tree, int(lines[0]))
+                    candidate = patch(source, tree, line)
                     break
             else:
                 return None
