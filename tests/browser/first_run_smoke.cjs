@@ -106,7 +106,7 @@ async function exercise(browser, lang) {
   const submit = page.locator('[data-gpi-provider-form] [type="submit"]');
   assert.equal(await input.getAttribute('type'), 'password');
   await input.fill(key);
-  await submit.click();
+  await page.locator('[data-gpi-provider-rediscover]').click();
   await page.locator('select[name="model"]').waitFor();
   await submit.click();
   await page.locator('.gpi-connect-dialog .gpi-error').waitFor();
@@ -139,15 +139,16 @@ async function exercise(browser, lang) {
     await folder.fill(source.path);
     await button('folder').click();
   } else {
+    await steps(2).locator('summary').click();
     await button('eicu_demo_v2_0_1').click();
   }
   await steps(3).waitFor();
   assert.equal(demoJobs, lang === 'zh' ? 1 : 0);
   assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
-  assert.equal(await steps(3).locator('[data-first-run^="example-"]').count(), 4);
+  assert.equal(await steps(3).locator('[data-gpi-starter-example]').count(), 8);
   await shot(3);
-  await steps(3).locator('[data-first-run^="example-"]').first().click();
-  assert.match(await first.inputValue(), /eICU/);
+  await steps(3).locator('[data-gpi-starter-example="example-eicu-demo"]').click();
+  assert.match(await first.inputValue(), /eICU demo/);
   await page.goto(base + '/#settings');
   const status = page.locator('[data-settings-model-status]');
   await status.filter({ hasText: model }).waitFor();
