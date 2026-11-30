@@ -32,11 +32,13 @@ from . import tools_data as data
 from . import tools_results as delivery
 from .builder_definitions import _resolve_public_definition_id
 from .discovery_safeguards import _db, latest_protocol
+from .project_extension import recipe_extension_schema
 from .registry import _schema_at, all_tools
 from .replication_artifacts import replication_artifacts
 
 ARCHIVE = "results/reproducible_project.zip"
 _BUILD = "pe_data_build_table"
+_EXT = "pe_methods_ext"
 _RUNNER = """\
 import os
 from pathlib import Path
@@ -149,6 +151,11 @@ def _recipe(ctx, document, journal, database):
             raise Refusal("project_cross_database")
         if any(row.get(field) is not None for field in _PROTOCOL_FIELDS):
             raise Refusal(_FROZEN)
+        effective = row["effective_arguments"]
+        if tool == _EXT:
+            if row["table"] is None:
+                continue
+            args = effective["params"]
         cutoff = row["builder_definition_count"]
         if type(cutoff) is not int or not 0 < cutoff <= len(paths):
             raise ValueError
@@ -161,7 +168,8 @@ def _recipe(ctx, document, journal, database):
             calls.append([_BUILD, row["table"] | {"name": names[i]}])
             disclosures.append(builds[i])
             seen[path] = i
-        args = row["effective_arguments"] | {"table_path": f"tables/{names[i]}.parquet"}
+        portable = {"table_path": f"tables/{names[i]}.parquet"}
+        args = effective | ({"params": args | portable} if tool == _EXT else portable)
         outputs[len(calls)] = row
         calls.append([tool, args])
     if any(path in seen and seen[path] < i for i, path in enumerate(paths)):
@@ -187,18 +195,28 @@ def _recipe(ctx, document, journal, database):
     return recipe, outputs, disclosures
 
 
-def _scan(value, schema, allowed, path=(), levels=None):
+def _scan(value, schema, allowed, path=(), levels=None, extension=False):
     if isinstance(value, (list, dict)):
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in items:
             if key == "declare" and item:
                 raise Refusal("project_privacy_blocked")
-            if levels and key in ("group_levels", "levels", "reference_level"):
-                owner = "group_by" if key == "group_levels" else "column"
+            nested = (*path, key)
+            if extension and isinstance(value, dict) and key not in allowed:
+                if next(_schema_at(schema, schema.get("$defs", {}), nested), None) is None:
+                    raise Refusal("project_privacy_blocked")
+            owner = {
+                "group_levels": "group_by",
+                "levels": "column",
+                "reference_level": "column",
+                "event_levels": "event_column",
+                "censored_level": "event_column",
+            }.get(key)
+            if levels and owner:
                 column = value.get(owner, value.get("name"))
-                _scan(item, schema, levels.get(column, ()), (*path, key))
-            elif key != "definition_versions":
-                _scan(item, schema, allowed, (*path, key), levels)
+                _scan(item, schema, levels.get(column, ()), nested, extension=extension)
+            elif extension or key != "definition_versions":
+                _scan(item, schema, allowed, nested, levels, extension)
     elif guard._time_val(value):
         raise Refusal("project_privacy_blocked")
     elif isinstance(value, str) and value not in allowed:
@@ -224,6 +242,10 @@ def _preflight(recipe, config, database):
         typed = spec.params.model_validate(args)
         if args != typed.model_dump(mode="json", exclude_unset=True):
             raise ValueError
+        schema = spec.params.model_json_schema()
+        if tool == _EXT:
+            schema = recipe_extension_schema(args, config.min_cell)
+            args = args["params"]
         levels = tables.get(args.get("table_path"))
         if tool == _BUILD:
             if typed.name != f"t{len(notes) + 1}":
@@ -240,7 +262,7 @@ def _preflight(recipe, config, database):
             allowed = tables[path].keys() | {path}
             pending.discard(path)
             methods.add(i)
-        _scan(args, spec.params.model_json_schema(), allowed, levels=levels)
+        _scan(args, schema, allowed, levels=levels, extension=tool == _EXT)
     if pending or not methods:
         raise ValueError
     for field in ("estimates", "tables"):

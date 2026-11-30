@@ -316,6 +316,46 @@ def test_extension_receipt_binds_canonical_table(native):
     assert receipt["table"] == journal["tables"][canonical]
 
 
+def test_auxiliary_extension_does_not_break_project(tmp_path, native):
+    ctx, _ = native
+    args = dict(method="evalue", params=dict(estimate=2, estimate_type="rr"))
+    result = dispatch_recorded("pe_methods_ext", args, ctx)
+    assert result["status"] == "ok"
+    receipt = read_analysis(ctx)["analyses"][-1]
+    assert receipt["arguments"] == args and receipt["table"] is None
+    project = _unpack(tmp_path, ctx)
+    recipe = _json(project / "analysis/recipe.json")
+    assert [tool for tool, _ in recipe["calls"]] == [
+        "pe_data_build_table",
+        "pe_methods_describe",
+    ]
+
+
+def test_project_replays_extension_on_its_bound_build(tmp_path, native):
+    ctx, _ = native
+    regular = read_analysis(ctx)["analyses"][0]
+    build = regular["table"] | {"name": "audit"}
+    assert dispatch_recorded("pe_data_build_table", build, ctx)["status"] == "ok"
+    args = _reconciliation("tables//audit.parquet")
+    assert dispatch_recorded("pe_methods_ext", args, ctx)["status"] == "ok"
+    project = _unpack(tmp_path, ctx)
+    recipe_path = project / "analysis/recipe.json"
+    recipe = _json(recipe_path)
+    assert recipe["calls"][-2][0] == "pe_data_build_table"
+    assert recipe["calls"][-2][1]["name"] == "t2"
+    assert recipe["calls"][-1] == ["pe_methods_ext", _reconciliation("tables/t2.parquet")]
+    (project / "config.toml").write_text(CONFIG)
+    result = _rerun(project)
+    assert result.returncode == 0, result.stderr
+    assert (project / "aggregate.json").is_file()
+
+    args = recipe["calls"][-1][1]
+    args["params"]["model"]["time_column"] = CANARIES[-1]
+    recipe_path.write_text(json.dumps(recipe))
+    _expect_refusal(project, "project_privacy_blocked")
+    assert not (project / "aggregate.json").exists()
+
+
 def _expect_refusal(project, code, *args):
     replay = _rerun(project, *args)
     assert replay.returncode and replay.stderr.strip() == code
