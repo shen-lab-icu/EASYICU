@@ -82,7 +82,12 @@ def test_timing(review, code, bad, good):
 
 
 def test_explicit_time_varying_exposure(review):
-    assert review("timing", timing(exposure=window(0, 4), exposure_assignment="time_varying")) == set()
+    args = timing(exposure=window(0, 4), exposure_assignment="time_varying")
+    args["windows"].update({
+        "time_anchor:operational_definition": window(0, 4),
+        "time_anchor:observation_window": window(0, 4),
+    })
+    assert review("timing", args) == set()
 
 
 def covariate(key=COVARIATE, role="baseline", measurement=None):
