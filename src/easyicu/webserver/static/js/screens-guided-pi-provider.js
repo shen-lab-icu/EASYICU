@@ -51,10 +51,10 @@
   }
 
   // Service presets. A proxy or gateway shows its address in the form; an
-  // official service keeps it under Advanced. Models are never preset: the
-  // service lists them after connecting, and the host recommends one.
+  // official service can keep it under Advanced. A preset model can be tested
+  // directly, or clinicians can list the models available to their account.
   const PRESETS = Object.freeze({
-    deepseek: { label: 'DeepSeek API', provider: 'deepseek', base_url: 'https://api.deepseek.com/v1', api_transport: 'openai-completions', group: 'cn' },
+    deepseek: { label: 'DeepSeek API', provider: 'deepseek', base_url: 'https://api.deepseek.com/v1', api_transport: 'openai-completions', group: 'cn', model: 'deepseek-chat' },
     qwen: { label: 'Qwen (Alibaba Cloud Model Studio)', zh: '通义千问（阿里云百炼）', provider: 'dashscope', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_transport: 'openai-completions', group: 'cn' },
     zhipu: { label: 'Zhipu GLM', zh: '智谱 GLM', provider: 'zhipu', base_url: 'https://open.bigmodel.cn/api/paas/v4', api_transport: 'openai-completions', group: 'cn' },
     moonshot: { label: 'Kimi (Moonshot AI)', zh: 'Kimi（月之暗面）', provider: 'moonshot', base_url: 'https://api.moonshot.cn/v1', api_transport: 'openai-completions', group: 'cn' },
@@ -78,7 +78,7 @@
       hint: ['Ollama listens on http://127.0.0.1:11434/v1 by default. It does not check the credential; enter any text, such as ollama.', 'Ollama 默认地址为 http://127.0.0.1:11434/v1。它不校验凭据，填任意文字即可，例如 ollama。'] },
     lmstudio: { label: 'LM Studio (this computer)', zh: 'LM Studio（本机）', provider: 'lmstudio', base_url: 'http://127.0.0.1:1234/v1', api_transport: 'openai-completions', group: 'local',
       hint: ['LM Studio’s local server listens on http://127.0.0.1:1234/v1 by default. It does not check the credential; enter any text, such as lmstudio.', 'LM Studio 本地服务默认地址为 http://127.0.0.1:1234/v1。它不校验凭据，填任意文字即可，例如 lmstudio。'] },
-    cliproxyapi: { label: 'CLIProxyAPI / Local proxy', provider: 'easyicu-local', base_url: 'http://127.0.0.1:8317/v1', api_transport: 'openai-completions', group: 'gateway',
+    cliproxyapi: { label: 'CLIProxyAPI / Local proxy', provider: 'easyicu-local', base_url: 'http://127.0.0.1:8317/v1', api_transport: 'openai-completions', group: 'local',
       hint: ['CLIProxyAPI listens on http://127.0.0.1:8317/v1 by default. Change the port if yours differs.', 'CLIProxyAPI 默认地址为 http://127.0.0.1:8317/v1，端口不同请修改。'] },
     // D-P2-4: the custom gateway ships an EMPTY address on purpose. The
     // example domain is placeholder text only and must never be a
@@ -92,8 +92,8 @@
     ['cn', 'Services in China', '国内服务'],
     ['intl', 'International services', '国际服务'],
     ['cloud', 'Institutional cloud', '机构云'],
+    ['gateway', 'Compatible services', '兼容服务'],
     ['local', 'This computer', '本机'],
-    ['gateway', 'Proxy and gateway', '代理与网关'],
   ]);
 
   // A first visit, with no saved connection, starts on the first service.
@@ -120,7 +120,7 @@
       provider: pick('provider', from('provider')),
       base_url: pick('base_url', from('base_url')),
       api_transport: pick('api_transport', from('api_transport')),
-      model: pick('model', config.model || ''),
+      model: pick('model', (saved && !draft.preset ? config.model : '') || PRESETS[preset].model || ''),
     };
   }
 
@@ -154,6 +154,7 @@
     const savedCredential = savedConnection;
     const preset = PRESETS[values.preset];
     const catalog = state.modelCatalog && state.modelCatalog.signature === connectionSignature(values) ? state.modelCatalog : null;
+    const direct = !catalog && preset.model && !savedConnection;
     const busy = state.setupSaving || state.modelDiscovering || state.openrouterStarting;
     // After an OpenRouter sign-in the host holds the key; the form asks for none.
     const signedIn = preset.login && state.openrouterLogin === 'signed_in';
@@ -162,7 +163,7 @@
       ? `<div class="gpi-config-note ok"><span class="gpi-dot"></span>${tr('Current model:', '当前模型：')} ${esc(config.model)}</div>` : '';
     const submitLabel = state.modelDiscovering ? tr('Connecting…', '正在连接…')
       : state.setupSaving ? tr('Verifying…', '正在验证…')
-      : catalog && (catalog.models.length || catalog.manual) ? tr('Verify and save', '验证并保存') : tr('Connect and list models', '连接并读取模型');
+      : direct || (catalog && (catalog.models.length || catalog.manual)) ? tr('Verify and save', '验证并保存') : tr('Connect and list models', '连接并读取模型');
     return `
       <form class="gpi-provider-section gpi-api-form" data-gpi-provider-form autocomplete="off">
         <div class="gpi-provider-heading"><h3>${tr('Connect an API service', '连接 API 服务')}</h3></div>

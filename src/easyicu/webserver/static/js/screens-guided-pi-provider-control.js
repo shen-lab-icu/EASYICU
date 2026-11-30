@@ -243,7 +243,7 @@
       state.apiDraft = {
         ...connectionValues(form),
         preset: preset ? preset.value : previous.preset,
-        model: data.has('model') ? String(data.get('model') || '') : previous.model,
+        model: data.has('model') ? String(data.get('model') || '') : previous.model ?? presets()[preset?.value]?.model ?? '',
         remember_key: form.querySelector('[name="remember_key"]') ? data.has('remember_key') : previous.remember_key,
       };
       heldKey = String(data.get('api_key') || '');
@@ -327,7 +327,9 @@
         });
         forgetCredential(form);
         state.modelCatalog = null; state.error = '';
-        if (state.apiDraft) delete state.apiDraft.model;
+        const model = form.querySelector('[name="model"]');
+        if (model) model.value = selected.model || '';
+        if (state.apiDraft) state.apiDraft.model = selected.model;
         render(); return true;
       }
       if (event.target.matches('[name="base_url"], [name="api_transport"], [name="provider"]')) {
@@ -394,7 +396,7 @@
     async function configureProvider(form) {
       if (state.setupSaving || state.modelDiscovering || !form) return;
       const values = connectionValues(form);
-      if (!catalogMatches(values)) { discoverModels(form); return; }
+      if (!catalogMatches(values) && !form.querySelector('[name="model"]')) { discoverModels(form); return; }
       if (addressRefused(form, values.base_url)) return;
       const data = new FormData(form);
       const apiKey = String(data.get('api_key') || '').trim();
