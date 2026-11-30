@@ -398,6 +398,8 @@ def record_analysis(
                     )
             else:
                 path = typed["params"].get("table_path") if is_ext else typed["table_path"]
+                if is_ext and isinstance(path, str):
+                    path = typed["params"]["table_path"] = Path(path).as_posix()
                 table = journal["tables"].get(path) if isinstance(path, str) else None
                 journal["analyses"].append(
                     {

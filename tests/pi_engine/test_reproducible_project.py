@@ -288,6 +288,34 @@ def _json(path):
     return json.loads(path.read_bytes())
 
 
+def _reconciliation(path):
+    return dict(
+        method="event_time_reconciliation",
+        params=dict(
+            table_path=path,
+            model=dict(
+                event_column="sex",
+                time_column="age",
+                event_levels=["Female", "Male"],
+                censored_level="Female",
+            ),
+        ),
+    )
+
+
+def test_extension_receipt_binds_canonical_table(native):
+    ctx, _ = native
+    journal = read_analysis(ctx)
+    canonical, alias = "tables/analysis.parquet", "tables//analysis.parquet"
+    args = _reconciliation(alias)
+    result = dispatch_recorded("pe_methods_ext", args, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    receipt = read_analysis(ctx)["analyses"][-1]
+    assert receipt["arguments"] == args
+    assert receipt["effective_arguments"] == _reconciliation(canonical)
+    assert receipt["table"] == journal["tables"][canonical]
+
+
 def _expect_refusal(project, code, *args):
     replay = _rerun(project, *args)
     assert replay.returncode and replay.stderr.strip() == code
