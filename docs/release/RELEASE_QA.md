@@ -2,7 +2,7 @@
 
 Record the candidate version, full commit SHA, intended tag, exact-SHA build and `release_e2e` run links, tester, date, Mac model, and macOS version. Use a real Mac matching the installer, a fresh test profile, and a separate disposable profile for upgrade/reinstall. Stage the exact-SHA release assets on the candidate's GitHub Release draft without publishing a tag. Publish only the assets that were checked; if they change, repeat the gate.
 
-**HUMAN** means a person runs the step on that Mac. **AUTO** means the packaged-app check runs in `tests/e2e` on macOS and Windows. `pending le_e2e` identifies planned coverage, not a pass. Mark exactly one box and enter evidence after each applicable step. A failure, missing evidence, or a skipped required check blocks publication. Before `le_checkpoint` lands, record step 20 as not applicable with evidence that the feature is absent from the candidate; once it lands, a pass is required.
+**HUMAN** means a person runs the step on that Mac. **AUTO** steps use the packaged-app checks in `tests/e2e` on macOS and Windows. Step 3 also calls for a web check. `pending le_e2e` and `pending le_e2e2` identify planned coverage, not a pass. Mark exactly one box and enter evidence after each applicable step. A failure, missing evidence, or a skipped required check blocks publication. Before `le_checkpoint` lands, record step 20 as not applicable with evidence that the feature is absent from the candidate; once it lands, a pass is required.
 
 Use official demo or synthetic inputs only, including for the own-folder check. Leave privacy guards on, use aggregate-only results with the minimum cell size of 10 (r10), and keep suppressed cells suppressed in every export. Evidence should record redacted UI states, receipt availability, artifact names, and validation outcomes, not row values, IDs, credentials, device codes, or local paths. Do not open source rows to verify a result.
 
@@ -18,8 +18,9 @@ Use official demo or synthetic inputs only, including for the own-folder check. 
 
 3. **AUTO — Finder-like launch regression**
    - **Action:** Run the packaged app from a fresh profile with a minimal GUI environment and `codex` absent from `PATH`. Coverage: `pending le_e2e` (`tests/e2e/test_release.py`, Finder-environment regression).
-   - **Expected:** The UI opens and shows an actionable model-connection message. Explicitly guard against the v0.1.6 failure: app launched from Finder, `codex` not on `PATH`, and the sign-in browser never opened. A silent wait or reliance on a shell launch is a failure; real browser handoff is checked in step 5.
-   - **Result:** [ ] PASS [ ] FAIL · **Evidence:** matrix job and launch screenshot/log reference: ______
+   - **Expected:** The UI opens and shows an actionable model-connection message. The v0.1.6 failure class includes a Finder launch with `codex` absent from `PATH` where the sign-in browser never opens, or a login popup silently dropped by `window.open` or `target=_blank` when the Tauri shell has no opener for it. A silent wait or reliance on a shell launch is a failure. Step 5 checks the real browser handoff.
+   - **AUTO web check (pending `le_e2e2`):** With a synthetic sign-in response, click **Continue with ChatGPT** and verify that the `auth_url` link and device code are both visible even when no popup opens. Record their presence only.
+   - **Result:** [ ] PASS [ ] FAIL · **Evidence:** matrix job, launch screenshot/log reference, and web visibility check: ______
 
 4. **HUMAN — Complete the first-run wizard**
    - **Action:** In the fresh Finder-launched app, follow the welcome wizard through model and data choices. Use the official-demo route and complete the model connection(s) in steps 5–7 as prompted, then continue to Guided Copilot.
@@ -28,7 +29,7 @@ Use official demo or synthetic inputs only, including for the own-folder check. 
 
 5. **HUMAN — Connect via ChatGPT/Codex browser login**
    - **Action:** With the app still launched from Finder on a Mac without `codex` on the GUI `PATH`, open **Connect a model → Continue with ChatGPT**. Complete sign-in in the default browser, return to EasyICU, select an available model, then send a data-free test prompt.
-   - **Expected:** The click opens the browser without needing a terminal or manual URL copy; sign-in returns control to EasyICU, which shows a connected model and a response. A browser that never opens fails this step even if a fallback works.
+   - **Expected:** The click opens the system browser without a terminal or manual URL copy. Sign-in returns control to EasyICU, which shows a connected model and a response. A silently dropped login popup or a browser that never opens fails this step even if the device-code fallback works.
    - **Result:** [ ] PASS [ ] FAIL · **Evidence:** browser opened, connected status, and response observed (no auth page or URL): ______
 
 6. **HUMAN — Connect via device code**
@@ -121,8 +122,8 @@ For steps 13–18, use a new study and conversation for each prompt and explicit
     - **Result:** [ ] PASS [ ] FAIL · **Evidence:** matrix job and same-project resume check: ______
 
 23. **HUMAN — See the update prompt from the previous version**
-    - **Action:** In the disposable upgrade profile, open the immediately preceding desktop release with a saved synthetic project. Have the release owner make the exact candidate available through a prepublication update channel the previous release can consume. Trigger the ordinary update check (or wait for the startup check), verify the prompt, and follow the offered update path.
-    - **Expected:** The previous version offers the correct candidate and asks before installing. After updating, the app reports the candidate version and opens the saved project. A missing prompt, wrong version, or unavailable prepublication route leaves the gate blocked.
+    - **Action:** For prepublication QA, have the release owner serve a GitHub-format QA feed over HTTPS (HTTP is allowed on loopback) with the exact candidate, `draft` set to `false` in the feed entry, and an HTTPS release page. Set `EASYICU_UPDATE_FEED_URL` for the immediately preceding desktop release before startup. In the disposable upgrade profile with a saved synthetic project, verify the update prompt and click **Download**. Download and install the checksum-verified candidate from the release page.
+    - **Expected:** The previous version names the correct candidate and **Download** opens its release page in the system browser. After manual installation, the app reports the candidate version and opens the saved project. A missing prompt, wrong version, failed browser handoff, or unavailable prepublication route leaves the gate blocked.
     - **Result:** [ ] PASS [ ] FAIL · **Evidence:** prior/candidate versions, redacted prompt, and project reopened: ______
 
 24. **HUMAN — Uninstall and reinstall**
