@@ -1,4 +1,4 @@
-"""A Finder-launched desktop app still finds Codex for ChatGPT sign-in (S3057)."""
+"""Automatic and explicit Codex executable discovery for ChatGPT sign-in."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from easyicu.research_agent.providers import codex_app_server
 from easyicu.research_agent.providers.codex_app_server import (
     CodexAppServerError,
     codex_child_path,
+    find_installed_codex,
     resolve_codex_app_server_executable,
 )
 
@@ -29,6 +30,7 @@ def isolated(tmp_path, monkeypatch):
     """No ChatGPT app, no bundled copy, an empty account home, no login-shell answer."""
     home = tmp_path / "account"
     home.mkdir()
+    monkeypatch.setenv("EASYICU_HOSTED", "1")
     monkeypatch.setattr(
         codex_app_server, "_CHATGPT_APP_CODEX", tmp_path / "no-chatgpt" / "codex"
     )
@@ -73,9 +75,11 @@ def test_a_source_checkout_has_no_bundled_codex(monkeypatch):
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX install locations")
-def test_a_minimal_path_still_finds_the_users_local_bin_codex(isolated):
+def test_explicit_find_checks_the_users_local_bin_codex(isolated):
     local = _executable(isolated / ".local" / "bin" / "codex")
-    assert resolve_codex_app_server_executable({"PATH": MINIMAL_PATH}) == str(local)
+    with pytest.raises(CodexAppServerError, match="codex_auth_executable_missing"):
+        resolve_codex_app_server_executable({"PATH": str(isolated)})
+    assert find_installed_codex() == local
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX install locations")
@@ -84,20 +88,18 @@ def test_the_newest_nvm_codex_is_found_and_its_node_directory_leads_path(isolate
     newer = _executable(
         isolated / ".nvm" / "versions" / "node" / "v22.19.0" / "bin" / "codex"
     )
-    found = resolve_codex_app_server_executable({"PATH": MINIMAL_PATH})
+    found = str(find_installed_codex())
     assert found == str(newer)
     assert codex_child_path(found, {"PATH": MINIMAL_PATH}).split(os.pathsep)[0] == str(
         newer.parent
     )
 
 
-def test_the_login_shell_answer_is_the_last_resort(tmp_path, monkeypatch, isolated):
+def test_explicit_find_uses_the_login_shell_when_known_locations_miss(tmp_path, monkeypatch, isolated):
     shell_codex = _executable(tmp_path / "shell-only" / "codex")
     monkeypatch.setattr(codex_app_server, "_installed_codex_candidates", lambda: [])
     monkeypatch.setattr(codex_app_server, "_login_shell_codex", lambda: shell_codex)
-    assert resolve_codex_app_server_executable({"PATH": MINIMAL_PATH}) == str(
-        shell_codex
-    )
+    assert find_installed_codex() == shell_codex
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX login shell")
@@ -146,6 +148,4 @@ def test_the_chatgpt_desktop_apps_codex_cli_is_found(tmp_path, monkeypatch, isol
         / "ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
     )
     monkeypatch.setattr(codex_app_server, "_CHATGPT_APP_CODEX_CLI", cli)
-    assert resolve_codex_app_server_executable({"PATH": MINIMAL_PATH}) == str(
-        cli.resolve()
-    )
+    assert find_installed_codex() == cli
