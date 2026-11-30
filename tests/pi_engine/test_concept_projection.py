@@ -1,7 +1,5 @@
 """Tests for read-only concept category, alias, and per-DB clinical definition projection."""
 
-from __future__ import annotations
-
 from types import SimpleNamespace
 
 import pyarrow.parquet as pq
@@ -10,6 +8,7 @@ import pytest
 from easyicu.pi_engine import concept_projection as cp, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
 from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.concept_catalog import ConceptCatalog
 
 
 def _ctx(tmp_path, db="miiv"):
@@ -24,7 +23,7 @@ def _ctx(tmp_path, db="miiv"):
         ("adrenaline", "epi_rate", "medications"),
         ("frusemide", "loop_diuretic", "medications"),
         ("UCR", "bun_creatinine_ratio", "renal"),
-        ("PF ratio", "pafi", "respiratory"),
+        ("  PF-Ratio  ", "pafi", "respiratory"),
         ("argipressin", "adh_rate", "medications"),
         ("neosynephrine", "phn_rate", "medications"),
         ("dobutrex", "dobu_rate", "medications"),
@@ -88,15 +87,24 @@ def test_get_per_db_clinical_definition_and_demo_normalization(tmp_path):
     ]
     assert cd_sep["time_anchor"] == "suspected_infection_onset"
     assert cd_sep["contract"]["status"] == "source_bound_golden"
+    assert cd_sep["window_defaults"]
 
 
-def test_guard_unsafe_raw_aliases_filtered_and_exact_get_strict(tmp_path):
+def test_guard_unsafe_raw_aliases_filtered_and_exact_get_strict(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, "miiv")
-    for key in ("tidal_vol_set", "sofa2"):
-        res = dispatch("pe_concepts_get", {"key": key}, ctx)
-        assert (res["status"], res["guard"]) == ("ok", "passed")
-        als = res["data"].get("aliases", [])
-        assert all("2026-07-17" not in a and "2025 patient" not in a for a in als)
+    catalog = ConceptCatalog(
+        ("norepi_rate",), {"norepi_rate": ["synth-alias", "2026-07-17", ""]}
+    )
+    monkeypatch.setattr(cp.cat, "load_concept_catalog", lambda: catalog)
+    cp._catalog.cache_clear()
+    try:
+        hit = dispatch("pe_concepts_search", {"query": "synth alias"}, ctx)
+        assert (hit["status"], hit["guard"]) == ("ok", "passed")
+        assert hit["data"]["concepts"]["norepi_rate"]["aliases"] == ["synth-alias"]
+        miss = dispatch("pe_concepts_search", {"query": "ynth"}, ctx)
+        assert miss["data"]["concepts"] == {}
+    finally:
+        cp._catalog.cache_clear()
 
     # pe_concepts_get remains exact and never silently resolves an alias key.
     assert (
@@ -129,3 +137,14 @@ def test_read_only_no_patient_rows_and_malformed_inputs(tmp_path, monkeypatch):
     assert "clinical_definition" not in proj.data and proj.data["category"] == "outcome"
     other = ToolResult(status="ok", summary="ok", data={"n": 20})
     assert cp.project_concept_result("pe_concepts_other", None, ctx, other) is other
+
+
+@pytest.mark.parametrize(
+    "arguments", [{}, {"query": None}, {"query": ""}, {"query": "pafi", "limit": 0}]
+)
+def test_search_validates_before_projecting(tmp_path, arguments, monkeypatch):
+    monkeypatch.setattr(
+        cp, "project_concept_result", lambda *_: pytest.fail("unexpected projection")
+    )
+    reply = dispatch("pe_concepts_search", arguments, _ctx(tmp_path))
+    assert reply["error_code"] == "pe_invalid_arguments"
