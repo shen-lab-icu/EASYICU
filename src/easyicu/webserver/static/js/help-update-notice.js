@@ -160,7 +160,7 @@
       + `<p>${esc(tr('Download the installer and install it over this version; projects and settings are kept.', '下载安装包覆盖安装即可，项目和设置会保留。'))}</p>`
       + (unopened ? `<p class="eu-update-link">${esc(tr('The browser did not open. Copy this address:', '没能打开浏览器，请复制这个地址：'))} <span>${esc(String(shown.release_url || ''))}</span></p>` : '')
       + `${desktop ? desktopUpdateStatus() : ""}<footer><button type="button" class="btn sm" data-update-dialog="later">${esc(tr('Remind me later', '稍后提醒'))}</button>`
-      + `<button type="button" class="btn sm primary" data-update-dialog="download"${desktop ? " hidden" : ""}>${esc(tr('Download update', '下载更新'))}</button>${desktop ? `<button type="button" data-update-dialog="install">${esc(tr("Update now", "立即更新"))}</button>` : ""}</footer></div>`;
+      + `<button type="button" class="btn sm${desktop ? "" : " primary"}" data-update-dialog="download"${desktop ? " hidden" : ""}>${esc(tr('Download update', '下载更新'))}</button>${desktop ? `<button type="button" class="btn sm primary" data-update-dialog="install">${esc(tr("Update now", "立即更新"))}</button>` : ""}</footer></div>`;
   }
 
   function closeDialog() {

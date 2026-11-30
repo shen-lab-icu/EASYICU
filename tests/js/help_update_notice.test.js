@@ -250,6 +250,8 @@ test("only the desktop IPC bridge offers Update now, and checking never installs
     await notice.check();
     assert.equal(appended.length, 1);
     assert.equal(/data-update-dialog="install"/.test(appended[0].innerHTML), Boolean(tauri?.event));
+    const primary = tauri?.event ? "install" : "download";
+    assert.match(appended[0].innerHTML, new RegExp(`class="btn sm primary" data-update-dialog="${primary}"`));
     assert.equal(calls, 0);
   }
 });
