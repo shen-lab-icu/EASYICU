@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 
@@ -203,6 +203,28 @@ const planAuthority = Symbol.for("easyicu.pi.planDigest");
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
 globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
+const GUARD_HOOK_SHA256 = "6c1881d5d6168db319e7aec0277950e1de4bdefcd6fa01d7ab0f92e36764c2d6";
+const runGuardEnv = (r) => ({ EASYICU_WORKSPACE: r?.runWorkspace || undefined, EASYICU_SANDBOX_WORKSPACE: undefined, EASYICU_DATA_ROOT: r?.guardDataRoot || undefined, EASYICU_GUARD_LOG: r?.guardLogPath || undefined, EASYICU_RUN_ID: r?.runId || undefined });
+globalThis.__easyicuRunGuardEnv = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid) return runGuardEnv(r); return null; };
+function withTempEnv(b, fn) {
+  const prev = Object.keys(b).map((k) => [k, process.env[k]]), put = (xs) => xs.forEach(([k, v]) => (v === undefined ? delete process.env[k] : (process.env[k] = v)));
+  try { put(Object.entries(b)); return fn(); } finally { put(prev); }
+}
+function verifyHostedGuardHook(piEngine) {
+  const failHook = (m) => Object.assign(new Error(m), { code: "pi_guard_hook_unverified" }), bad = (v) => typeof v !== "string" || !v.trim() || v.includes("\0");
+  const exts = piEngine?.extensions, explicit = piEngine?.guard_hook;
+  if (!Array.isArray(exts) || exts.some(bad) || (explicit !== undefined && bad(explicit))) throw failHook("Hosted PI guard hook missing or invalid");
+  const matches = exts.filter((p) => basename(p.trim()) === "guard_hook.ts"), raw = explicit ? explicit.trim() : matches.length === 1 ? matches[0].trim() : "";
+  if (!raw || (explicit && matches.some((p) => resolve(p.trim()) !== resolve(raw)))) throw failHook("Hosted PI guard hook missing or ambiguous");
+  const resolved = resolve(raw);
+  try { const st = lstatSync(resolved); if (st.isSymbolicLink() || !st.isFile() || createHash("sha256").update(readFileSync(resolved)).digest("hex") !== GUARD_HOOK_SHA256) throw 0; return { realPath: realpathSync(resolved), extensions: exts.some((p) => resolve(p.trim()) === resolved) ? exts : [resolved, ...exts] }; } catch { throw failHook("Hosted PI guard hook missing or digest mismatch"); }
+}
+function bindRunGuard(record, params, code) {
+  const abs = (v, max) => { const s = boundedText(v, max).trim(); if (s && (s.includes("\0") || !isAbsolute(s))) throw Object.assign(new Error("invalid run guard path"), { code }); return s; };
+  const roots = boundedText(params.guard_data_root, 16384).trim(), runId = boundedText(params.run_id, 160).trim();
+  if (runId.includes("\0") || (roots && (roots.includes("\0") || roots.split(delimiter).some((e) => e.trim() && !isAbsolute(e.trim()))))) throw Object.assign(new Error("invalid run guard binding"), { code });
+  Object.assign(record, { runPidsFile: boundedText(params.run_pids_file, 1024).trim(), runReceiptPath: boundedText(params.run_receipt_path, 4096).trim(), boundDatabases: boundedText(params.bound_db, 1024).trim(), runId, runWorkspace: abs(params.run_workspace, 4096), guardLogPath: abs(params.guard_log_path, 4096), guardDataRoot: roots });
+}
 const activeRequestBySession = new Map();
 const sessionLifecycle = new HotSessionLifecycle({
   sessions,
@@ -1435,6 +1457,7 @@ async function createSession(params) {
     sessionLifecycle.touch(externalId);
     return sessionState(existing);
   }
+  const verifiedGuard = piEngine ? verifyHostedGuardHook(piEngine) : null;
   sessionLifecycle.admit({ incoming: 1 });
   const modelRuntime = await getModelRuntime();
   const { runtime, config } = modelRuntime;
@@ -1460,7 +1483,13 @@ async function createSession(params) {
   const researchContext = new ResearchContextMemory();
   let session;
   try {
-    const loadedExts = piEngine?.extensions?.length ? await discoverAndLoadExtensions(piEngine.extensions, CWD, dirname(SESSION_DIR)) : null;
+    const loadedExts = verifiedGuard ? await discoverAndLoadExtensions(verifiedGuard.extensions, CWD, dirname(SESSION_DIR)) : null;
+    if (verifiedGuard) {
+      const guardExt = loadedExts?.extensions?.find((e) => { try { return realpathSync(e.resolvedPath) === verifiedGuard.realPath; } catch { return false; } });
+      const handlers = guardExt?.handlers?.get?.("tool_call");
+      if (!guardExt || !Array.isArray(handlers) || !handlers.length || handlers.some((fn) => typeof fn !== "function")) throw Object.assign(new Error("Hosted PI guard hook did not register tool_call"), { code: "pi_guard_hook_unregistered" });
+      guardExt.handlers.set("tool_call", handlers.map((fn) => (ev, ctx) => withTempEnv(runGuardEnv(sessions.get(externalId)), () => fn(ev, ctx))));
+    }
     for (const extension of loadedExts?.extensions || []) {
       const tool = extension.tools.get("questionnaire");
       if (!tool) continue;
@@ -1599,7 +1628,7 @@ async function createSession(params) {
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db", "run_id", "run_workspace", "guard_log_path", "guard_data_root"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1637,9 +1666,7 @@ async function promptSession(requestId, params) {
   const activeTools = record.session.getActiveToolNames();
   try {
     if (record.piEngine) {
-      record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
-      record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
-      record.boundDatabases = boundedText(params.bound_db, 1024).trim();
+      bindRunGuard(record, params, "pi_prompt_invalid");
       appendPromptOrigin(record, params.message_origin);
       await record.session.prompt(modelPrompt(message, record.language));
       return sessionState(record);
@@ -1679,9 +1706,7 @@ async function promptSession(requestId, params) {
   } finally {
     record.researchContext.endTurn();
     record.session.setActiveToolsByName(activeTools);
-    record.runPidsFile = "";
-    record.runReceiptPath = "";
-    record.boundDatabases = "";
+    Object.assign(record, { runPidsFile: "", runReceiptPath: "", boundDatabases: "", runId: "", runWorkspace: "", guardLogPath: "", guardDataRoot: "" });
     delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
@@ -1718,7 +1743,7 @@ function regenerateTarget(record, userEntryId) {
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db", "run_id", "run_workspace", "guard_log_path", "guard_data_root"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
@@ -1771,9 +1796,7 @@ async function regenerateSession(requestId, params) {
     } else if (!record.piEngine && (turnIntent === "clarify_research_entry" || turnIntent === "idea_discovery_entry")) {
       record.session.setActiveToolsByName([]);
     }
-    if (record.piEngine) record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
-    if (record.piEngine) record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
-    if (record.piEngine) record.boundDatabases = boundedText(params.bound_db, 1024).trim();
+    if (record.piEngine) bindRunGuard(record, params, "pi_regenerate_invalid");
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
     if (navigation.cancelled) {
       throw Object.assign(new Error("regenerate branch navigation was cancelled"), { code: "pi_regenerate_cancelled" });
@@ -1795,9 +1818,7 @@ async function regenerateSession(requestId, params) {
   } finally {
     record.researchContext.endTurn();
     record.session.setActiveToolsByName(activeTools);
-    record.runPidsFile = "";
-    record.runReceiptPath = "";
-    record.boundDatabases = "";
+    Object.assign(record, { runPidsFile: "", runReceiptPath: "", boundDatabases: "", runId: "", runWorkspace: "", guardLogPath: "", guardDataRoot: "" });
     delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
