@@ -5,10 +5,12 @@ from io import StringIO
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
 import requests
+from pydantic import ValidationError
 
 from easyicu.pi_engine import pubmed
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
@@ -140,6 +142,109 @@ def test_recorded_pubmed(gateway_factory, wire):
     assert all(b[0] - a[0] >= 1 / 3 for a, b in zip(calls, calls[1:]))
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "withheld"),
+    [
+        ("title", "Time to antibiotics in septic shock", 0),
+        ("title", "Norepinephrine in 500 patients...", 1),
+        ("doi", "10.1186/s13054-2020-01-15", 1),
+        ("doi", "10.1186/s13054-2020-0015", 0),
+        ("abstract", "Patients were observed on January 1, 2018.", 1),
+        ("abstract", "Patients were observed on 2018-01-01.", 1),
+        ("authors", [{"name": "Tester A, January 1, 2018"}], 1),
+        ("source", "January 1, 2018", 1),
+        ("pubdate", "January 1, 2021", 0),
+        ("all", "Norepinephrine in 500 patients...", 2),
+    ],
+)
+def test_citation_screen_through_gateway(gateway_factory, wire, field, value, withheld):
+    question = "Time to antibiotics in septic shock"
+    other = "23456790"
+    records = {PMID: dict(SUMMARY), other: dict(SUMMARY)}
+    if field == "doi":
+        records[other]["articleids"] = [{"idtype": "doi", "value": value}]
+    elif field == "all":
+        for record in records.values():
+            record["title"] = value
+    elif field != "abstract":
+        records[other][field] = value
+    xml = REPLIES["efetch.fcgi"].replace(b"</PubmedArticleSet>", b"")
+    if field == "abstract":
+        second = REPLIES["efetch.fcgi"].split(b"<PubmedArticleSet>")[1]
+        xml += second.replace(PMID.encode(), other.encode()).replace(ABSTRACT.encode(), value.encode())
+    else:
+        xml += b"</PubmedArticleSet>"
+    wire[2].extend([
+        json.dumps({"esearchresult": {"idlist": [PMID, other]}}).encode(),
+        json.dumps({"result": {"uids": [PMID, other], **records}}).encode(),
+        xml,
+    ])
+    config = EngineConfig(engine="pi", literature_strategy="pubmed", pubmed_question=question)
+    with gateway_factory(config=config) as gateway:
+        result = gateway.dispatch_tool("pe_literature_search", {"query": question, "limit": 5})
+    assert (result["status"], result["guard"], result.get("error_code")) == ("ok", "passed", None)
+    data = result["data"]
+    assert type(data["citations_withheld"]) is int and data["citations_withheld"] == withheld
+    if field == "all":
+        assert data["source"] == "offline_staged"
+        assert data["citations"]
+    else:
+        assert data["source"] == "pubmed"
+        assert set(data["citations"]) == ({f"pmid_{PMID}"} if withheld else {f"pmid_{PMID}", f"pmid_{other}"})
+        assert data["citations"][f"pmid_{PMID}"]["abstract"] == ABSTRACT
+        if not withheld:
+            assert data["citations"][f"pmid_{other}"]["year"] == 2021
+
+
+@pytest.mark.parametrize(
+    "email",
+    [
+        "stay_id=12345678", "n=50 patient_id=999999", "user@example.org\r\nX-Injected: 1",
+        "user123456@example.org", "user@example123456.org", " user@example.org",
+        "user@example.org\n", "u sér@example.org", "user@localhost", "user@-example.org",
+        "u..ser@example.org", "x." * 45 + "x@example.org", None,
+    ],
+)
+def test_contact_refused_at_config_and_transport(wire, email):
+    with pytest.raises(ValidationError, match="pubmed_email") as error:
+        EngineConfig(pubmed_email=email)
+    assert error.value.errors()[0]["input"] is None
+    if isinstance(email, str):
+        assert email not in str(error.value)
+        assert email not in error.value.json()
+    assert pubmed.search(QUESTION, 3, email) is None
+    assert not wire[0]
+
+
+def test_contact_accepts_boundary_length(wire):
+    email = "x." * 43 + "xx@example.org"
+    assert len(email) == 100
+    config = EngineConfig(pubmed_email=email)
+    assert pubmed.search(QUESTION, 3, config.pubmed_email)["citations"]
+    assert all(params["email"] == [email] for _, _, params, _ in wire[0])
+
+
+def test_gateway_default_stub_and_proxy(gateway_factory, wire, monkeypatch):
+    send = requests.adapters.HTTPAdapter.send
+    proxy = "http://proxy.example:8443"
+
+    def check_proxy(adapter, request, **kwargs):
+        assert kwargs["proxies"]["https"] == proxy
+        return send(adapter, request, **kwargs)
+
+    with gateway_factory() as gateway:
+        lightweight = SimpleNamespace(
+            allowed_tools=gateway.allowed_tools, config=gateway.config, run=gateway.run,
+            source={}, call_log=[],
+        )
+        result = type(gateway).dispatch_tool(lightweight, "pe_literature_search", {"query": QUESTION})
+        assert result["guard"] == "passed" and result["data"]["source"] == "offline_staged"
+        assert not wire[0]
+        gateway.proxy_env = {"HTTPS_PROXY": proxy}
+        monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", check_proxy)
+        assert_pubmed_metadata(search(gateway))
+
+
 @pytest.mark.network
 @pytest.mark.skipif(os.environ.get("EASYICU_TEST_PUBMED_LIVE") != "1", reason="offline test mode")
 def test_live_pubmed(gateway_factory):
@@ -211,7 +316,10 @@ def test_original_question_is_allowed(gateway_factory, wire, question):
     assert wire[0][0][2]["term"] == [question]
 
 
-@pytest.mark.parametrize("question", ["stay_id: abc", "sepsis 50", "sepsis\nward", "???"])
+@pytest.mark.parametrize("question", [
+    "stay_id: abc", "sepsis 50", "sepsis\nward", "???",
+    "Does acute kidney injury (AKI) increase ICU mortality?",
+])
 def test_unsafe_question_configuration_is_refused(gateway_factory, wire, question):
     config = EngineConfig(
         engine="pi", literature_strategy="pubmed", pubmed_question=question
@@ -241,6 +349,7 @@ def test_other_origins_refused(wire, url):
     "fault",
     [
         requests.Timeout(),
+        OSError("synthetic transport failure"),
         302,
         b"{",
         b"{}",

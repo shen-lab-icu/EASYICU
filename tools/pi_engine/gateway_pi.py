@@ -278,7 +278,8 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
                           source=self.source, config=self.config, guard_log=self.run / "work/guard_log.jsonl",
                           literature_packet=packet if packet.is_dir() and not packet.is_symlink() else None,
                           skills_dir=getattr(self, "skills_dir", None), private_dir=self.run / "private",
-                          pubmed_egress=self.config.literature_strategy == "pubmed" and not self.stub)
+                          pubmed_egress=self.config.literature_strategy == "pubmed" and not getattr(self, "stub", True),
+                          proxy_env=getattr(self, "proxy_env", None))
         try:
             result = receipts.dispatch_recorded(name, arguments, ctx)
             if not isinstance(result, dict):

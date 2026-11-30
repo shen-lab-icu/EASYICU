@@ -12,7 +12,8 @@ from easyicu.research_agent.literature import (
     _pace_pubmed_request,
 )
 
-from .guard import safe_text
+from .contracts import EngineConfig
+from .guard import _project, safe_text
 
 
 def authorized_query(requested: str, question: str) -> str | None:
@@ -45,18 +46,20 @@ class PubMedGatewayClient(PubMedLiteratureClient):
             return None
         for attempt in range(2):
             try:
+                EngineConfig.validate_pubmed_email(params.get("email", self.email))
                 _pace_pubmed_request()
                 with requests.get(
                     f"{_PUBMED_BASE}/{path}",
                     params=params,
                     timeout=self.timeout,
                     allow_redirects=False,
+                    proxies=getattr(self, "proxies", None),
                     auth=lambda request: request,  # Disable implicit netrc authentication.
                 ) as response:
                     code = response.status_code
                     if code == 200:
                         return response.content
-            except requests.RequestException:
+            except (requests.RequestException, OSError, ValueError):
                 break
             if attempt or (code != 429 and not 500 <= code < 600):
                 break
@@ -65,8 +68,10 @@ class PubMedGatewayClient(PubMedLiteratureClient):
         return None
 
 
-def search(query: str, limit: int, email: str) -> dict | None:
-    client = PubMedGatewayClient(tool="easyicu", email=email.strip(), timeout=5)
+def search(query: str, limit: int, email: str, env: dict | None = None) -> dict | None:
+    client = PubMedGatewayClient(tool="easyicu", email=email, timeout=5)
+    proxy = (env.get("https_proxy") or env.get("HTTPS_PROXY")) if env else None
+    client.proxies = {"https": proxy} if proxy else None
     try:
         records = client.search(query, retmax=limit)
     except (ValueError, TypeError, AttributeError, RecursionError):
@@ -74,16 +79,20 @@ def search(query: str, limit: int, email: str) -> dict | None:
     if client.transport_failures:
         return None
     fields = {"title", "year", "authors", "venue", "doi", "pmid", "url"}
-    citations = {}
+    citations, withheld = {}, 0
     for record in records[:limit]:
         if not re.fullmatch(r"[0-9]{1,9}", record.pmid or ""):
-            return None
+            withheld += 1
+            continue
         item = record.model_dump(include=fields, exclude_none=True)
         item["pmid"] = int(item["pmid"])
         if str(item["year"]).isdecimal():
             item["year"] = int(item["year"])
         excerpt = (record.relevance or "").removeprefix("Study-design excerpt: ")[:600]
-        if excerpt and safe_text(excerpt):
+        if excerpt:
             item["abstract"] = excerpt
-        citations[record.key] = item
-    return citations
+        try:
+            citations.update(_project({f"pmid_{record.pmid}": item}, 10, 10))
+        except ValueError:
+            withheld += 1
+    return {"citations": citations, "citations_withheld": withheld}
