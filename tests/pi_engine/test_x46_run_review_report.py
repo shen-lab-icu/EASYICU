@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -19,7 +18,6 @@ from easyicu.pi_engine.run_review_report import (
     project_run_review_report,
     write_run_review_report,
 )
-from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
 
 _REPO = Path(__file__).resolve().parents[2]
 _CLI = _REPO / "tools/pi_engine/run_review_report.py"
@@ -49,11 +47,11 @@ def _make_run(
         "run_id": run_id,
         "engine_config": {"engine": "pi", "min_cell": min_cell, "round_to": 10},
         "tools_called": (
-            {"list_concepts": 2, "run_analysis": 1}
+            {"pe_concepts_search": 2, "pe_methods_cox": 1}
             if headless
             else [
-                {"tool": "list_concepts", "guard_status": "passed"},
-                {"tool": "run_analysis", "guard_status": "passed"},
+                {"tool": "pe_concepts_search", "guard_status": "passed"},
+                {"tool": "pe_methods_cox", "guard_status": "passed"},
             ]
         ),
         "guard_summary": {"passed": 3},
@@ -68,7 +66,7 @@ def _make_run(
         or [{"severity": "info", "code": "OK_CHECK", "message": "Aggregate check ok."}],
     }
     if not headless:
-        rec["status"] = "done"
+        rec.update(status="done", ended="2026-11-01T12:00:00+00:00")
     _jwrite(work / "receipts/run_receipt.json", rec)
     _jwrite(
         work / "receipts/deliverables.json",
@@ -147,7 +145,7 @@ def _make_run(
                 ]
             ),
             "definitions": [{"name": "sofa"}],
-            "tables": [{"id": "t1"}],
+            "tables": [],
             "figures": [{"id": "f1"}],
         },
     )
@@ -209,7 +207,7 @@ def test_stub_e2e_report_and_cli(tmp_path: Path) -> None:
         assert Path(res.pdf_path).read_bytes().startswith(b"%PDF-")
         assert res.pdf_unavailable is None
     else:
-        assert res.pdf_unavailable == "no_tex_engine"
+        assert res.pdf_unavailable == "pdf_render_failed"
 
     cli = subprocess.run(
         [sys.executable, str(_CLI), str(run_dir), "--out", str(cli_out), "--no-pdf"],
@@ -262,7 +260,7 @@ def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
     assert res.guard_status == "passed"
     assert res.evidence_counts["cohort_status"] == "present"
     assert res.evidence_counts["cohort_flow"][0]["n"] == 40
-    assert [s["tool"] for s in res.steps] == ["list_concepts", "run_analysis"]
+    assert [s["tool"] for s in res.steps] == ["pe_concepts_search", "pe_methods_cox"]
     assert res.plan_review["confirmations"] == [
         {
             "point": "study_design",
@@ -271,9 +269,10 @@ def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
         }
     ]
     spec = res.plan_review["specs"][0]
-    assert spec["question"] == "Compare aggregate outcomes across groups."
+    assert "Compare aggregate outcomes across groups." not in md_txt + html_txt
     assert spec["tool"] == "pe_methods_cox"
-    assert spec["estimand"]["population_summary"] == "Adult ICU stays"
+    assert spec["estimand"] == {"measure": "risk difference"}
+    assert "Adult ICU stays" not in md_txt + html_txt
     assert res.gates["endpoints"] == {
         "primary-outcome": "delivered",
         "secondary-outcome": "open",
@@ -282,6 +281,37 @@ def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
     assert "deliverables/result_tables.json" not in md_txt + html_txt
     assert "Engineering validation only" in md_txt
     assert "engineering_validation_only" in html_txt
+
+
+def test_hosted_producer_controls_report_completion(tmp_path):
+    from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+    from easyicu.pi_engine.receipts import RunReceipt
+
+    run = _make_run(tmp_path / "hosted", headless=False)
+    ctx = ToolContext(
+        "synthetic", "synthetic", run, {}, EngineConfig(), run / "guard.jsonl"
+    )
+    producer = RunReceipt(ctx, {}, {"pe_methods_cox"})
+    producer.record_tool("pe_methods_cox", {"status": "ok", "guard": "passed"})
+    pending, _, _ = project_run_review_report(run)
+    assert pending.status == "incomplete"
+    assert pending.missing_inputs == ["terminal_run_receipt"]
+    producer.finish("done")
+    finalized, _, _ = project_run_review_report(run)
+    assert finalized.status == "complete"
+    assert finalized.steps == [{"tool": "pe_methods_cox", "guard_status": "passed"}]
+
+
+def test_hosted_receipt_cannot_use_headless_completion_defaults(tmp_path):
+    run = _make_run(tmp_path / "hosted", headless=False)
+    path = run / "receipts/run_receipt.json"
+    receipt = json.loads(path.read_text())
+    receipt.update(tools_called={"pe_methods_cox": 1})
+    receipt.pop("status")
+    _jwrite(path, receipt)
+    result, _, _ = project_run_review_report(run)
+    assert result.status == "incomplete"
+    assert result.missing_inputs == ["terminal_run_receipt"]
 
 
 def test_payload_sha256_deterministic_and_sensitive(tmp_path: Path) -> None:
@@ -462,7 +492,7 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
     assert res.guard_status == "redacted"
     assert res.evidence_counts["cohort_status"] == "suppressed"
     flow_ns = [r["n"] for r in res.evidence_counts["cohort_flow"]]
-    assert flow_ns == [40, "suppressed", "<10"]
+    assert flow_ns == ["suppressed", "suppressed", "<10"]
     assert res.evidence_counts["estimates"][0]["events"] == "<10"
     html_txt = Path(res.html_path or "").read_text(encoding="utf-8")
     assert "size | 35" not in html_txt
@@ -510,6 +540,17 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
             "synthetic_individual",
             {"question": "One individual received a synthetic intervention."},
         ),
+        (
+            "archive_basename",
+            {"question": "Input archive synthetic-cohort.7z was staged."},
+        ),
+        ("marker_variant", {"question": "Compare against run_beta"}),
+        (
+            "worded_measurement",
+            {"question": "The participant weighs sixty-three kilograms."},
+        ),
+        ("extensionless_path", {"question": "Use the cohort/archive folder"}),
+        ("unicode_domain", {"question": "Reference example.测试"}),
         ("bool_count", {"cohort_flow": [{"step": "bad", "n": True}]}),
         (
             "pass2_advisory_leak",
@@ -523,18 +564,35 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
         ),
     ],
 )
-def test_real_guard_blocks_leaks_fail_closed(
+def test_structured_projection_omits_free_text(
     tmp_path: Path, label: str, kwargs: dict[str, Any]
 ) -> None:
     run_dir = _make_run(tmp_path / f"leak_{label}", **kwargs)
     out_dir = tmp_path / f"out_{label}"
     res = write_run_review_report(run_dir, out_dir, render_pdf=False)
-    assert res.status == "guard_blocked"
-    assert res.guard_status == "blocked"
-    assert res.pdf_unavailable == "guard_blocked"
-    assert res.html_path is None
-    assert res.pdf_path is None
-    assert not out_dir.exists()
+    incomplete = label in ("bool_count", "pass2_advisory_leak")
+    assert res.status == ("incomplete" if incomplete else "complete")
+    assert res.pdf_unavailable == "pdf_disabled"
+    assert res.pdf_path is None and res.html_path is not None
+    page = Path(res.html_path).read_text()
+    assert "Run review report" in page
+    if question := kwargs.get("question"):
+        assert question not in page
+    assert all(
+        token not in page
+        for token in (
+            "cohort/archive",
+            "cohort or archive",
+            "subject_id",
+            "7z",
+            "example.",
+            "run_beta",
+        )
+    )
+    if incomplete:
+        assert res.corrupt_inputs == [
+            "result_tables" if label == "bool_count" else "advisory_review"
+        ]
 
 
 def test_pdf_unavailable_fallbacks(
@@ -542,56 +600,36 @@ def test_pdf_unavailable_fallbacks(
 ) -> None:
     run_dir = _make_run(tmp_path / "pdf_fallback")
 
-    monkeypatch.setattr(
-        mod,
-        "render_pdf_for_run",
-        lambda **_kw: PDFRenderResult(
-            pdf_path=None,
-            log_path=None,
-            receipt_path=None,
-            engine=None,
-            success=False,
-            notes=["no_tex_engine"],
-        ),
-    )
+    def missing(_page):
+        raise ImportError("synthetic renderer unavailable")
+
+    monkeypatch.setattr(mod, "_render_html_pdf", missing)
     r_no_tex = write_run_review_report(run_dir, tmp_path / "out_notex")
     assert r_no_tex.status == "complete"
     assert r_no_tex.html_path is not None and Path(r_no_tex.html_path).is_file()
     assert r_no_tex.pdf_path is None
-    assert r_no_tex.pdf_unavailable == "no_tex_engine"
+    assert r_no_tex.pdf_unavailable == "pdf_render_failed"
     stale = tmp_path / "out_notex/review_report.pdf"
     stale.write_bytes(b"%PDF-previous")
     assert (
         write_run_review_report(run_dir, stale.parent).pdf_unavailable
-        == "no_tex_engine"
+        == "pdf_render_failed"
     )
     assert not stale.exists()
 
-    monkeypatch.setattr(
-        mod,
-        "render_pdf_for_run",
-        lambda **_kw: PDFRenderResult(
-            pdf_path=None,
-            log_path=None,
-            receipt_path=None,
-            engine="pdflatex",
-            success=False,
-            notes=["compile_error"],
-        ),
-    )
-    r_fail = write_run_review_report(run_dir, tmp_path / "out_fail")
-    assert r_fail.html_path is not None and Path(r_fail.html_path).is_file()
-    assert r_fail.pdf_path is None
-    assert r_fail.pdf_unavailable == "pdf_render_failed"
+    for failure in (
+        OSError("synthetic render failure"),
+        RuntimeError("synthetic renderer error"),
+    ):
 
-    def _boom(**_kw: Any) -> PDFRenderResult:
-        raise subprocess.SubprocessError("tex boom")
+        def broken(_page):
+            raise failure
 
-    monkeypatch.setattr(mod, "render_pdf_for_run", _boom)
-    r_exc = write_run_review_report(run_dir, tmp_path / "out_exc")
-    assert r_exc.html_path is not None and Path(r_exc.html_path).is_file()
-    assert r_exc.pdf_path is None
-    assert r_exc.pdf_unavailable == "pdf_render_failed"
+        monkeypatch.setattr(mod, "_render_html_pdf", broken)
+        result = write_run_review_report(run_dir, tmp_path / "out_fail")
+        assert result.html_path is not None and Path(result.html_path).is_file()
+        assert result.pdf_path is None
+        assert result.pdf_unavailable == "pdf_render_failed"
 
 
 @pytest.mark.parametrize("denominator", [None, 45, 50])
@@ -609,20 +647,29 @@ def test_cohort_attrition_protects_subtraction(
             {"step": "eligible cohort unchanged", "n": 40},
             {"step": "follow-up cohort", "n": 20, "excluded": 20},
         ],
+        estimates=[{"label": "eligible cohort", "n": 40, "events": 20}],
     )
     receipt = run / "work/receipts/run_receipt.json"
     obj = json.loads(receipt.read_text())
     obj["engine_config"]["round_to"] = 1
     _jwrite(receipt, obj)
+    tables = run / "work/results/result_tables.json"
+    data = json.loads(tables.read_text())
+    data["tables"] = [
+        {
+            "id": "synthetic subgroup table",
+            "title": "Synthetic eligible subgroups",
+            "columns": ["label", "n"],
+            "rows": [["synthetic eligible subgroup", 40.0]],
+        }
+    ]
     if denominator == 50:
-        tables = run / "work/results/result_tables.json"
-        data = json.loads(tables.read_text())
         data["cohort_flow"][0]["n"] = 50
         data["cohort_flow"][1]["excluded"] = None
         data["missing_reasons"] = {
             "cohort_flow.eligible cohort.excluded": {"code": "privacy_suppressed"}
         }
-        _jwrite(tables, data)
+    _jwrite(tables, data)
     res, plain, page = project_run_review_report(run)
     assert res.status == "complete"
     assert res.guard_status == "redacted"
@@ -631,6 +678,13 @@ def test_cohort_attrition_protects_subtraction(
     assert second["n"] == unchanged["n"] == third["excluded"] == "suppressed"
     assert second["excluded"] == ("suppressed" if denominator == 50 else "<10")
     assert "size | 40" not in plain + page
+    assert res.evidence_counts["estimates"][0]["n"] == "suppressed"
+    assert res.evidence_counts["subgroups"][0]["n"] == "suppressed"
+    if denominator == 45:
+        pymupdf = pytest.importorskip("pymupdf")
+        written = write_run_review_report(run, tmp_path / "report")
+        with pymupdf.open(written.pdf_path) as pdf:
+            assert "size | 40" not in "".join(p.get_text() for p in pdf)
 
 
 @pytest.mark.parametrize(
@@ -645,9 +699,21 @@ def test_cohort_attrition_protects_subtraction(
         ),
         ("run_receipt", "tools_called", [{"tool": "", "guard_status": "passed"}]),
         ("run_receipt", "status", "running"),
+        ("run_receipt", "status", "failed"),
+        ("run_receipt", "ended", None),
+        ("run_receipt", "ended", False),
+        ("run_receipt", "ended", "2026-11-01"),
+        ("run_receipt", "started", "2026-11-01T13:00:00+00:00"),
+        ("run_receipt", "confirmations", {"point": "study_design"}),
+        (
+            "run_receipt",
+            "confirmations",
+            [{"point": "study_design", "confirmed_by": 1}],
+        ),
         ("run_receipt", "stop_reason", "wall_clock"),
         ("discovery", None, None),
         ("result_tables", "estimates", "not a list"),
+        ("result_tables", "estimates", [{"label": False, "measure": 123, "n": 40}]),
         ("deliverables", "analysis_status", False),
         ("deliverables", "endpoints", {"delivered": ["primary"], "open": ["primary"]}),
         ("frozen_spec", "estimand", {"measure": False}),
@@ -684,7 +750,7 @@ def test_malformed_run_inputs_are_typed(tmp_path, record, field, value):
     assert res.status == "incomplete"
     if record == "discovery":
         assert res.missing_inputs == ["discovery"]
-    elif field in ("status", "stop_reason"):
+    elif field in ("status", "stop_reason", "ended", "started"):
         assert res.missing_inputs == ["terminal_run_receipt"]
     else:
         assert record in res.corrupt_inputs
@@ -709,60 +775,91 @@ def test_manifest_only_projects_artifact_categories(tmp_path: Path) -> None:
             ],
         },
     )
+    receipt = run / "work/receipts/deliverables.json"
+    manifest = json.loads(receipt.read_text())
+    manifest["endpoints"] = {
+        "delivered": ["primary"],
+        "open": ["synthetic-extra-endpoint"],
+    }
+    _jwrite(receipt, manifest)
     res, plain, page = project_run_review_report(run)
+    assert res.gates["endpoints"] == {"primary": "delivered"}
+    assert res.gates["other_endpoints"] == ["open"]
+    assert "synthetic-extra-endpoint" not in plain + page
     assert res.status == "complete"
     assert res.deliverables == [{"category": "results"}]
     assert not any(s in plain + page for s in ("private", ".csv", "example.test"))
-    assert "enoxaparin or nadroparin" in plain and "IABP or LVAD" in page
+    assert question not in plain + page
+    assert "nadroparin" not in plain + page and "LVAD" not in plain + page
 
 
-def test_real_pdf_is_guarded_and_metadata_is_stripped(tmp_path, monkeypatch):
+@pytest.mark.parametrize(
+    "extra", ["document_metadata", "image_xmp", "outline", "attachment", "text"]
+)
+def test_pdf_only_publishes_canonical_text_and_strips_document_metadata(
+    tmp_path, monkeypatch, extra
+):
     pymupdf = pytest.importorskip("pymupdf")
-    if not any(shutil.which(engine) for engine in ("xelatex", "pdflatex")):
-        pytest.skip("A local TeX engine is required for the rendered artifact probe.")
     run = _make_run(tmp_path / "synthetic")
     dest = tmp_path / "out"
     res = write_run_review_report(run, dest)
     assert res.pdf_unavailable is None and res.pdf_path is not None
+    source = Path(res.html_path).read_text()
     with pymupdf.open(res.pdf_path) as clean:
         assert res.payload_sha256 in "".join(page.get_text() for page in clean)
         assert not clean.metadata["producer"]
         assert not clean.metadata["creationDate"] and not clean.metadata["modDate"]
         assert not clean.get_xml_metadata()
-        page = clean[0]
-        xmp = clean.get_new_xref()
-        clean.update_object(xmp, "<</Type/Metadata/Subtype/XML>>")
-        clean.update_stream(xmp, b"<canary>Subgroup had n=5 patients</canary>")
-        clean.xref_set_key(page.xref, "Metadata", f"{xmp} 0 R")
-        page.add_file_annot((20, 20), b"Subgroup had n=5 patients", "synthetic.txt")
-        raw = clean.tobytes()
-        clean.set_toc([[1, "Subgroup had n=5 patients", 1]])
-        unsafe_outline = clean.tobytes()
+        assert not clean[0].get_images()
+        if extra == "document_metadata":
+            clean.set_metadata(
+                {"producer": "Synthetic producer", "creationDate": "D:20260101000000"}
+            )
+            clean.set_xml_metadata("<canary>Subgroup had n=5 patients</canary>")
+        elif extra == "image_xmp":
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 2, 2), False)
+            pix.clear_with(255)
+            image = clean[0].insert_image(pymupdf.Rect(1, 1, 3, 3), pixmap=pix)
+            xmp = clean.get_new_xref()
+            clean.update_object(xmp, "<</Type/Metadata/Subtype/XML>>")
+            clean.update_stream(xmp, b"<canary>Subgroup had n=5 patients</canary>")
+            clean.xref_set_key(image, "Metadata", f"{xmp} 0 R")
+        elif extra == "outline":
+            clean.set_toc([[1, "Subgroup had n=5 patients", 1]])
+        elif extra == "attachment":
+            clean[0].add_file_annot(
+                (20, 20), b"Subgroup had n=5 patients", "synthetic.txt"
+            )
+        else:
+            clean[0].insert_text((20, 20), "Subgroup had n=5 patients")
+        modified = clean.tobytes()
 
-    def render_with_unsafe_outline(*, tex_path):
-        pdf = tex_path.with_suffix(".pdf")
-        pdf.write_bytes(raw)
-        return PDFRenderResult(pdf, None, None, "synthetic", True, [])
+    def render(page):
+        assert page == source
+        return modified
 
-    monkeypatch.setattr(mod, "render_pdf_for_run", render_with_unsafe_outline)
-    sanitised = write_run_review_report(run, dest)
-    with pymupdf.open(sanitised.pdf_path) as clean:
-        assert clean.xref_get_key(clean[0].xref, "Metadata")[0] == "null"
-        assert clean[0].first_annot is None
-    raw = unsafe_outline
-    blocked = write_run_review_report(run, dest)
-    assert blocked.pdf_unavailable == "guard_blocked"
-    assert blocked.pdf_path is None and not Path(res.pdf_path).exists()
-    assert blocked.html_path is not None and Path(blocked.html_path).is_file()
+    monkeypatch.setattr(mod, "_render_html_pdf", render)
+    result = write_run_review_report(run, dest)
+    assert result.html_path is not None and Path(result.html_path).read_text() == source
+    if extra == "document_metadata":
+        assert result.pdf_unavailable is None
+        assert Path(result.pdf_path).read_bytes() == mod._typeset_pdf(source)
+    else:
+        assert result.pdf_unavailable == "guard_blocked"
+        assert result.pdf_path is None and not Path(res.pdf_path).exists()
 
 
-def test_pdf_unicode_is_typed_and_html_preserves_text(tmp_path):
+def test_untrusted_unicode_is_absent_from_both_artifacts(tmp_path):
+    pymupdf = pytest.importorskip("pymupdf")
     question = "比较合成队列的汇总结果"
     run = _make_run(tmp_path / "synthetic", question=question)
     res = write_run_review_report(run, tmp_path / "out")
     assert res.status == "complete"
-    assert res.pdf_unavailable == "pdf_unsupported_text"
-    assert res.pdf_path is None and question in Path(res.html_path).read_text()
+    assert res.pdf_unavailable is None
+    assert question not in Path(res.html_path).read_text()
+    with pymupdf.open(res.pdf_path) as clean:
+        assert question not in "".join(page.get_text() for page in clean)
+        assert res.payload_sha256 in clean[0].get_text()
 
 
 def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
@@ -789,7 +886,7 @@ def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
     assert miss.returncode == 2
     assert "run_dir" in json.loads(miss.stdout)["missing_inputs"]
 
-    leak = _make_run(tmp_path / "cli_leak", question="Leak subject_id=987654")
+    leak = _make_run(tmp_path / "cli_leak", min_cell=False)
     blk = subprocess.run(
         [
             sys.executable,

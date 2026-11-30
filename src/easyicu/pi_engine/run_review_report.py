@@ -5,52 +5,44 @@ import json
 import os
 import re
 import stat
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
-from subprocess import SubprocessError
-from tempfile import TemporaryDirectory
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from easyicu.research_agent.authority import filesystem
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
-from easyicu.research_agent.reporting.latex import _escape_latex
-from easyicu.research_agent.reporting.pdf_render import render_pdf_for_run
 from easyicu.runtime.platform_compat import lock_exclusive, secure_directory_tree
 
 from . import guard
 from .contracts import EngineConfig, ToolContext
+from .registry import all_tools
 from .tools_results import AdvisoryReview, _ENDPOINT_STATES, _open_artifact
 
 _COUNT_LABELS = {"n": "size", "excluded": "removed", "events": "tally"}
-_UNSAFE = re.compile(
-    r"[/\\]|%[\da-f]{2}|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b|(?<![\w.])\.[a-z_][\w-]*|\b(?-i:[A-Z]):\S"
-    r"|\b(?:mailto|file|https?|ftp):|\brun(?:-(?!to-run\b)|_(?:id[-_: =]+|(?=\w*\d))|\s+(?:id|identifier)\s*[:=])\w+"
-    r"|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b"
-    r"|\b(?:one|an?|single|this|that)\s+(?:\w+[- ]+){0,2}(?:patient|person|individual|subject|participant|woman|man|child|infant|stay|record|row)\b(?!\s+per\b)"
-    r"|\b(?:patient|person|individual|subject|participant|woman|man|child|infant)\s+(?:weighed|measured|had|was|received|presented)\b"
-    r"|\b\d{1,3}[- ]year[- ]old\b|\b(?:approved|authorized|validated|ready|safe|certified|recommended)\s+(?:for\s+(?:clinical|bedside|patient|publication)|to\s+(?:treat|prescribe|diagnose))\b"
-    r"|\bclinically\s+(?:approved|validated|authorized|certified)\b|\b(?:has|received|granted|obtained)\s+(?:clinical|bedside|publication)\s+(?:approval|authorization|clearance)\b",
-    re.I,
-)
-_WORD_PAIR = re.compile(
-    rf"(?<![\w./-])(?!(?i:data|home|tmp|private|exports?|inputs?|results?|fixtures?)/){guard._WORD_LIST.pattern}(?![\w/-]|\.(?=\w))"
+_ENDPOINT_KEYS = ("primary", "secondary", "primary-outcome", "secondary-outcome")
+_ALLOWED = dict(
+    kind=("confirmatory", "discovery", "descriptive"),
+    measure=("risk difference", "OR", "RR", "HR", "RD", "proportion", "rate", "RMST"),
+    point=("data_source", "study_design", "export", "custom"),
+    confirmed_by=("system", "user"),
+    mode=("headless_auto_accept", "rpc", "interactive", "tui", "print"),
+    guard_status=("passed", "redacted", "blocked"),
+    analysis_status="complete completed completed_not_estimable not_completed".split(),
 )
 _PUBLIC = {"manuscript", "deliverables", "results", "figures", "code", "receipts"}
 _ENDPOINTS = TypeAdapter(dict[str, list[str]])
 _SKIP = frozenset({"html_path", "pdf_path", "pdf_unavailable"})
 _NOTE = "Engineering validation only. Clinical and publication authority are withheld."
-_TEX = r"\documentclass{article}\usepackage[T1]{fontenc}\begin{document}\pagestyle{empty}\raggedright\hyphenpenalty=10000 "
 _CSS = "body{margin:0;background:#f5f3ec;color:#17211d;font:15px/1.5 sans-serif}main{max-width:960px;margin:0 auto;padding:24px;background:#fffdf8}header{padding:16px;border-radius:8px;background:#143a34;color:#fff}.meta{font:12px monospace;color:#cde8e1}section{margin:14px 0;padding-top:8px;border-top:1px solid #d8d4c8}footer{margin-top:16px;padding:10px;background:#edf0ea;font-size:12px}"
 
 
 class PDFUnavailable(str, Enum):
-    NO_TEX = "no_tex_engine"
     FAILED = "pdf_render_failed"
     DISABLED = "pdf_disabled"
     BLOCKED = "guard_blocked"
-    UNSUPPORTED_TEXT = "pdf_unsupported_text"
     INVALID_DIR = "invalid_out_dir"
     WRITE_FAILED = "write_failed"
 
@@ -97,15 +89,6 @@ def _load(base: Path, rel: str, jl: bool = False) -> tuple[Any, bytes | None, st
         return None, raw, "corrupt"
 
 
-def _unsafe(lines, floor=10, run_ids=()):
-    return guard.scan_text_lines(lines, min_cell=floor) or any(
-        _UNSAFE.search(line)
-        or not guard.safe_text(line)
-        or any(t.rstrip(".") in run_ids for t in re.findall(r"[\w.-]+", line))
-        for line in lines
-    )
-
-
 def _render(res: RunReviewReportResult, *, checking=False) -> tuple[str, str]:
     def fmt(v):
         if isinstance(v, list):
@@ -148,20 +131,24 @@ def project_run_review_report(
         work = root / "work"
     miss, corr, bindings = ([] if root else ["run_dir"]), [], {}
 
+    tools_allowed = "unknown_tool questionnaire subagent".split()
+    tools_allowed.extend(t.name for t in all_tools(EngineConfig()))
+
+    allowed = dict(_ALLOWED, tool=tools_allowed)
+
     def fields(record, names):
         return {
-            k: _WORD_PAIR.sub(lambda m: m[0].replace("/", " or "), " ".join(v.split()))
-            for k in names.split()
-            if isinstance(v := record.get(k), str)
+            k: v for k in names.split() if (v := record.get(k)) in allowed.get(k, ())
         }
 
     def records(value, names):
-        return [fields(r, names) for r in rows(value)]
+        return [fields(r, names) for r in rows(value, "run_receipt")]
 
-    def rows(value):
-        return [
-            r for r in (value if isinstance(value, list) else []) if isinstance(r, dict)
-        ]
+    def rows(value, label="result_tables"):
+        if isinstance(value, list) and all(isinstance(r, dict) for r in value):
+            return value
+        corr.append(label)
+        return []
 
     def get(rel, key="", *, digest=""):
         if root is None:
@@ -188,6 +175,10 @@ def project_run_review_report(
         return int(value) if type(value) is float and value.is_integer() else value
 
     def counts(items, labels, key):
+        if any(
+            not isinstance(r.get(k, ""), str) for r in items for k in labels.split()
+        ):
+            corr.append("result_tables")
         return [
             dict(fields(item, labels), **{k: count(item.get(k)) for k in ("n", key)})
             for item in items
@@ -216,43 +207,51 @@ def project_run_review_report(
         spec = get(name, "method", digest=sha) if isinstance(sha, str) and sha else None
         if spec and spec.get("idea_id") == idea and isinstance(spec["method"], dict):
             design = fields(spec["method"], "tool")
-            design.update(fields(spec, "question kind discovery_db"))
+            design.update(fields(spec, "kind"))
             if isinstance(estimand := spec.get("estimand"), dict):
                 labels = "population_summary contrast measure intercurrent"
-                summary = fields(estimand, labels)
-                if all(summary.get(key) for key in labels.split()):
-                    design["estimand"] = summary
+                if all(isinstance(estimand.get(k), str) for k in labels.split()):
+                    design["estimand"] = fields(estimand, "measure")
             if design.get("tool") and (estimand is None or "estimand" in design):
-                specs.append(dict(idea=idea, **design))
+                specs.append(design)
             else:
                 corr.append("frozen_spec")
         elif spec or not isinstance(sha, str) or not sha:
             corr.append("frozen_spec")
     tools = rec.get("tools_called")
-    steps = records(tools, "tool guard_status")
+    steps = records(tools, "tool guard_status") if isinstance(tools, list) else []
     guards = {"passed", "redacted", "blocked"}
     steps = [s for s in steps if s.get("tool") and s.get("guard_status") in guards]
-    steps.extend(dict(tool=k, calls=v) for k, v in counters(tools).items())
+    steps.extend(
+        dict(tool=k, calls=v) for k, v in counters(tools).items() if k in tools_allowed
+    )
     if rec and (not isinstance(tools, (dict, list)) or len(steps) != len(tools)):
         corr.append("run_receipt")
     terminal = rec.get("status", "running" if isinstance(tools, list) else "done")
+    if isinstance(tools, list) or rec.keys() & {"job_id", "started", "ended"}:
+        try:
+            ended = datetime.fromisoformat(rec["ended"])
+            started = datetime.fromisoformat(rec.get("started", rec["ended"]))
+            if ended.tzinfo is None or ended < started or not isinstance(tools, list):
+                terminal = "running"
+        except (KeyError, TypeError, ValueError):
+            terminal = "running"
     if terminal != "done" or rec.get("stop_reason"):
         miss.append("terminal_run_receipt")
     frozen = [s for s in steps if s.get("tool") == "pe_spec_freeze"]
     if not specs and any(s.get("guard_status") != "blocked" for s in frozen):
         miss.append("discovery")
-    paths = (row.get("path") for row in rows(dlv.get("files", rec.get("deliverables"))))
+    manifest = rows(dlv.get("files", rec.get("deliverables", [])), "deliverables")
+    paths = (row.get("path") for row in manifest)
     categories = {p.partition("/")[0] for p in paths if isinstance(p, str)}
     delivs = [dict(category=category) for category in sorted(categories & _PUBLIC)]
-    rd = res_doc or {}
+    rd = res_doc if res_doc is not None else {"cohort_flow": [], "estimates": []}
     fl = rows(rd.get("cohort_flow"))
-    adv = fields(adv_d, "aggregated_recommendation") if adv_d else None
-    if adv is not None:
-        adv["critiques"] = records(adv_d.get("critiques"), "reviewer recommendation")
-        if not guard.safe_text(adv.get("aggregated_recommendation", "")):
-            return _blocked()
+    adv = None
+    if adv_d:
         try:
             AdvisoryReview.model_validate({"advisory_only": None, **adv_d}, strict=True)
+            adv = {"aggregated_recommendation": adv_d["aggregated_recommendation"]}
         except ValidationError:
             corr.append("advisory_review")
             adv = None
@@ -266,22 +265,29 @@ def project_run_review_report(
     floor, step = max(10, *policy[:2]), policy[2]
     cfg = EngineConfig(engine="pi", min_cell=floor, round_to=step)
     ctx = ToolContext("review", "review", work, {}, cfg, work / "guard_log.jsonl")
-    raw_flow = rd.get("cohort_flow")
+    raw_flow = res_doc.get("cohort_flow") if res_doc is not None else None
     cstat = "present" if fl else "empty" if raw_flow == [] else "missing"
-    if res_doc is not None and raw_flow != fl:
-        corr.append("result_tables")
-    if res_doc is not None and rd.get("estimates") != rows(rd.get("estimates")):
-        corr.append("result_tables")
-    clinical = fields(rd, "database question")
-    clinical.update(
+    subgroups = rows(rd.get("subgroups", []))
+    for table in rows(rd.get("tables", [])):
+        try:
+            if "n" in (columns := table["columns"]):
+                subgroups.extend(
+                    dict(zip(columns, row, strict=True)) for row in table["rows"]
+                )
+        except (KeyError, TypeError, ValueError):
+            corr.append("result_tables")
+    clinical = dict(
         cohort_status=cstat,
         cohort_flow=counts(fl, "step name", "excluded"),
         estimates=counts(rows(rd.get("estimates")), "label measure", "events"),
+        subgroups=counts(subgroups, "label measure", "events"),
     )
     env = dict(status="ok", summary="Review.", data=clinical, files=[])
     guarded, status = guard.guard_output(env, ctx)
     if status == "blocked":
-        return _blocked()
+        corr.append("result_tables")
+        guarded, status = {"data": dict.fromkeys(clinical, [])}, "redacted"
+        guarded["data"]["cohort_status"] = "missing"
     evidence = guarded["data"]
     reasons = rd.get("missing_reasons")
     reasons = reasons if isinstance(reasons, dict) else {}
@@ -301,13 +307,25 @@ def project_run_review_report(
         if (hidden or hidden_n) and type(safe["excluded"]) is int:
             safe["excluded"] = "suppressed"
         previous, hidden = n, hidden_n
+    pairs = [
+        pair
+        for section in ("cohort_flow", "estimates", "subgroups")
+        for pair in zip(clinical[section], evidence[section])
+    ]
+    cells = [(r[k], s, k) for r, s in pairs for k in r.keys() & _COUNT_LABELS.keys()]
+    hidden_values = {v for v, row, k in cells if isinstance(row[k], str)}
+    hidden_rounded = {guard._count(n, floor, step) for n in hidden_values}
+    for _, row, key in cells:
+        if type(row[key]) is int and row[key] in hidden_rounded:
+            row[key], status = "suppressed", "redacted"
     if any(isinstance(r.get("n"), str) for r in evidence["cohort_flow"]):
         evidence["cohort_status"] = "suppressed"
     plan = {"specs": specs}
-    confirms = rec.get("confirmations")
-    plan["confirmations"] = records(confirms, "point confirmed_by mode confirm_point")
-    plan["review_rounds"] = records(rec.get("review_rounds"), "role action")
-    gates = fields(dlv, "analysis_status reason")
+    confirms = rec.get("confirmations", [])
+    plan["confirmations"] = records(confirms, "point confirmed_by mode")
+    if any(len(r) != 3 for r in plan["confirmations"]):
+        corr.append("run_receipt")
+    gates = fields(dlv, "analysis_status")
     if dlv and not gates.get("analysis_status"):
         corr.append("deliverables")
     try:
@@ -316,13 +334,12 @@ def project_run_review_report(
         invalid = groups.keys() - _ENDPOINT_STATES or "" in outcomes
         if invalid or len(outcomes) != sum(map(len, groups.values())):
             raise ValueError
-        gates["endpoints"] = outcomes
+        gates["endpoints"] = {e: outcomes[e] for e in _ENDPOINT_KEYS if e in outcomes}
+        other = outcomes.keys() - _ENDPOINT_KEYS
+        gates["other_endpoints"] = [outcomes[e] for e in sorted(other)]
     except ValueError:
         corr.append("deliverables")
-    gates["guard_summary"] = counters(rec.get("guard_summary"))
-    gates["validator_findings"] = records(
-        rec.get("validator_findings"), "severity code message"
-    )
+
     gates["authority_withheld"] = True
     res = RunReviewReportResult(
         missing_inputs=sorted(set(miss)),
@@ -340,8 +357,7 @@ def project_run_review_report(
     lines = plain.splitlines()
     env["data"] = dict(report_text=lines, report_html=page.splitlines())
     _, decision = guard.guard_output(env, ctx)
-    run_ids = {v for key in ("run_id", "job_id") if isinstance(v := rec.get(key), str)}
-    if decision != "passed" or _unsafe(lines, floor, run_ids):
+    if decision != "passed" or guard.scan_text_lines(lines, min_cell=floor):
         return _blocked()
     payload = res.model_dump(exclude=_SKIP | {"payload_sha256"})
     try:
@@ -357,22 +373,38 @@ def _blocked() -> tuple[RunReviewReportResult, str, str]:
     return res.model_copy(update={"pdf_unavailable": PDFUnavailable.BLOCKED}), "", ""
 
 
-def _guard_pdf(raw: bytes, plain: str, digest: str) -> bytes | None:
+def _typeset_pdf(page: str) -> bytes:
+    import pymupdf
+
+    visible = re.findall(r'<(?:h[12]|li|strong|div class="meta")>([^<]*)</', page)
+    lines = list(map(html.unescape, visible))
+    with pymupdf.open() as doc:
+        for start in range(0, len(lines), 35):
+            p = doc.new_page(width=842, height=595)
+            p.insert_text((40, 48), lines[start : start + 35], fontname="cour")
+        return doc.tobytes(no_new_id=True, garbage=4)
+
+
+_render_html_pdf = _typeset_pdf
+
+
+def _guard_pdf(raw: bytes, page: str, digest: str) -> bytes | None:
     try:
         import pymupdf
 
-        with pymupdf.open(stream=raw, filetype="pdf") as pdf, pymupdf.open() as doc:
+        with pymupdf.open(stream=raw, filetype="pdf") as pdf:
             if pdf.is_repaired or pdf.needs_pass:
                 return None
-            if pdf.get_toc() or pdf.embfile_count():
-                return None
-            doc.insert_pdf(pdf, links=False, annots=False, widgets=False)
-            extracted = "".join(p.get_text() for p in doc)
-            if "".join(extracted.split()) != "".join(plain.split()):
-                return None
+            pdf.set_metadata({})
+            pdf.del_xml_metadata()
+            pdf.xref_set_key(-1, "ID", "null")
+            clean = pdf.tobytes(garbage=4, no_new_id=True)
+        if clean != _typeset_pdf(page):
+            return None
+        with pymupdf.open(stream=clean, filetype="pdf") as doc:
             text = "\n".join(guard._pdf_lines(doc))
             lines = re.sub(rf"\b{digest}\b", "digest", text).splitlines()
-            return None if _unsafe(lines) else doc.tobytes(garbage=4)
+            return None if guard.scan_text_lines(lines) else clean
     except Exception:
         return None  # An uninspectable PDF is unavailable.
 
@@ -382,7 +414,7 @@ def write_run_review_report(
 ) -> RunReviewReportResult:
     """Project a finished pi run and write ``review_report.html`` + ``review_report.pdf``."""
 
-    res, plain, page = project_run_review_report(run_dir)
+    res, _, page = project_run_review_report(run_dir)
     if not page:
         return res
     html_name, pdf_name = "review_report.html", "review_report.pdf"
@@ -408,27 +440,15 @@ def write_run_review_report(
             out.replace_bytes(html_name, page.encode())
             res = res.model_copy(update={"html_path": str(dest / html_name)})
             reason = PDFUnavailable.DISABLED
-            if render_pdf and not plain.isascii():
-                reason = PDFUnavailable.UNSUPPORTED_TEXT
-            elif render_pdf:
+            if render_pdf:
                 reason = PDFUnavailable.FAILED
-                with TemporaryDirectory(prefix=".review-", dir=dest) as scratch:
-                    tex = Path(scratch) / "review_report.tex"
-                    body = "\n".join(
-                        _escape_latex(line) + r"\par" for line in plain.splitlines()
-                    )
-                    tex.write_text(_TEX + body + r"\end{document}", encoding="utf-8")
-                    pdf = render_pdf_for_run(tex_path=tex)
-                    if pdf.success and pdf.pdf_path is not None:
-                        reason = PDFUnavailable.BLOCKED
-                        data = pdf.pdf_path.read_bytes()
-                        if raw := _guard_pdf(data, plain, res.payload_sha256):
-                            out.replace_bytes(pdf_name, raw)
-                            pdf_path = str(dest / pdf_name)
-                            return res.model_copy(update={"pdf_path": pdf_path})
-                    elif pdf.engine is None:
-                        reason = PDFUnavailable.NO_TEX
-    except (OSError, filesystem.AuthorityFilesystemError, ValueError, SubprocessError):
+                data = _render_html_pdf(page)
+                reason = PDFUnavailable.BLOCKED
+                if raw := _guard_pdf(data, page, res.payload_sha256):
+                    out.replace_bytes(pdf_name, raw)
+                    pdf_path = str(dest / pdf_name)
+                    return res.model_copy(update={"pdf_path": pdf_path})
+    except (ImportError, OSError, ValueError, RuntimeError):
         if not res.html_path:
             res = res.model_copy(update={"status": "partial"})
     return res.model_copy(update={"pdf_unavailable": reason})
