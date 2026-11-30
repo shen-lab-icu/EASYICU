@@ -17,6 +17,7 @@ TIMEOUT = "[data-guided-startup-failed=guided_startup_timeout]"
 FAILED = "[data-guided-startup-failed=guided_startup_request_failed]"
 NOTICE = "[data-gpi-restore-notice]"
 COMPOSER = "[data-gpi-input]"
+OPEN_FAILURES = {"malformed-open", "missing-folder", "open-503", "open-timeout"}
 ROWS = [{"id": "saved", "title": "Synthetic study", "project_dir": "/synthetic/saved"},
         {"id": "other", "title": "Other study", "project_dir": "/synthetic/other"}]
 
@@ -92,6 +93,7 @@ def restore_server():
     ("missing", "en"), ("missing", "zh"), ("detail", "en"), ("list", "zh"),
     ("slow", "en"), ("capped", "en"), ("stale", "en"), ("invalid-url", "en"),
     ("malformed-open", "en"), ("missing-folder", "en"), ("switch", "en"),
+    ("open-503", "en"), ("open-timeout", "en"),
     ("artifact", "en"), ("evidence", "en"), ("registry", "en"),
     ("hosted", "en"), ("retry-budget", "en"),
 ])
@@ -130,14 +132,21 @@ async def _browser(playwright, url, scenario, lang):
                     await asyncio.sleep(6.5 if scenario == "slow" else 0)
                     rows = [dict(ROWS[1], id=f"p-{i}") for i in range(100)]
                     return await route.fulfill(json={"drafts": [ROWS[0], *rows[1:]] if scenario == "slow" else rows, "count": 101})
-                rows = {"hosted": [], "missing-folder": [{"id": "saved"}]}.get(scenario, ROWS)
+                rows = [] if scenario == "hosted" else ROWS
                 return await route.fulfill(json={"drafts": rows})
             if path == "/api/guided/project/open":
                 if scenario == "missing":
                     return await route.continue_()
                 project = route.request.post_data_json["draft_id"]
-                if scenario in {"malformed-open", "missing-folder"}:
-                    return await route.fulfill(json={"ok": True} if scenario == "malformed-open" else {"ok": False, "blocked": True})
+                if project == "saved" and scenario in OPEN_FAILURES:
+                    if scenario == "open-timeout":
+                        hang.set()
+                        return
+                    if scenario == "open-503":
+                        return await route.fulfill(status=503, json={"detail": "transient"})
+                    if scenario == "missing-folder":
+                        return await route.fulfill(json={"ok": False, "blocked": True, "error": "guided_project_folder_not_found"})
+                    return await route.fulfill(json={"ok": True})
                 return await route.fulfill(json={"ok": True, "session": {
                     "draft_id": project, "project_title": "Synthetic study", "project_dir": "/synthetic/project",
                 }})
@@ -156,7 +165,7 @@ async def _browser(playwright, url, scenario, lang):
                 if scenario == "retry-budget":
                     await asyncio.sleep(4)
                 if scenario != "list" or retry:
-                    rows = [] if scenario == "switch" or (scenario == "stale" and session_lists > 1) else [session]
+                    rows = [] if scenario in OPEN_FAILURES | {"switch"} or (scenario == "stale" and session_lists > 1) else [session]
                     return await route.fulfill(json={"sessions": rows})
             elif path.startswith("/api/copilot/pi/sessions/"):
                 if scenario == "stale":
@@ -194,7 +203,7 @@ async def _browser(playwright, url, scenario, lang):
                 await page.locator("[data-gpi-create]").click()
                 assert await page.locator(COMPOSER).is_enabled()
         else:
-            failed = scenario in {"switch", "malformed-open", "missing-folder", "retry-budget"}
+            failed = scenario in OPEN_FAILURES - {"open-timeout"} | {"switch", "retry-budget"}
             if not failed:
                 await asyncio.wait_for(hang.wait(), timeout=7)
             panel = page.locator(FAILED if failed else TIMEOUT)
@@ -202,11 +211,14 @@ async def _browser(playwright, url, scenario, lang):
             assert await panel.get_by_text("选择/新建项目" if lang == "zh" else "Choose or create a project").is_visible()
             assert await page.evaluate(f"localStorage.getItem({KEY!r})") == (remembered or None)
             assert console and all("Synthetic title" not in line for line in console)
-            if scenario == "switch":
+            if scenario in OPEN_FAILURES | {"switch"}:
                 await panel.get_by_text("Choose or create a project").click()
+                if scenario in OPEN_FAILURES:
+                    assert await page.locator("[data-localdraft]").count() == len(ROWS)
                 await page.locator("[data-localdraft][data-project-id=other]").click()
                 assert await page.locator("[data-gpi-create]").is_enabled()
                 assert await page.locator(".gpi-error").count() == 0
+                assert await page.evaluate(f"localStorage.getItem({KEY!r})") == "other"
             if scenario in {"detail", "list", "registry", "hosted", "retry-budget"}:
                 before = project_lists, session_lists
                 retry = True
