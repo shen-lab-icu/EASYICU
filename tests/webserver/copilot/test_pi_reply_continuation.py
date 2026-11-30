@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from easyicu.webserver.pi_copilot import service as service_module
 from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from easyicu.webserver.pi_copilot.reply_continuation import project_recovery_state, public_state, retry_unstarted_reply, validation_context
+from easyicu.webserver.pi_copilot.resource_lifecycle import WebMemoryAdmission
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.webserver.copilot.pi_copilot_contract_fixtures import study_state as _study_state
 from tests.support.pi_reply_continuation import ContinuationGateway, RetryGateway, setup_service
@@ -22,9 +23,14 @@ study_state = _study_state
 
 
 
-def test_continuation_job_has_no_tool_context_and_keeps_original_failed_replay(tmp_path, study_state):
+def test_continuation_job_has_no_tool_context_and_keeps_original_failed_replay(tmp_path, study_state, monkeypatch):
     service, gateway, session_id = setup_service(tmp_path)
+    monkeypatch.setattr(service, "memory_admission", WebMemoryAdmission())
+    monkeypatch.setattr(service.memory_admission, "status", lambda **_: {"pressure": "soft"})
+    maintenance = []
+    gateway.maintain_sessions = lambda **kwargs: maintenance.append(kwargs)
     submitted = service.continue_reply(session_id, project_id="recovery-project", source_error_entry_id="failed-entry")
+    assert maintenance == [{"exclude_session_id": session_id, "memory_pressure": "soft"}]
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         job = service_module.jobs.MANAGER.get(submitted["job_id"])
@@ -178,7 +184,7 @@ def test_unstarted_retry_reuses_only_original_routine_workspace_permission_and_k
     assert [(t.get("kind"), t["status"]) for t in replay["turns"]] == [(None, "failed"), ("workspace_retry", "done")]
     assert replay["turns"][-1]["source_job_id"] == "original-failed-job"
     assert service._get_record(session_id).last_turn_allowed_actions == ["workspace_write"]
-    assert gateway.calls[-1][0] == "session.retry_failed_turn"
+    assert [method for method, _, _ in gateway.calls[-2:]] == ["session.retry_failed_turn", "session.release"]
 
 
 @pytest.mark.parametrize("drift", ["missing_source", "wrong_assistant", "connection", "cancelled"])

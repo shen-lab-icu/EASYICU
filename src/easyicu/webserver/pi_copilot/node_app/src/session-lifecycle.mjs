@@ -1,6 +1,7 @@
 import { totalmem } from "node:os";
 
 const MIB = 1024 * 1024;
+const TURN_RESERVATION_MS = 60_000;
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
@@ -77,10 +78,20 @@ export class HotSessionLifecycle {
   }) {
     this.sessions = sessions;
     this.activeRequests = activeRequests;
+    this.opening = new Set();
+    this.pins = new Map();
     this.config = config;
     this.now = now;
     this.rssBytes = rssBytes;
     this.suspendedSessions = 0;
+    this._idleTimer = null;
+  }
+
+  startIdleSweep({ intervalMs } = {}) {
+    if (this._idleTimer) clearInterval(this._idleTimer);
+    const n = Number(intervalMs), ms = Number.isFinite(n) && n > 0 ? Math.max(10, Math.floor(n)) : Math.min(60_000, Math.max(1_000, Math.floor(this.config.idleMs / 2)));
+    (this._idleTimer = setInterval(() => this.suspendIdle(), ms)).unref?.();
+    return this._idleTimer;
   }
 
   touch(sessionId) {
@@ -90,9 +101,16 @@ export class HotSessionLifecycle {
   }
 
   _candidates(excludeSessionId = "") {
+    const now = performance.now();
+    const pinned = new Set();
+    for (const [token, lease] of this.pins) {
+      if (lease.expiresAt <= now) this.pins.delete(token);
+      else pinned.add(lease.sessionId);
+    }
     return [...this.sessions.values()]
       .filter((record) => (
         record.externalId !== excludeSessionId
+        && !pinned.has(record.externalId)
         && !this.activeRequests.has(record.externalId)
         && !record.session?.isStreaming
       ))
@@ -128,18 +146,19 @@ export class HotSessionLifecycle {
   enforceHotLimit({ excludeSessionId = "", incoming = 0 } = {}) {
     let suspended = 0;
     for (const record of this._candidates(excludeSessionId)) {
-      if (this.sessions.size + incoming <= this.config.maxOpenSessions) break;
+      if (this.sessions.size + this.opening.size + incoming <= this.config.maxOpenSessions) break;
       if (this.dispose(record.externalId)) suspended += 1;
     }
     return suspended;
   }
 
-  relieveMemoryPressure({ excludeSessionId = "" } = {}) {
+  relieveMemoryPressure({ excludeSessionId = "", pressure = "" } = {}) {
     let suspended = 0;
-    if (this.rssBytes() < this.config.softRssBytes) return suspended;
+    const sig = pressure === "soft" || pressure === "emergency" ? pressure : "";
+    if (!sig && this.rssBytes() < this.config.softRssBytes) return suspended;
     for (const record of this._candidates(excludeSessionId)) {
       if (this.dispose(record.externalId)) suspended += 1;
-      if (this.rssBytes() < this.config.softRssBytes) break;
+      if (sig !== "emergency" && this.rssBytes() < this.config.softRssBytes) break;
     }
     return suspended;
   }
@@ -149,13 +168,36 @@ export class HotSessionLifecycle {
     this.enforceHotLimit({ excludeSessionId, incoming });
     this.relieveMemoryPressure({ excludeSessionId });
     const status = this.status();
-    if (this.sessions.size + incoming > this.config.maxOpenSessions) {
+    if (this.sessions.size + this.opening.size + incoming > this.config.maxOpenSessions) {
       throw sessionCapacityError(status);
     }
     if (status.rss_bytes >= this.config.emergencyRssBytes) {
       throw memoryPressureError(status);
     }
     return status;
+  }
+
+  reserveOpen(sessionId, token) {
+    if (this.opening.has(sessionId)) throw sessionCapacityError(this.status());
+    this.pin(sessionId, token, { incoming: 1 });
+    this.opening.add(sessionId);
+  }
+
+  pin(sessionId, token, { incoming = 0 } = {}) {
+    if (token !== undefined && (typeof token !== "string" || !/^[a-f0-9]{32}$/.test(token)
+        || (this.pins.get(token)?.sessionId ?? sessionId) !== sessionId)) {
+      throw Object.assign(new Error("invalid turn reservation"), { code: "pi_session_reservation_invalid" });
+    }
+    if (incoming) this.admit({ incoming });
+    if (token !== undefined) this.pins.set(token, { sessionId, expiresAt: performance.now() + TURN_RESERVATION_MS });
+  }
+
+  renew(token) {
+    const lease = this.pins.get(token);
+    const now = performance.now();
+    if (!lease || lease.expiresAt <= now) return false;
+    lease.expiresAt = now + TURN_RESERVATION_MS;
+    return true;
   }
 
   status() {
@@ -177,6 +219,7 @@ export class HotSessionLifecycle {
   }
 
   shutdown() {
+    if (this._idleTimer) { clearInterval(this._idleTimer); this._idleTimer = null; }
     for (const sessionId of [...this.sessions.keys()]) {
       this.dispose(sessionId, { force: true, suspension: false });
     }
