@@ -227,9 +227,9 @@ async def _browser(playwright, url, scenario, lang):
                 if scenario in OPEN_FAILURES:
                     assert await page.locator("[data-localdraft]").count() == len(ROWS)
                 await page.locator("[data-localdraft][data-project-id=other]").click()
+                await page.wait_for_function("key => localStorage.getItem(key) === 'other'", arg=KEY, timeout=5000)
                 assert await page.locator("[data-gpi-create]").is_enabled()
                 assert await page.locator(".gpi-error").count() == 0
-                assert await page.evaluate(f"localStorage.getItem({KEY!r})") == "other"
             if scenario in {"detail", "list", "registry", "hosted", "retry-budget"}:
                 before = project_lists, session_lists
                 retry = True

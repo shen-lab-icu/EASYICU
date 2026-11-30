@@ -68,5 +68,9 @@ startup.finish(global.document).then(() => {
   shield.attributes['data-guided-startup-failed'] = 'unchanged';
   settled.fn();
   assert.equal(shield.getAttribute('data-guided-startup-failed'), 'unchanged');
+
+  startup.fail('x');
+  assert.equal(global.EU_GUIDED_STARTUP_FAILURE.code, 'x');
+  assert.deepEqual(errors.at(-1), ['[guided-startup]', 'x', 0, 0]);
   process.stdout.write(JSON.stringify({ render_throw_typed: true, watchdog: true, settled_untouched: true }));
 });

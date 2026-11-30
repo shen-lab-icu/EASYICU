@@ -52,7 +52,8 @@
     clearTimeout(watchdog);
     generation?.controller.abort();
     const name = error && error.name ? String(error.name).slice(0, 40) : '';
-    console.error('[guided-startup]', code, Number.isInteger(error?.status) ? error.status : 0, Math.round(performance.now() - generation.started));
+    const elapsed = generation ? Math.round(performance.now() - generation.started) : 0;
+    console.error('[guided-startup]', code, Number.isInteger(error?.status) ? error.status : 0, elapsed);
     window.EU_GUIDED_STARTUP_FAILURE = Object.freeze({ code, error: name });
     const zh = lang();
     document.querySelectorAll('[data-guided-startup-shield]').forEach((shield) => {

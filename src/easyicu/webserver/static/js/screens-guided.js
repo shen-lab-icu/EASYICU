@@ -1914,20 +1914,11 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     }
     guidedDrafts = { loading: true, error: null, data: guidedDrafts.data || null };
     renderSessions();
-    return window.EU_API.loadGuidedDrafts({ limit: 100 }).then(data => {
+    return window.EU_API.loadGuidedDrafts({ limit: 100 }).then(async data => {
       if (!Array.isArray(data?.drafts)) throw new Error('guided_project_list_invalid');
       guidedDrafts = { loading: false, error: null, data: data };
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
-      return data;
-    }).catch(err => {
-      if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', err);
-      guidedDrafts = { loading: false, error: err.message || String(err), data: null };
-      renderSessions();
-      if (guidedFolderDialogMode) renderGuidedFolderDialog();
-      return null;
-    }).then(data => {
-      if (!data) return null;
       const continuity = window.EU_GUIDED_PROJECT_CONTINUITY;
       const piProjectOwner = window.EasyICU.guidedPi.require('project');
       const requestedId = !selectedGuidedDraft
@@ -1940,7 +1931,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
           : ''
       );
       if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(rememberedId)) return;
-      return window.EU_API.openGuidedProject({ draft_id: rememberedId, context: guidedBackendContext() }).then(result => {
+      await window.EU_API.openGuidedProject({ draft_id: rememberedId, context: guidedBackendContext() }).then(result => {
         if (!result?.ok || result.session?.draft_id !== rememberedId) throw new Error('guided_project_open_invalid');
         selectedGuidedDraft = { id: rememberedId, title: result.session.project_title, project_dir: result.session.project_dir };
         return piProjectShellActive() ? bindProjectToPi(result, selectedGuidedDraft) : restoreGuidedProjectThread(result, selectedGuidedDraft, 'draft');
@@ -1950,9 +1941,14 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
         piProjectOwner.syncLocation(null);
         continuity.forget(rememberedId);
         document.getElementById('gdPiShell')?.insertAdjacentHTML('beforebegin', `<p class="gpi-inline" role="status" data-gpi-restore-notice>${t('The saved project is no longer available.', '之前保存的项目已不可用。')}</p>`);
+      }).catch(err => {
+        if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', err);
       });
     }).catch(err => {
       if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', err);
+      guidedDrafts = { loading: false, error: err.message || String(err), data: null };
+      renderSessions();
+      if (guidedFolderDialogMode) renderGuidedFolderDialog();
       return null;
     });
   }
