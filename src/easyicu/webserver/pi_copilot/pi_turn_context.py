@@ -23,8 +23,13 @@ def _product_skill(ref):
     # Packaged method Skill text; admission already verified the registry digest.
     files = {f["path"]: f["content"] for f in _builtin_package(ref.id)["files"]}
     text = files["SKILL.md"]
-    return dict(skill=ref.id, digest=ref.digest, authority="product_skill",
-                content_sha256=hashlib.sha256(text.encode()).hexdigest(), instructions=text)
+    return dict(
+        skill=ref.id,
+        digest=ref.digest,
+        authority="product_skill",
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        instructions=text,
+    )
 
 
 def _mention(item):
@@ -35,23 +40,39 @@ def _mention(item):
     elif obj["kind"] == "concept":
         row.update(concept_id=obj["concept_id"], definition=obj["definition"])
     elif obj["kind"] == "file":
-        row.update(media_type=obj["media_type"], sha256=obj["sha256"], notice=NOT_FORWARDED)
+        row.update(
+            media_type=obj["media_type"], sha256=obj["sha256"], notice=NOT_FORWARDED
+        )
     else:
         row["notice"] = NOT_FORWARDED
     return row
 
 
+def _slim(rows, key):
+    return [{k: v for k, v in r.items() if k != key} for r in rows]
+
+
 def project_pi_turn_context(refs, mentions):
     skills = [
-        _product_skill(ref) if ref.source == "builtin"
-        else dict(skill=ref.id, digest=ref.digest, authority="user_advisory_only", notice=NOT_FORWARDED)
+        _product_skill(ref)
+        if ref.source == "builtin"
+        else dict(
+            skill=ref.id,
+            digest=ref.digest,
+            authority="user_advisory_only",
+            notice=NOT_FORWARDED,
+        )
         for ref in refs
     ]
-    context = {"attachments": attachment_payload(refs), "mentions": [_mention(m) for m in mentions]}
+    context = {
+        "attachments": attachment_payload(refs),
+        "mentions": [_mention(m) for m in mentions],
+    }
     full = _encode({**context, "skills": skills})
     if len(full.encode()) <= LIMIT:
         return full
-    slim = lambda rows, key: [{k: v for k, v in r.items() if k != key} for r in rows]
-    context["mentions"] = slim(context["mentions"], "definition")
+    context["mentions"] = _slim(context["mentions"], "definition")
     notice = {"code": "turn_context_truncated"}
-    return _encode({**context, "skills": slim(skills, "instructions"), "notice": notice})
+    return _encode(
+        {**context, "skills": _slim(skills, "instructions"), "notice": notice}
+    )
