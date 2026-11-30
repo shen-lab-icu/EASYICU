@@ -61,11 +61,10 @@ def _seed_results(ctx: contracts.ToolContext) -> None:
     assert registry.dispatch("pe_results_record", payload, ctx)["status"] == "ok"
 
 
-def _stub_pdf_render(captured: dict[str, str] | None = None):
+def _stub_pdf_render(captured: dict[str, str]):
     def _fake(**kwargs: Any) -> pdf_render.PDFRenderResult:
         tex_path: Path = kwargs["tex_path"]
-        if captured is not None:
-            captured["tex"] = tex_path.read_text(encoding="utf-8")
+        captured["tex"] = tex_path.read_text(encoding="utf-8")
         out_dir = kwargs.get("output_dir") or tex_path.parent
         pdf_out, log_out = out_dir / "manuscript.pdf", out_dir / "manuscript.log"
         pdf_out.write_bytes(b"%PDF-1.4\n%%EOF\n")
@@ -112,7 +111,6 @@ def test_write_manuscript_renders_latex_via_scaffold_to_latex(
 
 
 def test_workflow_orchestration_and_role_handoff_wiring() -> None:
-    """S3052-014: pi_runner wires research_workflow prompt, agents, and subagent extension."""
     root = Path(__file__).resolve().parents[2]
     runner = (root / "tools/pi_engine/pi_runner.mjs").read_text(encoding="utf-8")
     wf_path = root / "src/easyicu/pi_engine/prompts/research_workflow.md"
@@ -120,9 +118,19 @@ def test_workflow_orchestration_and_role_handoff_wiring() -> None:
     defined = {p.stem for p in (root / "src/easyicu/pi_engine/agents").glob("*.md")}
     roles = {"planner", "reviewer", "analyst", "writer", "auditor"}
     assert (
-        "research_workflow" in runner or "prompts" in runner
-    ) and "subagent" in runner
-    assert roles.issubset(defined) and all(r in workflow for r in roles)
+        "const sub = buildSubagentLoaderConfig();" in runner and wf_path.name in runner
+    )
+    assert "...(sub?.appendSystemPrompt ?? [])" in runner
+    assert roles.issubset(defined)
+    handoffs = [
+        "`planner`:",
+        "`reviewer`:",
+        'agent: "analyst"',
+        'agent: "writer"',
+        'agent: "auditor"',
+    ]
+    positions = [workflow.index(handoff) for handoff in handoffs]
+    assert positions == sorted(positions)
     ext = root / "src/easyicu/pi_engine/extensions/subagent/index.ts"
     assert ext.is_file()
 
