@@ -2,6 +2,27 @@
   "schema_version": "easyicu.release-notes/1",
   "entries": [
     {
+      "version": "0.1.8",
+      "date": "2026-11-30",
+      "changes": [
+        {
+          "code": "chatgpt_sign_in_opens_browser",
+          "zh": "桌面版点「使用 ChatGPT 继续」后，会直接在系统浏览器中打开 OpenAI 登录页；再点一次会重新打开。面板里也显示可复制的登录地址（设备码方式同样显示代码）。",
+          "en": "In the desktop app, \"Continue with ChatGPT\" now opens the OpenAI sign-in page in your system browser; clicking again re-opens it. The panel also shows the sign-in address to copy (and the code for the device-code option)."
+        },
+        {
+          "code": "codex_found_from_chatgpt_app",
+          "zh": "也会使用 ChatGPT 桌面应用自带的 Codex。找不到 Codex 时会提示：安装 codex（npm i -g @openai/codex），或改用「API 连接」填入 API key。",
+          "en": "The Codex bundled with the ChatGPT desktop app is also used. When Codex is not found, the message says to install it (npm i -g @openai/codex) or use an API connection with an API key."
+        },
+        {
+          "code": "use_for_exploration",
+          "zh": "仍是预览版：每个结果都需要您自己核对；不要用于发表或临床决策。",
+          "en": "Still a preview: check every result yourself; do not use it for publication or clinical decisions."
+        }
+      ]
+    },
+    {
       "version": "0.1.7",
       "date": "2026-11-30",
       "changes": [
