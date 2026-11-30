@@ -366,7 +366,7 @@ def test_clock_descriptor_requires_native_projection(synthetic_trial):
 
 
 def test_freeze_keeps_eligibility_and_analysis_windows_separate(synthetic_trial):
-    from easyicu.pi_engine.discovery_safeguards import Spec
+    from easyicu.pi_engine.discovery_safeguards import latest_protocol
     from easyicu.pi_engine.target_trial_binding import recorded_inputs
 
     ctx, _ = synthetic_trial
@@ -376,7 +376,7 @@ def test_freeze_keeps_eligibility_and_analysis_windows_separate(synthetic_trial)
     )
     assert build(ctx, concepts=spec["covariates"])["guard"] == "passed"
     assert freeze(ctx, spec)["status"] == "ok"
-    context, criteria, eligibility = recorded_inputs(Spec.model_validate(spec), ctx)
+    context, criteria, eligibility = recorded_inputs(latest_protocol(ctx), ctx)
     rrt = next(v for v in context["variables"] if v["name"] == "rrt")
     assert rrt["analysis_window"] == "icu_admission[0,3]h"
     assert eligibility["variables"][0]["analysis_window"] == "icu_admission[0,6]h"

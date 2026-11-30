@@ -35,9 +35,9 @@ def is_clock_descriptor(scope, key, item):
     if scope == "columns":
         return ("non_missing" in item and item.keys() <= {"dtype", "non_missing", "is_binary"}
                 and item.get("is_binary", True) is True)
-    return (scope == "variables" and item.get("role") in {"concept", "outcome"}
-            and item.get("source_concept") == source and item.get("unit") == "hours"
-            and item.get("unit_normalization") == "as_recorded")
+    source_ok = item.get("source_concept") in (key, source)
+    units = item.get("unit", "hours"), item.get("unit_normalization", "as_recorded")
+    return item.get("role") in ("concept", "outcome") and source_ok and units == ("hours", "as_recorded")
 
 
 def binary_domain(values):
@@ -129,10 +129,8 @@ def recorded_inputs(protocol, ctx):
                 else "exclude",
             )
         )
-        eligibility.append(dict(
-            name=key, dtype="bool", observed_domain={"is_binary": True},
-            analysis_window=f"icu_admission[{window['start_hours']:g},{window['end_hours']:g}]h",
-        ))
+        bounds = f"{window['start_hours']:g},{window['end_hours']:g}"
+        eligibility.append(dict(name=key, dtype="bool", analysis_window=f"icu_admission[{bounds}]h"))
     for key, v in variables.items():
         if v.get("role") == "other":
             v["role"] = classify_variable(key, v["dtype"]).role

@@ -1609,7 +1609,7 @@ def review_recorded_trial(ctx, spec=None):
         args = _Trial(trial=spec.target_trial, population=PopulationSpec(criteria=criteria), context=context)
         first = spec.population.index_stay == "first"
         with dependence_authority.host_independent_units_scope(lambda _: first or None):
-            return _trial(args, ctx, eligibility=type(args.context).model_validate(eligibility))
+            return _trial(args, ctx, eligibility=_parse_context(eligibility))
     except _trial_bind.TRIAL_RECORD_ERRORS:
         return _error("pe_invalid_arguments", "Invalid recorded target trial.")
 
