@@ -904,10 +904,11 @@ def strip_local_install_metadata(root: Path | None) -> int:
             continue
         try:
             data = json.loads(meta.read_bytes().decode("utf-8"))
+            url = data.get("url") if isinstance(data, dict) else None
+            scheme = urlsplit(url.strip()).scheme.lower() if isinstance(url, str) else ""
         except (UnicodeDecodeError, ValueError):
             continue
-        url = data.get("url") if isinstance(data, dict) else None
-        if not (isinstance(url, str) and urlsplit(url.strip()).scheme.lower() == "file"):
+        if scheme != "file":
             continue
         meta.unlink()
         removed += 1

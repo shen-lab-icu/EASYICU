@@ -79,12 +79,46 @@ def test_strip_local_install_metadata_uses_parsed_url_scheme(tmp_path: Path) -> 
         "query-1.0.dist-info/direct_url.json": json.dumps({"url": "https://example.invalid/p.whl?u=file:///x"}),
         "corrupt-1.0.dist-info/direct_url.json": "{file://truncated",
         "nonobj-1.0.dist-info/direct_url.json": "[]",
+        "badurl-1.0.dist-info/direct_url.json": json.dumps({"url": "https://[broken"}),
     })
+    ext = tmp_path / "ext_direct_url.json"
+    ext.write_text(json.dumps({"url": f"file://{tmp_path}/outside"}), encoding="utf-8")
+    sym = internal / "sym-1.0.dist-info/direct_url.json"
+    sym.parent.mkdir(parents=True)
+    sym.symlink_to(ext)
     assert common.strip_local_install_metadata(internal) == 2
     assert all(not (internal / f"{k}.dist-info/direct_url.json").exists() for k in ("easyicu-0.1.9", "win-1.0"))
     assert "direct_url.json" not in (internal / "easyicu-0.1.9.dist-info/RECORD").read_text(encoding="utf-8")
-    assert all((internal / f"{k}.dist-info/direct_url.json").is_file() for k in ("https-1.0", "query-1.0", "corrupt-1.0", "nonobj-1.0"))
+    assert all((internal / f"{k}.dist-info/direct_url.json").is_file() for k in ("https-1.0", "query-1.0", "corrupt-1.0", "nonobj-1.0", "badurl-1.0"))
+    assert (internal / "badurl-1.0.dist-info/direct_url.json").read_text(encoding="utf-8") == json.dumps({"url": "https://[broken"})
+    assert sym.is_symlink() and ext.is_file()
     assert common.strip_local_install_metadata(None) == 0 and common.strip_local_install_metadata(tmp_path / "missing") == 0
+
+
+def test_build_backend_continues_on_malformed_url_and_symlinked_direct_url(tmp_path: Path, monkeypatch) -> None:
+    common, installed, build_root, desktop_root = load_script("build_common"), tmp_path / "pkg", tmp_path / "b", tmp_path / "d"
+    write_files(installed, {"__init__.py": ""})
+    ext = tmp_path / "outside_direct_url.json"
+    ext.write_text(json.dumps({"url": f"file://{tmp_path}/outside"}), encoding="utf-8")
+    bad_payload = json.dumps({"url": "https://[broken"})
+    monkeypatch.setattr(common, "installed_package", lambda *a: installed)
+
+    def freeze(_cmd) -> None:
+        dist = build_root / "pyinstaller-dist/easyicu-backend"
+        write_files(dist, {
+            "easyicu-backend": "bin",
+            "_internal/local-1.0.dist-info/direct_url.json": json.dumps({"url": f"file://{tmp_path}/src"}),
+            "_internal/badurl-1.0.dist-info/direct_url.json": bad_payload,
+        })
+        link = dist / "_internal/sym-1.0.dist-info/direct_url.json"
+        link.parent.mkdir(parents=True)
+        link.symlink_to(ext)
+
+    packaged = common.build_backend(Path("python"), build_root=build_root, desktop_root=desktop_root, run=freeze, windows=False)
+    staged = packaged.parent / "_internal"
+    assert packaged.is_file() and not (staged / "local-1.0.dist-info/direct_url.json").exists()
+    assert (staged / "badurl-1.0.dist-info/direct_url.json").read_text(encoding="utf-8") == bad_payload
+    assert (staged / "sym-1.0.dist-info/direct_url.json").is_symlink() and ext.is_file()
 
 
 def test_codex_bridge_base_auth_when_env_unset(tmp_path: Path, monkeypatch) -> None:
