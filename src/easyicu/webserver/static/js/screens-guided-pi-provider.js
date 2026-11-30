@@ -42,6 +42,7 @@
                 ${pending ? `<button class="gpi-link" type="button" data-gpi-codex-cancel ${state.codexBusy ? 'disabled' : ''}>${tr('Cancel', '取消')}</button>` : ''}
               </div>
               ${login.auth_url ? `<a class="gpi-auth-fallback" href="${esc(login.auth_url)}" target="_blank" rel="noopener noreferrer">${tr('Open the authorization page again', '重新打开授权页面')}</a>` : ''}
+              ${login.auth_url ? `<label class="gpi-auth-url"><span>${login.browser_opened ? tr('The sign-in page opened in your browser. If you do not see it, copy this address into your browser:', '登录页面已在浏览器中打开。如果没看到，请把下面的地址复制到浏览器中打开：') : tr('If no browser window opened, copy this address into your browser:', '如果浏览器没有自动打开，请把下面的地址复制到浏览器中打开：')}</span><input type="text" readonly value="${esc(login.auth_url)}" data-gpi-auth-url aria-label="${tr('Sign-in address', '登录地址')}"></label>` : ''}
               ${login.user_code ? `<div class="gpi-device-code">${tr('Enter this code on the OpenAI page:', '请在 OpenAI 页面输入此代码：')} <strong>${esc(login.user_code)}</strong></div>` : ''}
             `}
           </div>

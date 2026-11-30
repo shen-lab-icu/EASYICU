@@ -172,6 +172,7 @@ desktop/src-tauri/resources/backend/
 desktop/src-tauri/resources/node
 desktop/src-tauri/resources/node.exe
 desktop/src-tauri/resources/NODE_LICENSE
+desktop/src-tauri/resources/codex/
 desktop/src-tauri/p/
 desktop/src-tauri/icons/windows/
 desktop/src-tauri/target/

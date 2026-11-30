@@ -8,6 +8,7 @@
       "resources/backend",
       "resources/node.exe",
       "resources/NODE_LICENSE",
+      "resources/codex",
       "p"
     ],
     "icon": ["icons/windows/icon.ico"],

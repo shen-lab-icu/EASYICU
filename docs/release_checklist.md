@@ -7,6 +7,12 @@ evidence, the release remains blocked or its scope and claims must be reduced.
 ## 1. Candidate identity and scope
 
 - [ ] Record the release version, exact commit SHA, branch, and intended tag.
+- [ ] The tag is a strict `vX.Y.Z` (no suffix such as `-preview.1` or `-rc.1`)
+      and above every published app tag: the desktop update check only offers
+      a non-draft release whose tag is exactly `vX.Y.Z`. A release title may
+      read differently (e.g. "EasyICU v0.1"). After the v0.1.6 clinician
+      preview the next release tag must be `v0.1.7` or higher; `v0.1.5` is a
+      retained internal draft tag and is never reused or moved.
 - [ ] Freeze a clean candidate worktree; identify any deliberately excluded
       local or concurrent changes.
 - [ ] List one owner for each shipped public contract and its typed consumers.

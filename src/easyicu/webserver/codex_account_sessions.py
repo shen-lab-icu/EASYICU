@@ -16,6 +16,7 @@ import secrets
 import tempfile
 import threading
 import time
+import webbrowser
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, Mapping
@@ -32,6 +33,7 @@ from easyicu.research_agent.providers.subprocess_env import (
     build_provider_subprocess_env,
 )
 from easyicu.webserver import state_paths
+from easyicu.webserver.hosted import deployment_kind
 from easyicu.webserver.model_recommendation import (
     PROBE_PROMPT,
     PROBE_TIMEOUT_SECONDS,
@@ -57,6 +59,37 @@ class CodexAccountSessionError(ValueError):
     def __init__(self, code: str) -> None:
         self.code = str(code)
         super().__init__(self.code)
+
+
+# The human sentence the API client shows in place of the code (api.js reads
+# detail.reason). Bilingual because the server does not know the reader's
+# language; the guided error copy keeps a sentence that contains Chinese.
+_REASONS = {
+    "codex_auth_executable_missing": (
+        "未找到 codex：请安装 codex（npm i -g @openai/codex），或改用「API 连接」填入 API key；"
+        "也可以从 GitHub 下载最新版 EasyICU 重新安装（安装包自带 codex）。"
+        " Codex was not found: install it (npm i -g @openai/codex), or choose \u201cAPI connection\u201d and enter an API key;"
+        " or reinstall the latest EasyICU from GitHub (it includes codex)."
+    ),
+    "codex_auth_executable_override_invalid": (
+        "环境变量 EASYICU_CODEX_EXECUTABLE 必须是可执行的 codex 程序的完整路径。请改正或删除它，然后重启 EasyICU。"
+        " EASYICU_CODEX_EXECUTABLE must be the full path of an executable codex program. Fix or remove it, then restart EasyICU."
+    ),
+    "codex_auth_app_server_start_failed": (
+        "Codex 程序无法启动。请重新安装最新版 EasyICU，或改用自己的 API key 连接模型。"
+        " The Codex program could not start. Reinstall the latest EasyICU, or connect a model with your own API key."
+    ),
+}
+
+
+def error_detail(code: str) -> dict[str, str]:
+    """HTTP error detail for a session failure: the stable code plus, when known, what to do."""
+
+    detail = {"error": str(code)}
+    reason = _REASONS.get(str(code))
+    if reason:
+        detail["reason"] = reason
+    return detail
 
 
 @dataclass(frozen=True)
@@ -480,6 +513,21 @@ def _validated_openai_url(value: object, *, device_code: bool) -> str:
     return text
 
 
+# The desktop webview drops window.open and target=_blank, so the sign-in page
+# would never appear. On the desktop the backend opens the one URL it holds,
+# already validated as an OpenAI authorization address; never a client URL.
+_BROWSER_OPENER = webbrowser.open
+
+
+def _open_in_system_browser(url: str) -> bool:
+    if not url or deployment_kind() != "desktop":
+        return False
+    try:
+        return bool(_BROWSER_OPENER(url))
+    except Exception:
+        return False
+
+
 def start_login(
     request: Request,
     response: Response,
@@ -496,10 +544,13 @@ def start_login(
         if current["authentication_verified"]:
             return {"ok": True, "auth": current, "login_started": False}
         if managed.login_id and managed.login_flow == selected_flow:
+            # Clicking again re-opens the same sign-in page.
+            opened = _open_in_system_browser(managed.auth_url or managed.verification_url)
             return {
                 "ok": True,
                 "auth": current,
                 "login_started": True,
+                "browser_opened": opened,
                 "flow": managed.login_flow,
                 **({"auth_url": managed.auth_url} if managed.auth_url else {}),
                 **(
@@ -556,10 +607,12 @@ def start_login(
         managed.auth_url = auth_url
         managed.verification_url = verification_url
         managed.user_code = user_code
+        opened = _open_in_system_browser(auth_url or verification_url)
         return {
             "ok": True,
             "auth": _status_with_model(coordinates, managed),
             "login_started": True,
+            "browser_opened": opened,
             "flow": selected_flow,
             **({"auth_url": managed.auth_url} if managed.auth_url else {}),
             **(

@@ -2,6 +2,69 @@
   "schema_version": "easyicu.release-notes/1",
   "entries": [
     {
+      "version": "0.1.8",
+      "date": "2026-11-30",
+      "changes": [
+        {
+          "code": "chatgpt_sign_in_opens_browser",
+          "zh": "桌面版点「使用 ChatGPT 继续」后，会直接在系统浏览器中打开 OpenAI 登录页；再点一次会重新打开。面板里也显示可复制的登录地址（设备码方式同样显示代码）。",
+          "en": "In the desktop app, \"Continue with ChatGPT\" now opens the OpenAI sign-in page in your system browser; clicking again re-opens it. The panel also shows the sign-in address to copy (and the code for the device-code option)."
+        },
+        {
+          "code": "codex_found_from_chatgpt_app",
+          "zh": "也会使用 ChatGPT 桌面应用自带的 Codex。找不到 Codex 时会提示：安装 codex（npm i -g @openai/codex），或改用「API 连接」填入 API key。",
+          "en": "The Codex bundled with the ChatGPT desktop app is also used. When Codex is not found, the message says to install it (npm i -g @openai/codex) or use an API connection with an API key."
+        },
+        {
+          "code": "use_for_exploration",
+          "zh": "仍是预览版：每个结果都需要您自己核对；不要用于发表或临床决策。",
+          "en": "Still a preview: check every result yourself; do not use it for publication or clinical decisions."
+        }
+      ]
+    },
+    {
+      "version": "0.1.7",
+      "date": "2026-11-30",
+      "changes": [
+        {
+          "code": "codex_bundled",
+          "zh": "安装包现在自带 Codex 程序，「使用 ChatGPT 继续」登录不再需要电脑上另装 Codex；如果自带的找不到，EasyICU 还会查找常见安装位置和登录 shell 的 PATH。",
+          "en": "The installer now includes the Codex program, so \"Continue with ChatGPT\" no longer needs Codex installed on the computer; if the bundled copy is missing, EasyICU also looks in the usual install locations and the login shell's PATH."
+        },
+        {
+          "code": "codex_missing_way_on",
+          "zh": "找不到 Codex 时，提示会说明怎么办（重新安装最新版、安装 Codex，或改用自己的 API key），而不只显示错误代码。",
+          "en": "When Codex cannot be found, the message says what to do (reinstall the latest version, install Codex, or use your own API key) instead of showing only an error code."
+        },
+        {
+          "code": "use_for_exploration",
+          "zh": "仍是预览版：每个结果都需要您自己核对；不要用于发表或临床决策。",
+          "en": "Still a preview: check every result yourself; do not use it for publication or clinical decisions."
+        }
+      ]
+    },
+    {
+      "version": "0.1.6",
+      "date": "2026-11-30",
+      "changes": [
+        {
+          "code": "clinician_preview",
+          "zh": "这是给医生试用的预览版（不是正式版）：包含 0.1.4 之后的全部开发改动，研究助手默认使用新的 pi 引擎。",
+          "en": "This is a clinician preview, not a final release: it carries every development change since 0.1.4, and the research assistant uses the new pi engine by default."
+        },
+        {
+          "code": "update_prompt",
+          "zh": "之后发布的新版本（v0.1.7 及以上）会在应用内提示更新。",
+          "en": "Later releases (v0.1.7 and above) are announced inside the app."
+        },
+        {
+          "code": "use_for_exploration",
+          "zh": "用于探索研究问题，每个结果都需要您自己核对；不要用于发表或临床决策。",
+          "en": "Use v0.1.6 to explore questions and check every result yourself; do not use it for publication or clinical decisions."
+        }
+      ]
+    },
+    {
       "version": "0.1.4",
       "date": "2026-11-21",
       "changes": [

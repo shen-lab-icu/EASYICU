@@ -5,12 +5,23 @@ import pytest
 from easyicu.pi_engine.contracts import EngineConfig
 
 
+@pytest.mark.parametrize(
+    ("environ", "engine"),
+    [({}, "pi"), ({"EASYICU_ENGINE": "pi"}, "pi"), ({"EASYICU_ENGINE": "legacy"}, "legacy")],
+    ids=["default-pi", "explicit-pi", "legacy-opt-out"],
+)
+def test_new_study_engine_selection(tmp_path, environ, engine):
+    from easyicu.pi_engine import config, workspace
+
+    study = workspace.EngineWorkspace(tmp_path, "project", "study")
+    assert config.study_config(study, environ).engine == engine
+
+
 def test_session_config_is_frozen_and_study_setting_overrides_environment(tmp_path):
     from easyicu.pi_engine import config, workspace
 
     study = workspace.EngineWorkspace(tmp_path, "project", "study")
     legacy = EngineConfig(disabled_tools=("pe_example_measure",))
-    assert config.study_config(study, {"EASYICU_ENGINE": "pi"}).engine == "pi"
     config.save_config(study.settings_file, legacy)
     assert config.study_config(study, {"EASYICU_ENGINE": "pi"}) == legacy
     config.save_config(study.session_settings("session"), legacy)

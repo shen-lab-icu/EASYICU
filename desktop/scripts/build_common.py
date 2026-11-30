@@ -10,7 +10,9 @@ import shutil
 import stat
 import subprocess
 import sys
+import tarfile
 from urllib.parse import quote
+import urllib.request
 import warnings
 
 MIN_NODE = (22, 19, 0)
@@ -530,6 +532,98 @@ def check_bundle_paths(desktop_root: Path, report_file: Path, *, windows=False) 
     return report
 
 
+# The official Codex CLI release bundled for ChatGPT sign-in (the App Server).
+# A Finder- or Start-menu-launched app cannot rely on a codex on the user's
+# PATH, and most clinicians have none. Pinned by release and SHA-256 digest
+# (GitHub release asset digests); the license files are pinned the same way.
+CODEX_RELEASE = "rust-v0.169.0"
+CODEX_VERSION = "0.169.0"
+_CODEX_DOWNLOAD = f"https://github.com/openai/codex/releases/download/{CODEX_RELEASE}/"
+_CODEX_SOURCE = f"https://raw.githubusercontent.com/openai/codex/{CODEX_RELEASE}/"
+CODEX_ARCHIVES = {
+    # windows: (archive, archive sha256, archive member, installed name)
+    False: ("codex-aarch64-apple-darwin.tar.gz",
+            "7f4c49c80bae1d0b4e347acfcdf11faa3475d87ae5e65a5eb1261d3c358145ee",
+            "codex-aarch64-apple-darwin", "codex"),
+    True: ("codex-x86_64-pc-windows-msvc.exe.tar.gz",
+           "b343596ad41844c0d3f7e0059e39db1075befe9e06bff0d4881a379aecb054a6",
+           "codex-x86_64-pc-windows-msvc.exe", "codex.exe"),
+}
+CODEX_LICENSE_FILES = {
+    "LICENSE": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+    "NOTICE": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
+}
+
+
+def _sha256_file(path: Path) -> str:
+    with path.open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def _pinned_download(url: str, digest: str, target: Path, *, fetch=None) -> Path:
+    """Download once into the build cache and refuse any byte that differs from the pin."""
+    if target.is_file() and _sha256_file(target) == digest:
+        return target
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = target.with_name(target.name + ".part")
+    if fetch is not None:
+        fetch(url, partial)
+    else:
+        with urllib.request.urlopen(url, timeout=600) as response, partial.open("wb") as handle:
+            shutil.copyfileobj(response, handle, 1024 * 1024)
+    actual = _sha256_file(partial)
+    if actual != digest:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(f"codex_bundle_digest_mismatch: {url} has sha256 {actual}, pinned {digest}")
+    partial.replace(target)
+    return target
+
+
+def declares_codex(desktop_root: Path, *, windows=False) -> bool:
+    """Stage Codex exactly when the platform's Tauri config bundles resources/codex."""
+    tauri = desktop_root / "src-tauri"
+    resources = json.loads((tauri / "tauri.conf.json").read_text(encoding="utf-8"))["bundle"]["resources"]
+    if windows:
+        override = json.loads((tauri / "tauri.windows.conf.json").read_text(encoding="utf-8"))
+        resources = override.get("bundle", {}).get("resources", resources)
+    return any(str(source).rstrip("/") == "resources/codex" for source in resources)
+
+
+def stage_codex(desktop_root: Path, build_root: Path, *, windows=False, fetch=None, run_version=True) -> dict:
+    """Place the pinned Codex CLI and its license at src-tauri/resources/codex."""
+    archive_name, archive_digest, member_name, installed = CODEX_ARCHIVES[windows]
+    cache = build_root / "codex-download"
+    archive = _pinned_download(_CODEX_DOWNLOAD + archive_name, archive_digest, cache / archive_name, fetch=fetch)
+    target = desktop_root / "src-tauri/resources/codex"
+    if target.exists():
+        shutil.rmtree(target)
+    target.mkdir(parents=True)
+    with tarfile.open(archive, "r:gz") as bundle:
+        members = [item for item in bundle.getmembers() if item.name.lstrip("./") == member_name]
+        if len(members) != 1 or not members[0].isfile():
+            raise RuntimeError(f"codex_bundle_member_missing: {member_name} in {archive_name}")
+        source = bundle.extractfile(members[0])
+        binary = target / installed
+        with source, binary.open("wb") as handle:
+            shutil.copyfileobj(source, handle, 1024 * 1024)
+    binary.chmod(0o755)
+    for name, digest in CODEX_LICENSE_FILES.items():
+        shutil.copy2(_pinned_download(_CODEX_SOURCE + name, digest, cache / name, fetch=fetch), target / name)
+    (target / "README.txt").write_text(
+        f"OpenAI Codex CLI {CODEX_VERSION} ({CODEX_RELEASE}), unmodified, from\n"
+        f"{_CODEX_DOWNLOAD}{archive_name}\n"
+        "Licensed under the Apache License 2.0 (LICENSE, NOTICE). EasyICU starts it\n"
+        "only for ChatGPT sign-in and account model calls.\n",
+        encoding="utf-8",
+    )
+    if run_version:
+        result = subprocess.run([str(binary), "--version"], capture_output=True, text=True, timeout=120, check=False)
+        if result.returncode != 0 or CODEX_VERSION not in result.stdout:
+            raise RuntimeError(f"codex_bundle_version_mismatch: {result.stdout.strip()[:120]!r}")
+    return {"codex": {"release": CODEX_RELEASE, "archive": archive_name, "archive_sha256": archive_digest,
+                      "binary": f"resources/codex/{installed}", "binary_sha256": _sha256_file(binary)}}
+
+
 def bundle_plan(*, windows=False) -> list[str]:
     return [
         "Stage pi-coding-agent as the root package of short install resource p/; "
@@ -542,6 +636,8 @@ def bundle_plan(*, windows=False) -> list[str]:
         "characters; reserve 100 for install root; write longest-paths.json (10 longest)",
         "Check gateway syntax and import the staged Pi agent, Pi AI, typebox and lazy provider adapters "
         "(including openai-completions) from gateway and agent contexts with bundled Node",
+        f"Bundle the official Codex CLI {CODEX_VERSION} ({CODEX_RELEASE}) and its license at resources/codex; "
+        "verify the pinned archive and license SHA-256 and the binary's --version",
     ]
 
 
@@ -559,13 +655,15 @@ def prepare_bundle(*, desktop_root, build_root, run, windows=False) -> dict:
     shutil.copy2(original.parent.parent / "static/js/screens-guided-pi-research-draft.js", shared)
     hoisted = hoist_node_modules(short)
     launchers = normalize_node_bin_links(short)
+    codex = stage_codex(desktop_root, build_root, windows=windows) if declares_codex(desktop_root, windows=windows) else {}
     report = check_bundle_paths(desktop_root, build_root / "longest-paths.json", windows=windows)
     bundled_node = resources / ("node.exe" if windows else "node")
     run([str(bundled_node), "--check", "src/main.mjs"], cwd=short)
     check_staged_pi(short, bundled_node, run=run)
     seal_packaged_pi(short)
     return {"node_modules_pruned": pruned, "node_modules_root_staged": rooted,
-            "node_modules_hoisted": hoisted, "node_bin_launchers": launchers, "bundle_paths": report}
+            "node_modules_hoisted": hoisted, "node_bin_launchers": launchers, "bundle_paths": report,
+            **codex}
 
 
 def select_python(target: str) -> str:
