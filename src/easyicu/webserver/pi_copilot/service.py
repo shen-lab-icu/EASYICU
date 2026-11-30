@@ -3076,6 +3076,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if submitted_job is not None:
                 self._schedule_followups(session_id, submitted_job)
 
+    def _emit_reply_recovery_event(
+        self, record: PiSessionRecord, job: jobs.Job, event: Dict[str, Any]
+    ) -> None:
+        session_id = record.session_id
+        self.replay_store.append_event(
+            session_id=session_id,
+            project_id=str(record.project_id),
+            job_id=job.id,
+            event=event,
+        )
+        if browser_event := project_browser_pi_event(
+            event, handle=self.replay_store.event_handle(session_id)
+        ):
+            job.emit({"type": "pi_event", "event": browser_event})
+
     def continue_reply(
         self,
         session_id: str,
