@@ -931,7 +931,9 @@ def eicu_duration_callback(
             )
         work["__positive"] = pd.to_numeric(work[val_col], errors="coerce").gt(0)
         keys = ids + (["drugname"] if "drugname" in work else [])
-        # Use the source-entry key to order settings at a tied minute.
+        # Same-minute settings follow ascending source-entry infusiondrugid;
+        # the later entry is the later state. Base order was loader-arbitrary:
+        # see DEF_DIFF_LDEICUVPFIX2.md.
         order = [col for col in (*keys, "__time", "infusiondrugid") if col in work]
         work = work.dropna(subset=["__time"]).sort_values(order, kind="stable")
         if resolve_ties and "infusiondrugid" not in work.columns:
