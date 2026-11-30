@@ -1,4 +1,3 @@
-from functools import partial
 from pathlib import PurePosixPath
 
 from pyarrow.parquet import ParquetFile
@@ -10,11 +9,15 @@ from .m_h_survival_inputs import SurvivalMethodError, execute
 
 
 def declare(key, schema, fit, summary, *, hub_key=None):
+    def run(ctx, params):
+        result = execute(ctx, params, schema, fit)
+        return dict(result, summary=summary) if result["status"] == "ok" else result
+
     return dict(
         key=key,
         hub_keys=(hub_key or key,),
         params_model=schema,
-        run=partial(execute, schema=schema, handler=fit),
+        run=run,
         summary=summary,
     )
 
@@ -33,8 +36,7 @@ def read_table(ctx, params, columns, *, private=()):
         raise ValueError("Check the table and column roles.")
     with _open_artifact(ctx.workspace, path.as_posix()) as handle:
         parquet = ParquetFile(handle)
-        names = parquet.schema_arrow.names
-        if any(names.count(c) != 1 for c in roles):
+        if any(parquet.schema_arrow.names.count(c) != 1 for c in roles):
             raise ValueError("Declare columns present in the run table.")
         return parquet.read(columns=roles).to_pandas(ignore_metadata=True)
 

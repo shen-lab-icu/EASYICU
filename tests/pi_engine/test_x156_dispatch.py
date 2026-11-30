@@ -9,6 +9,7 @@ import test_x156_survival_ports as survival
 import test_x156d_dynamic_prediction as dynamic
 import test_x156g_feature_attribution as attribution
 import test_x156r_sensitivity as sensitivity
+import test_x156w_diagnostics as diagnostics
 
 from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
@@ -20,6 +21,22 @@ sensitivity_ctx = sensitivity.workspace
 dynamic_case = dynamic.case
 attribution_case = attribution.case
 conformal_case = conformal.workspace
+diagnostics_ctx = diagnostics.ctx
+
+
+@pytest.fixture
+def cox_inputs(diagnostics_ctx):
+    return diagnostics_ctx, diagnostics.params(diagnostics_ctx, diagnostics.panel(), diagnostics.COX)
+
+
+@pytest.fixture
+def km_inputs(diagnostics_ctx):
+    return diagnostics_ctx, diagnostics.params(diagnostics_ctx, diagnostics.survival(), diagnostics.KM)
+
+
+@pytest.fixture
+def calibration_inputs(diagnostics_ctx):
+    return diagnostics_ctx, diagnostics.params(diagnostics_ctx, diagnostics.scores(), diagnostics.CAL)
 
 
 @pytest.fixture
@@ -80,6 +97,9 @@ CASES = (
     (dynamic.dynamic.METHODS[0], "dynamic_inputs", {}),
     (attribution.METHOD, "attribution_inputs", {}),
     (conformal.METHOD, "conformal_inputs", {}),
+    (diagnostics.cox.METHODS[0], "cox_inputs", {"model": diagnostics.COX | {"time_cut": 12}}),
+    (diagnostics.km.METHODS[0], "km_inputs", {}),
+    (diagnostics.calibration.METHODS[0], "calibration_inputs", {}),
 )
 
 
@@ -119,6 +139,9 @@ def test_dispatch(method, fixture_name, options, request):
         payload["files"] = [
             json.loads((ctx.workspace / path).read_text()) for path in payload["files"]
         ]
+        if key == "km_logrank":
+            for row in payload["data"]["estimates"]:
+                row["id"] = row["id"].removeprefix(row.pop("model_id") + "_")
     assert result == expected
 
     *prior, receipt = read_analysis(ctx)["analyses"]

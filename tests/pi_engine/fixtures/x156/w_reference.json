@@ -1,0 +1,135 @@
+{
+  "calibration": {
+    "brier_score": 0.25330973988986205,
+    "calibration_intercept": 0.0658860622092698,
+    "calibration_slope": 0.37720416440321447,
+    "calibration_status": "estimated"
+  },
+  "constant": {
+    "brier_score": 0.2617543859649123,
+    "calibration_intercept": null,
+    "calibration_slope": null,
+    "calibration_status": "not_estimable_constant_probability"
+  },
+  "cox_12": {
+    "coefficients": {
+      "term_1": {
+        "ci_high": 1.8692882047143262,
+        "ci_low": 0.6182908054126985,
+        "component": "before_cut",
+        "estimate": 1.0750645141763717,
+        "p_value": 0.797597988787467,
+        "term": "study arm"
+      },
+      "term_2": {
+        "ci_high": 0.8875617759155815,
+        "ci_low": 0.5733520018979302,
+        "component": "before_cut",
+        "estimate": 0.713361984569742,
+        "p_value": 0.0024455433555559,
+        "term": "baseline-score"
+      },
+      "term_3": {
+        "ci_high": 1.9207775980178492,
+        "ci_low": 0.4453978562796352,
+        "component": "after_cut_interaction",
+        "estimate": 0.924937957133935,
+        "p_value": 0.834226561117724,
+        "term": "study arm"
+      },
+      "term_4": {
+        "ci_high": 1.8566271883265155,
+        "ci_low": 1.007140397095589,
+        "component": "after_cut_interaction",
+        "estimate": 1.3674371077711887,
+        "p_value": 0.0448989734567006,
+        "term": "baseline-score"
+      }
+    },
+    "ph": {
+      "global": {
+        "p_value": 0.00858862128656659,
+        "statistic": 13.6262432796118
+      },
+      "term_1": {
+        "p_value": 0.680274382640217,
+        "statistic": 0.169817128349048
+      },
+      "term_2": {
+        "p_value": 0.30967957654606,
+        "statistic": 1.03204185567234
+      },
+      "term_3": {
+        "p_value": 0.193631998904355,
+        "statistic": 1.68976463087828
+      },
+      "term_4": {
+        "p_value": 0.724920226124184,
+        "statistic": 0.123827072163916
+      }
+    }
+  },
+  "cox_None": {
+    "coefficients": {
+      "term_1": {
+        "ci_high": 1.447396165034335,
+        "ci_low": 0.7442714226836007,
+        "component": "constant",
+        "estimate": 1.0379092460022177,
+        "p_value": 0.826420040700351,
+        "term": "study arm"
+      },
+      "term_2": {
+        "ci_high": 0.9883696797488467,
+        "ci_low": 0.7461420521247641,
+        "component": "constant",
+        "estimate": 0.8587573470461259,
+        "p_value": 0.0337442860575202,
+        "term": "baseline-score"
+      }
+    },
+    "ph": {
+      "global": {
+        "p_value": 0.634172227545431,
+        "statistic": 0.910869418311703
+      },
+      "term_1": {
+        "p_value": 0.745274488449581,
+        "statistic": 0.10554478731202
+      },
+      "term_2": {
+        "p_value": 0.375393877904693,
+        "statistic": 0.785731753805683
+      }
+    }
+  },
+  "km_2": {
+    "estimates": [
+      0.6981891275753096,
+      0.7683562733882258
+    ],
+    "logrank": {
+      "p_value": 0.052004736363281005,
+      "statistic": 3.7756163994161116,
+      "supported": true
+    }
+  },
+  "km_3": {
+    "estimates": [
+      0.6981891275753096,
+      0.7683562733882258,
+      0.7911889223864816
+    ],
+    "logrank": {
+      "p_value": 0.005512911074488289,
+      "statistic": 10.401324939307464,
+      "supported": true
+    }
+  },
+  "separated": {
+    "brier_score": 0.0,
+    "calibration_intercept": null,
+    "calibration_slope": null,
+    "calibration_status": "not_estimable_perfect_separation"
+  }
+}

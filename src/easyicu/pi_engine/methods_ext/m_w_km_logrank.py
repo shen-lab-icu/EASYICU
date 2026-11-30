@@ -25,18 +25,18 @@ def _fit(ctx, params):
     for group, *_ in counts:
         m = groups.eq(group)
         cells, _ = km._km_estimates(group, times, time[m], event[m], ctx, method)
-        estimates.extend(c.model_dump() for c in cells)
-    result = dict(estimates=estimates, tables=[km._group_table(counts).model_dump()])
+        estimates.extend(cells)
+    logrank = dict(supported=False, unsupported_reason="small_cell")
     if all(isinstance(events, int) for _, _, events in counts):
         test = multivariate_logrank_test(time, groups, event)
-        result["logrank"] = dict(
+        logrank = dict(
             supported=True,
             statistic=float(test.test_statistic),
             p_value=float(test.p_value),
         )
-    else:
-        result["logrank"] = dict(supported=False, unsupported_reason="small_cell")
-    return result
+    return km._result(
+        "Group KM.", estimates, [km._group_table(counts)], logrank=logrank
+    ).data
 
 
 METHODS = [

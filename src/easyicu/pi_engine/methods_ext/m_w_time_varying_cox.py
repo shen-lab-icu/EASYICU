@@ -57,7 +57,7 @@ def _panel(ctx, params):
         not np.isfinite(panel.to_numpy()).all()
         or panel[["s", "g"]].lt(0).any().any()
         or not panel[["s", "g"]].drop_duplicates().s.is_unique
-        or (panel.b <= panel.a).any()
+        or (panel.a.lt(0) | panel.b.le(panel.a)).any()
         or not np.allclose(panel.a, prior_stop, rtol=0, atol=1e-10)
         or not panel.e.isin([0, 1]).all()
         or panel.loc[~final, "e"].ne(0).any()
@@ -81,26 +81,25 @@ def _fit(ctx, params):
     panel = _panel(ctx, params)
     command = ["Rscript", "--vanilla", "-e", _R, str(s.time_cut or 0)]
     payload = panel.drop(columns="s").to_csv(index=False).encode()
-    completed = subprocess.run(
-        command, input=payload, capture_output=True, timeout=120, check=False
+    output = subprocess.check_output(
+        command, input=payload, stderr=subprocess.DEVNULL, timeout=120
     )
-    if completed.returncode:
-        raise ValueError("The local Cox fit or its diagnostics failed.")
-    fit = np.loadtxt(BytesIO(completed.stdout), ndmin=2)
+    fit = np.loadtxt(BytesIO(output), ndmin=2)
     phases = (
         ("constant",) if s.time_cut is None else ("before_cut", "after_cut_interaction")
     )
     terms = [(term, phase) for phase in phases for term in s.covariates]
     if fit.shape != (len(terms) + 1, 6) or not np.isfinite(fit).all():
         raise ValueError("Invalid Cox estimates or diagnostics.")
+    *rows, overall = fit.tolist()
     effects, ph = {}, {"method": "scaled_schoenfeld_km"}
-    for i, ((term, phase), row) in enumerate(zip(terms, fit[:-1]), 1):
+    for i, ((term, phase), row) in enumerate(zip(terms, rows), 1):
         key = f"term_{i}"
         effects[key] = interval(*row[:3], term=term, component=phase, p_value=row[3])
         ph[key] = dict(statistic=row[4], p_value=row[5])
-    ph["global"] = dict(statistic=fit[-1, 4], p_value=fit[-1, 5])
+    ph["global"] = dict(statistic=overall[4], p_value=overall[5])
     counts = rounded(ctx, n=panel.s.nunique(), events=int(panel.e.sum()))
-    return dict(**counts, coefficients=effects, ph=ph, time_cut=s.time_cut)
+    return counts | {"coefficients": effects, "ph": ph}
 
 
 METHODS = [
