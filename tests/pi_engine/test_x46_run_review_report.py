@@ -1,0 +1,558 @@
+"""Tests for X46 projection-only pi run review report (HTML + PDF)."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from easyicu.pi_engine import run_review_report as mod
+from easyicu.pi_engine.run_review_report import (
+    project_run_review_report,
+    write_run_review_report,
+)
+from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
+
+_REPO = Path(__file__).resolve().parents[2]
+_CLI = _REPO / "tools/pi_engine/run_review_report.py"
+_LAUNCHER = _REPO / "tools/pi_engine/run_engine_pi.sh"
+_SHA_A = "a" * 64
+
+
+def _jwrite(path: Path, obj: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj), encoding="utf-8")
+
+
+def _make_run(
+    root: Path,
+    *,
+    headless: bool = True,
+    cohort_flow: list[dict[str, Any]] | None = None,
+    estimates: list[dict[str, Any]] | None = None,
+    question: str = "Does enoxaparin/nadroparin affect IABP/LVAD outcomes?",
+    run_id: str = "synth_run_alpha",
+    min_cell: int = 10,
+    findings: list[dict[str, Any]] | None = None,
+    advisory: dict[str, Any] | None = None,
+) -> Path:
+    work = root / "work" if headless else root
+    rec: dict[str, Any] = {
+        "run_id": run_id,
+        "engine_config": {"engine": "pi", "min_cell": min_cell, "round_to": 10},
+        "tools_called": (
+            {"list_concepts": 2, "run_analysis": 1}
+            if headless
+            else [
+                {"tool": "list_concepts", "guard_status": "passed"},
+                {"tool": "run_analysis", "guard_status": "passed"},
+            ]
+        ),
+        "guard_summary": {"passed": 3},
+        "confirmations": [
+            {"confirm_point": "cp_plan", "auto_accepted": True},
+        ],
+        "validator_findings": findings
+        or [{"severity": "info", "code": "OK_CHECK", "message": "Aggregate check ok."}],
+    }
+    _jwrite(work / "receipts/run_receipt.json", rec)
+    _jwrite(
+        work / "receipts/deliverables.json",
+        {
+            "analysis_status": "complete",
+            "files": [
+                {
+                    "path": "deliverables/result_tables.json",
+                    "sha256": _SHA_A,
+                    "size_bytes": 512,
+                }
+            ],
+        },
+    )
+    _jwrite(
+        work / "receipts/advisory_review.json",
+        advisory
+        or {
+            "advisory_only": True,
+            "aggregated_recommendation": "minor_revision",
+            "critiques": [
+                {
+                    "reviewer": "methodologist",
+                    "recommendation": "minor_revision",
+                    "comments": [{"text": "Clarify sensitivity check."}],
+                }
+            ],
+        },
+    )
+    (work / "receipts/discovery.jsonl").write_text(
+        json.dumps({"event": "freeze", "idea_id": "idea_main"}) + "\n",
+        encoding="utf-8",
+    )
+    _jwrite(
+        work / "results/specs/idea_main.json",
+        {"idea_id": "idea_main", "method": {"tool": "run_cox"}},
+    )
+    _jwrite(
+        work / "results/result_tables.json",
+        {
+            "database": "synthetic_demo",
+            "question": question,
+            "cohort_flow": (
+                cohort_flow
+                if cohort_flow is not None
+                else [
+                    {"step": "initial", "n": 120},
+                    {"step": "eligible", "n": 80, "excluded": 40},
+                ]
+            ),
+            "estimates": (
+                estimates
+                if estimates is not None
+                else [
+                    {
+                        "label": "primary_effect",
+                        "n": 80,
+                        "events": 20,
+                        "measure": "risk_difference",
+                    }
+                ]
+            ),
+            "definitions": [{"name": "sofa"}],
+            "tables": [{"id": "t1"}],
+            "figures": [{"id": "f1"}],
+        },
+    )
+    return root
+
+
+def _snapshot_tree(root: Path) -> dict[str, bytes]:
+    return {
+        str(p.relative_to(root)): p.read_bytes()
+        for p in sorted(root.rglob("*"))
+        if p.is_file() and not p.is_symlink()
+    }
+
+
+def test_stub_e2e_report_and_cli(tmp_path: Path) -> None:
+    base = tmp_path.resolve()
+    base.chmod(0o700)
+    run_dir = base / "stub_run"
+    out_dir = base / "review_out"
+    cli_out = base / "cli_out"
+    env = {
+        **os.environ,
+        "TMPDIR": str(base),
+        "PI_ENGINE_PYTHON": sys.executable,
+        "PYTHONPATH": f"{_REPO / 'src'}:{_REPO}:{os.environ.get('PYTHONPATH', '')}",
+    }
+    proc = subprocess.run(
+        ["bash", str(_LAUNCHER), "DE1", str(run_dir), "--stub", "--synthetic"],
+        cwd=_REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+    before = _snapshot_tree(run_dir)
+    res = write_run_review_report(run_dir, out_dir)
+    assert _snapshot_tree(run_dir) == before
+
+    assert res.authority_class == "engineering_validation_only"
+    assert res.publication_authorized is False
+    assert res.status == "complete"
+    assert res.guard_status == "passed"
+    assert res.missing_inputs == []
+    assert res.corrupt_inputs == []
+    assert len(res.payload_sha256) == 64
+    assert res.steps
+    assert res.plan_review["specs"]
+    assert res.deliverables
+    assert res.gates["authority_withheld"] is True
+
+    assert res.html_path is not None
+    html_text = Path(res.html_path).read_text(encoding="utf-8")
+    assert "engineering_validation_only" in html_text
+    assert "Not a clinical manuscript" in html_text
+    assert res.payload_sha256 in html_text
+    if res.pdf_path is not None:
+        assert Path(res.pdf_path).read_bytes().startswith(b"%PDF-")
+        assert res.pdf_unavailable is None
+    else:
+        assert res.pdf_unavailable == "no_tex_engine"
+
+    cli = subprocess.run(
+        [sys.executable, str(_CLI), str(run_dir), "--out", str(cli_out), "--no-pdf"],
+        cwd=_REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli.returncode == 0, cli.stderr
+    summary = json.loads(cli.stdout)
+    assert summary["status"] == "complete"
+    assert summary["payload_sha256"] == res.payload_sha256
+    assert summary["pdf_unavailable"] == "pdf_disabled"
+    assert Path(summary["html_path"]).is_file()
+
+
+def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
+    run_dir = _make_run(
+        tmp_path / "hosted",
+        headless=False,
+        cohort_flow=[{"name": "cohort_all", "n": 40.0}],
+        estimates=[{"id": "est_a", "n": 40.0, "events": 20.0}],
+    )
+    # Move result_tables to deliverables/ fallback location and drop deliverables.json files
+    src = run_dir / "results/result_tables.json"
+    dst = run_dir / "deliverables/result_tables.json"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src.rename(dst)
+    rec_path = run_dir / "receipts/run_receipt.json"
+    rec = json.loads(rec_path.read_text(encoding="utf-8"))
+    rec["deliverables"] = [
+        {"path": "deliverables/result_tables.json", "sha256": _SHA_A, "bytes": 256}
+    ]
+    rec_path.write_text(json.dumps(rec), encoding="utf-8")
+    _jwrite(run_dir / "receipts/deliverables.json", {"analysis_status": "complete"})
+
+    res, md_txt, html_txt = project_run_review_report(run_dir)
+    assert res.status == "complete"
+    assert res.guard_status == "passed"
+    assert res.evidence_counts["cohort_status"] == "present"
+    assert res.evidence_counts["cohort_flow"][0]["n"] == 40
+    assert {s["tool"]: s["calls"] for s in res.steps} == {
+        "list_concepts": 1,
+        "run_analysis": 1,
+    }
+    assert res.plan_review["confirmations"][0]["confirm_point"] == "cp_plan"
+    assert res.deliverables[0]["size_bytes"] == 256
+    assert "Not a clinical manuscript" in md_txt
+    assert "engineering_validation_only" in html_txt
+
+
+def test_payload_sha256_deterministic_and_sensitive(tmp_path: Path) -> None:
+    run_dir = _make_run(tmp_path / "det_run")
+    r1, md1, html1 = project_run_review_report(run_dir)
+    r2, md2, html2 = project_run_review_report(run_dir)
+    assert r1.payload_sha256 == r2.payload_sha256
+    assert md1 == md2
+    assert html1 == html2
+
+    # Unrelated file does not alter payload_sha256
+    (run_dir / "work/unrelated.txt").write_text("ignored", encoding="utf-8")
+    r3, _, _ = project_run_review_report(run_dir)
+    assert r3.payload_sha256 == r1.payload_sha256
+
+    # Changing any projected input changes payload_sha256
+    mutations = [
+        ("work/receipts/run_receipt.json", lambda d: d.update({"run_id": "run_v2"})),
+        (
+            "work/results/result_tables.json",
+            lambda d: d.update({"cohort_flow": [{"step": "initial", "n": 200}]}),
+        ),
+        (
+            "work/receipts/advisory_review.json",
+            lambda d: d.update({"aggregated_recommendation": "accept"}),
+        ),
+        (
+            "work/receipts/deliverables.json",
+            lambda d: d.update({"analysis_status": "partial"}),
+        ),
+        (
+            "work/results/specs/idea_main.json",
+            lambda d: d.update({"method": {"tool": "run_logistic"}}),
+        ),
+    ]
+    for rel, mutate in mutations:
+        p = run_dir / rel
+        orig = p.read_bytes()
+        obj = json.loads(orig.decode("utf-8"))
+        mutate(obj)
+        p.write_text(json.dumps(obj), encoding="utf-8")
+        r_mut, _, _ = project_run_review_report(run_dir)
+        assert r_mut.payload_sha256 != r1.payload_sha256, rel
+        p.write_bytes(orig)
+
+    disc = run_dir / "work/receipts/discovery.jsonl"
+    orig_disc = disc.read_bytes()
+    disc.write_text(
+        orig_disc.decode("utf-8")
+        + json.dumps({"event": "freeze", "idea_id": "idea_extra"})
+        + "\n",
+        encoding="utf-8",
+    )
+    r_disc, _, _ = project_run_review_report(run_dir)
+    assert r_disc.payload_sha256 != r1.payload_sha256
+
+
+def test_missing_corrupt_symlink_hardlink_fifo_and_invalid_dirs(tmp_path: Path) -> None:
+    # Missing / None / blank / file / symlink run_dir
+    for bad in (None, "", "   ", tmp_path / "missing_dir"):
+        res, _, _ = project_run_review_report(bad)
+        assert res.status == "partial"
+        assert res.missing_inputs == ["run_dir"]
+        assert res.evidence_counts["cohort_status"] == "missing"
+
+    reg_file = tmp_path / "not_a_dir.txt"
+    reg_file.write_text("x", encoding="utf-8")
+    sym_dir = tmp_path / "sym_run"
+    real_dir = _make_run(tmp_path / "real_run")
+    sym_dir.symlink_to(real_dir)
+    for bad in (reg_file, sym_dir):
+        res, _, _ = project_run_review_report(bad)
+        assert res.status == "partial"
+        assert res.missing_inputs == ["run_dir"]
+
+    # Empty run dir -> all required receipts named in missing_inputs
+    empty_dir = tmp_path / "empty_run"
+    empty_dir.mkdir()
+    r_empty, _, _ = project_run_review_report(empty_dir)
+    assert r_empty.status == "partial"
+    assert set(r_empty.missing_inputs) == {
+        "receipts/run_receipt.json",
+        "results/result_tables.json",
+        "receipts/deliverables.json",
+        "receipts/advisory_review.json",
+    }
+    assert r_empty.evidence_counts["cohort_status"] == "missing"
+
+    # Corrupt JSON, non-dict JSON, NaN JSON, corrupt JSONL
+    bad_run = _make_run(tmp_path / "corrupt_run")
+    (bad_run / "work/receipts/run_receipt.json").write_text("{broken", encoding="utf-8")
+    (bad_run / "work/receipts/deliverables.json").write_text("[]", encoding="utf-8")
+    (bad_run / "work/results/result_tables.json").write_text(
+        '{"cohort_flow": [{"step": "a", "n": NaN}]}', encoding="utf-8"
+    )
+    (bad_run / "work/receipts/discovery.jsonl").write_text(
+        "not-json\n", encoding="utf-8"
+    )
+    r_corr, _, _ = project_run_review_report(bad_run)
+    assert r_corr.status == "partial"
+    assert set(r_corr.corrupt_inputs) >= {
+        "receipts/run_receipt.json",
+        "receipts/deliverables.json",
+        "results/result_tables.json",
+        "receipts/discovery.jsonl",
+    }
+
+    # Symlink, hardlink, and FIFO inside run_dir -> marked corrupt, never hang/crash
+    unsafe_run = _make_run(tmp_path / "unsafe_run")
+    outside = tmp_path / "outside.json"
+    outside.write_text('{"run_id": "outside"}', encoding="utf-8")
+    (unsafe_run / "work/receipts/run_receipt.json").unlink()
+    (unsafe_run / "work/receipts/run_receipt.json").symlink_to(outside)
+    hard_src = tmp_path / "hard_src.json"
+    hard_src.write_text('{"analysis_status": "complete"}', encoding="utf-8")
+    (unsafe_run / "work/receipts/deliverables.json").unlink()
+    os.link(hard_src, unsafe_run / "work/receipts/deliverables.json")
+    fifo_p = unsafe_run / "work/receipts/advisory_review.json"
+    fifo_p.unlink()
+    os.mkfifo(fifo_p)
+    r_unsafe, _, _ = project_run_review_report(unsafe_run)
+    assert r_unsafe.status == "partial"
+    assert set(r_unsafe.corrupt_inputs) >= {
+        "receipts/run_receipt.json",
+        "receipts/deliverables.json",
+        "receipts/advisory_review.json",
+    }
+
+    # Invalid out_dir and unsafe existing output target
+    for bad_out in (None, "", reg_file, sym_dir):
+        r_out = write_run_review_report(real_dir, bad_out, render_pdf=False)
+        assert r_out.status == "partial"
+        assert r_out.pdf_unavailable == "invalid_out_dir"
+        assert r_out.html_path is None
+
+    trap_dir = tmp_path / "trap_out"
+    trap_dir.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep-me", encoding="utf-8")
+    (trap_dir / "review_report.html").symlink_to(victim)
+    r_trap = write_run_review_report(real_dir, trap_dir, render_pdf=False)
+    assert r_trap.status == "partial"
+    assert r_trap.pdf_unavailable == "write_failed"
+    assert victim.read_text(encoding="utf-8") == "keep-me"
+
+
+def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) -> None:
+    # min_cell=5 in receipt must be clamped to >=10; complementary suppression 40, 35, 5
+    sc_run = _make_run(
+        tmp_path / "small_cell",
+        min_cell=5,
+        cohort_flow=[
+            {"step": "total", "n": 40},
+            {"step": "group_a", "n": 35},
+            {"step": "group_b", "n": 5},
+        ],
+        estimates=[
+            {"label": "primary", "n": 40, "events": 3, "measure": "risk_diff"},
+        ],
+    )
+    out_dir = tmp_path / "small_cell_out"
+    res = write_run_review_report(sc_run, out_dir, render_pdf=False)
+    assert res.status == "complete"
+    assert res.guard_status == "redacted"
+    assert res.evidence_counts["cohort_status"] == "suppressed"
+    flow_ns = [r["n"] for r in res.evidence_counts["cohort_flow"]]
+    assert flow_ns == [40, "suppressed", "<10"]
+    assert res.evidence_counts["estimates"][0]["events"] == "<10"
+    html_txt = Path(res.html_path or "").read_text(encoding="utf-8")
+    assert "size | 35" not in html_txt
+    assert "size | 5" not in html_txt
+    assert "tally | 3" not in html_txt
+    assert "&lt;10" in html_txt
+    assert "suppressed" in html_txt
+
+    # Empty cohort_flow=[] -> cohort_status="empty", passed (distinct from "missing")
+    empty_c = _make_run(tmp_path / "empty_cohort", cohort_flow=[], estimates=[])
+    r_ec, _, _ = project_run_review_report(empty_c)
+    assert r_ec.guard_status == "passed"
+    assert r_ec.evidence_counts["cohort_status"] == "empty"
+
+    # Zero-count cohort -> redacted "<10", never crashes/self-blocks
+    zero_c = _make_run(
+        tmp_path / "zero_cohort",
+        cohort_flow=[{"step": "empty_step", "n": 0}],
+        estimates=[],
+    )
+    r_zc, _, _ = project_run_review_report(zero_c)
+    assert r_zc.guard_status == "redacted"
+    assert r_zc.evidence_counts["cohort_status"] == "suppressed"
+    assert r_zc.evidence_counts["cohort_flow"][0]["n"] == "<10"
+
+
+@pytest.mark.parametrize(
+    ("label", "kwargs"),
+    [
+        ("identifier", {"question": "Check subject_id=987654 outcome"}),
+        ("secret", {"question": "Token sk-proj-abcdefghijklmnopqrstuvwxyz123456"}),
+        ("iso_date", {"question": "Admitted on 2142-05-14 in ICU"}),
+        ("inline_small_cell", {"question": "Subgroup had n=5 patients"}),
+        ("bool_count", {"cohort_flow": [{"step": "bad", "n": True}]}),
+        (
+            "pass2_advisory_leak",
+            {
+                "advisory": {
+                    "advisory_only": True,
+                    "aggregated_recommendation": "subject_id=987654",
+                    "critiques": [],
+                }
+            },
+        ),
+    ],
+)
+def test_real_guard_blocks_leaks_fail_closed(
+    tmp_path: Path, label: str, kwargs: dict[str, Any]
+) -> None:
+    run_dir = _make_run(tmp_path / f"leak_{label}", **kwargs)
+    out_dir = tmp_path / f"out_{label}"
+    res = write_run_review_report(run_dir, out_dir, render_pdf=False)
+    assert res.status == "guard_blocked"
+    assert res.guard_status == "blocked"
+    assert res.pdf_unavailable == "guard_blocked"
+    assert res.html_path is None
+    assert res.pdf_path is None
+    assert not out_dir.exists()
+
+
+def test_pdf_unavailable_fallbacks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _make_run(tmp_path / "pdf_fallback")
+
+    monkeypatch.setattr(
+        mod,
+        "render_pdf_for_run",
+        lambda **_kw: PDFRenderResult(
+            pdf_path=None,
+            log_path=None,
+            receipt_path=None,
+            engine=None,
+            success=False,
+            notes=["no_tex_engine"],
+        ),
+    )
+    r_no_tex = write_run_review_report(run_dir, tmp_path / "out_notex")
+    assert r_no_tex.status == "complete"
+    assert r_no_tex.html_path is not None and Path(r_no_tex.html_path).is_file()
+    assert r_no_tex.pdf_path is None
+    assert r_no_tex.pdf_unavailable == "no_tex_engine"
+
+    monkeypatch.setattr(
+        mod,
+        "render_pdf_for_run",
+        lambda **_kw: PDFRenderResult(
+            pdf_path=None,
+            log_path=None,
+            receipt_path=None,
+            engine="pdflatex",
+            success=False,
+            notes=["compile_error"],
+        ),
+    )
+    r_fail = write_run_review_report(run_dir, tmp_path / "out_fail")
+    assert r_fail.html_path is not None and Path(r_fail.html_path).is_file()
+    assert r_fail.pdf_path is None
+    assert r_fail.pdf_unavailable == "pdf_render_failed"
+
+    def _boom(**_kw: Any) -> PDFRenderResult:
+        raise subprocess.SubprocessError("tex boom")
+
+    monkeypatch.setattr(mod, "render_pdf_for_run", _boom)
+    r_exc = write_run_review_report(run_dir, tmp_path / "out_exc")
+    assert r_exc.html_path is not None and Path(r_exc.html_path).is_file()
+    assert r_exc.pdf_path is None
+    assert r_exc.pdf_unavailable == "pdf_render_failed"
+
+
+def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
+    env = {
+        **os.environ,
+        "TMPDIR": str(tmp_path),
+        "PYTHONPATH": f"{_REPO / 'src'}:{_REPO}:{os.environ.get('PYTHONPATH', '')}",
+    }
+    miss = subprocess.run(
+        [
+            sys.executable,
+            str(_CLI),
+            str(tmp_path / "nope"),
+            "--out",
+            str(tmp_path / "o1"),
+            "--no-pdf",
+        ],
+        cwd=_REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert miss.returncode == 2
+    assert "run_dir" in json.loads(miss.stdout)["missing_inputs"]
+
+    leak = _make_run(tmp_path / "cli_leak", question="Leak subject_id=987654")
+    blk = subprocess.run(
+        [
+            sys.executable,
+            str(_CLI),
+            str(leak),
+            "--out",
+            str(tmp_path / "o2"),
+            "--no-pdf",
+        ],
+        cwd=_REPO,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert blk.returncode == 2
+    assert json.loads(blk.stdout)["guard_status"] == "blocked"
+    assert not (tmp_path / "o2").exists()
