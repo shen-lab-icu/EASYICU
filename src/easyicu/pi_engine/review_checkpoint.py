@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import os
+from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from math import lcm
@@ -18,7 +20,9 @@ from .contracts import ToolResult
 from .guard import _reject_constant, _unique_pairs, guard_output
 
 REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
+CANCELLED = {"status": "error", "error_code": "review_cancelled"}
 STATE = "clinical_review.json"
+PROVIDER_CONTEXT = "review_provider_context.json"
 active = ContextVar("clinical_review", default=None)
 _INVALID = (
     AuthorityFilesystemError,
@@ -163,9 +167,40 @@ def transact(ctx, tool=None, args=None, *, decision=None):
         return dict(_result(REFUSED).model_dump(), guard="blocked")
 
 
-def pending(folder):
+def save_provider_context(folder, messages, call_id):
+    body = dict(messages=messages, tool_call_id=call_id)
+    digest = canonical_sha256(body)
+    payload = json.dumps(dict(body, digest=digest), ensure_ascii=False).encode()
+    with suppress(*_INVALID):
+        if messages and len(payload) <= 262144:
+            with AnchoredDirectory.open(folder) as directory:
+                directory.replace_bytes(PROVIDER_CONTEXT, payload)
+            return digest
+
+
+def valid_provider_context(folder, digest):
+    from .tools_results import _open_artifact
+
     try:
-        if item := load(folder)["pending"]:
+        with _open_artifact(folder, PROVIDER_CONTEXT) as handle:
+            if os.fstat(handle.fileno()).st_mode & 0o777 != 0o600:
+                return False
+            raw = handle.read(262145)
+        payload = json.loads(
+            raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+        )
+        return (
+            len(raw) <= 262144
+            and payload.pop("digest") == digest == canonical_sha256(payload)
+            and payload.keys() == {"messages", "tool_call_id"}
+        )
+    except _INVALID:
+        return False
+
+
+def pending(folder, *, after=float("-inf")):
+    try:
+        if (item := load(folder)["pending"]) and item["expires"] > after:
             return dict(
                 item["display"],
                 digest=canonical_sha256(item),

@@ -20,6 +20,7 @@ from typing import Any, Callable, Deque, Dict, Mapping, Optional
 import psutil
 
 from easyicu.webserver import state_paths
+from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED
 
 from .contracts import (
     PROTOCOL_VERSION,
@@ -149,6 +150,7 @@ class _PendingRequest:
     error: Optional[PiCopilotError] = None
     process: Optional[subprocess.Popen[str]] = None
     host_tools: _HostToolClock = field(default_factory=_HostToolClock)
+    tool_calls: dict[str, str] = field(default_factory=dict)
 
 
 class PiGatewayClient:
@@ -894,6 +896,10 @@ class PiGatewayClient:
                     # UI progress rendering cannot alter the Pi/scientific
                     # authority result. The final response still arrives.
                     pass
+            if event.get("type") == "tool_start":
+                pending.tool_calls[str(event.get("tool_name"))] = str(
+                    event.get("tool_call_id") or ""
+                )
             return
         if not isinstance(payload.get("ok"), bool):
             pending.error = PiCopilotError(
@@ -978,6 +984,9 @@ class PiGatewayClient:
         )
         tool_context = pending.tool_context
         session_id = tool_context.session.session_id
+        call_id = pending.tool_calls.pop(tool_name, "")
+        gate = getattr(tool_context, "review_gate", None)
+        deadline = time.monotonic() + HOST_TOOL_SIDECAR_TIMEOUT_SECONDS - 10
         with self._state_lock:
             dispatcher = self._tool_dispatcher
         if dispatcher is None:
@@ -1000,6 +1009,16 @@ class PiGatewayClient:
             return self._tool_executor(tool_name, tool_arguments, tool_context)
 
         def respond(outcome: HostToolOutcome) -> None:
+            def live():
+                return not pending.done.is_set() and time.monotonic() < deadline
+
+            if gate and (outcome.result or {}).get("error_code") == REQUIRED:
+                if call_id and gate(
+                    tool_name, call_id, live,
+                    lambda result: respond(HostToolOutcome(result=result)),
+                ):
+                    return
+                outcome.result["error_code"] = REFUSED
             pending.host_tools.finish(request_id)
             self._write_tool_outcome(request_id, outcome)
 
