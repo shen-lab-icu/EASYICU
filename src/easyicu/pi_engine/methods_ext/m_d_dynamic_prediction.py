@@ -29,6 +29,7 @@ from sklearn.preprocessing import StandardScaler
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from ..table_names import identifier_table_name
 from ..config import validate_privacy
 from ..contracts import ToolContext
 from ..tools_w6_common import Column, Spec, rounded
@@ -112,6 +113,8 @@ class DynamicPrediction(Spec):
 
 def _read(ctx, table_path, columns):
     path = PurePosixPath(table_path)
+    if identifier_table_name(path.stem):
+        raise ValueError("Select a table built under a non-identifying name.")
     with SecureDirectory(ctx.workspace / "tables") as directory:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
         with os.fdopen(directory.open(path.name, flags), "rb") as handle:
