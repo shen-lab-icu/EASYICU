@@ -1,13 +1,13 @@
 import json
 import os
 import signal
-import socket
 import sys
 from pathlib import Path
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.export_scan import scan_export_workspace
 from easyicu.pi_engine.guard import guard_output
+from easyicu.pi_engine.registry import dispatch
 from tests.pi_engine import test_m1c_results as m1
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
@@ -26,8 +26,7 @@ def _timed(fn):
 
 def _setup(ws: Path, mc: int = 10) -> ToolContext:
     ws.mkdir(parents=True, exist_ok=True)
-    cfg = EngineConfig(engine="pi", min_cell=mc)
-    ctx = ToolContext("s", "r", ws, {}, cfg, ws / "g")
+    ctx = ToolContext("s", "r", ws, {}, EngineConfig(engine="pi", min_cell=mc), ws / "g")
     assert m1.record(ctx, estimates=[m1.ESTIMATE]).status == "ok"
     m1.stub_deliverables(ctx)
     (ws / "manuscript/manuscript.md").write_text(m1.COMPLETE_MANUSCRIPT)
@@ -89,9 +88,9 @@ def test_work_symlink_loop_and_dangling_refused(tmp_path: Path):
         _refused(ctx, "export_symlink_invalid", ("missing.csv", "l.csv"))
 
 
-def test_work_fifo_and_nonregular_refused(tmp_path: Path, monkeypatch):
-    for kind in ("fifo", "link_fifo", "socket"):
-        ctx, sock = _setup(tmp_path / kind), None
+def test_work_fifo_and_nonregular_refused(tmp_path: Path):
+    for kind in ("fifo", "link_fifo", "hardlink"):
+        ctx = _setup(tmp_path / kind)
         (w := ctx.workspace / "work").mkdir()
         if kind == "fifo":
             os.mkfifo(w / "p.csv")
@@ -100,22 +99,23 @@ def test_work_fifo_and_nonregular_refused(tmp_path: Path, monkeypatch):
             os.mkfifo(st / "p.csv")
             (w / "l.csv").symlink_to(st / "p.csv")
         else:
-            monkeypatch.chdir(w)
-            (sock := socket.socket(socket.AF_UNIX)).bind("s.csv")
-        try:
-            _refused(ctx, "export_nonregular_file", ("p.csv", "s.csv"))
-        finally:
-            sock and sock.close()
+            source = tmp_path / "external.csv"
+            source.write_text("group,n\nA,30\n")
+            os.link(source, w / "p.csv")
+        _refused(ctx, "export_nonregular_file", ("p.csv", "external.csv"))
 
 
 def test_valid_large_cell_export_and_plain(tmp_path: Path):
     for mode in ("plain", "file", "dir"):
         ctx = _setup(tmp_path / mode)
-        if mode != "plain":
-            (st := ctx.workspace / "staged").mkdir()
-            (st / "ok.csv").write_text("group,n,mean\nA,20,1.2\nB,30,1.8\n")
+        (st := ctx.workspace / ("work" if mode == "plain" else "staged")).mkdir()
+        (st / "ok.csv").write_text("group,n,mean-score\nA,20,1.2\nB,30,1.8\n")
+        if mode == "plain":
+            (deliv := ctx.workspace / "deliverables").mkdir()
+            (deliv / "run.log").write_text("Aggregate export completed.\n")
+        else:
             _link(ctx.workspace, st if mode == "dir" else st / "ok.csv", mode == "dir")
-        assert all(m1.call(ctx, "pe_export_package").status == "ok" for _ in range(2))
+        assert all(dispatch("pe_export_package", {}, ctx)["status"] == "ok" for _ in range(2))
         assert (ctx.workspace / "receipts/deliverables.json").is_file()
 
 
@@ -123,8 +123,10 @@ def test_direct_scanner_malformed_inputs(tmp_path: Path):
     for ws, mc in ((None, 10), (tmp_path, True), (tmp_path, 0)):
         assert scan_export_workspace(ws, mc)[0] == "export_scan_failed"  # type: ignore[arg-type]
     (tmp_path / "work").mkdir()
-    (tmp_path / "work/bad.bin").write_bytes(b"\x00\xff")
-    assert scan_export_workspace(tmp_path)[0] == "export_scan_failed"
+    for name, raw in (("bad.bin", b"\x00\xff"), ("bad.json", b'{"n":20,"n":30}'), ("none.csv", b"")):
+        (bad := tmp_path / "work" / name).write_bytes(raw)
+        assert scan_export_workspace(tmp_path)[0] == "export_scan_failed"
+        bad.unlink()
 
 
 def test_scan_deliverables_smalln_symlinks(tmp_path: Path):
@@ -144,7 +146,5 @@ def test_scan_deliverables_smalln_symlinks(tmp_path: Path):
         elif case == "dir":
             (deliv / "dir.json").mkdir()
         elif case == "sym_sub":
-            (sub := tmp_path / f"{case}_sub").mkdir()
-            (sub / "a.json").write_text(bad)
-            (deliv / "sub").symlink_to(sub)
+            (deliv / "sub").symlink_to(tmp_path, target_is_directory=True)
         assert _timed(lambda r=run: db.scan_deliverables_smalln(r)) == want
