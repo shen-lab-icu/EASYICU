@@ -257,7 +257,10 @@ def definition_record(key, population_rules, *, window="stay-level", aggregation
     reason_code = availability.reason_code if availability is not None else None
     record = {
         "key": key,
-        "source_concept": None if population else CONCEPT_OUTPUT_LOAD_SOURCES.get(
+        "source_concept": None
+        if population
+        else producer.get("source_concept")
+        or CONCEPT_OUTPUT_LOAD_SOURCES.get(
             key, COMPOSITE_CONCEPT_OUTPUT_SOURCES.get(key, key)
         ),
         "window": window,

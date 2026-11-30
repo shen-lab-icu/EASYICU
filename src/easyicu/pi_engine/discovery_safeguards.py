@@ -304,6 +304,8 @@ def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
         if key in {c.key for c in design.concepts}:
             errors.append("negative_control.outcome.key: duplicate analysis column")
     if protocol := spec.target_trial:
+        if spec.outcome.key != protocol.outcome.endpoint:
+            errors.append("outcome.key: must match target_trial.outcome.endpoint")
         for i, key in enumerate(protocol.treatment.concepts):
             keys[f"target_trial.treatment.concepts[{i}]"] = key
         keys["target_trial.outcome.endpoint"] = protocol.outcome.endpoint
@@ -312,6 +314,10 @@ def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
         if endpoint.exposure is not None:
             keys[f"endpoints[{i}].exposure"] = endpoint.exposure
     roster = _registered_keys()
+    if protocol:
+        from .target_trial_binding import target_trial_registered_keys
+
+        roster |= target_trial_registered_keys(protocol)
     for field, key in keys.items():
         if key not in roster or _unsafe_text(key):
             errors.append(f"{field}: expected a registered concept key")
@@ -486,6 +492,17 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         if spec.amends and _registered_spec(ctx, spec.amends, receipts)[0] is None:
             return _error("amends_not_frozen", "The amendment must name a frozen spec.")
         if previous is None:
+            if spec.target_trial is not None:
+                from . import validators_w2b as review
+                from .target_trial_binding import TRIAL_RECORD_ERRORS
+
+                try:
+                    args = review._recorded_trial_inputs(spec, ctx)
+                    blocked = review._trial(args, ctx).data["findings"]
+                except (*TRIAL_RECORD_ERRORS, review._MissingRecord):
+                    blocked = True
+                if blocked:
+                    return _error("pe_invalid_arguments", "Trial approval is blocked.")
             path = ctx.workspace / relative
             if path.resolve() != path:
                 raise ValueError("Invalid spec location.")

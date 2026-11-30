@@ -117,6 +117,8 @@ from .guard import safe_text
 from .receipts import write_cohort_flow
 from .receipts import read_analysis
 from .receipts import update_failed_builds
+from . import target_trial_binding as _trial_bind
+from .target_trial_binding import FIRST_STAY_METADATA
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -947,6 +949,9 @@ def _select_stays(population: Population, database: str, source: Path):
             }
             or None,
         }
+        if population.index_stay == "first":
+            digest = canonical_sha256(derived.frame.to_dict("split")).encode()
+            flow["first_icu_stay"]["metadata"] = {FIRST_STAY_METADATA: digest}
         stays = selected
     return stays, flow
 
@@ -1033,7 +1038,8 @@ def _load_column(
     sofa_inputs: tuple[str, ...] = (),
 ):
     key = column.key
-    load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(
+    comp_load, comp_mode = _trial_bind.prepare_companion(column, database, _ColumnError)
+    load_key = comp_load or CONCEPT_OUTPUT_LOAD_SOURCES.get(
         key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else key
     )
     definition = registered_definition(load_key)
@@ -1083,6 +1089,9 @@ def _load_column(
         if type(reason) is not str or reason not in get_args(ConceptEvaluationReason):
             reason = "blocked" if record.status == "blocked" else "not_evaluable"
         raise _ColumnError("The producer could not evaluate the concept.", availability_reason=reason)
+    if comp_mode == _trial_bind._DT:
+        args = (comp_mode, item, frame, key, database, id_col, _ColumnError)
+        return _trial_bind.extract_companion(*args), record
     # Multi-column producers (kdigo_aki, kdigo_creat) declare which column carries the concept's value.
     value_col = getattr(item, "value_column", None) or load_key
     if key in AKI_REFERENCE_VALUES:
@@ -1212,6 +1221,11 @@ def _load_column(
             owner["observed"] = observed.loc[in_window].set_axis(
                 frame.loc[in_window, id_col]
             )
+    if comp_mode:
+        args = (comp_mode, item, frame, key, database, id_col, _ColumnError)
+        values = _trial_bind.extract_companion(*args, hours, in_window)
+        values.attrs["pi_definition"] = owner | values.attrs["pi_definition"]
+        return values, record
     if aggregation == "max" and concept_declares_event_status(key, definition):
         present = frame[key].eq(1) & in_window
         owner["event_hours"] = hours.loc[present].groupby(frame[id_col]).min()
@@ -1521,6 +1535,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
+    first_stay: dict[bytes, bytes] | None = None,
 ) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
@@ -1537,6 +1552,7 @@ def _stage_table(
                     ).encode()
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
+                metadata.update(first_stay or {})
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             yield directory.stat(staged)
             directory.replace(staged, destination.name)
@@ -1633,7 +1649,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
 
 
 def _is_stay_outcome(key: str) -> bool:
-    if key in _OUTCOMES:
+    if key in _OUTCOMES or key == _trial_bind._DT:
         return True
     definition = registered_definition(key)
     category = getattr(definition, "category", None)
@@ -1768,7 +1784,7 @@ def _observation_audit(table, columns, semantics, pairs):
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
-    if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
+    if any(key not in _OUTCOMES and not _renal_outcome(key) and key != _trial_bind._DT for key in outcome_keys):
         return _error("outcomes must be registered outcome or renal concepts")
     terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
@@ -1852,7 +1868,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 data={"column": outcome_concept},
             )
         if any(
-            column.window is not None and column.window.end_hours > hours
+            column.window is not None
+            and column.window.end_hours > hours
+            and not _trial_bind.onset_source(column.key)
             for column in params.concepts
         ):
             return ToolResult(
@@ -1893,9 +1911,16 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     if any(
         registered_definition(column.key) is None
         and not profile.concept(column.key).defined
+        and column.key != _trial_bind._DT
+        and not _trial_bind.onset_source(column.key, database)
         for column in columns
     ):
         return _error("All columns must use exact registered concept or outcome keys.")
+    try:
+        for column in columns:
+            _trial_bind.prepare_companion(column, database)
+    except ValueError as exc:
+        return _error(str(exc))
     if any(
         not registered_definition(item.key) and not profile.concept(item.key).mapped
         for item in params.population.criteria
@@ -1977,6 +2002,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
+            first_stay = flow.get("first_icu_stay", {}).pop("metadata", None)
             initial_selection_size = len(stays)
             population = params.population
             disabled = population.exclude_chronic_dialysis is False
@@ -2382,6 +2408,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
+                first_stay=first_stay,
             ) as generation:
                 stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
                 flow_path = write_cohort_flow(
