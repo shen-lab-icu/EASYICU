@@ -116,6 +116,9 @@ def unavailable(*, status_code: int = 403) -> None:
 _ADMIN_ROUTES = frozenset({
     "/api/fs/mkdir", "/api/jobs/convert", "/api/jobs/demo-source-prepare",
     "/api/settings/reset",
+    "/api/settings/codex-path/validate",
+    "/api/settings/codex-path",
+    "/api/settings/codex-path/clear",
     "/api/extensions/mcp/install", "/api/extensions/mcp/test",
     "/api/copilot/pi/provider-config", "/api/copilot/pi/provider-config/models",
     "/api/copilot/pi/provider-config/declaration",

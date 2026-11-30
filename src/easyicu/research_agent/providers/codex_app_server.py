@@ -17,11 +17,13 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
+from ...state_paths import state_root
 from ..authority.secret_redaction import redact_text_secrets
 from .subprocess_env import CODEX_APP_SERVER_EXECUTABLE_ENV
+from .subprocess_env import build_provider_subprocess_env
 
 
 _CHATGPT_APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
@@ -30,6 +32,9 @@ _CHATGPT_APP_CODEX_CLI = Path(
 )
 _CODEX_NAME = "codex.exe" if os.name == "nt" else "codex"
 _LOGIN_SHELL_TIMEOUT_SECONDS = 5.0
+_VER_RE = re.compile(
+    r"(?:^|\s)((?:codex(?:-[a-z0-9]+)?\s+)?v?\d+\.\d+(?:\.\d+)?(?:[-+][\w.-]+)?)(?=$|\s)", re.I
+)
 
 
 def bundled_codex_executable() -> Path | None:
@@ -251,12 +256,76 @@ def codex_failure_is_transient(exc: BaseException) -> bool:
     return isinstance(diagnostic, Mapping) and codex_diagnostic_is_transient(diagnostic)
 
 
-def _resolved_executable(path: Path, *, error_code: str) -> str:
+def normalize_codex_path(raw: Any, *, is_windows: bool | None = None) -> str | None:
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    if not isinstance(raw, str):
+        raise ValueError("invalid")
+    t = raw.strip()
+    t = t[1:-1].strip() if len(t) > 1 and t[0] == t[-1] and t[0] in "\"'" else t
+    win = os.name == "nt" if is_windows is None else is_windows
+    t = t if win else os.path.expanduser(t)
+    ok = PureWindowsPath(t).is_absolute() if win else Path(t).is_absolute()
+    if not t or not ok or any(ord(c) < 32 or ord(c) == 127 for c in t):
+        raise ValueError("invalid")
+    return t
+
+
+def _probe_exec_path(raw: Any, win: bool | None = None) -> tuple[Path | None, str]:
+    win = os.name == "nt" if win is None else win
     try:
-        resolved = path.resolve(strict=True)
-    except OSError as exc:
-        raise CodexAppServerError(error_code) from exc
-    if not resolved.is_file() or not os.access(resolved, os.X_OK):
+        t = raw if isinstance(raw, Path) else normalize_codex_path(raw, is_windows=win)
+        p = Path(t)
+        if win and not p.suffix and not p.exists() and p.with_suffix(".exe").exists():
+            p = p.with_suffix(".exe")
+        res = p.resolve(strict=True)
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return None, "not_found"
+    ok = res.is_file() and os.access(res, os.X_OK)
+    if ok and (not win or res.suffix.lower() in {".exe", ".cmd", ".bat", ".com"}):
+        return res, "ok"
+    return None, "not_executable"
+
+
+def validate_codex_executable(raw: Any, *, timeout: float = 5.0) -> dict[str, Any]:
+    res_path, status = _probe_exec_path(raw)
+    if res_path is None:
+        return {"code": status, "version": None}
+    req = ("SYSTEMROOT",) if os.name == "nt" else ()
+    env = build_provider_subprocess_env("codex", required_keys=req)
+    env["PATH"] = codex_child_path(str(res_path), env)
+    try:
+        out = subprocess.run(
+            [str(res_path), "--version"],
+            capture_output=True,
+            timeout=max(0.1, float(timeout)),
+            env=env,
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return {"code": "timeout", "version": None}
+    except OSError:
+        return {"code": "not_executable", "version": None}
+    if out.returncode == 0:
+        text = (out.stdout + b"\n" + out.stderr).decode("utf-8", "replace")[:2048]
+        if m := _VER_RE.search(text):
+            return {"code": "ok", "version": " ".join(m.group(1).split())[:64]}
+    return {"code": "no_version", "version": None}
+
+
+def _saved_codex_path() -> str | None:
+    mod = sys.modules.get("easyicu.webserver.settings")
+    p = getattr(mod, "_CONFIG_PATH", None) or state_root() / "webserver_settings.json"
+    try:
+        data = json.loads(p.read_text("utf-8"))
+        return normalize_codex_path(data.get("codex_executable_path"))
+    except (AttributeError, OSError, ValueError):
+        return None
+
+
+def _resolved_executable(path: str | Path, error_code: str) -> str:
+    resolved, _ = _probe_exec_path(path)
+    if resolved is None:
         raise CodexAppServerError(error_code)
     return str(resolved)
 
@@ -270,13 +339,7 @@ def resolve_codex_app_server_executable(
 
     override = str(environment.get(CODEX_APP_SERVER_EXECUTABLE_ENV) or "").strip()
     if override:
-        candidate = Path(override)
-        if not candidate.is_absolute():
-            raise CodexAppServerError("codex_auth_executable_override_invalid")
-        return _resolved_executable(
-            candidate,
-            error_code="codex_auth_executable_override_invalid",
-        )
+        return _resolved_executable(override, "codex_auth_executable_override_invalid")
 
     configured_text = str(configured or "codex").strip() or "codex"
     configured_path = Path(configured_text)
@@ -289,6 +352,8 @@ def resolve_codex_app_server_executable(
         raise CodexAppServerError("codex_auth_executable_missing")
 
     if configured_text == "codex":
+        if user := _saved_codex_path():
+            return _resolved_executable(user, "codex_auth_executable_setting_invalid")
         bundled = bundled_codex_executable()
         if _usable(bundled):
             return str(bundled.resolve())
@@ -673,4 +738,5 @@ __all__ = [
     "bundled_codex_executable",
     "codex_child_path",
     "resolve_codex_app_server_executable",
+    "validate_codex_executable",
 ]

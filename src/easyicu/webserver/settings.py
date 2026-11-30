@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import easyicu
+from easyicu.research_agent.providers import codex_app_server
 from easyicu.runtime.memory_manager import positive_memory_budget_mb, resolve_extraction_memory_budget
 from easyicu.webserver import state_paths, storage_locations
 from easyicu.webserver.host_security import local_access_policy
@@ -66,6 +67,7 @@ DEFAULTS: Dict[str, Any] = {
     "tool_audit_enabled": True,
     "density": "comfortable",
     "reduce_motion": False,
+    "codex_executable_path": None,
 }
 
 #: Keys this store used to accept. None of them ever had a reader: the API
@@ -149,6 +151,7 @@ _COERCE = {
     "tool_audit_enabled": parse_bool,
     "density": _choice("density"),
     "reduce_motion": parse_bool,
+    "codex_executable_path": codex_app_server.normalize_codex_path,
 }
 
 
@@ -364,6 +367,10 @@ def update_settings(patch: Dict[str, Any], *, config_path: Path | None = None) -
     apply would leave the client's view and the file disagreeing.
     """
     accepted = _validate_patch(patch)
+    if cpath := accepted.get("codex_executable_path"):
+        if (code := codex_app_server.validate_codex_executable(cpath)["code"]) != "ok":
+            err = {"key": "codex_executable_path", "code": code, "reason": code}
+            raise SettingsValidationError([err])
     if {"extraction_memory_budget_mb", "extraction_memory_budget_confirmed_mb"} & accepted.keys():
         if "extraction_memory_budget_mb" not in accepted:
             raise SettingsValidationError([{
@@ -387,6 +394,9 @@ def update_settings(patch: Dict[str, Any], *, config_path: Path | None = None) -
             # A patch naming both with different values revokes.
             current.update(dict.fromkeys(_ONE_OPT_IN, all(written)))
         _write_settings(current, config_path)
+        if "codex_executable_path" in accepted:
+            if mod := sys.modules.get("easyicu.webserver.codex_account_sessions"):
+                mod.shutdown_all()
         return current
 
 
@@ -445,6 +455,7 @@ def settings_response(settings: Dict[str, Any]) -> Dict[str, Any]:
     }
     if is_hosted():
         result.pop("export_dir", None)
+        result.pop("codex_executable_path", None)
         for key in storage_locations.STORAGE_KEYS:
             result.pop(key, None)
     return result

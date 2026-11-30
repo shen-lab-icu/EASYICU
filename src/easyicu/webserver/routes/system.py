@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from easyicu.research_agent.method_skills import MethodSkillPackageNotFound
+from easyicu.research_agent.providers import codex_app_server
 from easyicu.webserver import capabilities
 from easyicu.webserver import settings as settings_store
 from easyicu.webserver.catalog import build_catalog, build_concept_lineage
@@ -177,6 +178,27 @@ def post_settings(patch: Dict[str, Any]) -> dict:
 def post_settings_reset() -> dict:
     """Reset local settings to backend defaults."""
     return settings_store.settings_response(settings_store.reset_settings())
+
+
+@router.post("/api/settings/codex-path/validate")
+def post_codex_path_validate(body: Dict[str, Any]) -> dict:
+    return codex_app_server.validate_codex_executable(body.get("path"))
+
+
+@router.post("/api/settings/codex-path")
+def post_codex_path(body: Dict[str, Any]) -> dict:
+    probe = codex_app_server.validate_codex_executable(body.get("path"))
+    if probe["code"] != "ok":
+        raise HTTPException(status_code=400, detail=probe)
+    settings_store.update_settings({"codex_executable_path": body.get("path")})
+    return probe
+
+
+@router.post("/api/settings/codex-path/clear")
+@router.delete("/api/settings/codex-path")
+def post_codex_path_clear() -> dict:
+    settings_store.update_settings({"codex_executable_path": None})
+    return {"code": "ok", "version": None}
 
 
 @router.get("/api/capabilities")
