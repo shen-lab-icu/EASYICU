@@ -41,9 +41,7 @@ def pytest_addoption(parser):
 def artifacts(request):
     path = request.config.getoption("--release-v018-artifacts")
     if path is None:
-        pytest.skip(
-            "Opt in with --release-v018-artifacts and the installed Playwright driver"
-        )
+        pytest.skip("Opt in with --release-v018-artifacts")
     path = path.resolve()
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -163,24 +161,19 @@ def web(artifacts, request, tmp_path):
         passwd = tmp_path / "passwd"
         uid, gid = os.getuid(), os.getgid()
         passwd.write_text(f"easyicu:x:{uid}:{gid}::{home}:/usr/sbin/nologin\n")
-        prefix = ["bwrap", "--die-with-parent", "--unshare-user", "--ro-bind", "/", "/"]
+        prefix = ["bwrap", "--die-with-parent", "--unshare-user"]
+        prefix.extend(("--ro-bind", "/", "/", "--dev", "/dev"))
         prefix.extend(("--bind", str(tmp_path), str(tmp_path)))
         prefix.extend(("--ro-bind", str(passwd), "/etc/passwd", "--"))
         command = prefix + [sys.executable, "-c", MISSING_CODEX]
         env["READ_GUARD_LOG"] = str(tmp_path / "guard.log")
-    output = (
-        artifacts.parent.parent / f"{artifacts.name}-{request.node.name}.server.log"
-    )
+    output = artifacts / f"{request.node.name}.server.log"
     with socket.socket() as listener, output.open("w") as log:
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        command += [
-            "easyicu.webserver.app:app",
-            "--fd",
-            str(listener.fileno()),
-            "--no-access-log",
-        ]
+        command.append("easyicu.webserver.app:app")
+        command.extend(("--fd", str(listener.fileno()), "--no-access-log"))
         process = subprocess.Popen(
             command,
             cwd=ROOT,

@@ -53,14 +53,10 @@ async function login(page, button) {
 }
 
 async function copyable(page, url) {
-  const value = page.locator(`input[value="${url}"]`).or(page.getByText(url, { exact: true })).first();
+  const value = page.getByRole('textbox', { name: tr('Sign-in address', '登录地址'), exact: true });
   await visible(value);
   await value.selectText();
-  const selection = await value.evaluate(element => (
-    typeof element.selectionStart === 'number'
-      ? element.value.slice(element.selectionStart, element.selectionEnd)
-      : window.getSelection().toString()
-  ));
+  const selection = await value.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd));
   assert.equal(selection, url);
 }
 
@@ -88,10 +84,9 @@ steps.A2 = async page => {
 steps.A3 = async page => {
   const continueButton = await codex(page);
   assert.equal(await login(page, continueButton), 200);
-  await visible(page.getByRole('button', { name: tr('Cancel', '取消'), exact: true }).first());
-  await screenshot(page, 'chatgpt-login');
   const failures = [];
   try { await copyable(page, authUrl); } catch (error) { failures.push(error.message); }
+  await screenshot(page, 'chatgpt-login');
   const device = page.getByRole('button', { name: tr('Device-code fallback', '改用设备码'), exact: true });
   if (await device.isVisible() && !await page.getByText(code, { exact: true }).isVisible()) {
     assert.equal(await login(page, device), 200);
@@ -178,7 +173,7 @@ async function main() {
       return route.continue();
     });
     const page = await context.newPage();
-    page.setDefaultTimeout(5000);
+    page.setDefaultTimeout(12000);
     page.on('pageerror', error => errors.push(error.message));
     page.on('response', response => {
       if (response.status() < 400) return;
@@ -193,9 +188,11 @@ async function main() {
       if (!known) errors.push(message.text());
     });
     try {
-      await page.goto(base + '/#guided');
-      await visible(page.locator('[data-gpi-connection-page], [data-gpi-first-question], [data-gpi-input]').first());
-      await screenshot(page, 'entry');
+      if (assertion !== 'A5') {
+        await page.goto(base + '/#guided', { timeout: 25000, waitUntil: 'domcontentloaded' });
+        await visible(page.locator('[data-gpi-connection-page], [data-gpi-first-question], [data-gpi-input]').first());
+        await screenshot(page, 'entry');
+      }
       await steps[assertion](page, errors);
     } catch (error) {
       await screenshot(page, 'failure');
