@@ -1191,7 +1191,7 @@
       root.querySelectorAll('[data-patient-export]').forEach(b => b.addEventListener('click', () => {
         const payload = patientDrilldown();
         if (!payload) {
-          vizErr = 'No Patient Review payload is loaded yet.';
+          vizErr = t('No Patient Review payload is loaded yet.', '尚未加载患者审阅数据。');
           repaintScreen('patient');
           return;
         }
