@@ -80,6 +80,7 @@ from easyicu.research_agent.planning.robustness_independence import (
     panel_row_duplicates_primary,
     robustness_spec_is_independent,
 )
+from easyicu.research_agent.planning import dependence_authority
 from easyicu.research_agent.planning.target_trial_compile import compile_target_trial
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
 from easyicu.research_agent.reporting import (
@@ -122,9 +123,6 @@ from .receipts import (
     read_builder_definitions,
     read_population_context,
 )
-from math import isfinite
-from easyicu.research_agent.intake import materialized_metadata
-from .advisories import _footer
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db, _error
 from .guard import _identifier, safe_file_part
@@ -1484,6 +1482,7 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
 
 
 _MISSING_PRODUCERS = {
+    "target_trial": "typed population/context record (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
     "sensitivity_counts": "sensitivity producer model/call matching (G5)",
@@ -1496,7 +1495,6 @@ _AUDIT_SLOT = {
     "physiologic_zeros": "registered_exact_zero_counts",
 }
 _RECORD_ADAPTERS = _MISSING_PRODUCERS.keys() | {
-    "target_trial",
     "event_semantics",
     "question_requirements",
     "typed_requirement",
@@ -1559,9 +1557,8 @@ class _ReplayError(Exception):
     pass
 
 
-def _record_context(build, question, protocol, *, trial=False, eval_keys=()):
-    flow = build.get("cohort_flow") or {}
-    n = next(reversed(flow.values()), {}).get("n", build.get("n_rows"))
+def _record_context(build, question, protocol):
+    n = next(reversed((build.get("cohort_flow") or {}).values()), {}).get("n")
     outcome = protocol.outcome.key
     variables = []
     for row in build["definitions"]:
@@ -1581,35 +1578,20 @@ def _record_context(build, question, protocol, *, trial=False, eval_keys=()):
             variable.setdefault(field, getattr(hint, field))
         rules = row.get("rule_elements", {}).values()
         description = " ".join(r["disclosure"] for r in rules if r["applied"])
-        unit = _trial_bind.scalar_unit(col.get("unit") or col.get("units")) or hint.unit
-        variable.update(name=key, unit=unit, dtype=dtype, description=description)
-        if trial and isinstance(w := row.get("window"), dict):
-            b, lo_w, hi_w = w["basis"], w["start_hours"], w["end_hours"]
-            ok_v = all(type(v) is not bool and isfinite(v) for v in (lo_w, hi_w))
-            if not (isinstance(b, str) and b.strip() and ok_v):
-                raise ValueError("Invalid window.")
-            label = f"{b}[{lo_w:g},{hi_w:g}]h"
-            variable["analysis_window"] = label.removeprefix("hours_from_")
-        if trial and "observed_domain" not in col:
-            dt = str(dtype).lower()
-            ok_i = key in eval_keys and dt.startswith(("int", "uint"))
-            if dt.startswith("bool") or (
-                ok_i and row.get("aggregation") in _trial_bind._BIN_AGGS
-            ):
-                variable["observed_domain"] = {"is_binary": True}
+        variable.update(name=key, unit=col.get("unit") or col.get("units") or hint.unit)
+        variable.update(dtype=dtype, description=description)
         if key == outcome:
             variable["role"] = "outcome"
         variables.append(variable)
-    prov = {"recorded_n_stays": n}
-    if trial:
-        prov["analysis_unit"] = build.get("analysis_unit") or "icu_stay"
     return {
         "research_question": question,
         "cohort": {
             "cohort_name": Path(build["path"]).stem,
             "database": protocol.discovery_db,
             "n_stays": n if isinstance(n, int) else 0,
-            "provenance": prov,
+            "provenance": {
+                "recorded_n_stays": n,
+            },
         },
         "target_outcome": outcome,
         "primary_exposure": protocol.exposure.key if protocol.exposure else None,
@@ -1617,103 +1599,25 @@ def _record_context(build, question, protocol, *, trial=False, eval_keys=()):
     }
 
 
-def _recorded_trial_inputs(protocol, ctx):
-    producer = "typed population/context record (G4b)"
-    trial = _need(_need(protocol, producer).target_trial, producer)
-    path = protocol.method.arguments["table_path"]
-    builds = read_builder_definitions(ctx)
-    found = next((r for r in reversed(builds) if r["path"] == path), None)
-    build = _need(found, producer)
-    defs = build["definitions"]
-    rules = next((r["population_rules"] for r in defs if r.get("population_rules")), {})
-    zero = trial.time_zero.hours_after_icu_admission
-    lm, g = rules.get("landmark"), rules.get
-    hrs, idx = lm.get("hours") if isinstance(lm, dict) else None, protocol.index_time
-    if type(hrs) is bool or hrs != zero or (idx and idx.landmark_hours != zero):
-        raise ValueError("Time zero mismatch.")
-    decl, lo = protocol.population, g("los_min_hours")
-    bad_lo = type(lo) is bool or not (lo is None or 0 <= lo <= zero)
-    bad_d = (decl.los_min_hours or 0) > zero or decl.los_max_hours is not None
-    if bad_d or bad_lo or g("los_max_hours") is not None:
-        raise ValueError("LOS eligibility invalid.")
-    dial = "applied" if decl.exclude_chronic_dialysis else "disabled"
-    if (
-        g("adult_threshold_years") != (18 if decl.adult else None)
-        or g("age_min_years") != decl.effective_age_min()
-        or g("age_max_years") != decl.age_max
-        or g("icu_stays") != decl.icu_stays
-        or g("index_stay", g("icu_stays")) != decl.index_stay
-        or (g("chronic_dialysis") or {}).get("status", "disabled") != dial
-    ):
-        raise ValueError("Population mismatch.")
-    applied = g("criteria", {})
-    if not isinstance(applied, dict) or len(applied) != len(decl.criteria):
-        raise ValueError("Criteria mismatch.")
-    by_key = {r["key"]: r for r in defs if r["key"] != "population"}
-    flow = build.get("cohort_flow") or {}
-    criteria, eval_keys, extra = [], set(), []
-    for i, it in enumerate(decl.criteria, 1):
-        sid = f"criterion_{i}"
-        rec = applied[sid].copy()
-        rec.pop("pre_icu_info", None)
-        if rec != it.model_dump(mode="json"):
-            raise ValueError("Criterion mismatch.")
-        retain = it.action == "exclude" and it.missing_policy == "treat_as_not_met"
-        win = it.window.model_dump(include={"start_hours", "end_hours"})
-        c = dict(id=f"c{i}", quote=it.key, source="preset", role=it.action)
-        c.update(kind="condition_present", concepts_all_of=[it.key], window=win)
-        criteria.append(dict(c, missing_policy="retain" if retain else "exclude"))
-        s = flow.get(sid) or {}
-        if not (s.get("n") == 0 and s.get("excluded") == 0):
-            eval_keys.add(it.key)
-            if it.key not in by_key:
-                w = win | {"basis": "hours_from_icu_admission"}
-                row = dict(key=it.key, dtype="boolean", window=w)
-                extra.append(row | {"observed_domain": {"is_binary": True}})
-    ep = _trial_bind._fh_ep(trial.outcome.endpoint)
-    stay = {"death": "death", "death_time": "death"}
-    if ep:
-        stay[ep.event_concept] = ep.event_concept
-        stay[ep.followup_concept] = ep.followup_concept
-    for key, src in stay.items():
-        if r := by_key.get(key):
-            bad_w = r.get("window") not in (None, "stay-level")
-            if bad_w or r.get("source_concept") not in (None, src):
-                raise ValueError("Outcome binding mismatch.")
-    if r := by_key.get("death_time"):
-        u, p = _trial_bind.scalar_unit(r.get("units")), r.get("profile")
-        tc = lm.get("time_columns")
-        bad_p = p is not None and not _trial_bind.dts.death_time_read_to_the_hour(p)
-        bad_u = bool(u and u.lower() not in {"h", "hr", "hrs", "hour", "hours"})
-        if bad_p or bad_u or (isinstance(tc, dict) and "death_time" in tc):
-            raise ValueError("Hourly death_time binding invalid.")
-    for c in trial.treatment.concepts:
-        if r := by_key.get(f"{c}_onset_time"):
-            if r.get("source_concept") not in (None, c):
-                raise ValueError("Onset source mismatch.")
-    aug = {**build, "definitions": [*defs, *extra]} if extra else build
-    q = protocol.question or ""
-    context = _record_context(aug, q, protocol, trial=True, eval_keys=eval_keys)
-    if g("icu_stays") == "first" and g("first_stay_order"):
-        meta = _footer(Path(path), ctx).metadata or {}
-        sha = meta.get(_trial_bind.FIRST_STAY_METADATA, b"").decode()
-        context["cohort"]["provenance"]["first_icu_stay_restriction"] = {
-            "schema_version": materialized_metadata.FIRST_ICU_STAY_RESTRICTION_SCHEMA,
-            "coordinate_sha256": sha,
-        }
-    pop_spec = PopulationSpec(criteria=criteria)
-    return _Trial(trial=trial, population=pop_spec, context=context)
+def review_recorded_trial(ctx, spec=None):
+    from .discovery_safeguards import latest_protocol
+    try:
+        spec = spec or latest_protocol(ctx)
+        if spec is None or spec.target_trial is None:
+            return _feedback([_missing(_MISSING_PRODUCERS["target_trial"])])
+        context, criteria = _trial_bind.recorded_inputs(spec, ctx)
+        args = _Trial(trial=spec.target_trial, population=PopulationSpec(criteria=criteria), context=context)
+        first = spec.population.index_stay == "first"
+        with dependence_authority.host_independent_units_scope(lambda _: first or None):
+            return _trial(args, ctx)
+    except _trial_bind.TRIAL_RECORD_ERRORS:
+        return _error("pe_invalid_arguments", "Invalid recorded target trial.")
 
 
 def _record_inputs(name, ctx, notes):
     from .discovery_safeguards import latest_protocol
     from .tools_results import _open_artifact
     from .tools_results import _FIGURE_AUDIT, WriteManuscriptParams, _literature_bundle
-
-    if name == "target_trial":
-        with suppress(FileNotFoundError):
-            return _recorded_trial_inputs(latest_protocol(ctx), ctx).model_dump()
-        raise _MissingRecord("frozen discovery protocol")
 
     if name in ("question_requirements", "typed_requirement"):
         try:
@@ -2056,6 +1960,8 @@ def _recorded_variant_rows(ctx, protocol, context, variants, base):
 
 
 def _run_recorded(name, legacy, run, params, ctx):
+    if params.from_records and name == "target_trial":
+        return review_recorded_trial(ctx)
     replay_status = None
     args = params.model_dump(exclude_unset=True, exclude={"from_records"})
     notes = []
@@ -2086,8 +1992,6 @@ def _run_recorded(name, legacy, run, params, ctx):
         except _MissingRecord as exc:
             return _feedback([_missing(exc.args[0])])
         except Exception as exc:
-            if name == "target_trial" and isinstance(exc, _trial_bind.TRIAL_RECORD_ERRORS):
-                return _error("pe_invalid_arguments", "Invalid recorded target trial.")
             if name in _AUDIT_SLOT:
                 return _feedback([_missing("R3 aggregate audit (G4b)")])
             if name == "calibration_direction":

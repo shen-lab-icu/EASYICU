@@ -473,7 +473,10 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 result[key] = item
                 continue
             if isinstance(key, str) and (_time_key(key) or _time_val(key)):
-                raise ValueError("timestamp_blocked")
+                from .target_trial_binding import is_clock_descriptor
+
+                if not is_clock_descriptor(name, key, item):
+                    raise ValueError("timestamp_blocked")
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
             if (

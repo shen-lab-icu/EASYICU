@@ -315,9 +315,8 @@ def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
             keys[f"endpoints[{i}].exposure"] = endpoint.exposure
     roster = _registered_keys()
     if protocol:
-        from .target_trial_binding import target_trial_registered_keys
-
-        roster |= target_trial_registered_keys(protocol)
+        roster.add("death_time")
+        roster.update(f"{key}_onset_time" for key in protocol.treatment.concepts)
     for field, key in keys.items():
         if key not in roster or _unsafe_text(key):
             errors.append(f"{field}: expected a registered concept key")
@@ -491,24 +490,19 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         receipts = _events(ctx, _BINDINGS)
         if spec.amends and _registered_spec(ctx, spec.amends, receipts)[0] is None:
             return _error("amends_not_frozen", "The amendment must name a frozen spec.")
+        frozen = any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts)
+        if spec.target_trial is not None and (previous is None or not frozen):
+            from .validators_w2b import review_recorded_trial
+            review = review_recorded_trial(ctx, spec)
+            if review.status != "ok" or review.data["findings"]:
+                return _error("pe_invalid_arguments", "Trial approval is blocked.")
         if previous is None:
-            if spec.target_trial is not None:
-                from . import validators_w2b as review
-                from .target_trial_binding import TRIAL_RECORD_ERRORS
-
-                try:
-                    args = review._recorded_trial_inputs(spec, ctx)
-                    blocked = review._trial(args, ctx).data["findings"]
-                except (*TRIAL_RECORD_ERRORS, review._MissingRecord):
-                    blocked = True
-                if blocked:
-                    return _error("pe_invalid_arguments", "Trial approval is blocked.")
             path = ctx.workspace / relative
             if path.resolve() != path:
                 raise ValueError("Invalid spec location.")
             atomic_write(path, canonical)
         # A retry after interruption can close an unfinished freeze, without moving the original receipt.
-        if not any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts):
+        if not frozen:
             if spec.amends and not any(
                 row["event"] == "deviation" and row["idea_id"] == spec.idea_id
                 for row in _events(ctx, _LEDGER)

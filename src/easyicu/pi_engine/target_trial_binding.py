@@ -1,92 +1,142 @@
-"""Target-trial builder companion resolution and extraction."""
+"""Native builder evidence used to approve recorded target-trial protocols."""
+
+from pathlib import Path
 
 import numpy as np
-import pandas as pd
-from pandas.api import types as pty
 
-from easyicu.concept import export_metadata as _em, merge_time_index as _mti
-from easyicu.concept_output_sources import CONCEPT_OUTPUT_LOAD_SOURCES as _LOAD_SRC
-from easyicu.outcome_availability import fixed_horizon_mortality_endpoint as _fh_ep
+from easyicu.concept_output_sources import COMPOSITE_CONCEPT_OUTPUT_SOURCES
+from easyicu.outcome_availability import fixed_horizon_mortality_endpoint
 from easyicu.research_agent.concept_availability import normalize_database_name
-from easyicu.research_agent.planning import treatment_capture as _tc
-from easyicu.resources import registered_definition
+from easyicu.research_agent.icu_rules import classify_variable
+from easyicu.research_agent.planning import treatment_capture
 from easyicu.utils import death_time_semantics as dts
 
-FIRST_STAY_METADATA = b"easyicu.pi_engine.first_stay_coordinate"
-TRIAL_RECORD_ERRORS = (AttributeError, KeyError, OSError, TypeError, ValueError)
-_ONSET, _DEATH, _DT = "_onset_time", dts.DEATH_STATUS, dts.DEATH_TIME_COMPANION
-_BIN_AGGS = frozenset({None, "none", "max", "min", "first", "last", "any"})
+from .builder_context import VariableDescriptor, to_research_context
+
+DEATH, DEATH_TIME = dts.DEATH_STATUS, dts.DEATH_TIME_COMPANION
+_ONSET = "_onset_time"
+TRIAL_RECORD_ERRORS = (AttributeError, LookupError, OSError, TypeError, ValueError)
 
 
-def onset_source(key, db=None):
-    if not isinstance(key, str) or not key.endswith(_ONSET):
-        return None
+def onset_source(key):
     base = key.removesuffix(_ONSET)
-    defn = registered_definition(base) if base else None
-    if defn is None or not _em.concept_declares_event_status(base, defn):
+    if base == key:
         return None
-    reg = _tc.packaged_treatment_capture_registry().registry
-    if db is None:
-        return base if any(e.concept == base for e in reg.entries) else None
-    norm = normalize_database_name(str(db)).removesuffix("_demo")
-    return base if reg.entry(norm, base) is not None else None
+    registry = treatment_capture.packaged_treatment_capture_registry().registry
+    return base if any(e.concept == base for e in registry.entries) else None
 
 
-def prepare_companion(col, db, err=ValueError):
-    if col.key == _DT:
-        sem = dts.native_export_death_time_semantics(db)
-        if col.window is not None or dts.death_time_read_to_the_hour(sem) is not True:
-            raise err("Hourly death_time needs stay-level hourly DB.")
-        return _DEATH, _DT
-    if base := onset_source(col.key, db):
-        if col.window is None or col.aggregation not in {"first", "min"}:
-            raise err("Onset companions need window and first/min.")
-        return _LOAD_SRC.get(base, base), base
-    return None, None
+def is_clock_descriptor(scope, key, item):
+    if not isinstance(item, dict) or item.get("dtype") != "float64":
+        return False
+    fields = {
+        "columns": {"dtype", "non_missing", "is_binary"},
+        "variables": VariableDescriptor.__annotations__.keys(),
+    }
+    return item.keys() <= fields.get(scope, set()) and (
+        key == DEATH_TIME or onset_source(key)
+    )
 
 
-def extract_companion(mode, item, frame, key, db, id_col, err, hrs=None, mask=None):
-    s = frame[_DEATH if mode == _DT else key]
-    if not s.dropna().isin([False, True]).all():
-        raise err("Companion requires a binary event-status stream.", column=key)
-    if mode != _DT:
-        pos = (s.eq(1).fillna(False) & mask.fillna(False)).astype(bool)
-        on = hrs.loc[pos].astype("float64").groupby(frame.loc[pos, id_col]).min()
-        out = pd.DataFrame({id_col: on.index, key: on.to_numpy("float64")})
-        meta = dict(source_concept=mode, units="hours", timing="first_positive")
-    else:
-        ok = id_col in frame and frame[id_col].notna().all() and frame[id_col].is_unique
-        tc = getattr(item, "index_column", None)
-        rel = getattr(item, "time_basis", None) in (None, _mti.RELATIVE_HOURS)
-        ok_t = tc in frame and getattr(item, "dur_var", None) is None and rel
-        raw = frame[_DT] if _DT in frame else (frame[tc] if ok_t else None)
-        if not ok or raw is None:
-            raise err("Producer omitted verified hourly death_time.", column=key)
-        t = raw.dt.total_seconds() / 3600.0 if pty.is_timedelta64_dtype(raw) else raw
-        if not frame.empty and (not pty.is_numeric_dtype(t) or pty.is_bool_dtype(t)):
-            raise err("Expected numeric ICU-relative hours.", column=key)
-        t = pd.Series(dtype="float64") if frame.empty else t.astype("float64")
-        alive = ~s.eq(1).fillna(False).astype(bool)
-        if (t.notna() & ~np.isfinite(t.fillna(0.0))).any() or (alive & t.notna()).any():
-            raise err("Invalid or non-death death_time values.", column=key)
-        sem = dts.native_export_death_time_semantics(db)
-        out = pd.DataFrame({id_col: frame[id_col].to_numpy(), _DT: t.to_numpy()})
-        meta = dict(source_concept=_DEATH, units="hours", profile=sem)
-    out.attrs = {"pi_definition": meta}
+def binary_domain(values):
+    observed = values.dropna()
+    return values.dtype.kind in "biuf" and len(observed) and observed.isin((0, 1)).all()
+
+
+def death_companion(frame, hours, database, id_col):
+    label = dts.native_export_death_time_semantics(database)
+    if not dts.death_time_read_to_the_hour(label):
+        raise ValueError("An hourly all-cause source is required.")
+    observed = hours.dropna()
+    if (
+        not np.isfinite(observed).all()
+        or not frame.loc[observed.index, DEATH_TIME].eq(1).fillna(False).all()
+    ):
+        raise ValueError("Only recorded deaths can have verified hourly times.")
+    out = frame[[id_col]].assign(death_time=hours.astype(float))
+    out.attrs["pi_definition"] = dict(
+        source_concept=DEATH, units="hours", profile=label
+    )
     return out
 
 
-def target_trial_registered_keys(protocol):
-    extra = {_DT}
-    if ep := _fh_ep(protocol.outcome.endpoint):
-        extra.update((ep.event_concept, ep.followup_concept))
-    for c in protocol.treatment.concepts:
-        if onset_source(f"{c}{_ONSET}") == c:
-            extra.add(f"{c}{_ONSET}")
-    return extra
+def recorded_inputs(protocol, ctx):
+    from .receipts import read_analysis, read_population_context
+    from .tools_data import BuildTableParams
 
-
-def scalar_unit(val):
-    if isinstance(val, list):
-        val = next((x for x in val if isinstance(x, str) and x.strip()), None)
-    return val.strip() or None if isinstance(val, str) else None
+    path = protocol.method.arguments["table_path"]
+    journal = read_analysis(ctx)
+    builds = reversed(journal["builder_definitions"])
+    build = next((record for record in builds if record["path"] == path), {})
+    record = read_population_context(ctx, path)
+    params = BuildTableParams.model_validate(journal["tables"][path])
+    database = normalize_database_name(record["database"]).removesuffix("_demo")
+    zero = protocol.target_trial.time_zero.hours_after_icu_admission
+    actual = [*params.concepts, *params.outcome_columns()]
+    if (
+        record != build["population_context"]
+        or database != protocol.discovery_db
+        or record["time_zero"]["time_zero_hours"] != zero
+        or (protocol.index_time and protocol.index_time.landmark_hours != zero)
+        or params.population != protocol.population
+        or record["population"]["index_stay"] != params.population.index_stay
+        or record["dialysis"]["status"] not in {"applied", "disabled"}
+        or not record["cohort_size"]["rounded_n"]
+        or any(col not in actual for col in protocol.table().concepts)
+    ):
+        raise ValueError("Trial inputs do not match the build.")
+    defs = {row["key"]: row for row in build["definitions"]}
+    endpoint = fixed_horizon_mortality_endpoint(protocol.outcome.key)
+    status = (endpoint.event_concept, DEATH)
+    for key in (*status, endpoint.followup_concept, DEATH_TIME):
+        row = defs[key]
+        source = DEATH if key == DEATH_TIME else key
+        expected = COMPOSITE_CONCEPT_OUTPUT_SOURCES.get(source, source)
+        if row["source_concept"] != expected or row["window"] != "stay-level":
+            raise ValueError("Expected stay-level all-cause inputs.")
+    columns = build["columns"]
+    if any(columns[k].get("is_binary") is not True for k in status):
+        raise ValueError("Expected binary all-cause status.")
+    label = dts.native_export_death_time_semantics(database)
+    if defs[DEATH_TIME]["profile"] != label:
+        raise ValueError("Expected the database's verified hourly all-cause clock.")
+    context = to_research_context(record, Path(path), protocol, protocol.question or "")
+    context["cohort"]["database"] = protocol.discovery_db
+    variables = {v["name"]: v for v in context["variables"]}
+    criteria = []
+    applied = record["population"]["criteria"]
+    for i, (rule, criterion) in enumerate(
+        zip(applied, params.population.criteria, strict=True), 1
+    ):
+        key, window = rule["key"], rule["window"]
+        if key != criterion.key or rule["criterion_id"] != f"criterion_{i}":
+            raise ValueError("Misordered applied criteria.")
+        criteria.append(
+            dict(
+                id=f"c{i}",
+                quote=key,
+                source="preset",
+                role=rule["action"],
+                kind="condition_present",
+                concepts_all_of=[key],
+                window=window,
+                missing_policy="retain"
+                if rule["missing_policy"] == "treat_as_not_met"
+                else "exclude",
+            )
+        )
+        defs.setdefault(key, {"window": window | {"basis": "hours_from_icu_admission"}})
+        variables.setdefault(
+            key, dict(name=key, dtype="bool", observed_domain={"is_binary": True})
+        )
+    for key, v in variables.items():
+        if v.get("role") == "other":
+            v["role"] = classify_variable(key, v["dtype"]).role
+        if isinstance(w := defs.get(key, {}).get("window"), dict):
+            basis = w["basis"].removeprefix("hours_from_")
+            v["analysis_window"] = f"{basis}[{w['start_hours']:g},{w['end_hours']:g}]h"
+        if columns.get(key, {}).get("is_binary") is True:
+            v["observed_domain"] = {"is_binary": True}
+    context["variables"] = list(variables.values())
+    context["cohort"]["provenance"]["analysis_unit"] = build["analysis_unit"]
+    return context, criteria

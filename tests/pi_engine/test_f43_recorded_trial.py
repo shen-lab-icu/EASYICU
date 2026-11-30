@@ -1,0 +1,324 @@
+"""Exercise a synthetic trial through the native builder, guard and freeze."""
+
+from copy import deepcopy
+import json
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine import guard, receipts, tools_data
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.research_agent.acquisition.first_icu_stay import derive_first_icu_stay
+from test_s732_rvx1_defaults import _tbl
+
+
+BASELINE = {"start_hours": 0, "end_hours": 6}
+GRACE = {"start_hours": 0, "end_hours": 30}
+ONSET = {"key": "vaso_ind_onset_time", "window": GRACE, "aggregation": "first"}
+OTHER_ONSET = ONSET | {"key": "other_vaso_onset_time"}
+AGE = {"key": "age"}
+OUTCOMES = ["mort_28d", "followup_days_28d", "death", "death_time", "los_icu"]
+POPULATION = {
+    "index_stay": "first",
+    "criteria": [
+        {
+            "key": "rrt",
+            "action": "include",
+            "window": BASELINE,
+            "missing_policy": "complete_case",
+        }
+    ],
+}
+
+
+@pytest.fixture
+def synthetic_trial(tmp_path, monkeypatch):
+    ctx = ToolContext(
+        "synthetic",
+        "synthetic",
+        tmp_path,
+        {"database": "miiv_demo", "path": str(tmp_path)},
+        EngineConfig(engine="pi"),
+        tmp_path / "guard.jsonl",
+    )
+    ids = range(120)
+    state = {
+        "basis": tools_data.RELATIVE_HOURS,
+        "status": "boolean",
+        "empty": False,
+        "clock": 48.0,
+    }
+    data = pd.DataFrame(
+        {
+            "stay_id": ids,
+            "subject_id": [i % 60 for i in ids],
+            "intime": [
+                pd.Timestamp("2020-01-01") + pd.Timedelta(days=i // 60) for i in ids
+            ],
+        }
+    )
+
+    class SyntheticFilter:
+        def __init__(self, **kwargs):
+            pass
+
+        def filter(self, **kwargs):
+            return [] if state["empty"] else list(ids)
+
+        def last_selection_steps(self):
+            return ()
+
+    def first_stay(**kwargs):
+        coord = derive_first_icu_stay(
+            data,
+            stay_column="stay_id",
+            patient_column="subject_id",
+            order_column="intime",
+            identity_table_name="icustays",
+        )
+        return coord, {}
+
+    def load(key, **kwargs):
+        selected = kwargs["patient_ids"]["stay_id"]
+        if key in {"vaso_ind", "other_vaso"}:
+            inside = selected[::2]
+            edge = selected[1::2]
+            rows = {
+                "stay_id": inside * 3 + edge * 2,
+                "t": [12] * len(inside)
+                + [8] * len(inside)
+                + [1] * len(inside)
+                + [30] * len(edge)
+                + [-1] * len(edge),
+                key: [1] * (2 * len(inside))
+                + [0] * len(inside)
+                + [1] * (2 * len(edge)),
+            }
+            return {key: _tbl(rows, key, "t")}
+        if key == "rrt":
+            return {key: _tbl({"stay_id": selected, "t": 2, key: 1.0}, key, "t")}
+        if key == "death":
+            flags = pd.Series([i % 3 == 0 for i in selected], dtype="boolean")
+            frame = pd.DataFrame({"stay_id": selected, key: flags})
+            frame["t"] = pd.Series(state["clock"], index=frame.index).where(flags.eq(1))
+            return {
+                key: SimpleNamespace(
+                    data=frame, index_column="t", time_basis=state["basis"]
+                )
+            }
+        values = {
+            "age": 50,
+            "los_icu": 4,
+            "followup_days_28d": 28,
+            "mort_28d": pd.Series(
+                [i % 3 == 0 for i in selected], dtype=state["status"]
+            ),
+        }
+        if key == "mort_28d" and state["status"] == "int64":
+            values[key] = values[key] * 2
+        return {key: pd.DataFrame({"stay_id": selected, key: values[key]})}
+
+    def landmark_flags(database, source, *, patient_ids):
+        selected = patient_ids["stay_id"]
+        return pd.DataFrame(
+            {
+                "stay_id": selected,
+                "icu_death": False,
+                "icu_death_time_hours": float("nan"),
+            }
+        )
+
+    monkeypatch.setattr(
+        tools_data,
+        "verified_public_demo_raw",
+        lambda _: SimpleNamespace(database="miiv"),
+    )
+    monkeypatch.setattr(tools_data, "PatientFilter", SyntheticFilter)
+    monkeypatch.setattr(tools_data, "derive_raw_source_first_icu_stay", first_stay)
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    monkeypatch.setattr(tools_data.icu_mortality, "load_icu_death", landmark_flags)
+    return ctx, state
+
+
+def build(ctx, **overrides):
+    args = dict(
+        name="trial",
+        concepts=[ONSET, OTHER_ONSET, AGE],
+        outcomes=OUTCOMES,
+        landmark_hours=6,
+        population=POPULATION,
+    )
+    return receipts.dispatch_recorded("pe_data_build_table", args | overrides, ctx)
+
+
+def protocol():
+    trial = {
+        "treatment": {
+            "concepts": ["vaso_ind", "other_vaso"],
+            "treatment_class": "vasoactive",
+        },
+        "strategies": {"initiate_label": "Initiate", "defer_label": "Defer"},
+        "time_zero": {"hours_after_icu_admission": 6},
+        "grace_period": {"hours": 24},
+        "outcome": {"endpoint": "mort_28d"},
+        "indication": {"criterion_ids": ["c1"]},
+    }
+    for part in trial.values():
+        part.update(quote="Synthetic design choice", source="design_choice")
+    trial["confounders"] = [
+        {
+            "name": "age",
+            "source": "design_choice",
+            "clinical_rationale": "Age informs treatment and risk.",
+        }
+    ]
+    return dict(
+        idea_id="trial",
+        discovery_db="mimiciv",
+        kind="descriptive",
+        population=deepcopy(POPULATION),
+        outcome={"key": "mort_28d"},
+        covariates=[ONSET, OTHER_ONSET, AGE],
+        target_trial=trial,
+        method={
+            "tool": "pe_methods_describe",
+            "arguments": {
+                "table_path": "tables/trial.parquet",
+                "model": {
+                    "variables": [{"column": key} for key in ["mort_28d", "age"]],
+                    "group_by": "mort_28d",
+                    "group_levels": [False, True],
+                },
+            },
+        },
+    )
+
+
+def freeze(ctx, spec=None):
+    return receipts.dispatch_recorded("pe_spec_freeze", spec or protocol(), ctx)
+
+
+@pytest.mark.parametrize("dtype", ["float64", "boolean"])
+def test_builder_to_freeze(synthetic_trial, dtype):
+    ctx, state = synthetic_trial
+    state["status"] = dtype
+    result = build(ctx)
+    assert result["status"] == "ok", result
+    assert result["guard"] == "passed"
+    assert result["data"]["columns"]["death"]["is_binary"] is True
+    frozen = freeze(ctx)
+    assert frozen["status"] == "ok", frozen
+    assert frozen["guard"] == "passed"
+    validated = receipts.dispatch_recorded(
+        "pe_validators_target_trial", {"from_records": True}, ctx
+    )
+    assert validated["status"] == "ok" and validated["data"]["findings"] == []
+    assert validated["guard"] == "passed"
+
+
+def test_onset_window_is_half_open_and_baseline_stays_bounded(synthetic_trial):
+    ctx, _ = synthetic_trial
+    baseline = {"key": "vaso_ind", "window": GRACE, "aggregation": "max"}
+    assert build(ctx, concepts=[baseline, ONSET])["error_code"] == "pe_landmark_window"
+    assert build(ctx)["status"] == "ok"
+    onset = pd.read_parquet(
+        ctx.workspace / "tables/trial.parquet", columns=[ONSET["key"]]
+    ).iloc[:, 0]
+    assert onset.notna().sum() == 30
+    assert onset.dropna().eq(8).all()
+    baseline = baseline | {"window": BASELINE, "absence": "as_recorded"}
+    assert build(ctx, concepts=[baseline, ONSET])["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "wrong_table",
+        "wrong_db",
+        "wrong_time",
+        "wrong_window",
+        "repeated",
+        "missing_pair",
+        "missing_clock",
+        "no_criterion",
+        "replaced",
+        "empty",
+        "non_binary",
+        "corrupt",
+    ],
+)
+def test_unbound_spec_leaves_no_freeze(synthetic_trial, bad):
+    ctx, state = synthetic_trial
+    spec, opts = protocol(), {}
+    if bad == "wrong_table":
+        spec["method"]["arguments"]["table_path"] = "tables/other.parquet"
+    elif bad == "wrong_db":
+        spec["discovery_db"] = "eicu"
+    elif bad == "wrong_time":
+        spec["target_trial"]["time_zero"]["hours_after_icu_admission"] = 8
+    elif bad == "wrong_window":
+        spec["covariates"] = [ONSET | {"window": BASELINE}, AGE]
+    elif bad == "repeated":
+        opts["population"] = spec["population"] = POPULATION | {"index_stay": "all"}
+    elif bad == "missing_pair":
+        opts["outcomes"] = [key for key in OUTCOMES if key != "followup_days_28d"]
+    elif bad == "missing_clock":
+        opts["outcomes"] = [key for key in OUTCOMES if key != "death_time"]
+    elif bad == "no_criterion":
+        opts["population"] = spec["population"] = {"index_stay": "first"}
+    elif bad == "empty":
+        state["empty"] = True
+    elif bad == "non_binary":
+        state["status"] = "int64"
+    result = build(ctx, **opts)
+    assert result["status"] == "ok", result
+    if bad == "corrupt":
+        (ctx.workspace / "receipts/analysis_calls.json").write_text("{")
+    if bad == "replaced":
+        artifact = ctx.workspace / "tables/trial.parquet"
+        artifact.touch()
+    assert freeze(ctx, spec)["error_code"] == "pe_invalid_arguments"
+    assert not (ctx.workspace / "results/specs/trial.json").exists()
+
+
+@pytest.mark.parametrize("clock", ["wrong_basis", "datetime"])
+def test_rejects_unverified_all_cause_clock(synthetic_trial, clock):
+    ctx, state = synthetic_trial
+    if clock == "wrong_basis":
+        state["basis"] = "absolute"
+    else:
+        state["clock"] = pd.Timestamp("2020-02-01")
+    result = build(ctx)
+    assert result["error_code"] == "pe_column_unavailable"
+    assert not (ctx.workspace / "tables/trial.parquet").exists()
+
+
+@pytest.mark.parametrize(
+    "clock",
+    ["2020-01-01", 1600000000, {"dtype": "float64", "unscoped_value": 48}],
+)
+def test_clock_metadata_does_not_admit_private_values(synthetic_trial, clock):
+    ctx, _ = synthetic_trial
+    payload = {"status": "ok", "data": {"columns": {"death_time": clock}}}
+    assert guard.guard_output(payload, ctx)[1] == "blocked"
+
+
+def test_interrupted_freeze_rechecks_a_rebuilt_table(synthetic_trial):
+    ctx, _ = synthetic_trial
+    assert build(ctx)["status"] == "ok"
+    assert freeze(ctx)["status"] == "ok"
+    events = ctx.workspace / "receipts/discovery.jsonl"
+    lines = events.read_text().splitlines(keepends=True)
+    events.write_text(
+        "".join(line for line in lines if json.loads(line)["event"] != "freeze")
+    )
+    assert (
+        build(ctx, outcomes=[key for key in OUTCOMES if key != "death_time"])["status"]
+        == "ok"
+    )
+    assert freeze(ctx)["error_code"] == "pe_invalid_arguments"
+    assert all(
+        json.loads(line)["event"] != "freeze"
+        for line in events.read_text().splitlines()
+    )
