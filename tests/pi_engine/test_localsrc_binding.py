@@ -1,6 +1,7 @@
 """X191: confirmed local source binding vs hosted, unconfirmed, and sealed refusals."""
 
 from dataclasses import replace
+from hashlib import sha256
 import json
 import os
 import tomllib
@@ -14,7 +15,8 @@ from easyicu.io.data_converter import DataConverter
 from easyicu.pi_engine import review_checkpoint, sandbox, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
-from easyicu.webserver import study_contexts
+from easyicu.storage_layout import validate_conversion_manifest
+from easyicu.webserver import sources, study_contexts
 from easyicu.webserver.pi_copilot import contracts as pc, service as pc_svc, tools as pc_tools
 from tests.pi_engine.test_c204_snapshot_registry import _observe_io
 from tests.pi_engine.test_reproducible_project import _source
@@ -24,7 +26,10 @@ BUILD = {"name": "j6", "population": {"adult": True}, "concepts": [{"key": "age"
 
 def _manifest(source):
     converter = DataConverter(source, database="miiv", verbose=False)
-    stubs = [path.with_suffix(".csv") for path in source.glob("*.parquet")]
+    # The supported nested CSV layout yields one candidate per flat output.
+    folder = source / "hosp"
+    folder.mkdir()
+    stubs = [folder / path.with_suffix(".csv").name for path in source.glob("*.parquet")]
     for path in stubs:
         path.touch()
     converter.write_conversion_manifest(
@@ -33,6 +38,7 @@ def _manifest(source):
     )
     for path in stubs:
         path.unlink()
+    folder.rmdir()
 
 
 @pytest.fixture
@@ -59,7 +65,7 @@ def env(tmp_path, monkeypatch):
         svc.close()
 
 
-def _run(svc, src, *, db="miiv", auth="confirmed", rid="r1", override=None, before_start=None, interactive=False):
+def _run(svc, src, *, db="miiv", auth="confirmed", rid="r1", override=None, before_start=None, interactive=False, confirmation="reuse_project_source"):
     doc = study_contexts.upsert_context({"title": rid, "data_source": {"path": str(src), "database": db}})
     svc.project_store.bind(rid, doc["id"])
     sid = f"s_{rid}"
@@ -71,7 +77,10 @@ def _run(svc, src, *, db="miiv", auth="confirmed", rid="r1", override=None, befo
         ),
     ))
     if auth == "confirmed":
-        svc.authorize_data_source(sid, project_id=rid, action="reuse_project_source")
+        if confirmation == "confirm_selected_source":
+            svc.authorize_data_source(sid, project_id=rid, action="begin_local_selection", database=db)
+        selection = {"database": db, "source_id": "registered"} if confirmation == "use_registered_source" else {}
+        svc.authorize_data_source(sid, project_id=rid, action=confirmation, **selection)
     rec = svc._scoped_record(sid, project_id=rid)
     if before_start:
         before_start()
@@ -269,6 +278,68 @@ def test_protected_substring_in_parent_is_benign(env):
     _manifest(src)
     _, ctx = _run(svc, src)
     assert pc_tools.execute_tool("pe_data_build_table", BUILD, ctx)["status"] == "ok"
+
+
+@pytest.mark.parametrize("confirmation", ["use_registered_source", "confirm_selected_source", "reuse_project_source"])
+def test_explicit_confirmation_allows_converted_build(env, monkeypatch, confirmation):
+    _, src, svc = env
+    rows = [{"id": "registered", "path": str(src), "database": "miiv", "ok": True}]
+    monkeypatch.setattr(sources, "load_registry", lambda **_: {
+        "sources": rows if confirmation == "use_registered_source" else [],
+    })
+    receipt, ctx = _run(svc, src, confirmation=confirmation)
+    auth = ctx.session.data_source_authorization
+    assert pc_tools.execute_tool("pe_data_build_table", BUILD, ctx)["status"] == "ok"
+    assert auth.confirmed_at and auth.local_content == receipt.run.source["local_content"]
+
+
+@pytest.mark.parametrize("case", [
+    "derived_baseline", "derived_registry", "derived_cached", "input_path", "output_path", "input_escape",
+    "duplicate_entry", "duplicate_table", "duplicate_output", "duplicate_owner",
+])
+def test_manifest_dependencies_and_ownership_refused_before_build(env, monkeypatch, case):
+    root, src, svc = env
+    manifest = src / DataConverter.CONVERSION_MANIFEST_FILE
+    doc = json.loads(manifest.read_text())
+    other = root / {"derived_registry": "snapshot", "derived_cached": "upstream"}.get(case, "baseline")
+    other.mkdir()
+    protected = other / manifest.name
+    raw = manifest.read_bytes()
+    protected.write_bytes(raw)
+    tables = doc["tables"]
+    if case.startswith("derived_"):
+        doc["derived_from"] = {"path": str(protected), "sha256": sha256(raw).hexdigest()}
+        if case == "derived_registry":
+            (root / "snapshots.json").write_text(json.dumps([{"path": str(other)}]))
+    elif case == "input_path":
+        tables[0]["input"]["path"] = str(protected)
+    elif case == "output_path":
+        tables[0]["outputs"][0]["path"] = str(protected)
+    elif case == "input_escape":
+        tables[0]["input"]["relative_path"] = f"../baseline/{protected.name}"
+    elif case == "duplicate_entry":
+        tables.append(tables[0])
+    elif case == "duplicate_table":
+        tables[1]["table"] = tables[0]["table"].upper()
+    elif case == "duplicate_output":
+        tables[0]["outputs"].append(tables[0]["outputs"][0])
+    else:
+        tables[1]["outputs"].append(tables[0]["outputs"][0])
+    manifest.write_text(json.dumps(doc))
+    if case == "derived_cached":
+        validate_conversion_manifest(src)
+        info = manifest.stat()
+        doc.pop("derived_from")
+        manifest.write_bytes(json.dumps(doc).encode().ljust(info.st_size))
+        os.utime(manifest, ns=(info.st_atime_ns, info.st_mtime_ns))
+        monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(other))
+    observed = _observe_io(monkeypatch)
+    receipt, ctx = _run(svc, src)
+    res = pc_tools.execute_tool("pe_data_build_table", BUILD, ctx)
+    opened_protected_path = protected in observed
+    assert not opened_protected_path
+    assert res.get("error_code") == "pe_local_source_refused" and res["files"] == []
+    assert not (receipt.run.private_dir / tools_data._LOCAL_BINDING).exists()
 
 
 def test_local_raw_mount_checks_current_commitment(env, monkeypatch):

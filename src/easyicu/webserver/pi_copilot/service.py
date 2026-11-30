@@ -2702,6 +2702,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             source=source,
             confirmed_at=utc_now(),
             confirmation_source="system" if confirm_recommended_default else None,
+            local_content=(
+                tools_data.local_confirmation(context.get("data_source"))
+                if not from_question and not confirm_recommended_default
+                else None
+            ),
             question_source_default=(
                 default
                 if default

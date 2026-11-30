@@ -11,7 +11,7 @@ from functools import cache
 from hashlib import file_digest, sha256
 from math import inf, lcm
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 import sys
@@ -35,7 +35,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from easyicu import api
+from easyicu import api, storage_layout
 from easyicu.api.concepts import registered_definition_versions
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
@@ -154,13 +154,15 @@ class SnapshotEntry(EmptyParams):
 
 
 def _input_members(
-    root: Path, *, task: bool = False
+    root: Path, *, task: bool = False, check_path=None
 ) -> Iterator[tuple[str, Path, os.stat_result]]:
     if not root.is_dir() or root.is_symlink():
         raise Refused("invalid_input_directory")
     directories = [root]
     for directory in directories:
         for member in directory.iterdir():
+            if check_path is not None:
+                check_path(member)
             key = member.relative_to(root).as_posix()
             if task and re.search(
                 r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", key, re.I
@@ -1778,6 +1780,29 @@ def _absolute_source(path):
     return path
 
 
+def _check_local_manifest_paths(node, root, check_path):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in {"path", "file", "root", "status_file"} or key.endswith(
+                ("_path", "_root")
+            ):
+                if value is not None:
+                    path = Path(value)
+                    windows_path = PureWindowsPath(value)
+                    if (
+                        not value.strip()
+                        or ".." in windows_path.parts
+                        or (not path.is_absolute() and windows_path.anchor)
+                    ):
+                        raise Refused(_LOCAL_REFUSED)
+                    check_path(root / path)
+            elif isinstance(value, (dict, list)):
+                _check_local_manifest_paths(value, root, check_path)
+    elif isinstance(node, list):
+        for value in node:
+            _check_local_manifest_paths(value, root, check_path)
+
+
 def _local_identity(source, excluded=()):
     from .tools_results import _open_artifact
 
@@ -1790,21 +1815,35 @@ def _local_identity(source, excluded=()):
     with suppress(FileNotFoundError):
         with _open_artifact(reg.parent, reg.name) as stream:
             protected.extend(Path(row["path"]) for row in json.load(stream))
-    for path in (*protected, *(p.resolve() for p in protected)):
-        if root.is_relative_to(path) or path.is_relative_to(root):
+    protected.extend(p.resolve() for p in tuple(protected))
+    reserved = (
+        r"^(baseline_s2432$|eval_design_s2432$|eval_registry$|(?:build|sealed)[_-]?ref)"
+    )
+
+    def check_path(path):
+        _absolute_source(path)
+        if (
+            not path.is_relative_to(root)
+            or any(path.is_relative_to(p) or p.is_relative_to(path) for p in protected)
+            or any(re.match(reserved, part, re.I) for part in path.parts)
+        ):
             raise Refused(_LOCAL_REFUSED)
-    reserved = r"^(baseline_s2432$|eval_design_s2432$|eval_registry$|(?:build|sealed)[_-]?ref)"
-    if any(re.match(reserved, part, re.I) for part in root.parts):
-        raise Refused(_LOCAL_REFUSED)
+
+    manifest_path = root / CONVERSION_MANIFEST
+    check_path(root)
+    check_path(manifest_path)
     with SecureDirectory(root) as selected:
         try:
             with _open_artifact(root, CONVERSION_MANIFEST) as stream:
                 raw = stream.read(4_194_305)
+                info = os.fstat(stream.fileno())
         except FileNotFoundError:
             raise Refused(_CONVERT_FIRST) from None
         if len(raw) > 4_194_304:
             raise Refused(_LOCAL_REFUSED)
-        manifest = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        manifest = json.loads(
+            raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+        )
         db = research_capability_profile(source["database"]).schema_database
         if manifest["schema_version"] != CONVERSION_MANIFEST_SCHEMA:
             raise Refused(_LOCAL_REFUSED)
@@ -1812,19 +1851,45 @@ def _local_identity(source, excluded=()):
             raise Refused(_LOCAL_REFUSED)
         if research_capability_profile(manifest["database"]).schema_database != db:
             raise Refused(_LOCAL_REFUSED)
+        # Storage also follows cached provenance when a rewrite preserves size and mtime.
+        cache_key = (str(manifest_path), info.st_size, info.st_mtime_ns)
+        if "derived_from" in manifest or storage_layout._DERIVED_FROM.get(cache_key):
+            raise Refused(_LOCAL_REFUSED)
+        if not isinstance(manifest["tables"], list):
+            raise Refused(_LOCAL_REFUSED)
+        _check_local_manifest_paths(manifest, root, check_path)
         expected = {CONVERSION_MANIFEST: sha256(raw).hexdigest()}
+        tables = set()
         for table in manifest["tables"]:
+            label = table["table"]
+            if (
+                not isinstance(label, str)
+                or not label.strip()
+                or not isinstance(table["outputs"], list)
+            ):
+                raise Refused(_LOCAL_REFUSED)
+            label = label.strip().casefold()
+            if label in tables:
+                raise Refused(_LOCAL_REFUSED)
+            tables.add(label)
             for output in table["outputs"]:
-                name = output["relative_path"]
-                digest = output.get("sha256")
-                if expected.setdefault(name, digest) != digest or Path(name).suffix != ".parquet":
+                relative = PurePosixPath(output["relative_path"])
+                name = relative.as_posix()
+                if (
+                    relative.anchor
+                    or "\\" in name
+                    or name in expected
+                    or relative.suffix != ".parquet"
+                ):
                     raise Refused(_LOCAL_REFUSED)
+                expected[name] = output.get("sha256")
         if len(expected) == 1 or None in expected.values():
             raise Refused(_CONVERT_FIRST)
+        members = list(_input_members(root, check_path=check_path))
+        if expected.keys() != {name for name, _, _ in members}:
+            raise Refused(_LOCAL_REFUSED)
         versions = {}
-        for name, path, info in _input_members(root):
-            if name not in expected:
-                raise Refused(_LOCAL_REFUSED)
+        for name, path, info in members:
             with _open_artifact(root, name) as stream:
                 digest = file_digest(stream, "sha256").hexdigest()
                 signature = _stat_signature(os.fstat(stream.fileno()))
@@ -1832,8 +1897,6 @@ def _local_identity(source, excluded=()):
                 raise Refused(_LOCAL_REFUSED)
             versions[str(path)] = (*signature[2:], signature[1], signature[0])
         selected.assert_still_selected()
-        if len(expected) != len(versions):
-            raise Refused(_LOCAL_REFUSED)
         return canonical_sha256([selected.identity, expected, versions]), versions
 
 
