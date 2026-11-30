@@ -85,8 +85,11 @@ def _build_tauri(node: Path) -> Path:
     # Do not let a stale installer masquerade as this build's output.
     for old in bundle.glob("*.exe"):
         old.unlink()
+    config = []
+    if os.environ.get("EASYICU_TAURI_UPDATER") == "true":
+        config = ["--config", '{"bundle":{"createUpdaterArtifacts":true}}']
     _run([*npm, "run", "tauri", "--", "build", "--target", TARGET,
-          "--bundles", "nsis", "--", "--locked"], cwd=DESKTOP_ROOT)
+          "--bundles", "nsis", *config, "--", "--locked"], cwd=DESKTOP_ROOT)
     installers = sorted(bundle.glob("*.exe"))
     if len(installers) != 1:
         raise RuntimeError(f"Expected exactly one NSIS installer in {bundle}, got {len(installers)}")

@@ -119,10 +119,11 @@ test('a browser that will not open leaves the address in the menu', async () => 
 
 // The launch dialog (S3075): once per launch, centred, never over another open
 // dialog; Remind me later snoozes the version, Download opens the release page.
-function dialogHarness(load, { opened = true, modalOpen = () => false } = {}) {
+function dialogHarness(load, { opened = true, modalOpen = () => false, tauri } = {}) {
   const calls = [];
   const appended = [];
   const window = {
+    __TAURI__: tauri,
     EU_LANG: 'zh',
     EU_API: {
       loadUpdateCheck: async () => { calls.push('load'); return load(); },
@@ -138,11 +139,24 @@ function dialogHarness(load, { opened = true, modalOpen = () => false } = {}) {
     },
     createElement() {
       const listeners = {};
+      const progress = { removeAttribute(key) { delete this[key]; } };
+      const percent = {};
+      const elements = {
+        ".eu-update-install": { querySelector: (selector) => selector === "progress" ? progress : percent },
+        ".eu-update-error": {},
+        '[data-update-dialog="install"]': {},
+        '[data-update-dialog="later"]': {},
+        '[data-update-dialog="download"]': {},
+      };
       return {
         attrs: {}, innerHTML: '', className: '', parentNode: null,
         setAttribute(name, value) { this.attrs[name] = value; },
         addEventListener(name, handler) { listeners[name] = handler; },
-        querySelector() { return null; },
+        elements,
+        progress,
+        percent,
+        querySelector(selector) { return elements[selector] || null; },
+        escape() { return listeners.keydown({ key: "Escape" }); },
         press(action) { return listeners.click({ target: { closest: () => ({ dataset: { updateDialog: action } }) } }); },
       };
     },
@@ -224,4 +238,74 @@ test('the dialog waits while another dialog is open, then appears', async () => 
   modal = false;
   timers.shift()();
   assert.equal(appended.length, 1);
+});
+
+test("only the desktop IPC bridge offers Update now, and checking never installs", async () => {
+  let calls = 0;
+  for (const tauri of [undefined, { core: {} }, {
+    core: { invoke: () => { calls += 1; } },
+    event: { listen: () => { calls += 1; } },
+  }]) {
+    const { notice, appended } = dialogHarness(async () => UPDATE, { tauri });
+    await notice.check();
+    assert.equal(appended.length, 1);
+    assert.equal(/data-update-dialog="install"/.test(appended[0].innerHTML), Boolean(tauri?.event));
+    const primary = tauri?.event ? "install" : "download";
+    assert.match(appended[0].innerHTML, new RegExp(`class="btn sm primary" data-update-dialog="${primary}"`));
+    assert.equal(calls, 0);
+  }
+});
+
+test("click installs with progress and restores an inline error and download fallback on failure", async () => {
+  let report;
+  let rejectInstall;
+  const commands = [];
+  let stopped = false;
+  const tauri = {
+    core: { invoke: (command, args) => {
+      commands.push([command, args.version]);
+      return new Promise((_, reject) => { rejectInstall = reject; });
+    } },
+    event: { listen: async (name, callback) => {
+      assert.equal(name, "easyicu-update-progress");
+      report = callback;
+      return () => { stopped = true; };
+    } },
+  };
+  const { notice, appended } = dialogHarness(async () => UPDATE, { tauri });
+  await notice.check();
+  const dialog = appended[0];
+  const status = dialog.elements[".eu-update-install"];
+  const error = dialog.elements[".eu-update-error"];
+  const button = dialog.elements['[data-update-dialog="install"]'];
+  const later = dialog.elements['[data-update-dialog="later"]'];
+  const download = dialog.elements['[data-update-dialog="download"]'];
+  await dialog.press("install");
+  await new Promise(setImmediate);
+  assert.deepEqual(commands, [["install_update", UPDATE.latest_version]]);
+  assert.equal(button.disabled, true);
+  assert.equal(later.hidden, true);
+  assert.equal(download.hidden, true);
+  dialog.escape();
+  assert.equal(appended.length, 1);
+  await dialog.press("install");
+  await new Promise(setImmediate);
+  assert.equal(commands.length, 1);
+  report({ payload: [1, null] });
+  assert.equal(dialog.progress.value, undefined);
+  report({ payload: [3, 4] });
+  assert.equal(dialog.progress.value, 75);
+  assert.equal(dialog.percent.textContent, "75%");
+  assert.equal(status.hidden, false);
+
+  rejectInstall("download-or-signature-failed");
+  await new Promise(setImmediate);
+  assert.match(error.textContent, /更新没有完成，当前版本未改动/);
+  assert.equal(error.hidden, false);
+  assert.equal(download.hidden, false);
+  assert.equal(button.disabled, false);
+  assert.equal(stopped, true);
+  await dialog.press("download");
+  await new Promise(setImmediate);
+  assert.equal(appended.length, 0);
 });

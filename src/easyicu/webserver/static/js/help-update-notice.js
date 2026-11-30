@@ -89,15 +89,78 @@
     }
   }
 
+  const installing = new WeakSet();
+
+  function desktopUpdater() {
+    const tauri = window.__TAURI__;
+    if (typeof tauri?.core?.invoke === "function" && typeof tauri?.event?.listen === "function") {
+      return tauri;
+    }
+    return null;
+  }
+
+  function desktopUpdateStatus() {
+    const label = esc(tr("Downloading update", "正在下载更新"));
+    return `<div class="eu-update-install" hidden>
+      <progress max="100" aria-label="${label}"></progress>
+      <span class="eu-update-percent" aria-hidden="true"></span>
+    </div><p class="eu-update-error" role="alert" hidden></p>`;
+  }
+
+  async function installDesktopUpdate(root) {
+    const tauri = desktopUpdater();
+    if (!tauri || installing.has(root) || !shown) return;
+    const button = root.querySelector('[data-update-dialog="install"]');
+    const later = root.querySelector('[data-update-dialog="later"]');
+    const download = root.querySelector('[data-update-dialog="download"]');
+    const status = root.querySelector(".eu-update-install");
+    const progress = status.querySelector("progress");
+    const percent = status.querySelector(".eu-update-percent");
+    const error = root.querySelector(".eu-update-error");
+
+    installing.add(root);
+    button.disabled = true;
+    later.hidden = download.hidden = error.hidden = true;
+    status.hidden = false;
+    progress.removeAttribute("value");
+    percent.textContent = "";
+    let unlisten;
+    try {
+      unlisten = await tauri.event.listen("easyicu-update-progress", ({ payload }) => {
+        const [downloaded, total] = payload;
+        if (total > 0) {
+          const value = Math.min(100, Math.floor(100 * downloaded / total));
+          progress.value = value;
+          percent.textContent = `${value}%`;
+        }
+      });
+      await tauri.core.invoke("install_update", { version: String(shown.latest_version) });
+    } catch (_) {
+      status.hidden = true;
+      error.textContent = tr(
+        "The update did not finish; this version is unchanged. Try again later or open the download page.",
+        "更新没有完成，当前版本未改动。可以稍后重试，或打开下载页手动安装。"
+      );
+      error.hidden = later.hidden = download.hidden = false;
+      button.disabled = false;
+      installing.delete(root);
+    } finally {
+      if (unlisten) {
+        try { await unlisten(); } catch (_) { /* The webview can exit during cleanup. */ }
+      }
+    }
+  }
+
   function dialogHtml() {
+    const desktop = desktopUpdater();
     const version = String(shown.latest_version || '');
     const lines = Array.isArray(shown.summary) ? shown.summary.slice(0, 3) : [];
     return `<div class="eu-update-dialog-card"><h2 id="eu-update-dialog-title">${esc(tr(`EasyICU ${version} is available`, `EasyICU ${version} 可以更新了`))}</h2>`
       + (lines.length ? `<ul>${lines.map(line => `<li>${esc(String(line))}</li>`).join('')}</ul>` : '')
       + `<p>${esc(tr('Download the installer and install it over this version; projects and settings are kept.', '下载安装包覆盖安装即可，项目和设置会保留。'))}</p>`
       + (unopened ? `<p class="eu-update-link">${esc(tr('The browser did not open. Copy this address:', '没能打开浏览器，请复制这个地址：'))} <span>${esc(String(shown.release_url || ''))}</span></p>` : '')
-      + `<footer><button type="button" class="btn sm" data-update-dialog="later">${esc(tr('Remind me later', '稍后提醒'))}</button>`
-      + `<button type="button" class="btn sm primary" data-update-dialog="download">${esc(tr('Download update', '下载更新'))}</button></footer></div>`;
+      + `${desktop ? desktopUpdateStatus() : ""}<footer><button type="button" class="btn sm" data-update-dialog="later">${esc(tr('Remind me later', '稍后提醒'))}</button>`
+      + `<button type="button" class="btn sm${desktop ? "" : " primary"}" data-update-dialog="download"${desktop ? " hidden" : ""}>${esc(tr('Download update', '下载更新'))}</button>${desktop ? `<button type="button" class="btn sm primary" data-update-dialog="install">${esc(tr("Update now", "立即更新"))}</button>` : ""}</footer></div>`;
   }
 
   function closeDialog() {
@@ -106,6 +169,7 @@
   }
 
   async function dialogAct(action, root) {
+    if (action === "install") return installDesktopUpdate(root);
     if (!shown) { closeDialog(); return; }
     if (action === 'later') {
       const version = shown.latest_version;
@@ -137,13 +201,15 @@
     root.setAttribute('aria-labelledby', 'eu-update-dialog-title');
     root.innerHTML = dialogHtml();
     root.addEventListener('click', event => {
+      if (installing.has(root)) return;
       if (event.target === root) { closeDialog(); return; }
       const action = event.target.closest && event.target.closest('[data-update-dialog]');
       if (action) void dialogAct(action.dataset.updateDialog, root);
     });
-    root.addEventListener('keydown', event => { if (event.key === 'Escape') closeDialog(); });
+    root.addEventListener('keydown', event => { if (event.key === 'Escape' && !installing.has(root)) closeDialog(); });
     document.body.appendChild(root);
-    const primary = root.querySelector && root.querySelector('[data-update-dialog="download"]');
+    const action = desktopUpdater() ? "install" : "download";
+    const primary = root.querySelector && root.querySelector(`[data-update-dialog="${action}"]`);
     if (primary && typeof primary.focus === 'function') primary.focus();
   }
 

@@ -14,7 +14,15 @@ def test_desktop_bundle_uses_one_private_runtime_and_local_loading_page():
     assert config["identifier"] == "org.easyicu.desktop"
     # The selected NumPy/SciPy arm64 binaries require macOS 14.
     assert config["bundle"]["macOS"]["minimumSystemVersion"] == "14.0"
-    assert config["app"]["withGlobalTauri"] is False
+    assert config["app"]["withGlobalTauri"] is True
+    shell_dir = DESKTOP / "src-tauri"
+    capability = json.loads((shell_dir / "capabilities/default.json").read_text(encoding="utf-8"))
+    assert capability["permissions"] == ["core:default"]
+    assert "remote" not in capability
+    updater = (shell_dir / "src/update.rs").read_text(encoding="utf-8")
+    assert '"local": false' in updater
+    assert 'format!("http://127.0.0.1:{port}/*")' in updater
+    assert '"permissions": ["allow-install-update", "core:event:allow-listen", "core:event:allow-unlisten"]' in updater
     assert config["app"]["windows"] == [
         {
             "label": "main",
