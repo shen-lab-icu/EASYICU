@@ -430,6 +430,7 @@ _CLASSIFIED = {
     ('dataio.py', 'scan_path', 'source_fields'): (1, 'FOLDER'),
     ('dataio.py', 'make_convert_runner', 'require_path'): (1, 'FOLDER'),
     ('dataio.py', 'make_convert_runner.runner', 'require_path'): (1, 'FOLDER'),
+    ('dataio.py', 'make_convert_runner.runner', 'require_data_root'): (1, 'FOLDER'),
     ('dataio.py', 'make_convert_runner.runner', 'DataConverter'): (1, 'FOLDER'),
     ('demo_source_storage.py', 'public_demo_replay_scope', '_verified_synthetic_replay_source'): (1, 'FOLDER'),
     ('demo_source_storage.py', 'public_demo_replay_scope', '_verified_public_demo'): (1, 'FOLDER'),

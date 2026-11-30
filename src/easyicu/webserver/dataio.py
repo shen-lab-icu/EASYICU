@@ -74,10 +74,12 @@ from easyicu.export_publication import (
     unpublished_reason,
     verify_member_integrity,
 )
+from easyicu.runtime import data_root as _dr
 from easyicu.runtime.memory_manager import ExtractionMemoryBudget, resolve_extraction_memory_budget
 from easyicu.outcome_availability import structural_outcome_unavailability
 from easyicu.scores.aki_profiles import renal_bundle_column_unavailability
 from easyicu.webserver import entity_ids as entity_id_contract
+from easyicu.webserver import hosted
 from easyicu.webserver import primary_cohort
 from easyicu.webserver import state_paths
 from easyicu.webserver.extraction_modules import minute_export_modules
@@ -523,6 +525,8 @@ def scan_path(raw_path: str, source_hint: Optional[str] = None) -> Dict[str, Any
     from easyicu.webserver.hosted import require_path
 
     require_path(raw_path)
+    if not str(raw_path or "").strip():
+        return {"ok": False, "error": "data_root_not_configured", "path": ""}
     path = Path(raw_path).expanduser()
     try:
         path = path.resolve()
@@ -688,6 +692,7 @@ def make_convert_runner(raw_path: str, database: str) -> Any:
 
         # Construction can raise ValueError on a bad path/database — let it
         # propagate so JobManager marks the job failed with the message.
+        _dr.require_data_root(raw_path, env={}, allow=hosted.path_allowed, exists=False)
         converter = DataConverter(data_path=raw_path, database=database, verbose=False)
         counts = {"converted": 0, "failed": 0, "skipped": 0}
 
@@ -2994,6 +2999,7 @@ def make_export_runner(
         from functools import partial
 
         require_path(data_path)
+        _dr.require_data_root(data_path, env={}, allow=hosted.path_allowed, exists=False)
         from easyicu.synthetic_sources import verify_source
         synthetic_input_proof = verify_source(data_path)
         if is_hosted():

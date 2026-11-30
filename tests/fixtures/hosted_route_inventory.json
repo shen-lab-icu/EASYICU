@@ -1368,6 +1368,18 @@
     "write_owner": "Read-only handler or in-memory response; no filesystem destination."
   },
   {
+    "method": "GET",
+    "route": "/api/data/candidates",
+    "fields": [
+      "query:database"
+    ],
+    "reaches": "routes.local_data.data_candidates; local only: runtime.data_root._json and discover_data_root_candidates",
+    "protection": "hosted returns candidates_unavailable_hosted before registry or scan; local reads saved coordinates and a bounded layout probe without file lists or row reads",
+    "guarded_fields": [],
+    "writes": "none",
+    "write_owner": "Read-only candidate probe; never creates folders, registers sources, or mutates settings."
+  },
+  {
     "method": "POST",
     "route": "/api/data/scan",
     "fields": [
