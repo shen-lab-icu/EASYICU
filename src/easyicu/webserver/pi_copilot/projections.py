@@ -1401,6 +1401,7 @@ def _project_replay_resource(value: Any, live: bool, event: dict) -> Optional[di
 
 
 _TRANSCRIPT_TOOL_BLOCKS = ("tool_call", "tool_result")
+_TRANSCRIPT_OMISSION = {"type": "text", "text": "[Content unavailable]"}
 
 
 def _project_call(value, handle):
@@ -1408,64 +1409,63 @@ def _project_call(value, handle):
 
 
 def project_transcript(rows: Any, *, limit: int = 200, handle=None):
-    """Bound the transcript and strip machine-facing identifiers from replies.
-
-    Assistant turns have machine-facing identifiers removed from their text.
-    Reasoning prose and model-directed tool summaries stay in the SDK session.
-    User turns remain verbatim except for exact,
-    known host-generated legacy action text that was previously persisted
-    under the user role.
-    """
-
+    """Project public transcript rows and replace malformed content in place."""
     if not isinstance(rows, list):
         return []
     projected: list[Dict[str, Any]] = []
     for row in rows[:limit]:
-        if not isinstance(row, Mapping):
-            continue
-        role = str(row.get("role") or "")
-        if role not in {"assistant", "user", "tool"}:
-            projected.append(dict(row))
-            continue
-        content = row.get("content")
-        if not isinstance(content, list):
-            projected.append(dict(row))
+        role = row.get("role") if isinstance(row, Mapping) else None
+        content = row.get("content") if isinstance(row, Mapping) else None
+        if role not in ("assistant", "user", "tool", "system-notice") or not isinstance(content, list):
+            projected.append({"role": "system-notice", "content": [dict(_TRANSCRIPT_OMISSION)]})
             continue
         assistant_text = []
-        blocks: list[Any] = []
+        blocks: list[dict] = []
         for block in content:
-            if isinstance(block, Mapping) and block.get("type") in _TRANSCRIPT_TOOL_BLOCKS:
-                receipt = project_tool_receipt(block)
-                value = receipt.pop("tool_call_id", None)
-                if handle and (call := _project_call(value, handle)):
-                    receipt["tool_call_id"] = call
+            kind = block.get("type") if isinstance(block, Mapping) else None
+            if kind in _TRANSCRIPT_TOOL_BLOCKS:
+                event_type = "tool_start" if kind == "tool_call" else "tool_end"
+                fields = _EVENT_FIELDS[event_type].split() + (
+                    "receipt resource resources job_id required_action grantable_by_turn".split()
+                )
+                receipt = project_pi_replay_event(
+                    {key: block.get(key) for key in fields} | {"type": event_type},
+                    # History links submitted jobs by their validated host job ID.
+                    live=True,
+                    private=True,
+                    handle=handle or (lambda *_: None),
+                )
+                receipt.pop("at")
+                if not block.get("tool_name"):
+                    receipt.pop("tool_name")
+                receipt["type"] = kind
                 blocks.append(receipt)
                 continue
-            if (
-                isinstance(block, Mapping)
-                and block.get("type") == "text"
-                and isinstance(block.get("text"), str)
-            ):
-                projected_block = dict(block)
-                if role == "assistant":
-                    assistant_text.append(projected_block)
-                else:
+            if kind == "text" and role != "tool" and isinstance(block.get("text"), str):
+                projected_block = {"type": "text", "text": block["text"]}
+                if role == "user":
                     projected_block["text"] = project_user_turn_text(block["text"])
+                else:
+                    assistant_text.append(projected_block)
                 blocks.append(projected_block)
                 continue
-            if (
-                isinstance(block, Mapping)
-                and block.get("type") == "thinking"
-            ):
-                if role != "assistant":
-                    continue
+            if kind == "thinking" and role == "assistant":
                 blocks.append({"type": "thinking"})
                 continue
-            blocks.append(block)
+            blocks.append(dict(_TRANSCRIPT_OMISSION))
         texts = _project_text_blocks([block["text"] for block in assistant_text])
         for block, text in zip(assistant_text, texts, strict=True):
             block["text"] = text
-        projected.append({**row, "content": blocks})
+        public = {"role": role, "content": blocks}
+        for key, pattern in (
+            ("entry_id", _JOB_ID_PAT),
+            ("timestamp", _EVENT_TIME),
+            ("stop_reason", _EVENT_TOKENS["stop_reason"]),
+            ("error_code", _EVENT_TOKENS["error_code"]),
+        ):
+            if value := _safe_token(row.get(key), pattern):
+                public[key] = value
+        projected.append(public)
     return projected
 
 

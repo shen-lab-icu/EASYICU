@@ -719,6 +719,63 @@ def test_public_session_uses_replay_handles_in_transcript_and_page(tmp_path, inc
         assert public["conversation_replay"]["turns"][0]["events"][0]["tool_call_id"] == "call-1"
 
 
+@pytest.mark.parametrize("include_replay", [True, False])
+def test_public_session_allowlists_transcript_and_page(tmp_path, include_replay):
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=_Gateway(tmp_path))
+    record = PiSessionRecord(session_id="pi-demo", project_id="project-demo")
+    raw = "opaque_synthetic_call_fixture"
+    omitted = {"type": "text", "text": "[Content unavailable]"}
+    notice = {"role": "system-notice", "content": [omitted]}
+    prose = {"type": "text", "text": "The cohort mean was 2.5 mmol/L."}
+    entry = {"entry_id": "1a2b3c4d", "timestamp": "2026-01-01T00:00:00.000Z"}
+    terminal = {"stop_reason": "error", "error_code": "pi_model_provider_error"}
+    result = {
+        "type": "tool_result", "tool_name": "easyicu_update_study_context",
+        "status": "ok", "code": "study_context_updated", "is_error": False,
+        "receipt": {"study_family": "descriptive_epidemiology", "question_evidence": ["Cohort mean"]},
+    }
+    rows = [
+        {"role": "tool", "tool_call_id": raw, "content": []},
+        {"role": "assistant", "content": [{"type": "other", "tool_call_id": raw}]},
+        {"role": "unknown", "content": [{**prose, "text": raw}]},
+        {"role": "assistant", "content": {"tool_call_id": raw}},
+        {"role": "assistant", "content": raw},
+        {"role": "assistant", "tool_call_id": raw},
+        {"role": [raw], "content": []},
+        {"role": "", "content": []},
+        None,
+        {"role": "assistant", "content": [{"type": ["text"]}, {"type": "text", "text": [raw]}, raw, None]},
+        {"role": "user", **entry, "content": [{**prose, "tool_call_id": raw}]},
+        {"role": "assistant", **entry, **terminal, "content": [
+            {**prose, "tool_call_id": raw}, {"type": "thinking", "text": raw},
+            {"type": "tool_call", "tool_name": "easyicu_inspect_plan", "arguments": {"extra": raw}},
+        ]},
+        {"role": "tool", "content": [{
+            **result, "tool_call_id": raw, "debug": {"extra": raw},
+            "receipt": {**result["receipt"], "tool_call_id": raw},
+        }]},
+        {"role": "system-notice", "content": [{**prose, "extra": raw}]},
+    ]
+    public = service._public_session(record, include_replay=include_replay, gateway_state={
+        "transcript": rows, "transcript_page": {"items": rows, "total": len(rows)},
+    })
+    expected = [
+        {"role": "tool", "content": []},
+        {"role": "assistant", "content": [omitted]},
+        *([notice] * 7),
+        {"role": "assistant", "content": [omitted] * 4},
+        {"role": "user", **entry, "content": [prose]},
+        {"role": "assistant", **entry, **terminal, "content": [
+            prose, {"type": "thinking"}, {"type": "tool_call", "tool_name": "easyicu_inspect_plan"},
+        ]},
+        {"role": "tool", "content": [result]},
+        {"role": "system-notice", "content": [prose]},
+    ]
+    assert public["transcript"] == expected
+    assert public["transcript_page"] == {"items": expected, "total": len(rows)}
+    assert raw not in json.dumps(public)
+
+
 def test_failed_job_display_overlay_is_project_bound_and_does_not_change_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
