@@ -77,6 +77,8 @@ export class HotSessionLifecycle {
   }) {
     this.sessions = sessions;
     this.activeRequests = activeRequests;
+    this.opening = new Set();
+    this.pins = new Map();
     this.config = config;
     this.now = now;
     this.rssBytes = rssBytes;
@@ -98,9 +100,11 @@ export class HotSessionLifecycle {
   }
 
   _candidates(excludeSessionId = "") {
+    const pinned = new Set(this.pins.values());
     return [...this.sessions.values()]
       .filter((record) => (
         record.externalId !== excludeSessionId
+        && !pinned.has(record.externalId)
         && !this.activeRequests.has(record.externalId)
         && !record.session?.isStreaming
       ))
@@ -136,7 +140,7 @@ export class HotSessionLifecycle {
   enforceHotLimit({ excludeSessionId = "", incoming = 0 } = {}) {
     let suspended = 0;
     for (const record of this._candidates(excludeSessionId)) {
-      if (this.sessions.size + incoming <= this.config.maxOpenSessions) break;
+      if (this.sessions.size + this.opening.size + incoming <= this.config.maxOpenSessions) break;
       if (this.dispose(record.externalId)) suspended += 1;
     }
     return suspended;
@@ -158,13 +162,29 @@ export class HotSessionLifecycle {
     this.enforceHotLimit({ excludeSessionId, incoming });
     this.relieveMemoryPressure({ excludeSessionId });
     const status = this.status();
-    if (this.sessions.size + incoming > this.config.maxOpenSessions) {
+    if (this.sessions.size + this.opening.size + incoming > this.config.maxOpenSessions) {
       throw sessionCapacityError(status);
     }
     if (status.rss_bytes >= this.config.emergencyRssBytes) {
       throw memoryPressureError(status);
     }
     return status;
+  }
+
+  reserveOpen(sessionId, token) {
+    if (this.opening.has(sessionId)) throw sessionCapacityError(this.status());
+    this.admit({ incoming: 1 });
+    this.pin(sessionId, token);
+    this.opening.add(sessionId);
+  }
+
+  pin(sessionId, token) {
+    if (token === undefined) return;
+    if (typeof token !== "string" || !/^[a-f0-9]{32}$/.test(token)
+        || (this.pins.get(token) ?? sessionId) !== sessionId) {
+      throw Object.assign(new Error("invalid turn reservation"), { code: "pi_session_reservation_invalid" });
+    }
+    this.pins.set(token, sessionId);
   }
 
   status() {

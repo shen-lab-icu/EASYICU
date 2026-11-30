@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from csv import Error as CsvError
 import hashlib
 import hmac
@@ -2107,11 +2107,22 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         *,
         transcript_cursor: Optional[str] = None,
         transcript_limit: int = 100,
+        reservation: Optional[ExitStack] = None,
     ) -> Dict[str, Any]:
         gateway = self._conversation_gateway(record)
+        pin = {}
+        if reservation is not None:
+            pin = {"reservation": secrets.token_hex(16)}
+
+            def release() -> None:
+                with suppress(OSError, PiCopilotError):
+                    gateway.request("session.release", pin, timeout=5)
+
+            reservation.callback(release)
         state_params: Dict[str, Any] = {
             "session_id": record.session_id,
             "transcript_limit": max(1, min(200, int(transcript_limit))),
+            **pin,
         }
         if transcript_cursor is not None:
             state_params["transcript_cursor"] = str(transcript_cursor)
@@ -2129,6 +2140,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             {
                 "session_id": record.session_id,
                 "session_file": record.pi_session_file,
+                **pin,
                 **(
                     {"model": record.conversation_model}
                     if record.conversation_model
@@ -3110,9 +3122,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             source_error_entry_id=source_error_entry_id,
         )
 
-    def send_message(
+    def send_message(self, session_id: str, **kwargs: Any) -> Dict[str, Any]:
+        with ExitStack() as reservation:
+            return self._send_message(session_id, reservation, **kwargs)
+
+    def _send_message(
         self,
         session_id: str,
+        reservation: ExitStack,
         *,
         project_id: str,
         message: str,
@@ -3393,7 +3410,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
             if host_study_extraction:
                 message_intent = HOST_STUDY_EXTRACTION_INTENT
-        opened_state = self._ensure_open(record)
+        opened_state = self._ensure_open(record, reservation=reservation)
         if (
             not engine_pi
             and record.agent_mode == "research"
@@ -3534,6 +3551,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 raise RuntimeError(
                     str(start_abort.get("error") or "pi_message_setup_failed")
                 )
+            with delivery_reservation:
+                return run_message(job)
+
+        def run_message(job: jobs.Job) -> Dict[str, Any]:
             active_tool_context = tool_context
             if active_tool_context is None:
                 raise RuntimeError("pi_message_tool_context_missing")
@@ -3897,6 +3918,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         )
                 except PiCopilotError:
                     pass
+                delivery_reservation.close()
                 pending_retirement = False
                 with self._lock:
                     if self._active_message_jobs.get(record.session_id) == job.id:
@@ -4017,6 +4039,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     self._active_message_jobs.pop(record.session_id, None)
             start_gate.set()
             raise
+        delivery_reservation = reservation.pop_all()
         start_gate.set()
         return {
             "ok": True,

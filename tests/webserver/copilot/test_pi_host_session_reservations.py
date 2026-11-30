@@ -1,0 +1,91 @@
+"""Live host RPC coverage for overlapping opens and delayed prompt delivery."""
+
+import shutil
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from easyicu.webserver import jobs, settings
+from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+from easyicu.webserver.pi_copilot.gateway import PiGatewayClient
+from easyicu.webserver.pi_copilot.service import PiCopilotService
+from tests.support.wait import wait_until
+
+APP = Path(__file__).resolve().parents[3] / "src/easyicu/webserver/pi_copilot/node_app"
+
+@pytest.fixture
+def gateway(tmp_path, monkeypatch):
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("Node is unavailable")
+    client = PiGatewayClient(
+        app_dir=APP, session_dir=tmp_path / "sessions", environ={
+            "PATH": str(Path(node).parent), "TMPDIR": str(tmp_path),
+            "EASYICU_PI_API_KEY": "synthetic", "EASYICU_PI_MODEL": "synthetic",
+            "EASYICU_PI_MAX_OPEN_SESSIONS": "1",
+        }, tool_executor=lambda *args: {"status": "ok", "details": {}},
+    )
+    status = "node_available node_version_supported entrypoint_available dependency_installed lockfile_present runtime_integrity_verified api_key_configured provider_connection_verified"
+    monkeypatch.setattr(client, "installation_status", lambda: dict.fromkeys(status.split(), True))
+    child_env = client._child_environment()
+    sdk = Path(__file__).with_name("synthetic_lifecycle_sdk.mjs").as_uri()
+    monkeypatch.setattr(client, "_child_environment", lambda: {
+        **child_env, "NODE_OPTIONS": f"--import={sdk}", "POLICY_TEST_SDK_PRELOAD": "1",
+    })
+    try:
+        yield client
+    finally:
+        client.close()
+
+
+def test_pending_create_reserves_capacity_and_failure_releases_it(gateway):
+    request, directory = gateway.request, gateway.session_dir
+    with pytest.raises(PiCopilotError) as invalid:
+        request("session.create", {"session_id": "invalid", "model": ""})
+    assert invalid.value.code == "pi_session_model_unavailable"
+    with ThreadPoolExecutor() as executor:
+        pending = executor.submit(request, "session.create", {"session_id": "first", "model": "delayed"})
+        try:
+            wait_until((directory / "sdk-entered").is_file, timeout=5)
+            with pytest.raises(PiCopilotError) as blocked:
+                request("session.create", {"session_id": "second"})
+            assert (blocked.value.code, blocked.value.status_code) == ("pi_shell_session_capacity", 429)
+        finally:
+            (directory / "sdk-release").touch()
+        assert pending.result(timeout=5)["message_count"] == 0
+    state = request("session.prompt", {"session_id": "first", "message": "Start",
+                    "intent": "report_host_study_extraction", "host_receipt": {}})
+    assert state["message_count"] == 2
+
+
+def test_service_admission_pins_until_prompt_delivery(gateway, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "load_settings", lambda: {"ai_enabled": True})
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
+    create = {"project_id": "project", "agent_mode": "workspace", "external_llm_opt_in": True}
+    session_id = service.create_session(**create)["session"]["session_id"]
+    waiting, deliver = threading.Event(), threading.Event()
+    request = gateway.request
+
+    def pause_prompt(method, params, **kwargs):
+        if method == "session.prompt":
+            waiting.set()
+            assert deliver.wait(5)
+        return request(method, params, **kwargs)
+
+    monkeypatch.setattr(gateway, "request", pause_prompt)
+    submitted = service.send_message(session_id, project_id="project", message="Start")
+    try:
+        assert waiting.wait(5)
+        gateway.maintain_sessions(memory_pressure="soft")
+        with pytest.raises(PiCopilotError) as blocked:
+            service.create_session(**create)
+        assert (blocked.value.code, blocked.value.status_code) == ("pi_shell_session_capacity", 429)
+    finally:
+        deliver.set()
+    job = jobs.MANAGER.get(submitted["job_id"])
+    wait_until(lambda: job.status != "running", timeout=5)
+    assert job.status == "done", job.error
+    service.create_session(**create)
+    assert service._ensure_open(service._get_record(session_id))["message_count"] == 2

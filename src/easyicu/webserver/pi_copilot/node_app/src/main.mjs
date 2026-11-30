@@ -1405,7 +1405,7 @@ function sessionState(record, options = {}) {
 }
 
 async function createSession(params) {
-  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "preferences", "pi_engine"]), "pi_session_create_invalid");
+  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "preferences", "pi_engine", "reservation"]), "pi_session_create_invalid");
   const externalId = boundedText(params.session_id, 160).trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(externalId)) {
     throw Object.assign(new Error("invalid external session id"), { code: "pi_session_id_invalid" });
@@ -1433,9 +1433,22 @@ async function createSession(params) {
       throw Object.assign(new Error("Copilot session extension activation cannot change"), { code: "pi_session_extension_scope_mismatch" });
     }
     sessionLifecycle.touch(externalId);
-    return sessionState(existing);
+    const state = sessionState(existing);
+    sessionLifecycle.pin(externalId, params.reservation);
+    return state;
   }
-  sessionLifecycle.admit({ incoming: 1 });
+  sessionLifecycle.reserveOpen(externalId, params.reservation);
+  try {
+    const [record, state] = await openSession(params, { externalId, agentMode, piEngine, language, extensionSnapshot, preferences });
+    sessions.set(externalId, record);
+    return state;
+  } finally {
+    sessionLifecycle.opening.delete(externalId);
+    if (!sessions.has(externalId)) sessionLifecycle.pins.delete(params.reservation);
+  }
+}
+
+async function openSession(params, { externalId, agentMode, piEngine, language, extensionSnapshot, preferences }) {
   const modelRuntime = await getModelRuntime();
   const { runtime, config } = modelRuntime;
   const selected = conversationModel(modelRuntime, params.model);
@@ -1586,13 +1599,10 @@ async function createSession(params) {
           ? limitQuickAnswerToolStream(stream) : stream;
       },
     );
-    sessions.set(externalId, record);
-    sessionLifecycle.enforceHotLimit({ excludeSessionId: externalId });
-    return sessionState(record);
+    return [record, sessionState(record)];
   } catch (error) {
     try { unsubscribe?.(); } catch {}
     try { session.dispose(); } catch {}
-    sessions.delete(externalId);
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
     throw error;
   }
@@ -1946,7 +1956,7 @@ async function handleRequest(request) {
     case "session.regenerate":
       return await regenerateSession(requestId, params);
     case "session.state": {
-      assertExactKeys(params, new Set(["session_id", "transcript_cursor", "transcript_limit"]), "pi_session_state_invalid");
+      assertExactKeys(params, new Set(["session_id", "transcript_cursor", "transcript_limit", "reservation"]), "pi_session_state_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
       if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
       sessionLifecycle.touch(record.externalId);
@@ -1955,11 +1965,16 @@ async function handleRequest(request) {
       if (!Number.isInteger(transcriptLimit) || transcriptLimit < 1 || transcriptLimit > 200) {
         throw Object.assign(new Error("invalid transcript limit"), { code: "pi_transcript_limit_invalid" });
       }
-      return sessionState(record, {
+      const state = sessionState(record, {
         transcriptCursor: params.transcript_cursor,
         transcriptLimit,
       });
+      sessionLifecycle.pin(record.externalId, params.reservation);
+      return state;
     }
+    case "session.release":
+      assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
+      return { released: sessionLifecycle.pins.delete(params.reservation) };
     case "session.set_model": {
       assertExactKeys(params, new Set(["session_id", "model"]), "pi_session_model_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
