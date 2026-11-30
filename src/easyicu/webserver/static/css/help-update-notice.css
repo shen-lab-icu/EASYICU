@@ -31,3 +31,24 @@
 .eu-update-dialog-card .eu-update-link{margin-top:8px;color:var(--ink-3,#73746c)}
 .eu-update-dialog-card .eu-update-link span{color:var(--ink,#252622);overflow-wrap:anywhere;user-select:all}
 .eu-update-dialog-card footer{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+
+.eu-update-dialog [hidden] {
+  display: none;
+}
+
+.eu-update-install {
+  display: flex;
+  align-items: center;
+  gap: .75rem;
+  margin: .75rem 0;
+}
+
+.eu-update-install progress {
+  flex: 1;
+}
+
+.eu-update-percent {
+  min-width: 4ch;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
