@@ -3,6 +3,7 @@
 from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
+from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -19,9 +20,12 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_context import PopulationContextRecord, population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, ToolContext
+from .guard import _reject_constant, _unique_pairs
+from .review_checkpoint import _INVALID
 from .workspace import atomic_write, public_file
 
 RECEIPT_FILE = "receipts/run_receipt.json"
+_PAUSE_FILE = "paused_receipts.json"
 _FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 _BUILDER_IDENTITY_FIELDS = (
@@ -39,6 +43,20 @@ def _utc_now() -> str:
 def read_receipt(run: Path) -> dict[str, Any] | None:
     path = public_file(run, RECEIPT_FILE)
     return json.loads(path.read_bytes()) if path else None
+
+
+def _checkpoint_json(root, path):
+    from .tools_results import _open_artifact
+
+    with _open_artifact(root, path) as handle:
+        return json.load(handle, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+
+
+def _pause_digests(run, receipt):
+    journal = None
+    with suppress(FileNotFoundError):
+        journal = canonical_sha256(_checkpoint_json(run.workspace, _ANALYSIS_FILE))
+    return [run.run_id, run.session_id, canonical_sha256(receipt), journal]
 
 
 def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
@@ -99,6 +117,8 @@ class RunReceipt:
         model: Mapping[str, str],
         allowed_tools: Collection[str],
         validator_tools: Collection[str] = (),
+        *,
+        reopen: bool = False,
     ) -> None:
         self.run, self.allowed_tools, self._validators = (
             run,
@@ -125,7 +145,8 @@ class RunReceipt:
         }
         if run.review_mode == "interactive":
             self._receipt["review_session"] = run.session_id
-        if run.review_mode == "interactive" and (saved := read_receipt(run.workspace)):
+        if reopen:
+            saved = self.read_paused()
             self._receipt.update(saved)
             self._tools = saved["tools_called"]
             self._deliverables = {item["path"]: item for item in saved["deliverables"]}
@@ -133,18 +154,35 @@ class RunReceipt:
         else:
             self._write()
 
-    def _write(self) -> None:
+    def read_paused(self) -> dict[str, Any]:
+        with suppress(*_INVALID):
+            expected = _checkpoint_json(self.run.private_dir, _PAUSE_FILE)
+            saved = _checkpoint_json(self.run.workspace, RECEIPT_FILE)
+            if saved["status"] == "paused" and _pause_digests(self.run, saved) == expected:
+                return saved
+        raise ValueError("Paused PI receipts failed integrity verification.")
+
+    def _write(self, **updates) -> None:
         try:
             saved = read_receipt(self.run.workspace)
         except (OSError, ValueError):
             saved = None
+        body = self._receipt | updates
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
-            self._receipt["confirmations"] = saved["confirmations"]
-        self._receipt["deliverables"] = list(self._deliverables.values())
-        self._receipt["validator_findings"] = [
+            body["confirmations"] = saved["confirmations"]
+        body["deliverables"] = list(self._deliverables.values())
+        body["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
         ]
-        atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
+        if updates and "paused" in (updates["status"], self._receipt["status"]):
+            with AnchoredDirectory.open(self.run.private_dir) as directory:
+                if updates["status"] == "paused":
+                    digests = _pause_digests(self.run, body)
+                    directory.replace_bytes(_PAUSE_FILE, json.dumps(digests).encode())
+                else:
+                    directory.unlink(_PAUSE_FILE, missing_ok=True)
+        atomic_write(self._path, json.dumps(body, indent=2) + "\n")
+        self._receipt = body
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         data = result.get("data")
@@ -154,6 +192,8 @@ class RunReceipt:
             plan = [run.run_id, sources, digest]
             data["plan_digest"] = canonical_sha256(plan)
         with self._lock:
+            if self._receipt["status"] == "paused":
+                return
             guard = (
                 result.get("guard")
                 if result.get("guard") in ("passed", "redacted", "blocked")
@@ -219,13 +259,12 @@ class RunReceipt:
         with self._lock:
             if self._receipt["status"] == "cancelled":
                 return
-            self._receipt.update(
+            self._write(
                 ended=None if status in {"paused", "running"} else _utc_now(),
                 status="failed"
                 if status == "done" and self._last_tool_failed
                 else status,
             )
-            self._write()
 
 
 # This journal contains typed native-call arguments and guarded estimates. Keep it

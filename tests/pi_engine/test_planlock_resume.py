@@ -12,7 +12,7 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine import review_checkpoint as review
-from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
+from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, _ANALYSIS_FILE, dispatch_recorded
 from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT
 from easyicu.research_agent.canonical_json import canonical_sha256
@@ -219,3 +219,38 @@ def test_cohort_drift_refuses_export(context, phase, drift):
     assert (result["error_code"], result["guard"]) == (review.REFUSED, "blocked")
     state = review.load(context.private_dir)
     assert state["pending"] is state["export"] is None
+
+
+@pytest.mark.parametrize("change", ["receipt", "journal", "missing", "truncated", "duplicate", "no_authority"])
+def test_paused_receipt_and_journal_authentication(context, change):
+    writer = RunReceipt(context, {"id": "synthetic-model"}, {BUILD, FREEZE})
+    confirmed = pause(context)
+    assert confirm(context, confirmed["digest"]) == {"code": None}
+    card = pause(context, FREEZE, PROPOSAL)
+    writer.finish("paused")
+    receipt, journal = (context.workspace / path for path in (RECEIPT_FILE, _ANALYSIS_FILE))
+    for path in (receipt, journal):
+        path.write_text(json.dumps(json.loads(path.read_bytes()), sort_keys=True))
+    reopened = RunReceipt(context, {}, {BUILD, FREEZE}, reopen=True)
+    assert reopened.read_paused()["model"] == {"id": "synthetic-model"}
+    assert review.pending(context.private_dir) == card
+    if change == "receipt":
+        body = json.loads(receipt.read_bytes())
+        receipt.write_text(json.dumps(body | {"model": {"id": "changed-synthetic"}}))
+    elif change == "journal":
+        body = json.loads(journal.read_bytes())
+        journal.write_text(json.dumps(body | {"tables": {}}))
+    elif change == "missing":
+        journal.unlink()
+    elif change == "truncated":
+        journal.write_text('{"tables":')
+    elif change == "duplicate":
+        journal.write_text(journal.read_text()[:-1] + ',"tables":{}}')
+    else:
+        context = replace(context, private_dir=None)
+    receipt_before = receipt.read_bytes()
+    journal_before = journal.read_bytes() if journal.exists() else None
+    with pytest.raises(ValueError, match="Paused PI receipts failed integrity verification"):
+        RunReceipt(context, {}, {BUILD, FREEZE}, reopen=True)
+    assert receipt.read_bytes() == receipt_before
+    assert (journal.read_bytes() if journal.exists() else None) == journal_before
