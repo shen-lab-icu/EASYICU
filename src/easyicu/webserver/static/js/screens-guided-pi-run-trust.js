@@ -219,13 +219,7 @@
     });
   }
 
-  // Live pi run card chips, meter usage and Held back markers (never static claims).
   const CHIP_DEFS = [['local_compute', 'Runs on your computer', '在本机运行'], ['network_off_during_analysis', 'Network off during analysis', '分析期间断网'], ['read_only_data', 'Read-only data', '数据只读挂载']];
-  const HELD_CODES = new Set(['number_unbound', 'replication_evidence_missing', 'evidence_missing']), HELD_STATUSES = new Set(['missing', 'unregistered', 'held_back']);
-  const fmtInt = v => Number(v).toLocaleString(window.EU_LANG === 'zh' ? 'zh-CN' : 'en-US');
-  const heldBackHtml = () => `<span class="gpi-trust-held-back" data-gpi-held-back>${esc(tr('Held back · no registered result', '已保留 · 无登记结果'))}</span>`;
-  const markHeldBackHtml = html => typeof html === 'string' && html ? html.replace(/\[evidence missing:[^\]]+\]|<!--\s*evidence missing:[^>-]+-->/gi, heldBackHtml) : '';
-  const isEstimateHeldBack = row => Boolean(row && typeof row === 'object') && (row.registered === false || row.held_back === true || HELD_STATUSES.has(String(row.evidence_status || '')) || (row.supported !== false && (row.status === 'completed_with_suppression' || row.estimate === null || row.estimate === undefined || row.estimate === '' || !Number.isFinite(Number(row.estimate)))));
   function piChipsHtml(trust) {
     const chips = trust && typeof trust === 'object' ? (trust.chips || trust) : null;
     if (!chips || typeof chips !== 'object') return '';
@@ -234,18 +228,5 @@
     if (sha) items.push(['spec_sha256', tr(`Spec sha256 ${sha.slice(0, 12)}`, `方案 sha256 ${sha.slice(0, 12)}`), sha]);
     return items.length ? `<div class="gpi-trust-chips" data-gpi-trust-chips>${items.map(([k, text, tip]) => `<span class="gpi-trust-chip" data-gpi-trust-chip="${k}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</span>`).join('')}</div>` : '';
   }
-  function piUsageHtml(usage) {
-    if (!usage || typeof usage !== 'object') return '';
-    const usd = typeof usage.cost_usd === 'number' && Number.isFinite(usage.cost_usd) && usage.cost_usd >= 0 ? (usage.cost_usd > 0 && usage.cost_usd < 0.01 ? '<$0.01' : `$${usage.cost_usd.toFixed(2)}`) : '';
-    const parts = [Number.isSafeInteger(usage.calls) && usage.calls >= 0 ? tr(`${fmtInt(usage.calls)} call${usage.calls === 1 ? '' : 's'}`, `${fmtInt(usage.calls)} 次调用`) : '', Number.isSafeInteger(usage.tokens) && usage.tokens >= 0 ? `${fmtInt(usage.tokens)} tokens` : '', usd ? tr(`about ${usd}`, `约 ${usd}`) : ''].filter(Boolean);
-    return parts.length ? `<p class="gpi-trust-usage" data-gpi-trust-usage><span>${esc(tr('Model use', '模型用量'))}</span>${esc(parts.join(' · '))}</p>` : '';
-  }
-  function piRunSurfaceHtml(receipt) {
-    if (!receipt || typeof receipt !== 'object') return '';
-    const trust = receipt.trust && typeof receipt.trust === 'object' ? receipt.trust : null;
-    const chips = piChipsHtml(trust), usage = piUsageHtml(trust && trust.usage);
-    const held = (trust && Number.isSafeInteger(trust.held_back_count) && trust.held_back_count > 0) || (Array.isArray(receipt.withheld) && receipt.withheld.length > 0) || (Array.isArray(receipt.validator_findings) && receipt.validator_findings.some(item => item && HELD_CODES.has(item.code)));
-    return chips || usage || held ? `<div class="gpi-trust-surface" data-gpi-trust-surface>${chips}${usage}${held ? `<div class="gpi-trust-held-row">${heldBackHtml()}</div>` : ''}</div>` : '';
-  }
-  window.EasyICU.guidedPi.declare('runTrust', { sectionHtml, problemButtonHtml, replayButtonHtml, replayRefusal, recordsHtml, openConversation, loadRun, piChipsHtml, piUsageHtml, heldBackHtml, isEstimateHeldBack, markHeldBackHtml, piRunSurfaceHtml });
+  window.EasyICU.guidedPi.declare('runTrust', { sectionHtml, problemButtonHtml, replayButtonHtml, replayRefusal, recordsHtml, openConversation, loadRun, piChipsHtml });
 })();

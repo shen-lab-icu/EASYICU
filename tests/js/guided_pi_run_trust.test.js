@@ -155,51 +155,40 @@ test('pi run chips render only when live state is true/valid and disappear when 
   assert.equal(zh.trust.piChipsHtml(null), '');
 });
 
-test('pi run usage matches synthetic meter record and omits missing fields in en and zh', () => {
-  const zh = harness();
-  assert.match(zh.trust.piUsageHtml({ calls: 14, tokens: 162256, cost_usd: 2.31 }), /模型用量.*14 次调用 · 162,256 tokens · 约 \$2\.31/);
-  assert.match(zh.trust.piUsageHtml({ calls: 1, tokens: 500, cost_usd: null }), /1 次调用 · 500 tokens/);
-  assert.doesNotMatch(zh.trust.piUsageHtml({ calls: 1, tokens: 500, cost_usd: null }), /\$/);
-  assert.match(zh.trust.piUsageHtml({ calls: 0, tokens: 0, cost_usd: 0 }), /0 次调用 · 0 tokens · 约 \$0\.00/);
-  assert.equal(zh.trust.piUsageHtml(null), '');
-  assert.equal(zh.trust.piUsageHtml({ calls: null, tokens: null, cost_usd: null }), '');
-});
-
-test('Held back marker renders for unregistered values and integrates into piEngine run card (en + zh)', async () => {
-  const sha = 'b'.repeat(64);
-  for (const [lang, expected] of [
-    ['en', { chip: 'Runs on your computer', net: 'Network off during analysis', ro: 'Read-only data', spec: 'Spec sha256 bbbbbbbbbbbb', use: '14 calls · 162,256 tokens · about $2.31', held: 'Held back · no registered result' }],
-    ['zh', { chip: '在本机运行', net: '分析期间断网', ro: '数据只读挂载', spec: '方案 sha256 bbbbbbbbbbbb', use: '14 次调用 · 162,256 tokens · 约 $2.31', held: '已保留 · 无登记结果' }],
-  ]) {
-    const declared = {};
-    const listeners = {};
+test('run rendering escapes artifact cells and preserves manuscript prose and missing estimates', async () => {
+  for (const [lang, chip] of [['en', 'Runs on your computer'], ['zh', '在本机运行']]) {
+    const declared = {}, listeners = {};
+    const files = ['results/result_tables.json', 'manuscript/manuscript.md'];
+    const fixture = {
+      'engine-config': { engine: 'pi', disabled_tool_groups: [], disabled_tools: [], disabled_skills: [] },
+      'engine-runs': [{ run_id: 'r1', status: 'done' }],
+      'engine-runs/r1/receipt': {
+        run_id: 'r1', status: 'done', tools_called: [], validator_findings: [{ code: 'number_unbound' }],
+        deliverables: files.map(path => ({ path, sha256: 'a', bytes: 100 })),
+        trust: { chips: { local_compute: true }, usage: { calls: 14, tokens: 162256, cost_usd: 2.31 }, held_back_count: 1 },
+      },
+      ['engine-runs/r1/files/' + files[0]]: {
+        estimates: [
+          { id: 'zero', measure: 'RD', estimate: 0 },
+          { id: 'missing', measure: 'HR', estimate: null },
+          { id: 'suppressed', measure: 'HR', estimate: null, n: '<10', status: 'completed_with_suppression' },
+        ],
+        tables: [{ id: 'overall', title: 'Outcome-free summary', columns: ['Group label', 'Aggregate'], rows: [
+          ['<b>scalar</b>', { html: '<em>canary</em>' }], ['Readable', { toString: null }],
+        ] }],
+      },
+      ['engine-runs/r1/files/' + files[1]]: 'Quote: [evidence missing: example]\n<!-- evidence missing: example -->',
+    };
     const win = {
       EU_LANG: lang,
       EasyICU: { guidedPi: { declare: (n, a) => { declared[n] = a; }, optional: n => declared[n] || null } },
       fetch: async url => {
-        const p = new URL(url, 'http://local').pathname;
-        const ok = v => ({ ok: true, status: 200, json: async () => v, text: async () => typeof v === 'string' ? v : JSON.stringify(v) });
-        if (p === '/api/copilot/pi/engine-config') return ok({ engine: 'pi', disabled_tool_groups: [], disabled_tools: [], disabled_skills: [], raw_tables_mode: false, min_cell: 10, round_to: 10 });
-        if (p === '/api/copilot/pi/engine-runs') return ok([{ run_id: 'r1', started: '2026-11-30T10:00:00Z', ended: '2026-11-30T10:05:00Z', status: 'done', engine: 'pi' }]);
-        if (p === '/api/copilot/pi/engine-runs/r1/receipt') return ok({
-          run_id: 'r1', job_id: 'r1', status: 'done', started: '2026-11-30T10:00:00Z', ended: '2026-11-30T10:05:00Z',
-          tools_called: [], validator_findings: [{ severity: 'error', code: 'number_unbound', message: 'unbound' }],
-          deliverables: [{ path: 'results/result_tables.json', sha256: 'a', bytes: 100 }, { path: 'manuscript/manuscript.md', sha256: 'b', bytes: 80 }],
-          trust: { chips: { local_compute: true, network_off_during_analysis: true, read_only_data: true, spec_sha256: sha }, usage: { calls: 14, tokens: 162256, cost_usd: 2.31 }, held_back_count: 1 },
-        });
-        if (p.endsWith('result_tables.json')) return ok({
-          estimates: [
-            { id: 'e0', label: 'Zero effect', measure: 'RD', estimate: 0, method: 'GLM', supported: true },
-            { id: 'e1', label: 'Unregistered', measure: 'HR', estimate: 1.4, method: 'Cox', registered: false },
-            { id: 'e2', label: 'Missing value', measure: 'HR', estimate: null, method: 'Cox', supported: true },
-          ],
-        });
-        if (p.endsWith('manuscript.md')) return ok('Observed effect: [evidence missing: e1].');
-        return { ok: false, status: 404 };
+        const value = fixture[new URL(url, 'http://local').pathname.slice('/api/copilot/pi/'.length)];
+        return { ok: value !== undefined, json: async () => value, text: async () => value };
       },
     };
-    const doc = { addEventListener: (k, fn) => { listeners[k] = fn; }, querySelectorAll: () => [], querySelector: () => null };
-    const ctx = vm.createContext({ window: win, document: doc, URL, Date, setTimeout, clearTimeout });
+    const document = { addEventListener: (k, fn) => { listeners[k] = fn; }, querySelectorAll: () => [], querySelector: () => null };
+    const ctx = vm.createContext({ window: win, document, URL, Date, setTimeout, clearTimeout });
     for (const f of ['html-escape.js', 'screens-guided-pi-run-trust.js', 'screens-guided-pi-engine.js']) {
       vm.runInContext(fs.readFileSync(path.join(JS, f), 'utf8'), ctx, { filename: f });
     }
@@ -208,11 +197,12 @@ test('Held back marker renders for unregistered values and integrates into piEng
     listeners.toggle({ target: { open: true, dataset: { gpiEngineOpen: 'deliverables:r1' } } });
     await settle();
     const html = declared.piEngine.render({ projectId: 'p1' });
-    for (const text of Object.values(expected)) assert.ok(html.includes(text), `${lang} missing: ${text}`);
-    assert.ok(html.includes('<td>Zero effect</td><td>RD</td><td>0.00</td>'), 'zero estimate must not be held back');
-    assert.ok(!html.includes('[evidence missing: e1]'), 'placeholder replaced with Held back marker');
-    assert.equal(declared.runTrust.isEstimateHeldBack({ id: 'e0', estimate: 0, supported: true }), false);
-    assert.equal(declared.runTrust.isEstimateHeldBack({ id: 'e1', estimate: 1.4, registered: false }), true);
-    assert.equal(declared.runTrust.isEstimateHeldBack({ id: 'e2', estimate: 1.4, evidence_status: 'missing' }), true);
+    assert.ok(html.includes(chip));
+    assert.match(html, /&lt;b&gt;scalar&lt;\/b&gt;.*&lt;em&gt;canary&lt;\/em&gt;/);
+    assert.doesNotMatch(html, /<em>canary<\/em>|<b>scalar<\/b>|data-gpi-held-back|data-gpi-trust-usage/);
+    assert.match(html, /\[evidence missing: example\]\s*&lt;!-- evidence missing: example --&gt;/);
+    assert.match(html, /<td>zero<\/td><td>RD<\/td><td>0\.00<\/td>/);
+    assert.match(html, /<td>missing<\/td><td>HR<\/td><td><\/td>/);
+    assert.match(html, /<td>&lt;10<\/td>/);
   }
 });

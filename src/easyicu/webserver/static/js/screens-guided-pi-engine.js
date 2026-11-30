@@ -143,7 +143,8 @@
   const numeric = value => value != null && value !== '' && Number.isFinite(Number(value));
   const number = (value, digits) => numeric(value) ? Number(value).toFixed(digits) : '';
   const pValue = value => !numeric(value) ? '' : Number(value) < 0.001 ? '<0.001' : Number(value).toFixed(3);
-  const table = (headers, body, caption) => body.length ? `<table class="gpi-engine-table">${caption ? `<caption>${esc(caption)}</caption>` : ''}<thead><tr>${headers.map(head => `<th scope="col">${esc(head)}</th>`).join('')}</tr></thead><tbody>${body.map(cells => `<tr>${cells.map(cell => `<td>${cell && typeof cell === 'object' && typeof cell.html === 'string' ? cell.html : esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+  const tableText = value => esc(value && typeof value === 'object' ? JSON.stringify(value) : value);
+  const table = (headers, body, caption) => body.length ? `<table class="gpi-engine-table">${caption ? `<caption>${esc(caption)}</caption>` : ''}<thead><tr>${headers.map(head => `<th scope="col">${esc(head)}</th>`).join('')}</tr></thead><tbody>${body.map(cells => `<tr>${cells.map(cell => `<td>${tableText(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
   const chip = status => GUARD[status]
     ? `<span class="gpi-engine-chip is-${status}">${esc(tr(...GUARD[status]))}</span>`
     : `<span class="gpi-engine-chip">${esc(status || tr('unknown', '未知'))}</span>`;
@@ -162,7 +163,7 @@
     return `<div class="gpi-engine-progress" role="status" aria-live="polite">
       <div class="gpi-engine-head"><strong>${tr('Research run', '研究运行')} · ${esc(label)}</strong>
         <time>${esc(durationText((receipt && receipt.started) || run.started, (receipt && receipt.ended) || run.ended))}</time>
-        ${receipt && receipt.model ? `<small>${esc(receipt.model)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piRunSurfaceHtml?.(receipt) || ''}
+        ${receipt && receipt.model ? `<small>${esc(receipt.model)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}
       <details class="gpi-engine-tools" data-gpi-engine-open="${esc(key)}" ${state.open.has(key) ? 'open' : ''}>
         <summary>${tr(`${tools.length} tool calls`, `${tools.length} 次工具调用`)} · ${counts.map(([name, count]) => `${count} ${esc(tr(...GUARD[name]))}`).join(' · ')}</summary>
         ${list ? `<ol>${list}</ol>` : `<p>${tr('No tool calls yet.', '尚无工具调用。')}</p>`}
@@ -177,8 +178,7 @@
       rows(doc.definitions).map(row => [row.role, row.key, row.variant || '', row.note || '']), tr('Definitions', '定义'));
     const estimates = table([tr('Estimate', '估计'), tr('Measure', '指标'), tr('Value (95% CI)', '值（95% CI）'), 'p', 'n', tr('Events', '事件'), tr('Method', '方法')],
       rows(doc.estimates).map(row => [row.label || row.id, row.measure,
-        modules.optional('runTrust')?.isEstimateHeldBack?.(row) ? { html: modules.optional('runTrust').heldBackHtml() }
-          : row.supported === false ? tr('Not supported', '不支持') + (row.unsupported_reason ? `: ${row.unsupported_reason}` : '')
+        row.supported === false ? tr('Not supported', '不支持') + (row.unsupported_reason ? `: ${row.unsupported_reason}` : '')
           : `${number(row.estimate, 2)}${row.ci_low != null && row.ci_high != null ? ` (${number(row.ci_low, 2)}–${number(row.ci_high, 2)})` : ''}`,
         pValue(row.p_value), row.n ?? '', row.events ?? '', row.method || '']), tr('Estimates', '效应估计'));
     const extra = rows(doc.tables).map(item => table(rows(item.columns).map(String), rows(item.rows).map(cells => rows(cells).map(cell => cell ?? '')), item.title || item.id)).join('');
@@ -205,7 +205,7 @@
       ? `<a class="btn sm" href="${esc(fileUrl(run.run_id, 'manuscript/manuscript.pdf'))}" target="_blank" rel="noopener">${tr('Open manuscript PDF', '打开稿件 PDF')}</a>` : '';
     const markdown = modules.optional('markdown');
     const manuscript = files && files.manuscript
-      ? `<details class="gpi-engine-manuscript"><summary>${tr('Manuscript preview', '稿件预览')}</summary><div class="gpi-engine-md">${(html => modules.optional('runTrust')?.markHeldBackHtml?.(html) || html)(markdown ? markdown.render(files.manuscript) : `<pre>${esc(files.manuscript)}</pre>`)}</div></details>` : '';
+      ? `<details class="gpi-engine-manuscript"><summary>${tr('Manuscript preview', '稿件预览')}</summary><div class="gpi-engine-md">${markdown ? markdown.render(files.manuscript) : `<pre>${esc(files.manuscript)}</pre>`}</div></details>` : '';
     const figures = items.filter(item => /^figures\/.+\.(png|svg|jpe?g)$/i.test(item.path)).map(item => `<figure><img src="${esc(fileUrl(run.run_id, item.path))}" alt="${esc(item.path.split('/').pop())}" loading="lazy"><figcaption>${esc(item.path.split('/').pop())}</figcaption></figure>`).join('');
     const size = bytes => Number.isInteger(bytes) && bytes >= 0 ? (bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 102.4) / 10} KB`) : '';
     const list = items.map(item => `<tr class="gpi-run-file"><td><a href="${esc(fileUrl(run.run_id, item.path))}" target="_blank" rel="noopener">${esc(item.path)}</a></td><td class="gpi-run-file-size">${esc(size(item.bytes))}</td></tr>`).join('');

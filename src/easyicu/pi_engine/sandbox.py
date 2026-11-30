@@ -328,6 +328,9 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 _ACTIVE_WORKSPACE.reset(ws_token)
             if returncode:
                 return _failure("sandbox_failed", files, error_class="ScriptCrash")
+            from .run_trust import record_sandbox_launch
+
+            record_sandbox_launch(workspace, ctx.run_id, argv, raw)
             try:
                 data = parse_sandbox_streams(stdout, stderr)
             except ValueError as exc:
