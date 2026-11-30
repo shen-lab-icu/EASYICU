@@ -120,6 +120,8 @@ jobs:
           dmgs=("$CARGO_TARGET_DIR"/release/bundle/dmg/*.dmg)
           if [ "${#dmgs[@]}" -ne 1 ]; then echo 'Expected exactly one DMG'; exit 1; fi
           python -I desktop/scripts/smoke_macos.py --dmg "${dmgs[0]}" --profile-root "$RUNNER_TEMP/EasyICU 临床 profile"
+      - name: Verify packaged sign-in opens the copyable URL offline
+        run: python desktop/scripts/smoke_macos_login.py --app "$RUNNER_TEMP/EasyICU 临床 profile/Applications/EasyICU.app"
       - name: Retain DMG and build receipt after successful smoke test
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
