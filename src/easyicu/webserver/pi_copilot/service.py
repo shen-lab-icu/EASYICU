@@ -726,7 +726,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             return
         try:
             candidate.unlink()
-        except OSError:
+            from . import session_seal
+
+            session_seal.drop(session_id)  # The seal retires with its journal.
+        except (OSError, ValueError):
             pass
 
     def _flush_pending_retirement(self, session_id: str) -> None:
@@ -2137,7 +2140,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         transcript_cursor: Optional[str] = None,
         transcript_limit: int = 100,
     ) -> Dict[str, Any]:
-        from .session_storage import reopen_session
+        from .session_storage import reopen_session, seal_journal
 
         gateway = self._conversation_gateway(record)
         state_params: Dict[str, Any] = {
@@ -2147,14 +2150,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if transcript_cursor is not None:
             state_params["transcript_cursor"] = str(transcript_cursor)
         try:
-            return gateway.request(
-                "session.state",
-                state_params,
-                timeout=5,
-            )
+            state = gateway.request("session.state", state_params, timeout=5)
         except PiCopilotError as exc:
             if exc.code != "pi_session_not_open":
                 raise
+        else:
+            seal_journal(gateway, record, initial=True)
+            return state
         config = self._engine_config_for_session(record)
         opened = reopen_session(
             gateway,
@@ -3961,6 +3963,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     )
                     or None,
                 )
+                from .session_storage import seal_journal
+
+                seal_journal(conversation_gateway, refreshed)  # Host commit advances the seal.
                 engine_turn_status = "done"
                 return {
                     "session": self._public_session(refreshed, gateway_state=state),

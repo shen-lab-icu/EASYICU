@@ -19,11 +19,11 @@ from easyicu.pi_engine.guard import _reject_constant, _unique_pairs
 from easyicu.pi_engine.review_checkpoint import _INVALID, PlanLockIntegrityError
 from easyicu.pi_engine.tools_results import _open_artifact, _write_artifact
 from easyicu.pi_engine.workspace import EngineWorkspace
-from easyicu.research_agent.canonical_json import sha256_bytes
 
 from easyicu.webserver.hosted import require_instance_path
 
-from .contracts import PiCopilotError, utc_now
+from . import session_seal
+from .contracts import PiCopilotError
 
 
 DEFAULT_ORPHAN_GRACE_SECONDS = 7 * 24 * 60 * 60
@@ -314,8 +314,6 @@ class SessionStorageMaintenance:
 
 
 _REOPEN_LOCK = Lock()
-MEMORY = "easyicu.reflection-memory/1"
-ROLLBACK = "easyicu.crash-resume/1"
 
 
 def reopen_session(gateway, state, params, record, workspace_root, config, replay):
@@ -336,11 +334,11 @@ def _recover(root, record, workspace_root, config, replay):
             raise ValueError
         with _open_artifact(root, path.name) as handle:
             raw = handle.read()
+        size = session_seal.committed_size(record.session_id, root, path.name, raw)
         options = dict(object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-        *lines, end = raw.decode().split("\n")
+        lines = raw[:size].decode().split("\n")[:-1]  # JSON may hold U+2028.
         header, *rows = [json.loads(line, **options) for line in lines]
-        binding = header["type"], header["id"]
-        if end or binding != ("session", record.pi_session_id):
+        if (header["type"], header["id"]) != ("session", record.pi_session_id):
             raise ValueError
         seen = {None}
         for row in rows:
@@ -348,19 +346,6 @@ def _recover(root, record, workspace_root, config, replay):
             if type(key) is not str or key in seen or parent not in seen:
                 raise ValueError
             seen.add(key)
-        try:
-            with _open_artifact(root, f"{path.name}.resume") as handle:
-                size, digest = json.loads(handle.read(128), **options)
-        except FileNotFoundError:
-            has_memory = any(row.get("customType") == MEMORY for row in rows)
-            if has_memory or record.last_turn_status == "interrupted":
-                raise ValueError
-            size, digest = len(raw), sha256_bytes(raw)
-        if type(size) is not int or not 0 < size <= len(raw):
-            raise ValueError
-        prefix = raw[:size]
-        if not prefix.endswith(b"\n") or sha256_bytes(prefix) != digest:
-            raise ValueError
         if config.engine == "pi":
             sid, pid = record.session_id, record.project_id
             study = record.binding.study_context_id or ""
@@ -373,27 +358,25 @@ def _recover(root, record, workspace_root, config, replay):
             for job in jobs | ({record.last_message_job_id} - {None}):
                 run = workspace.create_run(sid, job, {}, config, reopen=True)
                 assert_plan_lock_byte_identity(run)
-        committed = prefix.count(b"\n") - 1
-        if committed == len(rows):
-            return
-        leaf = rows[committed - 1]["id"] if committed else None
-        last = rows[-1]
-        if last.get("customType") == ROLLBACK and last["parentId"] == leaf:
-            return
-        marker = dict(
-            type="custom",
-            customType=ROLLBACK,
-            parentId=leaf,
-            id=secrets.token_hex(16),
-            timestamp=utc_now(),
-        )
-        _write_artifact(root, path.name, raw + json.dumps(marker).encode() + b"\n")
+        if size < len(raw):  # Sidecar output past the host commit is discarded, never trusted.
+            _write_artifact(root, path.name, raw[:size])
     except PlanLockIntegrityError as exc:
         raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
     except _INVALID as exc:
         raise PiCopilotError(
             "pi_session_resume_invalid", "Saved Pi session is invalid.", status_code=409
         ) from exc
+
+
+def seal_journal(gateway, record, *, initial=False):
+    """Seal the committed journal (initial: header only, before the first turn)."""
+    root, file = getattr(gateway, "session_dir", None), record.pi_session_file
+    if root is None or not file or Path(file).parent != Path(root):
+        return
+    try:
+        session_seal.seal(record.session_id, Path(root), Path(file).name, initial=initial)
+    except (OSError, ValueError):
+        pass  # An unsealed commit rolls back to the previous seal on recovery.
 
 
 __all__ = [
