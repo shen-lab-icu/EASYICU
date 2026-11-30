@@ -1,3 +1,6 @@
+import json
+from time import time
+
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -8,6 +11,7 @@ from easyicu.webserver.routes import pi_copilot
 
 def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, monkeypatch):
     from easyicu.pi_engine.receipts import RunReceipt
+    from easyicu.pi_engine.review_checkpoint import STATE
     from easyicu.pi_engine.workspace import EngineWorkspace
 
     service = PiCopilotService(store_path=tmp_path / "copilot.json")
@@ -48,7 +52,15 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
     document = client.get(f"{root}/engine-runs/test-run/receipt").json()
     assert document["job_id"] == "test-run"
     assert document["deliverables"][0]["sha256"]
-    assert client.get(f"{root}/engine-runs/test-run/files/results/result.json").json() == {"status": "ok"}
+    url = f"{root}/engine-runs/test-run/files/results/result.json"
+    assert client.get(url).status_code == 404
+    (run.private_dir / STATE).write_text(json.dumps({
+        "pending": None, "cohort": None, "export": {
+            "expires": int(time()) + 3600,
+            "files": {"results/result.json": document["deliverables"][0]["sha256"]},
+        },
+    }))
+    assert client.get(url).json() == {"status": "ok"}
     assert client.get(f"{root}/engine-runs/test-run/files/tables/private.json").status_code == 404
     (run.workspace / "results/result.json").write_text('{"status":"modified"}', encoding="utf-8")
     assert client.get(f"{root}/engine-runs/test-run/files/results/result.json").status_code == 404

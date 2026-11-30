@@ -300,6 +300,7 @@ class PiSessionDataSourceAuthorization(BaseModel):
     ] = "reuse_prepared_full"
     source: Optional[PiSessionDataSourceReference] = None
     confirmed_at: Optional[str] = None
+    local_content: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
     confirmation_source: Optional[Literal["system"]] = Field(
         default=None, exclude_if=lambda value: value is None,
     )

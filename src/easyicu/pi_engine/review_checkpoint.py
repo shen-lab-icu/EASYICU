@@ -1,0 +1,184 @@
+"""Private authority for clinician approval of native research calls."""
+
+import hashlib
+import json
+from contextvars import ContextVar
+from dataclasses import replace
+from math import lcm
+from time import time
+from uuid import uuid4
+
+from easyicu.research_agent.authority.filesystem import (
+    AnchoredDirectory,
+    AuthorityFilesystemError,
+)
+from easyicu.research_agent.canonical_json import canonical_sha256
+
+from .contracts import ToolResult
+from .guard import _reject_constant, _unique_pairs, guard_output
+
+REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
+STATE = "clinical_review.json"
+active = ContextVar("clinical_review", default=None)
+_INVALID = (
+    AuthorityFilesystemError,
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    RecursionError,
+)
+
+
+def load(folder):
+    from .tools_results import _open_artifact
+
+    try:
+        with _open_artifact(folder, STATE) as handle:
+            raw = handle.read(262145)
+    except FileNotFoundError:
+        return dict(pending=None, cohort=None, export=None)
+    state = json.loads(
+        raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+    )
+    if (
+        len(raw) > 262144
+        or not isinstance(state, dict)
+        or state.keys() != {"pending", "cohort", "export"}
+    ):
+        raise ValueError("Invalid review state.")
+    for item in state.values():
+        if item is not None and type(item["expires"]) is not int:
+            raise ValueError("Invalid review expiry.")
+    canonical_sha256(state)
+    return state
+
+
+def _scope(ctx):
+    config = ctx.config.model_dump_json()
+    paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
+    return canonical_sha256(
+        [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
+    )
+
+
+def offer(ctx, kind, tool, args, binding, display, files=None):
+    state, approved = active.get()
+    call = [tool, args, canonical_sha256(binding)]
+    if approved and approved["call"] == call:
+        return None
+    if kind == "cohort":
+        config = ctx.config.model_copy(
+            update={"round_to": lcm(10, ctx.config.round_to)}
+        )
+        guarded, status = guard_output({"data": display}, replace(ctx, config=config))
+        if status == "blocked":
+            return _result(REFUSED)
+        display = guarded["data"]
+    item = dict(kind=kind, call=call, display=display, files=files or {})
+    state["pending"] = dict(
+        item, context=_scope(ctx), expires=int(time()) + 86400, revision=uuid4().hex
+    )
+    return _result(REQUIRED)
+
+
+def _result(code):
+    return ToolResult(
+        status="error", error_code=code, summary="Clinician review is required."
+    )
+
+
+def transact(ctx, tool=None, args=None, *, decision=None):
+    from .receipts import dispatch_unpaused as dispatch
+    from .tools_results import _open_artifact, _workspace_lock
+
+    if ctx.review_mode == "off":
+        return dispatch(tool, args, ctx)
+    try:
+        ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
+        with (
+            _workspace_lock(ctx.private_dir),
+            AnchoredDirectory.open(ctx.private_dir) as directory,
+        ):
+            state = load(ctx.private_dir)
+            item = state["pending"]
+            action = None
+            if decision is not None:
+                action = decision["action"]
+                if (
+                    not item
+                    or item["context"] != _scope(ctx)
+                    or decision["digest"] != canonical_sha256(item)
+                ):
+                    raise ValueError
+                if action != "cancel" and item["expires"] <= time():
+                    raise ValueError
+                tool, args, _ = item["call"]
+                if action == "edit" and len(decision) == 3:
+                    edits = decision["changes"]
+                    if item["kind"] == "cohort" and edits.keys() != {"population"}:
+                        raise ValueError
+                    if args | edits == args:
+                        raise ValueError
+                    args = args | edits
+                elif action not in {"confirm", "cancel"} or len(decision) != 2:
+                    raise ValueError
+            elif item or (tool == "pe_export_package" and not state["cohort"]):
+                return dict(
+                    _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
+                )
+            approved = item if action == "confirm" else None
+            token = active.set((state, approved))
+            try:
+                result = (
+                    dict(status="ok")
+                    if action == "cancel"
+                    else dispatch(tool, args, ctx)
+                )
+            finally:
+                active.reset(token)
+            if state["pending"] is not item:
+                state["export"] = None
+                if state["pending"]["kind"] == "cohort":
+                    state["cohort"] = None
+                if approved:
+                    result = dict(_result(REFUSED).model_dump(), guard="blocked")
+            elif approved or action == "cancel":
+                if approved and result["status"] == "ok":
+                    if item["kind"] == "export":
+                        for path in result["files"]:
+                            with _open_artifact(ctx.workspace, path) as handle:
+                                item["files"][path] = hashlib.file_digest(
+                                    handle, "sha256"
+                                ).hexdigest()
+                    state[item["kind"]] = item
+                state["pending"] = None
+            if item or state["pending"]:
+                directory.replace_bytes(
+                    STATE, json.dumps(state, allow_nan=False).encode()
+                )
+            return result
+    except _INVALID:
+        return dict(_result(REFUSED).model_dump(), guard="blocked")
+
+
+def pending(folder):
+    try:
+        if item := load(folder)["pending"]:
+            return dict(
+                item["display"],
+                digest=canonical_sha256(item),
+                kind=item["kind"],
+                tool=item["call"][0],
+            )
+    except _INVALID:
+        return {"error_code": REFUSED}
+
+
+def permits(folder, name, digest):
+    try:
+        state = load(folder)
+        return not state["pending"] and state["export"]["files"].get(name) == digest
+    except _INVALID:
+        return False

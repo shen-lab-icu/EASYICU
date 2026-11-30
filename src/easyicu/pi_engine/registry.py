@@ -371,6 +371,14 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
 
 
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    from .review_checkpoint import active
+
+    if _RUNNING_TOOL.get() and active.get() is not None:
+        token = active.set(None)
+        try:
+            return dispatch(name, args, ctx)
+        finally:
+            active.reset(token)
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
     if name.startswith("pe_methods_") and args.keys() & set(ENDPOINT_LABELS):

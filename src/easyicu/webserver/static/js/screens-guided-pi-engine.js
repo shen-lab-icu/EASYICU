@@ -225,7 +225,7 @@
     const error = state.error ? `<p class="gpi-run-files-error" role="alert">${esc(tr('Engine run status could not be read: ', '运行状态未能读取：') + state.error)}</p>` : '';
     if (!run) return error;
     const receipt = state.receipts.get(run.run_id) || null;
-    return error + progressHtml(run, receipt) + (running(run) ? '' : deliverablesHtml(run, receipt));
+    return error + progressHtml(run, receipt) + (run.status === "paused" ? `<pi-engine-review data-run="${esc(run.run_id)}" data-project="${esc(state.project)}"></pi-engine-review>` : running(run) ? '' : deliverablesHtml(run, receipt));
   }
   function mounted() {
     return typeof document !== 'undefined' && document.querySelector && Boolean(document.querySelector('[data-gpi-engine]'));

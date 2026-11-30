@@ -1559,6 +1559,8 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from . import review_checkpoint as review
+    files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
     from .validators import _finding
     from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
 
@@ -1575,6 +1577,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             for relative in dict.fromkeys(
                 (*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)
             ):
+                if review.active.get() and relative == "receipts/run_receipt.json":
+                    continue
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
                         digest = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -1585,6 +1589,28 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
+            interactive = archive = None
+            if interactive := review.active.get():
+                from .receipts import _ANALYSIS_FILE
+                from .reproducible_project import ARCHIVE, project_payload
+
+                cohort = interactive[0]["cohort"]
+                args = params.model_dump(mode="json", exclude_unset=True)
+                with _open_artifact(ctx.workspace, _RESULTS) as handle:
+                    available = [_file_entry(_RESULTS, handle.read()), *entries[1:]]
+                journal = archive = None
+                with suppress(FileNotFoundError), _open_artifact(ctx.workspace, _ANALYSIS_FILE) as handle:
+                    journal = hashlib.file_digest(handle, "sha256").hexdigest()
+                if ctx.config.round_to == 10:
+                    with suppress(Exception):
+                        archive = project_payload(ctx, params, saved=json.loads(aggregate))
+                if archive is not None:
+                    files.append(ARCHIVE)
+                approved = {entry["path"]: entry["sha256"] for entry in available}
+                display = cohort["display"] | {"outputs": sorted({*approved, *files})}
+                binding = [cohort, approved, journal, hashlib.sha256(archive).hexdigest() if archive else None]
+                if gate := review.offer(ctx, "export", "pe_export_package", args, binding, display, approved):
+                    return gate
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
             feedback = _analysis_status(document, ctx)
@@ -1634,6 +1660,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 result = _error("disclosure_incomplete", "Disclosure is incomplete.")
                 result.data["findings"] = findings
                 return result
+            if interactive and archive is not None:
+                _write_artifact(ctx.workspace, ARCHIVE, archive)
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             if feedback.get("protocol") == "missing":
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
@@ -1673,7 +1701,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
         status="ok",
         summary=summary,
         data=feedback,
-        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
+        files=files,
     )
 
 

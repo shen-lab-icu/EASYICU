@@ -286,12 +286,13 @@ def _write_analysis(run, replay, dest):
 
 def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     work, deliv = run / "work", run / "work/deliverables"
-    if any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (work, deliv)):
+    digests = _certified_digests(work)
+    if not digests or any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (work, deliv)):
         out = {Path(r).name: False for r in (*_CERTIFIED, "analysis.py", "run.log")}
         out["withheld"] = dict.fromkeys(out, "deliverable_unverified")
         return out | {"next_action": _UNVERIFIED_ACTION}
     deliv.mkdir(parents=True, exist_ok=True)
-    digests, bridged = _certified_digests(work), {}
+    bridged = {}
     for rel in _CERTIFIED:
         name = Path(rel).name
         bridged[name] = _verify_deliverable(work / rel, deliv / name, digests.get(rel))

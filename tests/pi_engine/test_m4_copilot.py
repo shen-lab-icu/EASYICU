@@ -328,3 +328,72 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
         assert (confirmation["auto_accepted"], confirmation["payload"]) == (True, {"databases": ["eicu"]})
     else:
         assert not receipt.exists()
+
+
+def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from easyicu.pi_engine.contracts import EngineConfig
+    from easyicu.official_demo_sources import SOURCES
+    from easyicu.webserver.pi_copilot.tools import execute_tool
+    from easyicu.webserver.routes import pi_copilot
+    from tests.support.native_demo_export import _native_demo
+    service, project = offline_sidecar, "synthetic-review-route"
+    demo, _ = _native_demo(tmp_path / "demo")
+    (demo / "patient.csv").write_text("patientunitstayid,uniquepid,age\n1,1,40\n2,2,60\n")
+    source = next(item for item in SOURCES if item.database == "eicu_demo")
+    monkeypatch.setattr("easyicu.pi_engine.tools_data.verified_public_demo_raw", lambda path: source if path == demo else None)
+    service.project_store.bind(project, study_contexts.upsert_context({
+        "title": project, "data_source": {"path": str(demo), "database": "eicu_demo"},
+    })["id"])
+    service.set_engine_config(project, EngineConfig(engine="pi"))
+    spec = {
+        "idea_id": "synthetic_review", "discovery_db": "eicu", "population": {"age_min": 40},
+        "outcome": {"key": "age"}, "kind": "descriptive", "covariates": [], "question": "Synthetic cohort age",
+        "method": {"tool": "pe_methods_describe", "arguments": {
+            "table_path": "tables/synthetic_review.parquet",
+            "model": {"group_by": "age", "group_levels": [40, 60], "variables": [{"column": "age"}]},
+        }},
+    }
+    session = service.create_session(project_id=project, external_llm_opt_in=True)["session"]
+    sid = session["session_id"]
+    service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
+    request = service.gateway.request
+    def prompt(method, params, **kwargs):
+        if method != "session.prompt":
+            return request(method, params, **kwargs)
+        result = execute_tool("pe_spec_freeze", spec, kwargs["tool_context"])
+        assert result.get("error_code") == "pi_review_required", result.get("error_code")
+        return request("session.state", {"session_id": sid}, timeout=5)
+    monkeypatch.setattr(service.gateway, "request", prompt)
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        response = client.post(f"/api/copilot/pi/sessions/{sid}/message", json={
+            "project_id": project, "message": "Synthetic questionnaire hosted freeze", "message_origin": "typed",
+        })
+        assert response.is_success
+        job_id = response.json()["job_id"]
+        job = jobs.MANAGER.get(job_id)
+        deadline = time.monotonic() + 30
+        while job.status == "running" and time.monotonic() < deadline:
+            time.sleep(0.02)
+        work, receipt = service.engine_run_resource(job_id)
+        spec_path = work / "results/specs" / f"{spec['idea_id']}.json"
+        assert job.status == "done", job.error
+        assert receipt["status"] == "paused"
+        assert not spec_path.exists()
+        url = f"/api/copilot/pi/engine-runs/{job_id}/review?project_id={project}"
+        card = client.get(url).json()
+        assert card["kind"] == "cohort"
+        headers = {"Origin": "http://testserver"}
+        assert client.post(url, json={"action": "reopen"}, headers=headers).json() == card
+        decision = {"action": "confirm", "digest": card["digest"]}
+        assert client.post(url, json=decision).status_code == 403
+        assert client.post(url, json=decision | {
+            "action": "edit", "changes": {"population": {"age_min": 50}},
+        }, headers=headers).json() == {"error_code": "pi_review_required"}
+        amended = client.get(url).json()
+        assert amended["digest"] != card["digest"]
+        assert client.post(url, json=decision | {"digest": amended["digest"]}, headers=headers).json() == {"error_code": None}
+        assert spec_path.is_file()
+        assert service.engine_run_resource(job_id)[1]["status"] == "succeeded"

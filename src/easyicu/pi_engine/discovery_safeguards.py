@@ -28,8 +28,10 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 
 from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from . import review_checkpoint as review
 from .errors import mask
 from .guard import guard_output, safe_file_part, _unsafe_text
+from .tools_data import _run_build_table
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_data import _output_names
@@ -481,7 +483,9 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             else "invalid or unsupported value"
         )
         return _spec_error(f"{field}: {reason}")
-
+    if review.active.get():
+        if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
+            return gated
     with _workspace_lock(ctx.workspace):
         try:
             previous = _read(ctx.workspace, relative)
@@ -495,8 +499,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         frozen = any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts)
         if spec.target_trial is not None and (previous is None or not frozen):
             from .validators_w2b import review_recorded_trial
-            review = review_recorded_trial(ctx, spec)
-            if review.status != "ok" or review.data["findings"]:
+            trial_review = review_recorded_trial(ctx, spec)
+            if trial_review.status != "ok" or trial_review.data["findings"]:
                 return _error("pe_invalid_arguments", "Trial approval is blocked.")
         if previous is None:
             path = ctx.workspace / relative

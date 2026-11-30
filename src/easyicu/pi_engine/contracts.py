@@ -73,6 +73,7 @@ class ToolContext:
     literature_packet: Path | None = None
     skills_dir: Path | None = None
     private_dir: Path | None = None
+    review_mode: Literal["off", "interactive"] = "off"
 
 
 class ToolResult(BaseModel):

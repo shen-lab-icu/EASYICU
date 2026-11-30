@@ -4,13 +4,14 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext, suppress
 import json
 import logging
 from functools import cache
+from hashlib import file_digest, sha256
 from math import inf, lcm
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import stat
 import sys
@@ -34,7 +35,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from easyicu import api
+from easyicu import api, storage_layout
 from easyicu.api.concepts import registered_definition_versions
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
@@ -45,7 +46,7 @@ from easyicu.concept_output_sources import (
     COMPOSITE_LOADER_SUPPORT,
     CONCEPT_OUTPUT_LOAD_SOURCES,
 )
-from easyicu.databases.profiles import get_packaged_registry
+from easyicu.databases.profiles import get_database_profile, get_packaged_registry
 from easyicu.databases.research_capabilities import (
     ResearchCapabilityProfile,
     research_capability_profile,
@@ -90,11 +91,14 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
 from easyicu.scores.sepsis import suspected_infection_inputs, suspected_infection_mode
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
+from easyicu.storage_binding import binding_unit
+from easyicu.storage_layout import CONVERSION_MANIFEST, CONVERSION_MANIFEST_SCHEMA
 from easyicu.table.utils import aggregate_by
 from easyicu.utils.time_units import (
     ICU_TIME_POST_DISCHARGE_HOURS,
     ICU_TIME_PRE_ADMISSION_HOURS,
 )
+from easyicu.webserver import hosted
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay, group_raw_stays
 
@@ -108,11 +112,12 @@ from .builder_aki import (
 )
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
+from . import review_checkpoint as review
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
 from .definition_variants import record_pinned_definitions, stated_definitions
-from .guard import NO_PATIENT_COUNT, _count
+from .guard import NO_PATIENT_COUNT, _count, _reject_constant, _unique_pairs
 from .guard import safe_text
 from .receipts import write_cohort_flow
 from .receipts import read_analysis
@@ -155,13 +160,15 @@ class SnapshotEntry(EmptyParams):
 
 
 def _input_members(
-    root: Path, *, task: bool = False
+    root: Path, *, task: bool = False, check_path=None
 ) -> Iterator[tuple[str, Path, os.stat_result]]:
     if not root.is_dir() or root.is_symlink():
         raise Refused("invalid_input_directory")
     directories = [root]
     for directory in directories:
         for member in directory.iterdir():
+            if check_path is not None:
+                check_path(member)
             key = member.relative_to(root).as_posix()
             if task and re.search(
                 r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", key, re.I
@@ -1803,7 +1810,176 @@ def _observation_audit(table, columns, semantics, pairs):
     return dict(observation_semantics_audit=audits, temporal_validity_audit=temporal)
 
 
-def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+_LOCAL_BINDING = "confirmed_local_source.json"
+_LOCAL_REFUSED = "pe_local_source_refused"
+_CONVERT_FIRST = "pe_local_source_convert_first"
+_LOCAL_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)
+
+
+def _absolute_source(path):
+    if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
+        raise Refused(_LOCAL_REFUSED)
+    return path
+
+
+def _check_local_manifest_paths(node, root, check_path):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in {"path", "file", "root", "status_file"} or key.endswith(
+                ("_path", "_root")
+            ):
+                if value is not None:
+                    path = Path(value)
+                    windows_path = PureWindowsPath(value)
+                    if (
+                        not value.strip()
+                        or ".." in windows_path.parts
+                        or (not path.is_absolute() and windows_path.anchor)
+                    ):
+                        raise Refused(_LOCAL_REFUSED)
+                    check_path(root / path)
+            elif isinstance(value, (dict, list)):
+                _check_local_manifest_paths(value, root, check_path)
+    elif isinstance(node, list):
+        for value in node:
+            _check_local_manifest_paths(value, root, check_path)
+
+
+def _local_identity(source, excluded=()):
+    from .tools_results import _open_artifact
+
+    root = _absolute_source(Path(source["path"]))
+    default_root = Path.home() / "easyicu_dev9/baseline_s2432"
+    baseline = Path(os.getenv("PI_ENGINE_BASELINE_ROOT", str(default_root)))
+    registry = os.getenv("PI_ENGINE_SNAPSHOT_REGISTRY")
+    # Deny-list only (train41 37b1013e4 removed the implicit binding default).
+    reg = Path(registry) if registry else Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
+    protected = [baseline, *excluded]
+    with suppress(FileNotFoundError):
+        with _open_artifact(reg.parent, reg.name) as stream:
+            protected.extend(Path(row["path"]) for row in json.load(stream))
+    protected.extend(p.resolve() for p in tuple(protected))
+    reserved = (
+        r"^(baseline_s2432$|eval_design_s2432$|eval_registry$|(?:build|sealed)[_-]?ref)"
+    )
+
+    def check_path(path):
+        _absolute_source(path)
+        if (
+            not path.is_relative_to(root)
+            or any(path.is_relative_to(p) or p.is_relative_to(path) for p in protected)
+            or any(re.match(reserved, part, re.I) for part in path.parts)
+        ):
+            raise Refused(_LOCAL_REFUSED)
+
+    manifest_path = root / CONVERSION_MANIFEST
+    check_path(root)
+    check_path(manifest_path)
+    with SecureDirectory(root) as selected:
+        try:
+            with _open_artifact(root, CONVERSION_MANIFEST) as stream:
+                raw = stream.read(4_194_305)
+                info = os.fstat(stream.fileno())
+        except FileNotFoundError:
+            raise Refused(_CONVERT_FIRST) from None
+        if len(raw) > 4_194_304:
+            raise Refused(_LOCAL_REFUSED)
+        manifest = json.loads(
+            raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+        )
+        db = research_capability_profile(source["database"]).schema_database
+        if manifest["schema_version"] != CONVERSION_MANIFEST_SCHEMA:
+            raise Refused(_LOCAL_REFUSED)
+        if Path(manifest["data_path"]) != root:
+            raise Refused(_LOCAL_REFUSED)
+        if research_capability_profile(manifest["database"]).schema_database != db:
+            raise Refused(_LOCAL_REFUSED)
+        # Storage also follows cached provenance when a rewrite preserves size and mtime.
+        cache_key = (str(manifest_path), info.st_size, info.st_mtime_ns)
+        if "derived_from" in manifest or storage_layout._DERIVED_FROM.get(cache_key):
+            raise Refused(_LOCAL_REFUSED)
+        if not isinstance(manifest["tables"], list):
+            raise Refused(_LOCAL_REFUSED)
+        _check_local_manifest_paths(manifest, root, check_path)
+        expected = {CONVERSION_MANIFEST: sha256(raw).hexdigest()}
+        tables = set()
+        for table in manifest["tables"]:
+            label = table["table"]
+            if (
+                not isinstance(label, str)
+                or not label.strip()
+                or not isinstance(table["outputs"], list)
+            ):
+                raise Refused(_LOCAL_REFUSED)
+            label = label.strip().casefold()
+            if label in tables:
+                raise Refused(_LOCAL_REFUSED)
+            tables.add(label)
+            for output in table["outputs"]:
+                relative = PurePosixPath(output["relative_path"])
+                name = relative.as_posix()
+                if (
+                    relative.anchor
+                    or "\\" in name
+                    or name in expected
+                    or relative.suffix != ".parquet"
+                ):
+                    raise Refused(_LOCAL_REFUSED)
+                expected[name] = output.get("sha256")
+        if len(expected) == 1 or None in expected.values():
+            raise Refused(_CONVERT_FIRST)
+        members = list(_input_members(root, check_path=check_path))
+        if expected.keys() != {name for name, _, _ in members}:
+            raise Refused(_LOCAL_REFUSED)
+        versions = {}
+        for name, path, info in members:
+            with _open_artifact(root, name) as stream:
+                digest = file_digest(stream, "sha256").hexdigest()
+                signature = _stat_signature(os.fstat(stream.fileno()))
+            if digest != expected[name] or signature != _stat_signature(info):
+                raise Refused(_LOCAL_REFUSED)
+            versions[str(path)] = (*signature[2:], signature[1], signature[0])
+        selected.assert_still_selected()
+        return canonical_sha256([selected.identity, expected, versions]), versions
+
+
+def local_confirmation(source):
+    if not source or hosted.is_hosted():
+        return None
+    try:
+        profile = get_database_profile(source["database"])
+        return None if profile.parent_key else _local_identity(source)[0]
+    except _LOCAL_ERRORS as exc:
+        return _CONVERT_FIRST if str(exc) == _CONVERT_FIRST else None
+
+
+def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
+    from .tools_results import _open_artifact
+
+    identity = ctx.source.get("local_content")
+    if identity in (None, _CONVERT_FIRST):
+        if optional and (write or not os.path.lexists(ctx.private_dir / _LOCAL_BINDING)):
+            return
+        raise Refused(identity or _LOCAL_REFUSED)
+    if hosted.is_hosted() or not ctx.private_dir:
+        raise Refused(_LOCAL_REFUSED)
+    expected = canonical_sha256([ctx.session_id, ctx.run_id, identity]).encode()
+    if write:
+        with AnchoredDirectory.open(ctx.private_dir) as d:
+            d.publish_immutable_bytes(_LOCAL_BINDING, expected)
+        return
+    with _open_artifact(ctx.private_dir, _LOCAL_BINDING) as h:
+        if os.name == "posix" and os.fstat(h.fileno()).st_mode != stat.S_IFREG | 0o600:
+            raise Refused(_LOCAL_REFUSED)
+        if h.read(65) != expected:
+            raise Refused(_LOCAL_REFUSED)
+    actual, versions = _local_identity(ctx.source, (ctx.workspace, ctx.private_dir))
+    if actual != identity:
+        raise Refused(_LOCAL_REFUSED)
+    return versions
+
+
+def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     allowed = {*_OUTCOMES, _trial_bind.DEATH_TIME}
@@ -1915,6 +2091,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     "Choose a later endpoint or set landmark_hours before the outcome horizon."
                 ),
             )
+    local_versions = None
     try:
         profile = _profile(ctx)
         database = profile.schema_database
@@ -1930,12 +2107,17 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 "registry_entry_sha256"
             ] != canonical_sha256(entry.model_dump()):
                 raise ValueError
-        elif (
-            demo := verified_public_demo_raw(source)
-        ) is None or demo.database != database:
-            raise ValueError
-    except (KeyError, TypeError, ValueError, OSError):
-        return _error("A verified, bound analysis source is required.")
+        elif (demo := verified_public_demo_raw(source)) is not None:
+            if demo.database != database:
+                raise ValueError
+        else:
+            local_versions = local_source_binding(ctx)
+    except _LOCAL_ERRORS as exc:
+        if str(exc) == _CONVERT_FIRST:
+            hint = "Convert to a checksummed EasyICU export first. 请先转换为带校验摘要的 EasyICU 导出。"
+            return ToolResult(status="error", summary=hint, error_code=_CONVERT_FIRST)
+        summary = "A verified, bound analysis source is required."
+        return ToolResult(status="error", summary=summary, error_code=_LOCAL_REFUSED)
     if any(
         registered_definition(column.key) is None
         and not profile.concept(column.key).defined
@@ -2022,7 +2204,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     definitions = []
     landmark = {}
     try:
-        with _mute_extraction_logs():
+        scope = binding_unit({"versions": local_versions}) if local_versions else nullcontext()
+        with _mute_extraction_logs(), scope:
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
@@ -2421,6 +2604,19 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
+            if local_versions:
+                local_source_binding(ctx)
+            if review.active.get():
+                records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
+                versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})
+                flow_keys = ("step", "n_before", "n_excluded", "n_remaining")
+                display = {"definition": ["population@1", *versions],
+                           "eligibility": rules,
+                           "flow": {"columns": list(flow_keys), "rows": [[row[k] for k in flow_keys] for row in exact]}}
+                tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
+                gate = review.offer(ctx, "cohort", tool, args, display, display)
+                if gate is not None or freeze is not None:
+                    return gate
             public.extend(
                 {"step": "absence:" + row["key"], **row["absence_assessment"]}
                 for row in definitions
