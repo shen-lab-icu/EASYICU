@@ -430,6 +430,9 @@ def test_real_host_tool_fences_concurrent_reads_and_keeps_rebind_pending(read_fi
     ["Patient Jane Doe, lactate 9.1", "succeeded"],
     ["pe_spec_freeze", "succeeded", "Jane Doe"],
     ["pe_spec_freeze", "Jane Doe"],
+    [["pe_spec_freeze"], "succeeded"],
+    "free text Jane Doe",
+    {"tool": "pe_spec_freeze", "outcome": "succeeded", "note": "Jane Doe"},
 ])
 def test_reflection_memory_restores_only_its_fixed_schema(data) -> None:
     _check(f"""

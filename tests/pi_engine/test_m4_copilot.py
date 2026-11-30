@@ -234,7 +234,7 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
 
 def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     from easyicu.pi_engine.contracts import EngineConfig
-    from easyicu.webserver.pi_copilot import session_seal
+    from easyicu.webserver.pi_copilot import session_seal, session_storage
     from easyicu.webserver.pi_copilot.contracts import PiCopilotError
     from tests.support.native_demo_export import _native_demo
     from tools.pi_engine.stub_model_pi import build_rounds
@@ -315,7 +315,14 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     plan.write_bytes(original)
 
     # Crash between sidecar settle and host commit: the uncommitted tail is discarded.
+    # A crash between the note write and its reseal keeps the original count.
     journal.write_bytes(interrupted)
+    seal_bytes = session_seal.seal_bytes
+    monkeypatch.setattr(session_seal, "seal_bytes", lambda s, b, p=None: (
+        seal_bytes(s, b, p) if p is not None else (_ for _ in ()).throw(OSError())))
+    with pytest.raises(PiCopilotError):
+        service.get_session(sid, project_id=project)
+    monkeypatch.setattr(session_seal, "seal_bytes", seal_bytes)
     reopened = service.get_session(sid, project_id=project)["session"]
     recovered = journal.read_bytes()
     assert recovered.startswith(committed) and b"X208 interrupted" not in recovered
@@ -330,6 +337,25 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     restored = service.get_session(sid, project_id=project)["session"]["transcript"]
     assert "Synthetic restored conversation." in json.dumps(restored)
     assert json.loads(seal.read_bytes())["size"] == len(journal.read_bytes())  # Commit advanced it.
+    sealed_turn = journal.read_bytes()
+
+    def crash_after_seal(gateway, record, *, initial=False):
+        seal_journal(gateway, record, initial=initial)
+        if not initial:
+            raise RuntimeError("synthetic crash before the replay commit")
+
+    seal_journal = session_storage.seal_journal
+    monkeypatch.setattr(session_storage, "seal_journal", crash_after_seal)
+    turn = service.send_message(sid, project_id=project, message="X208c sealed turn")
+    while jobs.MANAGER.get(turn["job_id"]).status == "running":
+        time.sleep(0.02)
+    monkeypatch.setattr(session_storage, "seal_journal", seal_journal)
+    grown = journal.read_bytes()
+    assert grown.startswith(sealed_turn) and len(grown) > len(sealed_turn)
+    service = PiCopilotService(gateway=service.gateway, store_path=service.store_path)
+    monkeypatch.setattr(service, "_provider_gate", lambda **_: {})
+    kept = service.get_session(sid, project_id=project)["session"]["transcript"]
+    assert "X208c sealed turn" in json.dumps(kept) and journal.read_bytes() == grown  # Sealed rows kept.
     service._dispose_gateway_session(service.gateway, session_id=sid, session_file=str(journal))
     assert not seal.exists()  # The seal retires with its journal.
 
@@ -349,12 +375,21 @@ def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):
     old.write_bytes(b'{"type":"session"}\n{"type":"message","id":"a"}\n')
     new.write_bytes(b'{"type":"session"}\n{"type":"model_change","id":"b"}\n')
     raw = old.read_bytes()
+    with pytest.raises(ValueError, match="pi_session_seal_missing"):
+        session_seal.committed_size("s-old", journals, old.name, raw)  # Never writes the marker.
+    session_seal.migrate(journals)  # Service start.
     assert session_seal.committed_size("s-old", journals, old.name, raw) == len(raw)
     new.write_bytes(raw)  # Later journals never join the marker.
     with pytest.raises(ValueError, match="pi_session_seal_missing"):
         session_seal.committed_size("s-new", journals, new.name, raw)
     session_seal.seal("s-new", journals, new.name, initial=True)
     assert session_seal.committed_size("s-new", journals, new.name, raw) == raw.index(b"\n") + 1
+    new.write_bytes(raw.replace(b"session", b"forged", 1))
+    with pytest.raises(ValueError, match="pi_session_seal_invalid"):
+        session_seal.seal("s-new", journals, new.name)  # A modified commit is never re-sealed.
+    new.write_bytes(raw[: raw.index(b"\n") + 1] + b'{"type":"message","id":"c"}\n')
+    session_seal.seal("s-new", journals, new.name)
+    assert session_seal.committed_size("s-new", journals, new.name, new.read_bytes()) == len(new.read_bytes())
 
 
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(

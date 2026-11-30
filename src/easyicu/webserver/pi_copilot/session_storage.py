@@ -76,6 +76,10 @@ class SessionStorageMaintenance:
         self.session_dir = Path(session_dir).expanduser().absolute()
         self.quarantine_root = self.session_dir / "quarantine"
         self.grace_seconds = max(60, int(grace_seconds))
+        try:
+            session_seal.migrate(self.session_dir)
+        except (OSError, ValueError):
+            pass  # No marker: every unsealed journal is refused.
 
     def inventory(
         self,
@@ -361,6 +365,11 @@ def _recover(root, record, workspace_root, config, replay):
         # Sidecar output past the host commit is discarded, never trusted; a typed
         # host note (byte count only) records the cut, and the seal covers it.
         if size < len(raw):
+            # A crash before the reseal keeps the original count in the seal.
+            discarded = session_seal.pending(record.session_id)
+            if discarded is None:
+                discarded = len(raw) - size
+            session_seal.seal_bytes(record.session_id, raw[:size], discarded)
             note = dict(
                 type="custom",
                 customType="easyicu.recovered-discarded-tail/1",
@@ -369,13 +378,12 @@ def _recover(root, record, workspace_root, config, replay):
                 timestamp=utc_now(),
                 data={
                     "code": "recovered_discarded_tail",
-                    "discarded_bytes": len(raw) - size,
+                    "discarded_bytes": discarded,
                 },
             )
-            _write_artifact(
-                root, path.name, raw[:size] + json.dumps(note).encode() + b"\n"
-            )
-            session_seal.seal(record.session_id, root, path.name)
+            kept = raw[:size] + json.dumps(note).encode() + b"\n"
+            _write_artifact(root, path.name, kept)
+            session_seal.seal_bytes(record.session_id, kept)
     except PlanLockIntegrityError as exc:
         raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
     except _INVALID as exc:
@@ -393,8 +401,13 @@ def seal_journal(gateway, record, *, initial=False):
         session_seal.seal(
             record.session_id, Path(root), Path(file).name, initial=initial
         )
-    except (OSError, ValueError):
-        pass  # An unsealed commit rolls back to the previous seal on recovery.
+    except (OSError, ValueError) as exc:
+        if not initial:  # A turn the seal cannot cover fails, typed.
+            raise PiCopilotError(
+                "pi_session_seal_failed",
+                "Pi session journal could not be sealed.",
+                status_code=409,
+            ) from exc
 
 
 __all__ = [

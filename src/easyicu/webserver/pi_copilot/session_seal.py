@@ -3,7 +3,10 @@
 The host seals a journal after it commits a turn (outcome and replay receipt
 persisted). A seal is a keyed MAC over the committed byte prefix; the key stays
 in the host's private store and never reaches the sidecar or a provider, so a
-journal rewritten next to its seal cannot be re-sealed.
+journal rewritten next to its seal cannot be re-sealed. A commit seal first
+verifies the previous seal, so a modified committed prefix is never re-sealed.
+Residual: restoring an older journal together with its older seal needs a write
+to the host store, which is outside the threat model.
 """
 
 from __future__ import annotations
@@ -52,9 +55,11 @@ def _has_turns(path: Path) -> bool:
         return b'"type":"message"' in handle.read()
 
 
-def _migrated(journals: Path) -> list[str]:
-    """Journals present when seals were introduced; written once, never extended."""
+def migrate(journals: Path) -> None:
+    """At service start, record once the journals that predate seals."""
     store = _store()
+    if os.path.lexists(store / MARKER):
+        return
     names = sorted(
         p.name for p in journals.glob("*.jsonl") if p.is_file() and _has_turns(p)
     )
@@ -63,33 +68,51 @@ def _migrated(journals: Path) -> list[str]:
             _publish_once(directory, MARKER, json.dumps(names).encode())
         except FileExistsError:
             pass
-    with _open_artifact(store, MARKER) as handle:
-        return json.loads(handle.read())
+
+
+def _marker() -> list[str]:
+    try:
+        with _open_artifact(_store(), MARKER) as handle:
+            return json.loads(handle.read())
+    except FileNotFoundError:
+        return []
+
+
+def _body(session_id: str) -> dict:
+    with _open_artifact(_store(), _name(session_id)) as handle:
+        return json.loads(handle.read(256))
+
+
+def seal_bytes(session_id: str, prefix: bytes, pending: int | None = None) -> None:
+    body = {"size": len(prefix), "mac": _mac(session_id, prefix)}
+    if pending is not None:  # Bytes a recovery is discarding, kept until resealed.
+        body["pending"] = pending
+    _write_artifact(_store(), _name(session_id), json.dumps(body).encode())
 
 
 def seal(session_id: str, journals: Path, name: str, *, initial: bool = False) -> None:
     """Seal after a host commit; the initial seal (before any turn) covers the header only,
     or a pre-feature journal as it stood at upgrade."""
-    store = _store()
-    if initial and os.path.lexists(store / _name(session_id)):
+    sealed = os.path.lexists(_store() / _name(session_id))
+    if initial and sealed:
         return
     with _open_artifact(journals, name) as handle:
         raw = handle.read()
-    header_only = initial and name not in _migrated(journals)
+    if sealed:  # Never extend a seal over a modified committed prefix.
+        committed_size(session_id, journals, name, raw)
+    header_only = initial and name not in _marker()
     size = raw.find(b"\n") + 1 if header_only else raw.rfind(b"\n") + 1
     if size <= 0:
         raise ValueError("pi_session_journal_unsealable")
-    body = {"size": size, "mac": _mac(session_id, raw[:size])}
-    _write_artifact(store, _name(session_id), json.dumps(body).encode())
+    seal_bytes(session_id, raw[:size])
 
 
 def committed_size(session_id: str, journals: Path, name: str, raw: bytes) -> int:
     """Return the authenticated committed prefix length, or raise ValueError."""
     try:
-        with _open_artifact(_store(), _name(session_id)) as handle:
-            body = json.loads(handle.read(256))
+        body = _body(session_id)
     except FileNotFoundError:
-        if name in _migrated(journals):
+        if name in _marker():
             return len(raw)
         raise ValueError("pi_session_seal_missing") from None
     size, mac = body["size"], body["mac"]
@@ -104,6 +127,13 @@ def committed_size(session_id: str, journals: Path, name: str, raw: bytes) -> in
     ):
         raise ValueError("pi_session_seal_invalid")
     return size
+
+
+def pending(session_id: str) -> int | None:
+    count = _body(session_id).get("pending")
+    if count is not None and (type(count) is not int or count < 0):
+        raise ValueError("pi_session_seal_invalid")
+    return count
 
 
 def drop(session_id: str) -> None:

@@ -30,9 +30,10 @@ const validId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9.
 
 // Reflection memory restores only a fixed schema; anything else becomes a typed notice.
 function reflectionMemory(data) {
-  if (!Array.isArray(data) || !data.length) return undefined;
-  const [tool, outcome, ...rest] = data;
-  if (rest.length || !/^pe_[a-z0-9_]{1,64}$/.test(tool) || !["succeeded", "failed"].includes(outcome)) {
+  if (data === undefined || (Array.isArray(data) && !data.length)) return undefined;
+  const [tool, outcome, ...rest] = Array.isArray(data) ? data : [];
+  if (!Array.isArray(data) || rest.length || typeof tool !== "string" || !/^pe_[a-z0-9_]{1,64}$/.test(tool)
+    || !["succeeded", "failed"].includes(outcome)) {
     return { notice: "reflection_memory_dropped" };
   }
   return { kind: "tool_outcome", tool, outcome };

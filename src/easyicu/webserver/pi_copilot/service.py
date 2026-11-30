@@ -3932,6 +3932,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                                 or "pi_model_provider_error"
                             )
                         )
+                from .session_storage import seal_journal
+
+                # Seal before the host commit; a sealed turn without a replay
+                # receipt is reconciled as interrupted, never discarded.
+                seal_journal(conversation_gateway, refreshed)
                 refreshed.active_message_job_id = None
                 refreshed.last_turn_status = (
                     "cancelled" if job.cancel_requested else "done"
@@ -3963,9 +3968,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     )
                     or None,
                 )
-                from .session_storage import seal_journal
-
-                seal_journal(conversation_gateway, refreshed)  # Host commit advances the seal.
                 engine_turn_status = "done"
                 return {
                     "session": self._public_session(refreshed, gateway_state=state),
