@@ -6,7 +6,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException
 
-from easyicu.runtime.data_root import discover_data_root_candidates
+from easyicu.runtime import data_root
 from easyicu.webserver import dataio, hosted, sources
 
 router = APIRouter()
@@ -29,10 +29,22 @@ def fs_mkdir(body: Dict[str, Any]) -> dict:
 
 @router.get("/api/data/candidates")
 def data_candidates(database: str | None = None) -> dict:
-    rs = [(r, "hosted") for r in hosted.data_roots()] if hosted.is_hosted() else None
-    reg = sources.load_registry(planning_metadata_only=True, registered_only=True)
-    adm = [s["path"] for s in reg["sources"] if s.get("path")]
-    return discover_data_root_candidates(database, rs, adm, hosted.path_allowed)
+    refusal = dict(ok=False, selected=None, candidates=[])
+    if hosted.is_hosted():
+        return dict(refusal, error="candidates_unavailable_hosted")
+    try:
+        saved = sources._read_raw()
+    except (OSError, ValueError, RecursionError):
+        return dict(refusal, error="data_root_registry_invalid")
+    rows, removed = saved.get("sources", []), saved.get("removed_paths", [])
+    if not isinstance(rows, list) or not isinstance(removed, list):
+        return dict(refusal, error="data_root_registry_invalid")
+    admitted = set()
+    for row in rows:
+        path = row.get("path") if isinstance(row, dict) else None
+        if isinstance(path, str) and path not in removed:
+            admitted.add(path)
+    return data_root.discover_data_root_candidates(database, admitted=admitted)
 
 
 @router.post("/api/data/scan")
