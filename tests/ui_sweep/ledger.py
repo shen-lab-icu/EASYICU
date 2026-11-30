@@ -11,7 +11,19 @@ from tests.ui_sweep.artifacts import AXE, BLOCKING, INPUT_ERRORS, cli, load_swee
 def normalize(selector):
     selector = re.sub(r"\[([\w-]+)[^\]]*\]", r"[\1]", selector)
     selector = re.sub(r":nth-(?:last-)?(?:child|of-type)\(\d+\)", "", selector)
-    selector = re.sub(r"(#[\w-]*?[a-zA-Z_-])\d+\b", r"\1*", selector)
+
+    # IDs containing generated numbers, hashes, or known seeded prefixes are
+    # unstable in their entirety; keep the surrounding tag and classes.
+    def stable_id(match):
+        name = match.group()[1:]
+        generated = (
+            any(c.isdigit() for c in name)
+            or re.fullmatch(r"[a-fA-F]{12,}", name)
+            or name.startswith(("pi_synth_", "draft_"))
+        )
+        return "#*" if generated else match.group()
+
+    selector = re.sub(r"#[\w-]+", stable_id, selector)
     selector = re.sub(r" *([>+~,]) *", r"\1", " ".join(selector.split()))
     return (
         selector if re.fullmatch(r"[\w.\-#*: +~>,()\[\]]+", selector) else "(omitted)"

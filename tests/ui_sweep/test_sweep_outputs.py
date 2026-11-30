@@ -59,6 +59,49 @@ def test_clusters_and_gate(capture):
 
 
 @pytest.mark.parametrize(
+    ("old_id", "new_id"),
+    [
+        ("pi_synth_93231878cb40", "pi_synth_abcd9876fedc"),
+        ("draft_93231878cb40", "draft_abcd9876fedc"),
+        ("a3f09b13c4d5", "b4e18c24d5f6"),
+        ("abcdefabcdef", "fedcbafedcba"),
+        (
+            "550e8400-e29b-41d4-a716-446655440000",
+            "6ba7b810-9dad-11d1-80b4-00c04fd430c8",
+        ),
+        ("12345", "67890"),
+        ("node_0xz9", "node_0xq7"),
+        ("pi_synth_alpha", "pi_synth_beta"),
+    ],
+)
+def test_reseeded_ids_keep_ledger_and_gate(
+    capture, monkeypatch, capsys, old_id, new_id
+):
+    row, args, save = capture
+    old = dict(row, selectors=[f"div#{old_id}.component", f"[id='{old_id}']"])
+    new = dict(row, selectors=[f"div#{new_id}.component", f"[id='{new_id}']"])
+    assert list(ledger.clusters([old])) == list(ledger.clusters([new]))
+    save(old)
+    assert gate.main([*args, "--write-baseline"]) == 0
+    monkeypatch.setattr("sys.argv", ["ui-export", *args[:2]])
+    ledger.main()
+    old_issue = capsys.readouterr().out.split(" | ")[0]
+    save(new)
+    ledger.main()
+    assert capsys.readouterr().out.split(" | ")[0] == old_issue
+    assert gate.main(args) == 0
+    save(dict(row, selectors=[f"div#{new_id}.different-component"]))
+    assert gate.main(args) == 1
+
+
+def test_stable_named_ids_remain_distinct():
+    assert ledger.normalize("div#settings.panel") == "div#settings.panel"
+    assert ledger.normalize("div#settings.panel") != ledger.normalize(
+        "div#tutorial.panel"
+    )
+
+
+@pytest.mark.parametrize(
     "payload",
     ["", "null", "[", '[["dictionary","text_overlap",".a",true]]'],
 )
