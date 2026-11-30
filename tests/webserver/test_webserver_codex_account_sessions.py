@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import os
+import threading
+import time
 from http.cookies import SimpleCookie
 from pathlib import Path
 from typing import Any
@@ -50,6 +53,7 @@ class _FakeRuntime:
     def __init__(self, **kwargs: Any) -> None:
         self.kwargs = kwargs
         self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.notifications = []
         self.closed = False
         self.__class__.instances.append(self)
 
@@ -105,8 +109,12 @@ class _FakeRuntime:
     def __exit__(self, *_args: object) -> None:
         return None
 
-    def notifications_since(self, _index: int = 0) -> list[dict[str, Any]]:
-        return []
+    @property
+    def notification_count(self) -> int:
+        return len(self.notifications)
+
+    def notifications_since(self, index: int = 0) -> list[dict[str, Any]]:
+        return self.notifications[index:]
 
     def close(self) -> None:
         self.closed = True
@@ -153,8 +161,6 @@ def _isolated_sessions(
         "CodexAppServerRuntime",
         _FakeRuntime,
     )
-    # Unknown conversation registry: every listed account model stays usable.
-    monkeypatch.setattr(codex_account_sessions, "_conversation_models", lambda: None)
     monkeypatch.setattr(codex_account_sessions, "_probe_account_model", lambda _runtime, _cwd, _model: True)
     yield
     codex_account_sessions.shutdown_all()
@@ -375,7 +381,10 @@ def test_model_catalog_and_immutable_binding_use_the_same_account_home() -> None
         "easyicu.codex-subscription-model-catalog/1"
     )
     assert catalog["models"][0]["catalog_source"] == "codex_app_server"
-    assert catalog["model_selection"] == {"model": "gpt-5.6-luna", "source": "recommended"}
+    from tests.webserver.copilot.test_dynamic_model_recommendation import wait_for_recommendation
+
+    wait_for_recommendation(request)
+    assert codex_account_sessions.models(request)["model_selection"] == {"model": "gpt-5.6-luna", "source": "recommended"}
     assert environment["EASYICU_CODEX_MODEL"] == "gpt-5.6-luna"
     assert environment["EASYICU_CODEX_SESSION_SHA256"] == binding
     assert "OPENAI_API_KEY" not in environment
@@ -478,64 +487,144 @@ def test_conversation_catalog_never_uses_documented_fallback_after_discovery_fai
     assert caught.value.code == "synthetic_discovery_failure"
 
 
-def test_conversation_catalog_requires_the_saved_account_to_remain_authenticated() -> None:
+def test_conversation_catalog_requires_the_saved_account_to_remain_authenticated(monkeypatch) -> None:
     response = Response()
     codex_account_sessions.start_login(_request(), response)
     _FakeRuntime.logged_in = True
     binding = codex_account_sessions.binding_for_request(_request(_cookie_from_response(response)))
     _FakeRuntime.logged_in = False
+    monkeypatch.setattr(codex_account_sessions, "_ACCOUNT_TTL_SECONDS", 0)
     with pytest.raises(codex_account_sessions.CodexAccountSessionError) as caught:
         codex_account_sessions.discovered_models_for_binding(binding)
     assert caught.value.code == "codex_auth_login_required"
 
 
-def _signed_in_request_with_newer_default(monkeypatch: pytest.MonkeyPatch) -> Request:
-    # The account catalog leads with a model the conversation runtime cannot load.
+def test_account_catalog_orders_live_models_and_drops_nondistinct_aliases() -> None:
     _FakeRuntime.model_rows = [
-        {"model": "gpt-9-synthetic", "hidden": False, "isDefault": True},
-        {"model": "gpt-5.6-sol", "hidden": False, "isDefault": False},
+        {"model": "gpt-5.6-sol"},
+        {"id": "luna"},
+        {"id": "luna", "model": "gpt-6.2-luna"},
+        {"id": "gpt-6.2-luna", "model": "gpt-6.2-luna"},
+        {"model": "gpt-6.10-sol"},
+        {"model": "gpt-9-luna", "hidden": True},
+        {"model": "o3"},
+        {"model": "distinct"},
+        {"model": " ", "id": "gpt-9.9-sol"},
+        {"model": None},
+        {"model": 999},
     ]
-    monkeypatch.setattr(
-        codex_account_sessions,
-        "_conversation_models",
-        lambda: frozenset({"gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra"}),
-    )
     response = Response()
     codex_account_sessions.start_login(_request(), response)
     _FakeRuntime.logged_in = True
-    return _request(_cookie_from_response(response))
-
-
-def test_catalog_marks_account_models_the_conversation_cannot_load(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request = _signed_in_request_with_newer_default(monkeypatch)
-
-    rows = {row["id"]: row for row in codex_account_sessions.models(request)["models"]}
-
-    assert rows["gpt-9-synthetic"]["is_default"] is False
-    assert rows["gpt-9-synthetic"]["conversation_supported"] is False
-    assert rows["gpt-5.6-sol"]["conversation_supported"] is True
-    # An explicit supported choice remains usable when no recommended tier is present.
-    with pytest.raises(codex_account_sessions.CodexAccountSessionError) as caught:
-        codex_account_sessions.validated_model_for_request(request, "")
-    assert caught.value.code == "model_recommendation_no_callable_candidate"
-    assert codex_account_sessions.validated_model_for_request(request, "gpt-5.6-sol") == "gpt-5.6-sol"
-
-
-def test_starting_a_conversation_on_an_unloadable_model_names_the_reason(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    request = _signed_in_request_with_newer_default(monkeypatch)
+    request = _request(_cookie_from_response(response))
+    catalog = codex_account_sessions.models(request)
     binding = codex_account_sessions.binding_for_request(request)
+    expected = ["gpt-6.10-sol", "gpt-6.2-luna", "gpt-5.6-sol", "o3", "distinct"]
+    assert [row["id"] for row in catalog["models"]] == expected
+    assert codex_account_sessions.discovered_models_for_binding(binding) == expected
+    assert "unsupported" not in str(catalog)
+    for invalid in ("", "luna", "gpt-9-luna", "gpt-9.9-sol"):
+        with pytest.raises(codex_account_sessions.CodexAccountSessionError, match="codex_auth_model_unavailable"):
+            codex_account_sessions.validated_model_for_request(request, invalid, source="user")
+    assert codex_account_sessions.validated_model_for_request(request, " gpt-6.10-sol ") == expected[0]
+    assert codex_account_sessions.status(request)["model_selection"] == {"model": expected[0], "source": "user"}
 
-    with pytest.raises(codex_account_sessions.CodexAccountSessionError) as caught:
-        codex_account_sessions.validated_model_for_request(request, "gpt-9-synthetic")
-    assert caught.value.code == "codex_auth_model_conversation_unsupported"
-    with pytest.raises(codex_account_sessions.CodexAccountSessionError) as caught:
-        codex_account_sessions.pi_conversation_environment_for_binding(binding, model="gpt-9-synthetic")
-    assert caught.value.code == "codex_auth_model_conversation_unsupported"
-    assert codex_account_sessions.discovered_models_for_binding(binding) == ["gpt-5.6-sol"]
+
+@pytest.mark.parametrize("cursor", ["", False, "again"])
+def test_invalid_catalog_page_never_publishes_partial_rows(monkeypatch, cursor):
+    original = _FakeRuntime.request
+
+    def reply(runtime, method, params, **kwargs):
+        if method == "model/list":
+            return {"data": [{"model": "gpt-6.2-sol"}], "nextCursor": cursor}
+        return original(runtime, method, params, **kwargs)
+
+    monkeypatch.setattr(_FakeRuntime, "request", reply)
+    response = Response()
+    codex_account_sessions.start_login(_request(), response)
+    _FakeRuntime.logged_in = True
+    request = _request(_cookie_from_response(response))
+    catalog = codex_account_sessions.models(request)
+    assert catalog["models"] == []
+    assert catalog["catalog_failure_reason_code"] == "codex_auth_model_catalog_invalid"
+    with pytest.raises(codex_account_sessions.CodexAccountSessionError, match="codex_auth_model_catalog_invalid"):
+        codex_account_sessions.validated_model_for_request(request, "gpt-6.2-sol", source="user")
+
+
+@pytest.mark.parametrize("kind", ["truncated", "null", "symlink", "fifo", "hardlink"])
+def test_selection_storage_rejects_invalid_contents_and_file_types(tmp_path, kind):
+    response = Response()
+    codex_account_sessions.start_login(_request(), response)
+    request = _request(_cookie_from_response(response))
+    _FakeRuntime.logged_in = True
+    coordinates = codex_account_sessions._coordinates(codex_account_sessions._request_token(request), create=False)
+    target = coordinates.root / "model-selection.json"
+    private = tmp_path / "synthetic-private"
+    private.write_text('{"model": "gpt-6.2-sol", "source": "user"}')
+    if kind == "symlink":
+        target.symlink_to(private)
+    elif kind == "fifo":
+        os.mkfifo(target)
+    elif kind == "hardlink":
+        os.link(private, target)
+    else:
+        target.write_text("null" if kind == "null" else '{"model":')
+    with pytest.raises(codex_account_sessions.CodexAccountSessionError, match="codex_auth_model_selection_invalid"):
+        codex_account_sessions.models(request)
+    assert codex_account_sessions.status(request)["recommendation_reason_code"] == "codex_auth_model_selection_invalid"
+
+
+def test_catalog_cache_is_scoped_and_discarded_at_shutdown():
+    requests = []
+    for _ in range(2):
+        response = Response()
+        codex_account_sessions.start_login(_request(), response)
+        requests.append(_request(_cookie_from_response(response)))
+    _FakeRuntime.logged_in = True
+    for request, model in zip(requests, ("gpt-6.2-luna", "gpt-6.2-sol"), strict=True):
+        _FakeRuntime.model_rows = [{"model": model}]
+        assert [row["id"] for row in codex_account_sessions.models(request)["models"]] == [model]
+    assert [row["id"] for row in codex_account_sessions.models(requests[0])["models"]] == ["gpt-6.2-luna"]
+    codex_account_sessions.shutdown_all()
+    assert [row["id"] for row in codex_account_sessions.models(requests[0])["models"]] == ["gpt-6.2-sol"]
+
+
+def test_account_update_invalidates_live_snapshot_before_a_second_selection():
+    response = Response()
+    codex_account_sessions.start_login(_request(), response)
+    request = _request(_cookie_from_response(response))
+    _FakeRuntime.logged_in = True
+    assert codex_account_sessions.validated_model_for_request(request, "gpt-5.6-sol", source="user") == "gpt-5.6-sol"
+    _FakeRuntime.logged_in = False
+    _FakeRuntime.instances[0].notifications.append({"method": "account/updated"})
+    with pytest.raises(codex_account_sessions.CodexAccountSessionError, match="codex_auth_login_required"):
+        codex_account_sessions.validated_model_for_request(request, "gpt-5.6-sol", source="user")
+
+
+def test_first_run_probe_does_not_hold_the_status_lock(monkeypatch):
+    response = Response()
+    codex_account_sessions.start_login(_request(), response)
+    request = _request(_cookie_from_response(response))
+    _FakeRuntime.logged_in = True
+    codex_account_sessions.validated_model_for_request(request, "gpt-5.6-sol", source="user")
+    probing, release = threading.Event(), threading.Event()
+    def probe(*_):
+        probing.set()
+        return release.wait(3)
+
+    monkeypatch.setattr(codex_account_sessions, "_probe_account_model", probe)
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor() as executor:
+        future = executor.submit(codex_account_sessions.verify_selected_model, request, "gpt-5.6-sol")
+        try:
+            assert probing.wait(1)
+            started = time.monotonic()
+            assert codex_account_sessions.status(request)["authentication_verified"] is True
+            assert time.monotonic() - started < 1
+        finally:
+            release.set()
+        future.result(timeout=1)
 
 
 def test_conversation_registry_is_read_from_the_runtime_bundle(tmp_path: Path) -> None:
@@ -559,6 +648,11 @@ def test_first_run_model_check_requires_login_and_checks_only_the_selected_model
     assert response.status_code == 200
     _FakeRuntime.logged_in = True
     client.get(prefix + "/status")
+    managed = codex_account_sessions._RUNTIMES[next(iter(codex_account_sessions._RUNTIMES))]
+    if managed.catalog_update:
+        managed.catalog_update.result(timeout=2)
+    managed.recommendation_update.join(timeout=2)
+    assert not managed.recommendation_update.is_alive()
 
     def answer(_runtime, _cwd, model):
         probe_calls.append(model)
