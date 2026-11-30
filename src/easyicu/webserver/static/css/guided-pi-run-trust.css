@@ -17,3 +17,5 @@
 .gpi-trust-dialog header button{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:0;border:0;border-radius:6px;background:transparent;color:var(--ink-3);cursor:pointer}
 .gpi-trust-dialog header button:hover{background:var(--surface-2,#f4f3ef);color:var(--ink)}
 .gpi-trust-dialog [data-gpi-trust-body]{min-height:0;overflow:auto;padding:4px 16px 14px}
+.gpi-trust-chips{margin-top:8px;display:flex;flex-wrap:wrap;gap:6px}
+.gpi-trust-chip{display:inline-flex;align-items:center;padding:2px 8px;border:1px solid var(--line,#deded8);border-radius:999px;background:var(--surface-2,#f4f3ef);color:var(--ink-2,#3f3a34);font-size:11px;line-height:16px;font-variant-numeric:tabular-nums}
