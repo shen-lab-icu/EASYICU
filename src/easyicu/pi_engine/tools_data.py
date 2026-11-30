@@ -106,6 +106,7 @@ from .builder_aki import (
     criterion_combinations,
     is_aki,
 )
+from . import hospital_followup as _hf
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
@@ -1501,8 +1502,9 @@ def _landmark_followup(table, keys, outcomes, hours):
         )
         time_columns[_ICU_FOLLOWUP] = "hours"
     for key in keys:
-        if key in _FIXED_FOLLOWUP or (key == "los_icu" and key in outcomes):
-            followup = pd.to_numeric(table[key]) - hours / 24
+        hf_time = key in _hf.KEYS and key != "hospital_death"
+        if hf_time or key in _FIXED_FOLLOWUP or (key == "los_icu" and key in outcomes):
+            followup = pd.to_numeric(table[key]) - (hours if hf_time else hours / 24)
             observed = followup.dropna()
             if (~np.isfinite(observed) | observed.le(0)).any():
                 raise _ColumnError(
@@ -1510,7 +1512,7 @@ def _landmark_followup(table, keys, outcomes, hours):
                     column=key,
                 )
             table[key] = followup
-            time_columns[key] = "days"
+            time_columns[key] = "hours" if hf_time else "days"
     return time_columns
 
 
@@ -1633,7 +1635,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
 
 
 def _is_stay_outcome(key: str) -> bool:
-    if key in _OUTCOMES:
+    if key in _OUTCOMES or key in _hf.KEYS:
         return True
     definition = registered_definition(key)
     category = getattr(definition, "category", None)
@@ -1768,8 +1770,8 @@ def _observation_audit(table, columns, semantics, pairs):
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
-    if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
-        return _error("outcomes must be registered outcome or renal concepts")
+    if err := _hf.check(outcomes, _OUTCOMES, _renal_outcome):
+        return _error(err)
     terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
@@ -1891,7 +1893,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     except (KeyError, TypeError, ValueError, OSError):
         return _error("A verified, bound analysis source is required.")
     if any(
-        registered_definition(column.key) is None
+        column.key not in (outcome_keys & _hf.KEYS)
+        and registered_definition(column.key) is None
         and not profile.concept(column.key).defined
         for column in columns
     ):
@@ -1972,10 +1975,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     absence_semantics = {}
     event_audits, zero_counts, candidates = {}, {}, set()
     definitions = []
-    landmark = {}
+    landmark, hf = {}, None
     try:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
+            hf_res = _hf.derive(source, database, outcome_keys)
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
@@ -2040,6 +2044,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     rules["criteria"][k]["pre_icu_info"] = _pre_icu_info(
                         c, pre, database, ctx
                     )
+            if hf_res is not None:
+                table, hf = _hf.attach(table, flow, hf_res, id_col, ctx, _public_count)
             stays, screen = _screen_dialysis(
                 table[id_col].tolist(), flow, profile, source, id_col, enabled
             )
@@ -2439,6 +2445,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             "registered_exact_zero_counts": zero_counts,
             **({"advisories": advisories} if advisories else {}),
             **({"landmark": landmark} if landmark else {}),
+            **({"hospital_followup": hf} if hf and type(patient_n) is not str else {}),
             "n_rows": _public_count(len(table), ctx),
             **identity,
             "n_patients": NO_PATIENT_COUNT if patient_n is None else patient_n,
