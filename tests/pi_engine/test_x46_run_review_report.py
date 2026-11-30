@@ -94,15 +94,6 @@ def _make_run(
                 {
                     "reviewer": "methodologist",
                     "recommendation": "minor_revision",
-                    "comments": [
-                        {
-                            "reviewer": "methodologist",
-                            "severity": "minor",
-                            "topic": "sensitivity",
-                            "message": "Clarify sensitivity check.",
-                            "evidence_refs": [],
-                        }
-                    ],
                 }
             ],
         },
@@ -510,6 +501,11 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
         ("external_url", {"question": "See https://example.test/reference"}),
         ("standalone_domain", {"question": "See example.test"}),
         ("run_marker", {"question": "Details from synth_run_alpha."}),
+        ("unbound_run_marker", {"question": "Compare against run-beta"}),
+        ("hidden_basename", {"question": "Compare with .source_history"}),
+        ("drive_relative", {"question": "Compare with C:private"}),
+        ("subject_measurement", {"question": "Participant weighed 63 kg at intake."}),
+        ("authority_claim", {"question": "This study has clinical approval."}),
         (
             "synthetic_individual",
             {"question": "One individual received a synthetic intervention."},
@@ -610,6 +606,7 @@ def test_cohort_attrition_protects_subtraction(
         cohort_flow=[
             {"step": "initial cohort", "n": 45},
             terminal,
+            {"step": "eligible cohort unchanged", "n": 40},
             {"step": "follow-up cohort", "n": 20, "excluded": 20},
         ],
     )
@@ -629,83 +626,78 @@ def test_cohort_attrition_protects_subtraction(
     res, plain, page = project_run_review_report(run)
     assert res.status == "complete"
     assert res.guard_status == "redacted"
-    first, second, third = res.evidence_counts["cohort_flow"]
+    first, second, unchanged, third = res.evidence_counts["cohort_flow"]
     assert first["n"] == (50 if denominator == 50 else 45)
-    assert second["n"] == third["excluded"] == "suppressed"
+    assert second["n"] == unchanged["n"] == third["excluded"] == "suppressed"
     assert second["excluded"] == ("suppressed" if denominator == 50 else "<10")
     assert "size | 40" not in plain + page
 
 
 @pytest.mark.parametrize(
-    ("file", "changes", "missing", "corrupt"),
+    ("record", "field", "value"),
     [
+        ("run_receipt", "tools_called", "pe_spec_freeze"),
+        ("run_receipt", "tools_called", [{"tool": False, "guard_status": "passed"}]),
         (
-            "receipts/run_receipt.json",
-            {"tools_called": "pe_spec_freeze"},
-            None,
             "run_receipt",
+            "tools_called",
+            [{"tool": "pe_spec_freeze", "guard_status": 2}],
         ),
-        (
-            "receipts/run_receipt.json",
-            {"status": "running"},
-            "terminal_run_receipt",
-            None,
-        ),
-        ("receipts/discovery.jsonl", None, "discovery", None),
-        (
-            "results/result_tables.json",
-            {"estimates": "not a list"},
-            None,
-            "result_tables",
-        ),
-        (
-            "receipts/deliverables.json",
-            {"endpoints": {"delivered": ["primary"], "open": ["primary"]}},
-            None,
-            "deliverables",
-        ),
-        (
-            "receipts/advisory_review.json",
-            {"aggregated_recommendation": 1},
-            None,
-            "advisory_review",
-        ),
-        (
-            "receipts/advisory_review.json",
-            {"advisory_only": False, "aggregated_recommendation": "accept"},
-            None,
-            "advisory_review",
-        ),
-        (
-            "receipts/advisory_review.json",
-            {"aggregated_recommendation": "Approved for clinical use"},
-            None,
-            "advisory_review",
-        ),
+        ("run_receipt", "tools_called", [{"tool": "", "guard_status": "passed"}]),
+        ("run_receipt", "status", "running"),
+        ("run_receipt", "stop_reason", "wall_clock"),
+        ("discovery", None, None),
+        ("result_tables", "estimates", "not a list"),
+        ("deliverables", "analysis_status", False),
+        ("deliverables", "endpoints", {"delivered": ["primary"], "open": ["primary"]}),
+        ("frozen_spec", "estimand", False),
+        ("frozen_spec", "method", {"tool": False}),
+        ("advisory_review", "aggregated_recommendation", 1),
+        ("advisory_review", "advisory_only", False),
+        ("advisory_review", "aggregated_recommendation", "Approved for clinical use"),
     ],
 )
-def test_malformed_run_inputs_are_typed(tmp_path, file, changes, missing, corrupt):
-    run = _make_run(tmp_path / "synthetic", headless=False)
-    item = run / file
-    if changes is None:
+def test_malformed_run_inputs_are_typed(tmp_path, record, field, value):
+    run = _make_run(tmp_path / "synthetic", headless=field == "stop_reason")
+    if field == "stop_reason":
+        run /= "work"
+    special = {
+        "discovery": "receipts/discovery.jsonl",
+        "result_tables": "results/result_tables.json",
+        "frozen_spec": "results/specs/idea_main.json",
+    }
+    path = run / special.get(record, f"receipts/{record}.json")
+    if field is None:
         receipt = run / "receipts/run_receipt.json"
         obj = json.loads(receipt.read_text())
         obj["tools_called"].append({"tool": "pe_spec_freeze", "guard_status": "passed"})
         _jwrite(receipt, obj)
-        item.unlink()
+        path.unlink()
     else:
-        _jwrite(item, json.loads(item.read_text()) | changes)
+        _jwrite(path, json.loads(path.read_text()) | {field: value})
+    if record == "frozen_spec":
+        receipt = run / special["discovery"]
+        freeze = json.loads(receipt.read_text())
+        freeze["sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        _jwrite(receipt, freeze)
     res, plain, page = project_run_review_report(run)
     assert res.status == "incomplete"
-    assert missing is None or missing in res.missing_inputs
-    assert corrupt is None or corrupt in res.corrupt_inputs
-    if corrupt == "advisory_review":
+    if record == "discovery":
+        assert res.missing_inputs == ["discovery"]
+    elif field in ("status", "stop_reason"):
+        assert res.missing_inputs == ["terminal_run_receipt"]
+    else:
+        assert record in res.corrupt_inputs
+    if record == "advisory_review":
         assert res.advisory_review is None
         assert "Approved for clinical use" not in plain + page
 
 
 def test_manifest_only_projects_artifact_categories(tmp_path: Path) -> None:
-    run = _make_run(tmp_path / "synthetic")
+    question = (
+        "Compare the average patient outcome with enoxaparin/nadroparin and IABP/LVAD."
+    )
+    run = _make_run(tmp_path / "synthetic", question=question)
     _jwrite(
         run / "work/receipts/deliverables.json",
         {
@@ -734,12 +726,18 @@ def test_real_pdf_is_guarded_and_metadata_is_stripped(tmp_path, monkeypatch):
     assert res.pdf_unavailable is None and res.pdf_path is not None
     with pymupdf.open(res.pdf_path) as clean:
         assert res.payload_sha256 in "".join(page.get_text() for page in clean)
-        assert not any(
-            clean.metadata[k] for k in ("creationDate", "modDate", "producer")
-        )
+        assert not clean.metadata["producer"]
+        assert not clean.metadata["creationDate"] and not clean.metadata["modDate"]
         assert not clean.get_xml_metadata()
-        clean.set_toc([[1, "Subgroup had n=5 patients", 1]])
+        page = clean[0]
+        xmp = clean.get_new_xref()
+        clean.update_object(xmp, "<</Type/Metadata/Subtype/XML>>")
+        clean.update_stream(xmp, b"<canary>Subgroup had n=5 patients</canary>")
+        clean.xref_set_key(page.xref, "Metadata", f"{xmp} 0 R")
+        page.add_file_annot((20, 20), b"Subgroup had n=5 patients", "synthetic.txt")
         raw = clean.tobytes()
+        clean.set_toc([[1, "Subgroup had n=5 patients", 1]])
+        unsafe_outline = clean.tobytes()
 
     def render_with_unsafe_outline(*, tex_path):
         pdf = tex_path.with_suffix(".pdf")
@@ -747,6 +745,11 @@ def test_real_pdf_is_guarded_and_metadata_is_stripped(tmp_path, monkeypatch):
         return PDFRenderResult(pdf, None, None, "synthetic", True, [])
 
     monkeypatch.setattr(mod, "render_pdf_for_run", render_with_unsafe_outline)
+    sanitised = write_run_review_report(run, dest)
+    with pymupdf.open(sanitised.pdf_path) as clean:
+        assert clean.xref_get_key(clean[0].xref, "Metadata")[0] == "null"
+        assert clean[0].first_annot is None
+    raw = unsafe_outline
     blocked = write_run_review_report(run, dest)
     assert blocked.pdf_unavailable == "guard_blocked"
     assert blocked.pdf_path is None and not Path(res.pdf_path).exists()

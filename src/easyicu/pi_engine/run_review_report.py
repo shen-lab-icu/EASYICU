@@ -25,13 +25,13 @@ from .tools_results import AdvisoryReview, _ENDPOINT_STATES, _open_artifact
 
 _COUNT_LABELS = {"n": "size", "excluded": "removed", "events": "tally"}
 _UNSAFE = re.compile(
-    r"[/\\]|%[\da-f]{2}|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b|\b(?:mailto|file|https?|ftp):"
-    r"|\brun(?:[-_](?:id[-_: =]+|(?=\w*\d))|\s+(?:id|identifier)\s*[:=])\w+"
+    r"[/\\]|%[\da-f]{2}|\b[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b|(?<![\w.])\.[a-z_][\w-]*|\b(?-i:[A-Z]):\S"
+    r"|\b(?:mailto|file|https?|ftp):|\brun(?:-(?!to-run\b)|_(?:id[-_: =]+|(?=\w*\d))|\s+(?:id|identifier)\s*[:=])\w+"
     r"|\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b"
-    r"|\b(?:one|an?|single|the|this|that|each)\s+(?:\w+[- ]+){0,2}"
-    r"(?:patient|person|individual|subject|participant|woman|man|child|infant|stay|record|row)\b"
-    r"|\b\d{1,3}[- ]year[- ]old\b|\b(?:approved|authorized|validated|ready|safe|certified|recommended)\s+for\s+(?:clinical|bedside|patient|publication)\b"
-    r"|\bclinically\s+(?:approved|validated|authorized|certified)\b",
+    r"|\b(?:one|an?|single|this|that)\s+(?:\w+[- ]+){0,2}(?:patient|person|individual|subject|participant|woman|man|child|infant|stay|record|row)\b(?!\s+per\b)"
+    r"|\b(?:patient|person|individual|subject|participant|woman|man|child|infant)\s+(?:weighed|measured|had|was|received|presented)\b"
+    r"|\b\d{1,3}[- ]year[- ]old\b|\b(?:approved|authorized|validated|ready|safe|certified|recommended)\s+(?:for\s+(?:clinical|bedside|patient|publication)|to\s+(?:treat|prescribe|diagnose))\b"
+    r"|\bclinically\s+(?:approved|validated|authorized|certified)\b|\b(?:has|received|granted|obtained)\s+(?:clinical|bedside|publication)\s+(?:approval|authorization|clearance)\b",
     re.I,
 )
 _WORD_PAIR = re.compile(
@@ -190,7 +190,7 @@ def project_run_review_report(
     def counts(items, labels, key):
         return [
             dict(fields(item, labels), **{k: count(item.get(k)) for k in ("n", key)})
-            for item in rows(items)
+            for item in items
         ]
 
     rec = get("receipts/run_receipt.json", "tools_called") or {}
@@ -215,20 +215,27 @@ def project_run_review_report(
         name = f"results/specs/{idea}.json"
         spec = get(name, "method", digest=sha) if isinstance(sha, str) and sha else None
         if spec and spec.get("idea_id") == idea and isinstance(spec["method"], dict):
-            design = fields(spec, "question kind discovery_db")
+            design = fields(spec["method"], "tool")
+            design.update(fields(spec, "question kind discovery_db"))
             if isinstance(estimand := spec.get("estimand"), dict):
                 design["estimand"] = fields(
                     estimand, "population_summary contrast measure intercurrent"
                 )
-            specs.append(dict(idea=idea, **design, **fields(spec["method"], "tool")))
+            if design.get("tool") and isinstance(estimand, (dict, type(None))):
+                specs.append(dict(idea=idea, **design))
+            else:
+                corr.append("frozen_spec")
         elif spec or not isinstance(sha, str) or not sha:
             corr.append("frozen_spec")
     tools = rec.get("tools_called")
     steps = records(tools, "tool guard_status")
+    guards = {"passed", "redacted", "blocked"}
+    steps = [s for s in steps if s.get("tool") and s.get("guard_status") in guards]
     steps.extend(dict(tool=k, calls=v) for k, v in counters(tools).items())
     if rec and (not isinstance(tools, (dict, list)) or len(steps) != len(tools)):
         corr.append("run_receipt")
-    if rec.get("status", "running" if isinstance(tools, list) else "done") != "done":
+    terminal = rec.get("status", "running" if isinstance(tools, list) else "done")
+    if terminal != "done" or rec.get("stop_reason"):
         miss.append("terminal_run_receipt")
     frozen = [s for s in steps if s.get("tool") == "pe_spec_freeze"]
     if not specs and any(s.get("guard_status") != "blocked" for s in frozen):
@@ -237,17 +244,17 @@ def project_run_review_report(
     categories = {p.partition("/")[0] for p in paths if isinstance(p, str)}
     delivs = [dict(category=category) for category in sorted(categories & _PUBLIC)]
     rd = res_doc or {}
-    adv = None
-    if adv_d is not None:
-        verdict = adv_d["aggregated_recommendation"]
-        if isinstance(verdict, str) and not guard.safe_text(verdict):
+    fl = rows(rd.get("cohort_flow"))
+    adv = fields(adv_d, "aggregated_recommendation") if adv_d else None
+    if adv is not None:
+        adv["critiques"] = records(adv_d.get("critiques"), "reviewer recommendation")
+        if not guard.safe_text(adv.get("aggregated_recommendation", "")):
             return _blocked()
         try:
             AdvisoryReview.model_validate({"advisory_only": None, **adv_d}, strict=True)
-            critiques = records(adv_d["critiques"], "reviewer recommendation")
-            adv = dict(aggregated_recommendation=verdict, critiques=critiques)
         except ValidationError:
             corr.append("advisory_review")
+            adv = None
     config = rec.get("engine_config", rec.get("config")) or {}
     if not isinstance(config, dict):
         return _blocked()
@@ -258,14 +265,17 @@ def project_run_review_report(
     floor, step = max(10, *policy[:2]), policy[2]
     cfg = EngineConfig(engine="pi", min_cell=floor, round_to=step)
     ctx = ToolContext("review", "review", work, {}, cfg, work / "guard_log.jsonl")
-    fl, estimates = rd.get("cohort_flow"), rd.get("estimates")
-    if res_doc is not None and (fl != rows(fl) or estimates != rows(estimates)):
+    raw_flow = rd.get("cohort_flow")
+    cstat = "present" if fl else "empty" if raw_flow == [] else "missing"
+    if res_doc is not None and raw_flow != fl:
+        corr.append("result_tables")
+    if res_doc is not None and rd.get("estimates") != rows(rd.get("estimates")):
         corr.append("result_tables")
     clinical = fields(rd, "database question")
     clinical.update(
-        cohort_status="present" if rows(fl) else "empty" if fl == [] else "missing",
+        cohort_status=cstat,
         cohort_flow=counts(fl, "step name", "excluded"),
-        estimates=counts(estimates, "label measure", "events"),
+        estimates=counts(rows(rd.get("estimates")), "label measure", "events"),
     )
     env = dict(status="ok", summary="Review.", data=clinical, files=[])
     guarded, status = guard.guard_output(env, ctx)
@@ -275,9 +285,10 @@ def project_run_review_report(
     reasons = rd.get("missing_reasons")
     reasons = reasons if isinstance(reasons, dict) else {}
     previous, hidden = None, False
-    for raw, safe in zip(rows(fl), evidence["cohort_flow"]):
+    for raw, safe in zip(fl, evidence["cohort_flow"]):
         n, denominator = count(raw.get("n")), count(raw.get("denominator", previous))
         small = type(n) is type(denominator) is int and 0 < denominator - n < floor
+        small |= hidden and n == previous
         label = raw.get("step", raw.get("name"))
         for key in ("n", "excluded"):
             reason = reasons.get(f"cohort_flow.{label}.{key}")
@@ -296,6 +307,8 @@ def project_run_review_report(
     plan["confirmations"] = records(confirms, "point confirmed_by mode confirm_point")
     plan["review_rounds"] = records(rec.get("review_rounds"), "role action")
     gates = fields(dlv, "analysis_status reason")
+    if dlv and not gates.get("analysis_status"):
+        corr.append("deliverables")
     try:
         groups = _ENDPOINTS.validate_python(dlv.get("endpoints", {}), strict=True)
         outcomes = {e.strip(): state for state, ids in groups.items() for e in ids}
@@ -347,23 +360,20 @@ def _guard_pdf(raw: bytes, plain: str, digest: str) -> bytes | None:
     try:
         import pymupdf
 
-        with pymupdf.open(stream=raw, filetype="pdf") as doc:
-            if doc.is_repaired or doc.needs_pass or doc.embfile_count():
+        with pymupdf.open(stream=raw, filetype="pdf") as pdf, pymupdf.open() as doc:
+            if pdf.is_repaired or pdf.needs_pass:
                 return None
-            kind, info = doc.xref_get_key(-1, "Info")
-            if kind == "xref":
-                doc.update_object(int(info.split()[0]), "<<>>")
-            doc.set_metadata({})
-            doc.del_xml_metadata()
+            if pdf.get_toc() or pdf.embfile_count():
+                return None
+            doc.insert_pdf(pdf, links=False, annots=False, widgets=False)
             extracted = "".join(p.get_text() for p in doc)
             if "".join(extracted.split()) != "".join(plain.split()):
                 return None
             text = "\n".join(guard._pdf_lines(doc))
-            if not _unsafe(re.sub(rf"\b{digest}\b", "digest", text).splitlines()):
-                return doc.tobytes(garbage=4)
+            lines = re.sub(rf"\b{digest}\b", "digest", text).splitlines()
+            return None if _unsafe(lines) else doc.tobytes(garbage=4)
     except Exception:
-        pass  # An uninspectable PDF is unavailable.
-    return None
+        return None  # An uninspectable PDF is unavailable.
 
 
 def write_run_review_report(
