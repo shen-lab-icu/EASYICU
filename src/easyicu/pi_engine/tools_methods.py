@@ -1258,19 +1258,19 @@ def _tool(verb, description, params, run):
 
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Table 1 or prevalence.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Grouped Kaplan-Meier at declared times. Log-rank test.", TableParams[KMSpec], _km),
+    _tool("km", "Grouped Kaplan-Meier (declared times), log-rank test.", TableParams[KMSpec], _km),
     _tool("cox", "Cox + PH test. Numeric covariates, optional strata/patient clustering, admission/landmark tables.", TableParams[CoxSpec], _cox),
     _tool("logistic", "Complete-case logistic. Numeric covariates, relative tables/Parquet. Match risk set/landmark h from ICU admission.",
           RegressionParams[LogisticSpec], partial(_regression, kind="logistic")),
     _tool("linear", "Complete-case linear coefficients/CIs. Numeric covariates, relative tables/Parquet.",
           RegressionParams[LinearSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark h. Exposure known then.",
+    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark h with known exposure.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
     _tool("iptw", "Stabilized IPTW outcome contrast/covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture. Declared coordinates, ≥2 declared windows.",
+    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture. Declared coordinates, ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )
