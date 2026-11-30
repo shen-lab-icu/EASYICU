@@ -19,8 +19,10 @@ def engine(tmp_path, monkeypatch):
     from easyicu.pi_engine.tools_data import BuildTableParams
     from easyicu.pi_engine.tools_methods import RegressionSpec, TableParams
 
-    ctx = ToolContext("session", "run", tmp_path, {"database": "miiv"},
-                      EngineConfig(engine="pi"), tmp_path / "guard_log.jsonl")
+    (work := tmp_path / "work").mkdir()
+    (private := tmp_path / "private").mkdir()
+    ctx = ToolContext("session", "run", work, {"database": "miiv"},
+                      EngineConfig(engine="pi"), work / "guard_log.jsonl", private_dir=private)
     state = {"p": 0.003, "n": 40, "method_state": "estimate", "replication": None,
              "calls": [], "replication_calls": []}
 

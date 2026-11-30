@@ -343,7 +343,7 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
         assert not receipt.exists()
 
 
-@pytest.mark.parametrize("action", ["confirm", "edit", "cancel", "expired", "tampered"])
+@pytest.mark.parametrize("action", ["confirm", "edit", "cancel", "expired", "tampered", "park_failure"])
 def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, action):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
@@ -354,8 +354,16 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
     from easyicu.webserver.routes import pi_copilot
     from tests.support.native_demo_export import _native_demo
     service, project = offline_sidecar, "synthetic-review-route"
-    demo, _ = _native_demo(tmp_path / "demo")
+    demo, manifest = _native_demo(tmp_path / "demo")
     (demo / "patient.csv").write_text("patientunitstayid,uniquepid,age\n1,1,40\n2,2,60\n")
+    listed = {entry["file"] for entry in manifest["files"]}
+    manifest["files"].extend(
+        {"file": path.name, "sha256": sha256_file(path)}
+        for path in demo.iterdir() if path.name not in listed | {"_manifest.json"}
+    )
+    (demo / "_manifest.json").write_text(json.dumps(manifest))
+    if action == "park_failure":
+        monkeypatch.setattr(review, "save_provider_context", lambda *_: None)
     source = next(item for item in SOURCES if item.database == "eicu_demo")
     monkeypatch.setattr("easyicu.pi_engine.tools_data.verified_public_demo_raw", lambda path: source if path == demo else None)
     service.project_store.bind(project, study_contexts.upsert_context({
@@ -388,6 +396,10 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         ))
         work, receipt = service.engine_run_resource(job_id)
         spec_path = work / "results/specs" / f"{spec['idea_id']}.json"
+        if action == "park_failure":
+            assert not spec_path.exists() and receipt["status"] != "paused"
+            assert review.pending(work.parent / ".private" / work.name) is None
+            return
         assert job.status == "running", job.error
         assert receipt["status"] == "paused"
         assert not spec_path.exists()

@@ -541,6 +541,32 @@ def test_host_finalization_does_not_intercept_later_scientific_updates() -> None
     assert completed.stdout.strip() == "null"
 
 
+def test_same_tool_review_requests_preserve_both_call_ids(tmp_path, monkeypatch):
+    tool = "pe_spec_freeze"
+    context = ToolExecutionContext(session=PiSessionRecord(session_id="pi-test"))
+    seen = []
+    context.review_gate = lambda name, call, *_: seen.append((name, call)) or True
+    gateway = PiGatewayClient(app_dir=APP_DIR, session_dir=tmp_path,
+                              tool_executor=lambda *_: {"error_code": "pi_review_required"})
+    _enable_tool_dispatcher(gateway)
+    gateway._pending["parent"] = _PendingRequest(tool_context=context)
+    envelope = {"protocol_version": PROTOCOL_VERSION, "session_id": "pi-test"}
+    monkeypatch.setattr(gateway, "_write", lambda _: None)
+    for call_id in ("call-a", "call-b"):
+        gateway._handle_payload(envelope | {
+            "kind": "event", "request_id": "parent",
+            "event": {"type": "tool_start", "tool_name": tool, "tool_call_id": call_id},
+        })
+    for request_id in ("request-a", "request-b"):
+        gateway._handle_payload(envelope | {
+            "kind": "tool_request", "request_id": request_id, "parent_request_id": "parent",
+            "method": "tool.execute", "params": {"name": tool, "arguments": {}},
+        })
+    assert gateway._tool_dispatcher.wait_until_idle(2)
+    assert seen == [(tool, "call-a"), (tool, "call-b")]
+    gateway.close()
+
+
 def test_host_reauthorizes_tool_request_and_rejects_unknown_fields(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

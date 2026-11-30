@@ -1,0 +1,155 @@
+"""Production plan-lock and review checks exercised with synthetic sources."""
+
+import hashlib
+import json
+import os
+import runpy
+from dataclasses import replace
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from easyicu.pi_engine import review_checkpoint as review
+from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
+from tests.pi_engine.test_review_checkpoint import (
+    ARGS, BUILD, EXPORT, confirm, context as context, pause,
+)
+
+FREEZE = "pe_spec_freeze"
+METHOD = "pe_methods_describe"
+LOCK = "results/specs/review.json"
+BINDINGS = "receipts/discovery.jsonl"
+PROPOSAL = {
+    "idea_id": "review", "discovery_db": "eicu", "kind": "descriptive",
+    "question": "Age in the synthetic cohort",
+    "population": ARGS["population"], "outcome": {"key": "age"}, "covariates": [],
+    "method": {"tool": METHOD, "arguments": {
+        "table_path": "tables/review.parquet",
+        "model": {"variables": [{"column": "age"}]},
+    }},
+}
+
+
+def freeze(ctx):
+    return dispatch_recorded(FREEZE, PROPOSAL, replace(ctx, review_mode="off"))
+
+
+def test_native_freeze_fit_export(context):
+    ctx = replace(context, review_mode="off")
+    result = freeze(ctx)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    live = (ctx.workspace / LOCK).read_bytes()
+    private = ctx.private_dir / "plan_locks"
+    assert (private / "review.json").read_bytes() == live
+    digest = result["data"]["sha256"]
+    assert json.loads((private / "index.json").read_bytes()) == {"review": digest}
+    assert dispatch_recorded(BUILD, ARGS, ctx)["status"] == "ok"
+    args = PROPOSAL["method"]["arguments"] | {"idea_id": "review", "spec_hash": digest}
+    assert dispatch_recorded(METHOD, args, ctx)["status"] == "ok"
+    args = {"question": "Synthetic cohort", "database": "eicu"}
+    assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
+    (manuscript := ctx.workspace / "manuscript").mkdir()
+    for name in ["manuscript.md", "references.bib", "manuscript.pdf"]:
+        (manuscript / name).write_text("Synthetic manuscript.")
+    assert dispatch_recorded(EXPORT, {}, ctx)["status"] == "ok"
+
+
+@pytest.mark.parametrize("invalid", ["absent", "link"])
+def test_freeze_refuses_without_authority(context, invalid):
+    private = None
+    if invalid == "link":
+        private = context.workspace.parent / "authority-link"
+        private.symlink_to(context.private_dir)
+    result = freeze(replace(context, private_dir=private))
+    assert result["error_code"] == "plan_lock_authority_unavailable"
+    assert list(context.workspace.iterdir()) == []
+
+
+@pytest.mark.parametrize("tamper", ["bytes", "symlink", "anchor", "deleted_live_and_receipt"])
+def test_tampered_plan_never_dispatches(context, tamper):
+    result = freeze(context)
+    assert result["status"] == "ok"
+    card = pause(context)
+    live, bindings = (context.workspace / relative for relative in (LOCK, BINDINGS))
+    if tamper == "bytes":
+        content = live.read_bytes() + b" "
+        live.write_bytes(content)
+        rows = [json.loads(row) for row in bindings.read_text().splitlines()]
+        rows[0]["sha256"] = hashlib.sha256(content).hexdigest()
+        bindings.write_text("".join(json.dumps(row) + "\n" for row in rows))
+        (context.private_dir / "plan_locks/index.json").write_text(
+            json.dumps({"review": rows[0]["sha256"]})
+        )
+    elif tamper == "symlink":
+        target = live.with_suffix(".copy")
+        live.rename(target)
+        live.symlink_to(target)
+    elif tamper == "anchor":
+        (context.private_dir / "plan_locks/review.json").unlink()
+    else:
+        live.unlink()
+        bindings.unlink()
+    ctx = replace(context, review_mode="off")
+    args = PROPOSAL["method"]["arguments"] | {"idea_id": "review"}
+    for name, arguments in [(METHOD, args), (BUILD, ARGS), (EXPORT, {})]:
+        result = dispatch_recorded(name, arguments, ctx)
+        assert (result["error_code"], result["guard"]) == ("plan_lock_mismatch", "blocked")
+    assert confirm(context, card["digest"]) == {"code": review.REFUSED}
+    assert not (ctx.workspace / "tables/review.parquet").exists()
+
+
+@pytest.mark.parametrize("mode", ["manifest", "size_mtime", "extra", "missing", "dictionary", "code"])
+def test_review_scope_revalidates_sources_and_definitions(context, monkeypatch, mode):
+    source = Path(context.source["path"])
+    table = source / "patient.parquet"
+    if mode in {"manifest", "extra", "missing"}:
+        digest = hashlib.sha256(table.read_bytes()).hexdigest()
+        (source / "_manifest.json").write_text(json.dumps({"files": [
+            {"file": table.name, "sha256": digest}
+        ]}))
+    card = pause(context)
+    if mode in {"manifest", "size_mtime"}:
+        stamp = table.stat()
+        data = table.read_bytes()
+        table.write_bytes(data[:8] + bytes([data[8] ^ 1]) + data[9:])
+        os.utime(table, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    elif mode == "extra":
+        (source / "extra").write_text("synthetic")
+    elif mode == "missing":
+        table.unlink()
+    elif mode == "dictionary":
+        monkeypatch.setattr(review.definitions, "dictionary_files_fingerprint", lambda _: "fixture-drift")
+    else:
+        monkeypatch.setattr(review.definitions, "concept_computation_identity", lambda: "fixture-drift")
+    assert confirm(context, card["digest"]) == {"code": review.REFUSED}
+    assert not (context.workspace / "tables/review.parquet").exists()
+
+
+def test_existing_generated_replay_cleans_authority(context, tmp_path, monkeypatch):
+    from gateway_pi import PiGateway
+
+    assert freeze(context)["status"] == "ok"
+    gateway = SimpleNamespace(call_log=[{"tool": FREEZE, "arguments": PROPOSAL}], source=context.source)
+    script = tmp_path / "code" / "analysis.py"
+    PiGateway.write_replay(gateway, script)
+    scratch = Path(os.environ["TMPDIR"])
+    monkeypatch.setattr("tempfile.tempdir", str(scratch))
+    before = set(scratch.glob("easyicu-plan-lock-*"))
+    (target := tmp_path / "replay").mkdir()
+    runpy.run_path(str(script))["main"](target, context.source["path"])
+    assert (target / LOCK).read_bytes() == (context.workspace / LOCK).read_bytes()
+    assert set(scratch.glob("easyicu-plan-lock-*")) == before
+    assert not (target / "plan_locks").exists()
+
+
+@pytest.mark.parametrize("messages,call_id", [([float("nan")], "call"), ([object()], "call"), ([{}], ""), ("text", "call")])
+def test_provider_context_handles_invalid_inputs(tmp_path, messages, call_id):
+    assert review.save_provider_context(tmp_path, messages, call_id) is None
+    assert not (tmp_path / review.PROVIDER_CONTEXT).exists()
+
+
+def test_receipt_records_incomplete_freeze_response(context):
+    writer = RunReceipt(context, {}, {FREEZE})
+    for response in ({}, {"status": "ok"}, {"status": "ok", "data": {}}):
+        writer.record_tool(FREEZE, response)
