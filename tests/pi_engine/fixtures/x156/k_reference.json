@@ -1,0 +1,180 @@
+{
+  "ordinary": {
+    "survival_receipt": {
+      "n": 1180,
+      "event_n": 470,
+      "censored_n": 710,
+      "estimand": "hazard_ratio"
+    },
+    "effect": {
+      "estimate": 1.673285008165489,
+      "ci_low": 1.3918753752930826,
+      "ci_high": 2.0115900950987218,
+      "p_value": 4.266578611836989e-08
+    },
+    "ph_diagnostics": {
+      "global": {
+        "statistic": 4.997752976095873,
+        "p_value": 0.05076049699430831
+      },
+      "terms": {
+        "term_1": {
+          "term": "study arm",
+          "statistic": 4.997752976095873,
+          "p_value": 0.025380248497154156
+        },
+        "term_2": {
+          "term": "baseline-score",
+          "statistic": 0.005162826236214518,
+          "p_value": 0.9427190454699212
+        }
+      },
+      "status": "violation"
+    },
+    "group_comparison": {
+      "logrank": {
+        "statistic": 30.746675066772795,
+        "p_value": 2.94007186104814e-08
+      }
+    },
+    "subgroups": {
+      "hazard_ratios": {
+        "group_1": {
+          "estimate": 1.391243893427614,
+          "ci_low": 1.0566668299601354,
+          "ci_high": 1.8317595632983468,
+          "p_value": 0.01863788259359288
+        },
+        "group_2": {
+          "estimate": 2.116640747397894,
+          "ci_low": 1.6387621347320822,
+          "ci_high": 2.733873305095354,
+          "p_value": 9.286537247167066e-09
+        }
+      },
+      "interaction": {
+        "estimate": 1.469052120253491,
+        "ci_low": 1.016332792868464,
+        "ci_high": 2.123432548043921,
+        "p_value": 0.040741421359262744
+      }
+    }
+  },
+  "competing": {
+    "survival_receipt": {
+      "n": 1180,
+      "event_n": 350,
+      "censored_n": 510,
+      "competing_n": 320,
+      "estimand": "cause_specific_hazard_ratio"
+    },
+    "effect": {
+      "estimate": 1.6409369712038298,
+      "ci_low": 1.3271756853008627,
+      "ci_high": 2.0288754332122845,
+      "p_value": 4.780883333584166e-06
+    },
+    "ph_diagnostics": {
+      "global": {
+        "statistic": 4.624946294793861,
+        "p_value": 0.06302049549194681
+      },
+      "terms": {
+        "term_1": {
+          "term": "study arm",
+          "statistic": 4.624946294793861,
+          "p_value": 0.031510247745973406
+        },
+        "term_2": {
+          "term": "baseline-score",
+          "statistic": 0.4444751620094785,
+          "p_value": 0.5049703564638638
+        }
+      },
+      "status": "violation"
+    },
+    "group_comparison": {
+      "gray": {
+        "statistic": 9.857971847042739,
+        "p_value": 0.0016909741878126806,
+        "df": 1
+      },
+      "fine_gray": {
+        "terms": {
+          "term_1": {
+            "estimate": 1.3500939528651714,
+            "ci_low": 1.0957279111728773,
+            "ci_high": 1.6635094013549507,
+            "p_value": 0.0048281864501124
+          },
+          "term_2": {
+            "estimate": 0.9626021650887531,
+            "ci_low": 0.868532418270939,
+            "ci_high": 1.0668604979399872,
+            "p_value": 0.467566103822259
+          }
+        }
+      },
+      "cif": {
+        "group_1": {
+          "time_1": {
+            "time": 6,
+            "estimate": 0.048769773308033657
+          },
+          "time_2": {
+            "time": 12,
+            "estimate": 0.09974374612467717
+          },
+          "time_3": {
+            "time": 18,
+            "estimate": 0.143283233762809
+          },
+          "time_4": {
+            "time": 24,
+            "estimate": 0.19356548923132244
+          }
+        },
+        "group_2": {
+          "time_1": {
+            "time": 6,
+            "estimate": 0.05202554818783569
+          },
+          "time_2": {
+            "time": 12,
+            "estimate": 0.12006043410260109
+          },
+          "time_3": {
+            "time": 18,
+            "estimate": 0.1882198817006131
+          },
+          "time_4": {
+            "time": 24,
+            "estimate": 0.24889740010659783
+          }
+        }
+      }
+    },
+    "subgroups": {
+      "hazard_ratios": {
+        "group_1": {
+          "estimate": 1.4372867731412515,
+          "ci_low": 1.0640062462478121,
+          "ci_high": 1.9415236287679256,
+          "p_value": 0.018062820181125937
+        },
+        "group_2": {
+          "estimate": 2.0281832108812385,
+          "ci_low": 1.4886287859829574,
+          "ci_high": 2.763299471052701,
+          "p_value": 7.422248885636372e-06
+        }
+      },
+      "interaction": {
+        "estimate": 1.325474469437981,
+        "ci_low": 0.8699720868932243,
+        "ci_high": 2.019470044614808,
+        "p_value": 0.18966184763839594
+      }
+    }
+  }
+}
