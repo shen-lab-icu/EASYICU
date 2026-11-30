@@ -8,6 +8,8 @@ Use official demo or synthetic inputs only, including for the own-folder check. 
 
 ## Test layers
 
+Use the [v0.1 user-journey catalogue](JOURNEYS.md) for end-to-end pass criteria, v0.1.8 evidence, and the planned L2 allocations.
+
 - **L1 (AUTO)** — Fast API and backend tests in pytest make up the bulk of the suite. Add new coverage here whenever possible.
 - **L2 (AUTO)** — Playwright web E2E has a hard cap of 20 key user flows. Replace an existing flow to add one or put the coverage in L1. A1–A5 are pending `le_e2e_v018` (`tests/e2e/test_release_v018.py`). The pending `le_e2e` walkthrough (`tests/e2e/test_release.py::test_release_walkthrough`) is the planned home for steps 10, 19 and 21.
   **L2 flows** — open and example cards (A1, `test_a1_example_cards_before_login`) · Connect first and retain the draft (A2, `test_a2_example_fills_composer_and_opens_connect`) · sign-in and visible auth link/device code (A3, `test_a3_chatgpt_url_and_device_code`, step 3 web check) · actionable missing-Codex guidance (A4, `test_a4_missing_codex`) · bilingual navigation and read-only demo (A5, `test_a5_help_settings_data_and_workflow_demo`) · mock connection and demo registration (step 10) · ask and view result/receipt (step 19) · aggregate ZIP export (step 19) · raw-row refusal `导出原始行` (step 19) · language switching with state retained (step 21) · update prompt (step 23, Playwright test pending).
