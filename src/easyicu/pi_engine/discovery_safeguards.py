@@ -304,6 +304,8 @@ def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
         if key in {c.key for c in design.concepts}:
             errors.append("negative_control.outcome.key: duplicate analysis column")
     if protocol := spec.target_trial:
+        if spec.outcome.key != protocol.outcome.endpoint:
+            errors.append("outcome.key: must match target_trial.outcome.endpoint")
         for i, key in enumerate(protocol.treatment.concepts):
             keys[f"target_trial.treatment.concepts[{i}]"] = key
         keys["target_trial.outcome.endpoint"] = protocol.outcome.endpoint
@@ -312,6 +314,9 @@ def _registration_errors(spec: Spec, design: BuildTableParams) -> list[str]:
         if endpoint.exposure is not None:
             keys[f"endpoints[{i}].exposure"] = endpoint.exposure
     roster = _registered_keys()
+    if protocol:
+        roster.add("death_time")
+        roster.update(f"{key}_onset_time" for key in protocol.treatment.concepts)
     for field, key in keys.items():
         if key not in roster or _unsafe_text(key):
             errors.append(f"{field}: expected a registered concept key")
@@ -436,6 +441,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         model = spec.method.arguments["model"]
         columns = {column.key for column in table.concepts}
         bound = _endpoint(model) == spec.outcome.key
+        if spec.target_trial is not None and model.get("strategy") == "clone_censor":
+            bound = model["death_hours"] == "death_time"
         if (variables := _describe_variables(spec.method.tool, model)) is not None:
             described = {variable["column"] for variable in variables}
             bound = spec.outcome.key in described <= columns
@@ -485,13 +492,19 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         receipts = _events(ctx, _BINDINGS)
         if spec.amends and _registered_spec(ctx, spec.amends, receipts)[0] is None:
             return _error("amends_not_frozen", "The amendment must name a frozen spec.")
+        frozen = any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts)
+        if spec.target_trial is not None and (previous is None or not frozen):
+            from .validators_w2b import review_recorded_trial
+            review = review_recorded_trial(ctx, spec)
+            if review.status != "ok" or review.data["findings"]:
+                return _error("pe_invalid_arguments", "Trial approval is blocked.")
         if previous is None:
             path = ctx.workspace / relative
             if path.resolve() != path:
                 raise ValueError("Invalid spec location.")
             atomic_write(path, canonical)
         # A retry after interruption can close an unfinished freeze, without moving the original receipt.
-        if not any(row["event"] == "freeze" and row["idea_id"] == spec.idea_id for row in receipts):
+        if not frozen:
             if spec.amends and not any(
                 row["event"] == "deviation" and row["idea_id"] == spec.idea_id
                 for row in _events(ctx, _LEDGER)

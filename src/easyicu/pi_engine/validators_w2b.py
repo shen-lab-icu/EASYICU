@@ -80,6 +80,7 @@ from easyicu.research_agent.planning.robustness_independence import (
     panel_row_duplicates_primary,
     robustness_spec_is_independent,
 )
+from easyicu.research_agent.planning import dependence_authority
 from easyicu.research_agent.planning.target_trial_compile import compile_target_trial
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
 from easyicu.research_agent.reporting import (
@@ -123,8 +124,9 @@ from .receipts import (
     read_population_context,
 )
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
-from .discovery_safeguards import _db
+from .discovery_safeguards import _db, _error
 from .guard import _identifier, safe_file_part
+from . import target_trial_binding as _trial_bind
 from .validator_rules import read_rule
 from .validators import (
     _BIB,
@@ -801,10 +803,10 @@ def _trajectory(
             )
 
 
-def _trial(params: _Trial, _ctx: ToolContext) -> ToolResult:
+def _trial(params: _Trial, _ctx: ToolContext, *, eligibility=None) -> ToolResult:
     population = compile_population(
         params.population,
-        params.context,
+        eligibility or params.context,
         time_zero_hours=params.trial.time_zero.hours_after_icu_admission,
     )
     trial = compile_target_trial(params.trial, params.context, population=population)
@@ -1480,9 +1482,9 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
 
 
 _MISSING_PRODUCERS = {
+    "target_trial": "typed population/context record (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
-    "target_trial": "typed population/context record (G4b)",
     "sensitivity_counts": "sensitivity producer model/call matching (G5)",
     "robustness_independence": "sensitivity producer model/call matching (G5)",
     "calibration_direction": "typed estimate-direction record (G5)",
@@ -1596,6 +1598,20 @@ def _record_context(build, question, protocol):
         "variables": variables,
     }
 
+
+def review_recorded_trial(ctx, spec=None):
+    from .discovery_safeguards import latest_protocol
+    try:
+        spec = spec or latest_protocol(ctx)
+        if spec is None or spec.target_trial is None:
+            return _feedback([_missing(_MISSING_PRODUCERS["target_trial"])])
+        context, criteria, eligibility = _trial_bind.recorded_inputs(spec, ctx)
+        args = _Trial(trial=spec.target_trial, population=PopulationSpec(criteria=criteria), context=context)
+        first = spec.population.index_stay == "first"
+        with dependence_authority.host_independent_units_scope(lambda _: first or None):
+            return _trial(args, ctx, eligibility=_parse_context(eligibility))
+    except _trial_bind.TRIAL_RECORD_ERRORS:
+        return _error("pe_invalid_arguments", "Invalid recorded target trial.")
 
 
 def _record_inputs(name, ctx, notes):
@@ -1944,6 +1960,8 @@ def _recorded_variant_rows(ctx, protocol, context, variants, base):
 
 
 def _run_recorded(name, legacy, run, params, ctx):
+    if params.from_records and name == "target_trial":
+        return review_recorded_trial(ctx)
     replay_status = None
     args = params.model_dump(exclude_unset=True, exclude={"from_records"})
     notes = []
