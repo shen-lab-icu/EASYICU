@@ -2320,6 +2320,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
         window.EU_GUIDED_PROJECT_CONTINUITY.remember(projectId);
       }
       binding = copilot.bindProject({ id: projectId, title });
+      document.querySelectorAll('[data-gpi-restore-notice]').forEach(notice => notice.remove());
     }
     renderAside();
     renderSessions();

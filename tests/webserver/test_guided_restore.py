@@ -91,14 +91,19 @@ def restore_server():
 
 @pytest.mark.parametrize(("scenario", "lang"), [
     ("missing", "en"), ("missing", "zh"), ("detail", "en"), ("list", "zh"),
+    ("sessions-only", "en"),
     ("slow", "en"), ("capped", "en"), ("stale", "en"), ("invalid-url", "en"),
     ("malformed-open", "en"), ("missing-folder", "en"), ("switch", "en"),
     ("open-503", "en"), ("open-timeout", "en"),
     ("artifact", "en"), ("evidence", "en"), ("registry", "en"),
     ("hosted", "en"), ("retry-budget", "en"),
 ])
-def test_guided_restore_browser(restore_server, scenario, lang):
+def test_guided_restore_browser(restore_server, scenario, lang, tmp_path, monkeypatch):
     playwright = pytest.importorskip("playwright.async_api")
+    if scenario == "sessions-only":
+        registry = tmp_path / "registry.json"
+        registry.write_text('{"schema_version":2,"sessions":[]}')
+        monkeypatch.setattr(guided_sessions, "_CONFIG_PATH", registry)
     asyncio.run(_browser(playwright, restore_server, scenario, lang))
 
 
@@ -106,7 +111,8 @@ async def _browser(playwright, url, scenario, lang):
     async with playwright.async_playwright() as pw:
         browser = await pw.chromium.launch(args=["--disable-dev-shm-usage"])
         page = await browser.new_page()
-        remembered = "" if scenario == "hosted" else "ghost" if scenario == "missing" else "saved"
+        missing = scenario in {"missing", "sessions-only"}
+        remembered = "" if scenario == "hosted" else "ghost" if missing else "saved"
         await page.add_init_script(f"""
             localStorage.setItem('easyicu_lang', {lang!r});
             if (!sessionStorage.seeded && {remembered!r}) localStorage.setItem({KEY!r}, {remembered!r});
@@ -135,9 +141,9 @@ async def _browser(playwright, url, scenario, lang):
                 rows = [] if scenario == "hosted" else ROWS
                 return await route.fulfill(json={"drafts": rows})
             if path == "/api/guided/project/open":
-                if scenario == "missing":
-                    return await route.continue_()
                 project = route.request.post_data_json["draft_id"]
+                if missing and project == "ghost":
+                    return await route.continue_()
                 if project == "saved" and scenario in OPEN_FAILURES:
                     if scenario == "open-timeout":
                         hang.set()
@@ -191,13 +197,18 @@ async def _browser(playwright, url, scenario, lang):
             digest = "a" * 64
             query = f"?pi_project=saved&pi_session=conversation&pi_view={scenario}&pi_view_run=run&pi_view_artifact=article_report.json&pi_view_sha={digest}&pi_view_evidence=item&pi_view_evidence_sha={digest}"
         await page.goto(url + "/" + query + "#guided")
-        if scenario in {"missing", "invalid-url", "slow", "capped", "stale"}:
-            await page.locator(NOTICE if scenario == "missing" else "[data-gpi-first-question]" if scenario == "invalid-url" else "[data-gpi-create]" if scenario == "stale" else COMPOSER).wait_for(timeout=9500)
+        if missing or scenario in {"invalid-url", "slow", "capped", "stale"}:
+            await page.locator(NOTICE if missing else "[data-gpi-first-question]" if scenario == "invalid-url" else "[data-gpi-create]" if scenario == "stale" else COMPOSER).wait_for(timeout=9500)
             await page.locator("[data-guided-startup-shield]").wait_for(state="detached")
-            assert await page.evaluate(f"localStorage.getItem({KEY!r})") == (None if scenario == "missing" else "saved")
+            assert await page.evaluate(f"localStorage.getItem({KEY!r})") == (None if missing else "saved")
             if scenario == "missing":
                 await page.reload()
                 assert await page.locator(NOTICE).count() == 0
+            if scenario == "sessions-only":
+                await page.locator("#gdResearchProjectRail .gd-project-picker summary").click()
+                await page.locator("[data-localdraft][data-project-id=other]").click()
+                await page.locator(NOTICE).wait_for(state="detached", timeout=5000)
+                assert await page.evaluate(f"localStorage.getItem({KEY!r})") == "other"
             if scenario == "stale":
                 assert session_lists == 2
                 await page.locator("[data-gpi-create]").click()
