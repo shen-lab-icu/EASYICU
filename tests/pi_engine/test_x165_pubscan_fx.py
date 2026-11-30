@@ -43,6 +43,7 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
     [
         ("code", "sub/chart.svg.txt", SVG.format("<text>n=3</text>").encode(), "small_cell"),
         ("code", "chart.pdf.txt", _pdf("n=3"), "small_cell"),
+        ("code", "chart.svg.py", SVG.format('<g data-n="&#51;"/>').encode(), "small_cell"),
         ("code", "blob.bin", b"synthetic", "unsafe_artifact"),
         ("code", "notes.txt", b"count: 3\n", "small_cell"),
         ("code", "helper.py", b"# synthetic helper\n", None),
