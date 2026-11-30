@@ -30,6 +30,8 @@ def _schema_with(**field_kwargs):
         pytest.param(dict(description="Synthetic " + "ab12" * 8), id="hex-blob"),
         pytest.param(dict(description="Synthetic\x07marker"), id="control-char"),
         pytest.param(dict(description="Synthetic " + "word " * 420), id="over-length"),
+        pytest.param(dict(description="12, 34, 56, 78"), id="numeric-fields-string"),
+        pytest.param(dict(examples=["12; 34"]), id="numeric-fields-example-string"),
     ],
 )
 def test_describe_blocks_unsafe_metadata_leaf(ctx, modules, declaration, kwargs):
