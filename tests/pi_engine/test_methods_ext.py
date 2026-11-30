@@ -95,6 +95,7 @@ def test_discovery_is_sorted_and_isolates_bad_modules(modules, declaration, ctx)
     methods, errors = extensions.discover()
     assert imported == ["m_a", "m_crash", "m_duplicate", "m_z"]
     assert list(methods) == [KEY, "later"]
+    assert methods[KEY].hub_keys == tuple(HUB)
     assert all(isinstance(error, extensions.RegistryError) for error in errors)
     result = call(ctx, "list")
     assert result["guard"] == "passed"
@@ -116,6 +117,8 @@ def test_discovery_is_sorted_and_isolates_bad_modules(modules, declaration, ctx)
         {"key": "list"},
         {"key": "describe:x"},
         {"hub_keys": [None]},
+        {"hub_keys": "summary"},
+        {"hub_keys": (" ",)},
         {"summary": ""},
         {"summary": "x" * 121},
         {"params_model": int},
@@ -179,7 +182,12 @@ def test_invalid_args_are_rejected_before_execution(ctx, extension, arguments):
     assert read_analysis(ctx)["analyses"] == []
 
 
-def test_execution_uses_real_guard_and_receipt(ctx, extension):
+@pytest.mark.parametrize("dictionary", [False, True], ids=["native", "dictionary"])
+def test_execution_uses_real_guard_and_receipt(ctx, modules, declaration, dictionary):
+    if dictionary:
+        run = declaration["run"]
+        declaration["run"] = lambda ctx, params: run(ctx, params).model_dump()
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
     result = call(ctx, KEY, aggregate={"n": 3})
     assert (result["status"], result["guard"]) == ("ok", "redacted")
     assert result["data"]["metrics"] == {"n": "<10"}
@@ -194,3 +202,14 @@ def test_execution_uses_real_guard_and_receipt(ctx, extension):
     calls = read_analysis(ctx)["analyses"]
     assert [row["tool"] for row in calls] == [TOOL, TOOL, TOOL]
     assert [row["arguments"]["method"] for row in calls] == [KEY, KEY, KEY]
+
+
+@pytest.mark.parametrize(
+    "payload", [None, {}, {"status": "ok", "summary": "", "data": []}]
+)
+def test_invalid_results_are_typed_and_unrecorded(ctx, modules, declaration, payload):
+    declaration["run"] = lambda ctx, params: payload
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
+    result = call(ctx, KEY, aggregate={"n": 20})
+    assert result["status"] == "error" and result["error_code"] == "method_failed"
+    assert read_analysis(ctx)["analyses"] == []
