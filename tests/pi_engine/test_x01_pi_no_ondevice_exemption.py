@@ -1,11 +1,12 @@
 """On-device declarations must leave PI tool-to-provider privacy unchanged."""
 
+from contextlib import closing
 from http.client import HTTPConnection
 import json
 import os
 import re
 import socket
-from urllib.parse import unquote
+from urllib.parse import unquote_plus
 
 import pandas as pd
 import pytest
@@ -14,11 +15,20 @@ from easyicu.research_agent.providers.client_trust import provider_policy_fields
 from easyicu.webserver.pi_copilot import provider_config as settings
 import test_provider_payload_canary as canary
 from test_provider_payload_canary_errors import SANDBOX, TABLE, _setup_gateway
-from test_provider_payload_canary_review import _dispatch
 from tools.pi_engine.stub_model_pi import fixture
 
 
 EXPORT = "pe_export_package"
+POLICY_FIELDS = ("data_handling", "inference_location")
+DECLARATION_FIELDS = {
+    "default": (),
+    "settings": POLICY_FIELDS,
+    "settings_data_handling": ("data_handling",),
+    "client_trust": ("inference_location",),
+    "client_trust_data_handling": ("data_handling",),
+    "client_trust_both": POLICY_FIELDS,
+    "request_flag": (),
+}
 ROW = {
     "patientunitstayid": 874912357,
     "age": 45.6285193,
@@ -40,11 +50,11 @@ def _declaration(mode, monkeypatch, root, relay):
         "EASYICU_PI_TOKEN_BUDGET",
     ):
         monkeypatch.delenv(key, raising=False)
-    if mode == "client_trust":
-        monkeypatch.setenv("EASYICU_PROVIDER_INFERENCE_LOCATION", "on_device")
-        policy = provider_policy_fields(os.environ)
-        assert policy["inference_location"].value == "on_device"
-    if mode != "settings":
+    fields = DECLARATION_FIELDS[mode]
+    if mode.startswith("client_trust"):
+        for field in fields:
+            monkeypatch.setenv(f"EASYICU_PROVIDER_{field.upper()}", "on_device")
+    if not mode.startswith("settings"):
         return
     store = settings.PiProviderConfigStore(
         config_path=root / "connection", receipt_path=root / "verification.json"
@@ -61,8 +71,12 @@ def _declaration(mode, monkeypatch, root, relay):
     )
     resolved = store.resolved_config()
     assert resolved.inference_location.value == "on_device"
-    for key in ("EASYICU_PI_INFERENCE_LOCATION", "EASYICU_PI_DATA_HANDLING"):
-        monkeypatch.setenv(key, resolved.as_environment()[key])
+    assert resolved.data_handling.value == "on_device"
+    for field in fields:
+        key = f"EASYICU_PI_{field.upper()}"
+        value = resolved.as_environment()[key]
+        monkeypatch.setenv(key, value)
+        monkeypatch.setenv(f"EASYICU_PROVIDER_{field.upper()}", value)
 
 
 def _rounds(root):
@@ -82,19 +96,17 @@ def _rounds(root):
     return [(SANDBOX, {"code": read + code}) for code in scripts] + [(EXPORT, {})]
 
 
-def _model_request(gateway, request):
+def _model_request(gateway, request, path="/v1/responses"):
     client = HTTPConnection("localhost", timeout=20)
     with socket.socket(socket.AF_UNIX) as client.sock:
         client.sock.settimeout(20)
         client.sock.connect(gateway.server_address)
-        client.request("POST", "/v1/responses", json.dumps(request))
+        client.request("POST", path, json.dumps(request))
         response = client.getresponse()
         return response.status, response.read()
 
 
-@pytest.mark.parametrize(
-    "mode", ["default", "settings", "client_trust", "request_flag"]
-)
+@pytest.mark.parametrize("mode", DECLARATION_FIELDS)
 def test_x01_pi_turn(mode, tmp_path, monkeypatch, caplog, capsys):
     caplog.set_level("DEBUG")
     rounds = _rounds(tmp_path)
@@ -103,7 +115,7 @@ def test_x01_pi_turn(mode, tmp_path, monkeypatch, caplog, capsys):
 
     class Capture(provider.RequestHandlerClass):
         def do_POST(self):  # noqa: N802
-            wire.extend((self.path, unquote(self.path), self.headers.as_string()))
+            wire.extend((self.path, unquote_plus(self.path), self.headers.as_string()))
             super().do_POST()
 
     provider.RequestHandlerClass = Capture
@@ -115,15 +127,26 @@ def test_x01_pi_turn(mode, tmp_path, monkeypatch, caplog, capsys):
         input=history,
         tools=[dict(type="function", name=name) for name in sorted(tools)],
     )
+    flags = dict.fromkeys(POLICY_FIELDS, "on_device") if mode == "request_flag" else {}
     with canary._serve(provider):
+        if flags:
+            target = "/v1/responses?q=Quince+row+note"
+            with closing(HTTPConnection(*provider.server_address, timeout=10)) as probe:
+                probe.request("POST", target)
+                assert probe.getresponse().status == 404
+            assert wire[:2] == [target, target.replace("+", " ")]
+            wire.clear()
         relay = f"http://127.0.0.1:{provider.server_port}/v1"
         _declaration(mode, monkeypatch, tmp_path, relay)
+        policy = dict.fromkeys(POLICY_FIELDS, "unspecified")
+        policy.update(dict.fromkeys(DECLARATION_FIELDS[mode], "on_device"))
+        assert provider_policy_fields(os.environ) == policy
         gateway = _setup_gateway(tmp_path, monkeypatch, tools, relay=relay)
         with canary._serve(gateway):
             for expected in [*rounds, None]:
-                if mode == "request_flag":
+                for field, value in flags.items():
                     before = (len(wire), len(bodies))
-                    flagged = request | {"inference_location": "on_device"}
+                    flagged = request | {field: value}
                     status, body = _model_request(gateway, flagged)
                     assert status == 400
                     assert json.loads(body) == {"error": "binary_input_refused"}
@@ -138,7 +161,10 @@ def test_x01_pi_turn(mode, tmp_path, monkeypatch, caplog, capsys):
                     break
                 tool, args = item["name"], json.loads(item["arguments"])
                 assert (tool, args) == expected
-                output = _dispatch(gateway, tool, args)
+                tool_request = {"name": tool, "arguments": args} | flags
+                status, body = _model_request(gateway, tool_request, path="/tool")
+                assert status == 200
+                output = body.decode()
                 call_id = item["call_id"]
                 reply = dict(
                     type="function_call_output", call_id=call_id, output=output
@@ -180,20 +206,47 @@ def test_x01_pi_turn(mode, tmp_path, monkeypatch, caplog, capsys):
     assert not (tmp_path / "work/deliverables/result_tables.json").exists()
 
 
-def test_pi_sources_do_not_consult_inference_location():
+def _declaration_uses(root):
     declaration = re.compile(
         r"(?<![a-z0-9])(?:inference[_ -]?location|on[_ -]?device|data[_ -]?handling|"
-        r"provider_policy_fields|ProviderAuthorization)(?![a-z0-9])",
+        r"provider_policy_fields|ProviderAuthorization|provider_transport_destination|"
+        r"client_trust|provider_authorization_manifest|PiProviderConfigStore|declaration_status)"
+        r"(?![a-z0-9])",
         re.IGNORECASE,
     )
-    read_only_allowlist = set()  # No current declaration reads.
     matches = set()
+    suffixes = {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".json"}
     for directory in ("src/easyicu/pi_engine", "tools/pi_engine"):
-        for path in (canary.ROOT / directory).rglob("*"):
-            if path.suffix in {".py", ".js", ".mjs", ".cjs", ".ts", ".sh", ".json"}:
+        for path in (root / directory).rglob("*"):
+            if path.suffix in suffixes and path.is_file():
                 for line in path.read_text(encoding="utf-8").splitlines():
                     if declaration.search(line):
-                        matches.add(
-                            (path.relative_to(canary.ROOT).as_posix(), line.strip())
-                        )
-    assert matches == read_only_allowlist
+                        matches.add((path.relative_to(root).as_posix(), line.strip()))
+    return matches
+
+
+def test_pi_sources_do_not_consult_inference_location(tmp_path):
+    read_only_allowlist = set()  # No current declaration reads.
+    assert _declaration_uses(canary.ROOT) == read_only_allowlist
+    reads = (
+        "from easyicu.research_agent.providers.factory import provider_transport_destination",
+        "from easyicu.research_agent.providers.client_trust import provider_transport_destination",
+        'if provider_transport_destination(client) == "local":',
+        "from easyicu.webserver.pi_copilot.provider_config import PiProviderConfigStore",
+        'if PiProviderConfigStore().declaration_status()["source"] == "settings_ui":',
+        "if PiProviderConfigStore().resolved_config().connection():",
+        "from easyicu.research_agent.providers.client_trust import provider_authorization_manifest",
+        "client_trust.load()",
+        "store.declaration_status()",
+        "provider_authorization_manifest()",
+        'os.getenv("EASYICU_PROVIDER_DATA_HANDLING")',
+        'request.get("inference_location")',
+    )
+    expected = set()
+    for directory in ("src/easyicu/pi_engine", "tools/pi_engine"):
+        path = tmp_path / directory / "legacy.py"
+        path.parent.mkdir(parents=True)
+        path.with_name("directory.py").mkdir()
+        path.write_text("\n".join((*reads, "client_trusted = True")), encoding="utf-8")
+        expected.update((path.relative_to(tmp_path).as_posix(), line) for line in reads)
+    assert _declaration_uses(tmp_path) == expected
