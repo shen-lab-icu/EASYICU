@@ -3455,6 +3455,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             record.title = _first_message_session_title(provider_text)
             self._save_record(record)
         regenerate_target: Optional[Dict[str, Any]] = None
+        regenerate_pi_context = False
         if regenerate_user_entry_id:
             regenerate_target = self._conversation_gateway(
                 record,
@@ -3484,10 +3485,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "The regenerate request no longer matches the active transcript.",
                     status_code=409,
                 )
-            self._validated_regenerate_study_context_snapshot(
-                record,
-                regenerate_target,
-            )
+            # Pi attachment turns replay the frozen advisory block without a study rewind.
+            regenerate_pi_context = engine_pi and regenerate_target.get("pi_turn_context_sha256")
+            if not regenerate_pi_context:
+                self._validated_regenerate_study_context_snapshot(record, regenerate_target)
             unchanged_message = (
                 str(regenerate_target.get("message") or "").strip() == provider_text
             )
@@ -3545,8 +3546,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     attached_skills,
                     regenerate_target,
                     mentions,
+                    for_pi=engine_pi,
                 )
             )
+            if regenerate_pi_context and (
+                not isinstance(mention_context, str)
+                or hashlib.sha256(mention_context.encode()).hexdigest() != regenerate_pi_context
+            ):
+                raise PiCopilotError("pi_turn_context_stale", "Turn context changed.")
             self._busy_sessions.add(record.session_id)
 
         start_gate = threading.Event()
@@ -3744,6 +3751,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "message": provider_text,
                     "message_origin": message_origin or "unknown",
                 }
+                if engine_pi and mention_context:
+                    params["turn_context"] = mention_context
                 if loaded_skills and not engine_pi:
                     params["attached_skill_context"] = loaded_skills
                 if turn_mentions and not engine_pi:
@@ -4003,6 +4012,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     message_intent = "advance_after_data_source_confirmation"
             if (
                 regenerate_target is not None
+                and not regenerate_pi_context
                 and regeneration_intent != "replace_plan_response_preserve_study"
             ):
                 record = self._restore_regenerate_study_context(

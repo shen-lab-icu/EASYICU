@@ -12,6 +12,7 @@ from easyicu.webserver import capabilities, study_contexts
 
 from .contracts import PiCopilotError, PiSessionRecord
 from .mentions import MentionService
+from .pi_turn_context import project_pi_turn_context
 
 
 def _error(code: str) -> PiCopilotError:
@@ -52,11 +53,11 @@ def validate_attachments(value: object, *, activation, registry, research: bool 
                 resolved.append(ref.model_dump(mode="json"))
         method_constraints(resolved)
         return parse_attachments(resolved)
-    except ExtensionRegistryError as exc:
-        raise _error(exc.code) from exc
+    except (ExtensionRegistryError, UnicodeError, OSError) as exc:
+        raise _error(getattr(exc, "code", "skill_attachment_stale")) from exc
 
 
-def load_attached_users(record, refs, registry) -> list[dict]:
+def load_attached_users(record, refs, registry, *, legacy_limit=True) -> list[dict]:
     """Use _load_skill's digest-checked registry owner with an explicit user source.
 
     The source disambiguates installed names from shell-only built-ins such
@@ -70,13 +71,13 @@ def load_attached_users(record, refs, registry) -> list[dict]:
                 raise _error("skill_attachment_stale")
             try:
                 skill = registry.load_skill(name=ref.id, digest=frozen.digest)
-            except ExtensionRegistryError as exc:
-                raise _error(exc.code) from exc
+            except (ExtensionRegistryError, UnicodeError, OSError) as exc:
+                raise _error(getattr(exc, "code", "skill_attachment_stale")) from exc
             loaded.append({
                 "skill": ref.id, "digest": frozen.digest, "instructions": skill["instructions"],
                 "authority": "user_advisory_only",
             })
-    if len(json.dumps(loaded, ensure_ascii=False).encode()) > 64_000:
+    if legacy_limit and len(json.dumps(loaded, ensure_ascii=False).encode()) > 64_000:
         raise _error("skill_attachment_context_too_large")
     return loaded
 
@@ -130,7 +131,7 @@ class SkillAttachmentService(MentionService):
             registry=self.extension_registry, research=agent_mode == "research",
         )
 
-    def _prepare_attached_skills(self, record: PiSessionRecord, supplied: object, regenerate_target, mentions=None) -> tuple[list, list, list, list]:
+    def _prepare_attached_skills(self, record: PiSessionRecord, supplied: object, regenerate_target, mentions=None, *, for_pi=False) -> tuple[list, list, list, list | str | None]:
         if regenerate_target is not None:
             value = self.replay_store.attachments_for_turn(
                 session_id=record.session_id, project_id=record.project_id,
@@ -154,7 +155,10 @@ class SkillAttachmentService(MentionService):
             research=record.agent_mode == "research",
         )
         self._preview_turn_mentions(record, rows)
-        return refs, load_attached_users(record, refs, self.extension_registry), rows, self._load_mention_context(record, rows)
+        loaded = load_attached_users(record, refs, self.extension_registry, legacy_limit=not for_pi)
+        if for_pi:
+            return refs, [], rows, project_pi_turn_context(refs, loaded, rows) if refs or rows else None
+        return refs, loaded, rows, self._load_mention_context(record, rows)
 
     def _apply_turn_skills(self, record: PiSessionRecord, refs: list, mentions=()) -> PiSessionRecord:
         # Built-in attachments are durable study setup. User instructions load
