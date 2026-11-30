@@ -332,5 +332,5 @@ def _generate_ideas(params: IdeasGenerateParams, ctx: ToolContext) -> ToolResult
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_ideas_generate", "ideas", "Generate and optionally triage ICU study ideas into an I-core evidence JSON.", IdeasGenerateParams, _generate_ideas),
+    ToolSpec("pe_ideas_generate", "ideas", "Generate ICU study ideas with optional triage into I-core evidence JSON.", IdeasGenerateParams, _generate_ideas),
 )
