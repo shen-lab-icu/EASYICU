@@ -165,16 +165,25 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             std::process::id().to_string(),
             "--node-bin".to_string(),
             node.to_string_lossy().into_owned(),
-        ])
-        .env(DESKTOP_TOKEN_ENV, &token);
-    let command = if let Some(runtime) = docker_runtime {
-        command.env_clear().envs(runtime_config::child_environment(
-            &runtime,
-            std::env::vars_os(),
-        )).env(DESKTOP_TOKEN_ENV, &token)
-    } else {
-        command
+        ]);
+    let child_environment = std::env::vars_os().filter(|(key, _)| {
+        key.to_str().is_some_and(|key| {
+            let key = key.to_ascii_uppercase();
+            matches!(
+                key.as_str(),
+                "PATH" | "HOME" | "USERPROFILE" | "HOMEDRIVE" | "HOMEPATH"
+                    | "SYSTEMROOT" | "WINDIR" | "LANG" | "LANGUAGE" | "TZ" | "TMPDIR" | "TEMP" | "TMP"
+            ) || key.starts_with("LC_")
+        })
+    });
+    let child_environment = match docker_runtime {
+        Some(runtime) => runtime_config::child_environment(&runtime, child_environment),
+        None => child_environment.collect(),
     };
+    let command = command
+        .env_clear()
+        .envs(child_environment)
+        .env(DESKTOP_TOKEN_ENV, &token);
     #[cfg(windows)]
     let command = command.env("PYTHONDONTWRITEBYTECODE", "1");
     let (receiver, child) = command.spawn()?;
