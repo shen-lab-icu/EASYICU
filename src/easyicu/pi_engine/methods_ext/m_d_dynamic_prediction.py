@@ -338,9 +338,9 @@ def _run(ctx, spec):
         _, evaluation = next(split.split(roster, groups=patients))
         held_out.iloc[evaluation] = True
     grid = {}
+    released = []
     for i, landmark in enumerate(spec.landmark_hours, start=1):
         matrix = _feature_matrix(roster, rows, spec, landmark)
-        released = []
         grid[f"landmark_{i}"] = {
             "prediction_time_hours": landmark,
             **{

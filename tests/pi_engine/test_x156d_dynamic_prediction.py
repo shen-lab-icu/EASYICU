@@ -37,7 +37,7 @@ ARGS = {
     "seed": 71,
 }
 EXPLICIT = ARGS | {"onset": None, "event_column": "observed_endpoint_hour"}
-WITHHELD_CELL = (4, 8)
+WITHHELD_CELLS = {(4, 8), (8, 4)}
 
 
 def synthetic_inputs():
@@ -173,12 +173,13 @@ def test_legacy_parity(case, monkeypatch):
     _write(ctx, "trajectory", trajectory)
     assert dict(_cells(_public(ctx))) == actual
     assert len(actual) == len(reference["metrics"])
-    assert actual[WITHHELD_CELL] == {"supported": False, "target_horizon_hours": 8}
-    isolated = ARGS | {"landmark_hours": [4], "horizon_hours": [8]}
+    for key in WITHHELD_CELLS:
+        assert actual[key] == dict(supported=False, target_horizon_hours=key[1])
     for expected in reference["metrics"]:
         key = expected["prediction_time_hours"], expected["target_horizon_hours"]
         cell = actual[key]
-        if key == WITHHELD_CELL:
+        if key in WITHHELD_CELLS:
+            isolated = ARGS | {"landmark_hours": [key[0]], "horizon_hours": [key[1]]}
             cell = dict(_cells(_public(ctx, isolated)))[key]
             legacy[key] = fitted[-1]
         assert cell["supported"] is True
@@ -192,9 +193,8 @@ def test_legacy_parity(case, monkeypatch):
             "prediction_time_hours",
             "target_horizon_hours",
         }:
-            assert legacy[key][name] == pytest.approx(
-                expected[name], rel=1e-6, abs=1e-10
-            )
+            expected_metric = pytest.approx(expected[name], rel=1e-6, abs=1e-10)
+            assert legacy[key][name] == expected_metric
         assert cell["observed_event_rate"] == cell["events"] / cell["n"]
         assert round(legacy[key]["auroc"], 3) == pytest.approx(
             round(expected["auroc"], 3), rel=1e-6, abs=1e-10
@@ -220,18 +220,18 @@ def test_legacy_parity(case, monkeypatch):
 
 
 def test_landmark_boundary_changes_only_later_design(case):
-    ctx, trajectory, _ = case
+    ctx, trajectory, roster = case
     before = dict(_cells(_public(ctx)))
     at_landmark = trajectory["concept"].eq("signal") & trajectory["charttime"].eq(4)
-    trajectory.loc[at_landmark, "value_num"] = np.random.default_rng(29).normal(
-        90, 9, at_landmark.sum()
-    )
+    event = roster[EXPLICIT["event_column"]].between(8, 16, inclusive="left")
+    trajectory.loc[at_landmark, "value_num"] += trajectory.loc[
+        at_landmark, "stay_id"
+    ].map(event)
     _write(ctx, "trajectory", trajectory)
     after = dict(_cells(_public(ctx)))
     assert all(before[key] == after[key] for key in before if key[0] == 4)
-    assert any(
-        before[key]["auroc"] != after[key]["auroc"] for key in before if key[0] == 8
-    )
+    assert after[8, 8]["auroc_status"] == "ok"
+    assert before[8, 8]["auroc"] != after[8, 8]["auroc"]
 
 
 def test_outcome_boundaries_are_half_open_and_censoring_is_unknown():
@@ -255,9 +255,8 @@ def test_split_is_patient_disjoint_and_reused(case, monkeypatch):
             yield train, test
 
     monkeypatch.setattr(dynamic.GroupShuffleSplit, "split", observe)
-    assert {key for key, cell in _cells(_public(ctx)) if not cell["supported"]} == {
-        WITHHELD_CELL
-    }
+    withheld = {key for key, cell in _cells(_public(ctx)) if not cell["supported"]}
+    assert withheld == WITHHELD_CELLS
     assert calls == [800]
 
 
@@ -282,7 +281,7 @@ def test_sparse_calibration_partition_is_withheld(case):
     assert all(
         cell["supported"] and cell["calibration"] == {}
         for key, cell in _cells(result)
-        if key != WITHHELD_CELL
+        if key not in WITHHELD_CELLS
     )
 
 
@@ -393,17 +392,24 @@ def test_guard_refuses_row_like_coordinates(case, value):
     assert guard_output(raw, ctx)[1] == "blocked"
 
 
-def test_guarded_rates_hide_exact_counts_and_single_horizon_increment(case):
-    ctx, _, roster = case
+def _probe_inputs(case):
+    ctx, trajectory, roster = case
     groups = roster["patient_key"]
     split = dynamic.GroupShuffleSplit(n_splits=1, test_size=0.4, random_state=71)
     train, test = next(split.split(roster, groups=groups))
     event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
     roster[event], roster[end] = np.nan, 20
     roster.loc[train[:180], event] = 6
+    roster.loc[test, end] = 4
+    return ctx, trajectory, roster, train, test
+
+
+def test_guarded_rates_hide_exact_counts_and_single_horizon_increment(case):
+    ctx, _, roster, _, test = _probe_inputs(case)
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    roster.loc[test[:585], end] = 20
     roster.loc[test[:103], event] = 6
     roster.loc[test[103], event] = 8
-    roster.loc[test[585:], end] = 4
     _write(ctx, "followup", roster)
     first, later = dict(
         _cells(
@@ -416,22 +422,9 @@ def test_guarded_rates_hide_exact_counts_and_single_horizon_increment(case):
     assert later == {"target_horizon_hours": 5, "supported": False}
 
 
-def _probe_inputs(case):
-    ctx, trajectory, roster = case
-    groups = roster["patient_key"]
-    split = dynamic.GroupShuffleSplit(n_splits=1, test_size=0.4, random_state=71)
-    train, held_out = next(split.split(roster, groups=groups))
-    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
-    roster[event], roster[end] = np.nan, 20.0
-    roster.loc[train[:180], event] = 6
-    roster.loc[held_out, end] = 4
-    return ctx, trajectory, roster, train, held_out
-
-
-def _single_cell(ctx):
-    return dict(
-        _cells(_public(ctx, EXPLICIT | {"landmark_hours": [4], "horizon_hours": [4]}))
-    )[(4, 4)]
+def _probe_cells(ctx, hours=(4,)):
+    args = EXPLICIT | {"landmark_hours": list(hours), "horizon_hours": [4]}
+    return dict(_cells(_public(ctx, args)))
 
 
 def test_joint_metric_vector_uses_rounded_supports(case):
@@ -443,12 +436,12 @@ def test_joint_metric_vector_uses_rounded_supports(case):
     roster.loc[held_out[:585], end] = 20
     roster.loc[held_out[:103], event] = 6
     _write(ctx, "followup", roster)
-    first = _single_cell(ctx)
+    first = _probe_cells(ctx)[4, 4]
 
     # Two exact supports in the same rounding buckets must yield one joint release.
     roster.loc[held_out[585], [end, event]] = [20, 6]
     _write(ctx, "followup", roster)
-    assert _single_cell(ctx) == first
+    assert _probe_cells(ctx)[4, 4] == first
     assert (first["n"], first["events"], first["auroc_status"]) == (590, 100, "ok")
     low, high = first["calibration"].values()
     p, q = low["mean_predicted_probability"], high["mean_predicted_probability"]
@@ -477,14 +470,23 @@ def test_small_auroc_rank_lattice_is_withheld(case, per_class):
     trajectory["value_num"] = scores[trajectory["stay_id"]]
     _write(ctx, "trajectory", trajectory)
     _write(ctx, "followup", roster)
-    cell = _single_cell(ctx)
+    cell = _probe_cells(ctx)[4, 4]
     assert cell["supported"] and cell["n"] == (20 if rank_probe else 100)
-    if per_class < 50:
-        assert (
-            cell["auroc"] is None and cell["auroc_status"] == "withheld_small_support"
-        )
-    else:
-        assert cell["auroc"] == 0.5 and cell["auroc_status"] == "ok"
+    expected = (None, "withheld_small_support") if per_class < 50 else (0.5, "ok")
+    assert (cell["auroc"], cell["auroc_status"]) == expected
+
+
+def test_overlapping_landmarks_withhold_small_transition(case):
+    ctx, _, roster, _, held_out = _probe_inputs(case)
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    roster.loc[held_out[:585], end] = 20
+    roster.loc[held_out[:104], event] = 6
+    roster.loc[held_out[104], event] = 8
+    _write(ctx, "followup", roster)
+    assert _probe_cells(ctx, (5,))[5, 4]["supported"]
+    grid = _probe_cells(ctx, (4, 5))
+    assert grid[4, 4] == _probe_cells(ctx)[4, 4] and grid[4, 4]["supported"]
+    assert grid[5, 4] == {"target_horizon_hours": 4, "supported": False}
 
 
 @pytest.mark.parametrize(
