@@ -24,7 +24,7 @@ def save_config(path: Path, config: EngineConfig) -> None:
     atomic_write(path, config.model_dump_json(indent=2) + "\n")
 
 def study_config(workspace: EngineWorkspace, environ: Mapping[str, str]) -> EngineConfig:
-    return load_config(workspace.settings_file) or EngineConfig(engine="pi" if environ.get("EASYICU_ENGINE") == "pi" else "legacy")
+    return load_config(workspace.settings_file) or EngineConfig(engine="legacy" if environ.get("EASYICU_ENGINE") == "legacy" else "pi")
 
 def session_config(workspace: EngineWorkspace, session_id: str) -> EngineConfig:
     return load_config(workspace.session_settings(session_id)) or EngineConfig()
