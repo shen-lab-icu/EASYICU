@@ -51,6 +51,9 @@ class EngineConfig(BaseModel):
     allow_external_figure_upload: bool = Field(default=False, strict=True)
     min_cell: int = 10
     round_to: int = 10
+    literature_strategy: Literal["offline_staged", "pubmed"] = "offline_staged"
+    pubmed_question: str = Field(default="", max_length=500, exclude=True, repr=False)
+    pubmed_email: str = Field(default="", max_length=254, exclude=True, repr=False)
 
     @field_validator("min_cell", mode="before")
     @classmethod
@@ -73,6 +76,7 @@ class ToolContext:
     literature_packet: Path | None = None
     skills_dir: Path | None = None
     private_dir: Path | None = None
+    pubmed_egress: bool = False
 
 
 class ToolResult(BaseModel):

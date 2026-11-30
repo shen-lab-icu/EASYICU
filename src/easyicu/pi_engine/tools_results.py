@@ -687,9 +687,29 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     from collections import Counter
     from math import log1p
 
+    if ctx.pubmed_egress:
+        from .pubmed import authorized_query, search
+
+        query = authorized_query(params.query, ctx.config.pubmed_question)
+        if query is None:
+            return ToolResult(
+                status="error",
+                error_code="pubmed_query_refused",
+                summary="Use the original question or comma-separated registered concept keys.",
+            )
+        if (citations := search(query, params.limit, ctx.config.pubmed_email)) is not None:
+            return ToolResult(
+                status="ok",
+                summary="Searched PubMed.",
+                data={"source": "pubmed", "citations": citations},
+            )
+
     legacy_words = params.query.casefold().split()
     terms = set(_lit_tokens(params.query))
-    packet = _packet_citations(ctx)
+    try:
+        packet = _packet_citations(ctx)
+    except (OSError, ValueError):
+        packet = {}
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
@@ -743,7 +763,7 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     return ToolResult(
         status="ok",
         summary="Searched the offline literature sources.",
-        data={"citations": matches},
+        data={"source": "offline_staged", "citations": matches},
     )
 
 
@@ -1620,7 +1640,7 @@ TOOLS: tuple[ToolSpec, ...] = (
     ToolSpec(
         "pe_literature_search",
         "literature",
-        "Search staged offline packet and built-in catalog for BibTeX keys and abstract snippets.",
+        "Find BibTeX keys and snippets offline. PubMed uses the question or concept keys.",
         LiteratureSearchParams,
         _search_literature,
     ),
