@@ -298,7 +298,7 @@ def _open_url(url: str) -> bool:
 
     if os.name == "nt":
         try:
-            os.startfile(url)  # type: ignore[attr-defined]
+            os.startfile(url)  # type: ignore[attr-defined]  # noqa: S606
             return True
         except Exception:
             pass
@@ -540,7 +540,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--pip-index-url",
         default=DEFAULT_PYPI_INDEX,
-        help="Select the pip index used to install the runtime environment.",
+        help="Override pip index URL used to install the runtime environment.",
     )
     return parser
 

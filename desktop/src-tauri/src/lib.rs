@@ -176,14 +176,13 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             ) || key.starts_with("LC_")
         })
     });
-    let child_environment = match docker_runtime {
-        Some(runtime) => runtime_config::child_environment(&runtime, child_environment),
-        None => child_environment.collect(),
-    };
     let command = command
         .env_clear()
-        .envs(child_environment)
-        .env(DESKTOP_TOKEN_ENV, &token);
+        .envs(match docker_runtime {
+            Some(runtime) => runtime_config::child_environment(&runtime, child_environment),
+            None => child_environment.collect(),
+        })
+        .env(DESKTOP_TOKEN_ENV, token.as_str());
     #[cfg(windows)]
     let command = command.env("PYTHONDONTWRITEBYTECODE", "1");
     let (receiver, child) = command.spawn()?;
