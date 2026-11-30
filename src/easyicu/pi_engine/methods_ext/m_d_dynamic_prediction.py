@@ -319,9 +319,21 @@ def _evaluate(ctx, features, labels, patients, held_out, bins, history):
     subjects = patients[held_out]
     fine = coarse.copy()
     fine.loc[coarse.ge(0)] += 2 * (membership + 1)
-    if not supports or not history.record(fine, subjects, minimum):
-        history.record(coarse, subjects)
+    total = coarse.where(coarse.lt(0), 0)
+    level = history.release(
+        [fine if supports else None, coarse, total], subjects, minimum
+    )
+    if level is None:
+        return {"supported": False}
+    if level:
         calibration, supports = {}, []
+    if level == 2:
+        # Label groups fail the cumulative floor: release only the cell total.
+        return {
+            "supported": True,
+            "n": counts["n"],
+            "label_status": "withheld_small_cells",
+        }
     distinct = patients[evaluation].groupby(test).nunique().min()
     support = rounded(ctx, support=distinct)["support"]
     rank_floor = max(minimum, _AUROC_MIN_CLASS_SUPPORT) + ctx.config.round_to // 2

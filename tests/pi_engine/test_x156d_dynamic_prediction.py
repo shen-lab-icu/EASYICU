@@ -567,29 +567,13 @@ def test_landmark_horizon_grid_withholds_only_the_fine_transition(case):
     _write(ctx, "followup", roster)
     args = EXPLICIT | {"landmark_hours": [4, 5, 6], "horizon_hours": [4, 5]}
     grid = dict(_cells(_public(ctx, args)))
-    assert grid[6, 4]["calibration"] == grid[6, 5]["calibration"] == {}
-
+    # Landmark-5 fine bins plus any landmark-6 count (even the total) isolate
+    # the single low-score exit, so the whole landmark-6 column is withheld.
     for (landmark, horizon), cell in grid.items():
-        assert cell["supported"]
-        if landmark < 6:
+        if landmark == 6:
+            assert cell == {"target_horizon_hours": horizon, "supported": False}
+        else:
             assert cell["calibration_status"] == "ok" and len(cell["calibration"]) == 2
-            continue
-        isolated = args | {"landmark_hours": [landmark], "horizon_hours": [horizon]}
-        alone = dict(_cells(_public(ctx, isolated)))[landmark, horizon]
-        assert alone["calibration_status"] == "ok"
-        assert cell == {
-            "supported": True,
-            "target_horizon_hours": horizon,
-            "n": alone["n"],
-            "events": alone["events"],
-            "observed_event_rate": alone["observed_event_rate"],
-            "calibration_status": "withheld_small_cells",
-            "calibration": {},
-            "mean_predicted_probability": None,
-            "brier_score": None,
-            "auroc": None,
-            "auroc_status": "withheld_small_support",
-        }
 
 
 @pytest.mark.parametrize(
