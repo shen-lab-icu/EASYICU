@@ -107,7 +107,7 @@ def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
         (42000, "pc", True, [200, 200]),
         (30000, "n", False, [200]),
         (20000, "ps", False, [429, 429]),
-        (30000, "pcs/refund", True, [200, 429, 429]),
+        (30000, "pcs/refund", True, [200, 429, 200]),
         (30000, "pp/drop", False, [400, 429]),
         (30000, "pp/http", False, [503, 429]),
         (30000, "pp/truncated", False, [200, 429]),
@@ -178,10 +178,10 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
             dispatch(role)
         assert (statuses, gateway.model_requests) == (expected, len(delivered))
         limits = [json.loads(payload)["max_output_tokens"] for payload in delivered]
-        assert limits == [16384] * (len(expected) - expected.count(429))
+        assert limits == ([16384, 100] if outcome == "refund" else [16384] * (len(expected) - expected.count(429)))
         if outcome:
             reserved = len(delivered[0]) + 4096 + 64 + 16384
-            charged = {"refund": 200, "exceeded": 50000}.get(outcome, reserved)
+            charged = {"refund": 400, "exceeded": 50000}.get(outcome, reserved)
             assert gateway.budget.remaining == cap - charged
         overage = gateway.failure == "provider_usage_exceeded_reservation"
         assert overage is (outcome == "exceeded")

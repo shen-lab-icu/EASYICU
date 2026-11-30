@@ -1,10 +1,12 @@
 """Offline provider budget and continuation contract tests."""
 
+from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 from pathlib import Path
 import shutil
 import subprocess
+from threading import Event
 
 import pytest
 
@@ -45,7 +47,7 @@ def _gateway(engine, tmp_path, monkeypatch, usage, *, stop_handler=None):
     def forward(handler, _payload, selected, _index):
         event = {"type": "response.completed", "response": {"model": MODEL, "usage": usage}}
         line = f"data: {json.dumps(event)}\n".encode()
-        handler._stream_sse([line, line], selected)
+        handler._stream_sse([b'data: {"type":"response.created"}\n', line, line], selected)
 
     monkeypatch.setattr(engine._PiGatewayHandler, "_forward_codex", forward)
     return gateway
@@ -103,6 +105,64 @@ def test_uncached_turns_stop_and_host_can_raise_the_limit(engine, tmp_path, monk
         assert not gateway.continue_with_higher_budget(action)
         assert _post(gateway)[0] == 200
         assert gateway.budget.used == 1_020_000
+
+
+@pytest.mark.parametrize("first", [0, 1], ids=["success-first", "failure-first"])
+def test_overlapping_requests_settle_and_refresh_the_stop(engine, tmp_path, monkeypatch, first):
+    monkeypatch.setenv(LIMIT_ENV, "9000")
+    started = [Event(), Event()]
+    finish = [Event(), Event()]
+    bounds = [0, 0]
+    with _gateway(engine, tmp_path, monkeypatch, _usage(0, 1_000, 0, 10)) as gateway:
+        forward = engine._PiGatewayHandler._forward_codex
+
+        def overlap(handler, payload, selected, index):
+            if index < 2:
+                bounds[index] = len(payload) + 4096 + 50
+                started[index].set()
+                assert finish[index].wait(10)
+            if index == 1:
+                event = {"type": "response.completed", "response": {"model": MODEL}}
+                handler._stream_sse([f"data: {json.dumps(event)}\n".encode()], selected)
+            else:
+                forward(handler, payload, selected, index)
+
+        monkeypatch.setattr(engine._PiGatewayHandler, "_forward_codex", overlap)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            try:
+                requests = []
+                for index in range(2):
+                    requests.append(pool.submit(_post, gateway, instructions="short request", output=50))
+                    assert started[index].wait(10)
+                denied_output = 50 if first == 0 else 8_000
+                status, reply = _post(gateway, instructions="short request", output=denied_output)
+                assert status == 429
+                assert reply["stop"]["used"] == gateway.budget.billable == 0
+                assert gateway.budget.used == sum(bounds)
+                for index in (first, 1 - first):
+                    finish[index].set()
+                    assert requests[index].result(timeout=10)[0] == 200
+            finally:
+                for event in finish:
+                    event.set()
+
+        assert gateway.failure == "provider_usage_missing"
+        assert gateway.model_requests == 2
+        assert gateway.events.usage_events == 1
+        assert gateway.budget.used == bounds[1] + 110
+        assert gateway.budget.billable == 110
+        if first == 0:
+            assert gateway.budget.stop is None
+        else:
+            stop = gateway.budget.stop
+            assert stop["used"] == 110
+            assert all("110" in stop["message"][lang] for lang in ("zh", "en"))
+            assert gateway.continue_with_higher_budget(stop["continuation"])
+        assert _post(gateway, instructions="short request", output=50)[0] == 200
+        assert gateway.budget.stop is None
+        assert gateway.events.usage_events == 2
+        assert gateway.budget.used == bounds[1] + 220
+        assert gateway.budget.billable == 220
 
 
 def test_host_approval_retries_the_denied_call(engine, tmp_path, monkeypatch):

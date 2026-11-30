@@ -70,7 +70,7 @@ class ProviderBudget:
         family = re.match(r"gpt-[0-9]+(?=[.-]|$)", model.lower())
         self.weights = _CACHE_WEIGHTS.get((provider, family[0] if family else ""), _CACHE_WEIGHTS["unknown", ""])
         self._charged = 0
-        self._blocked: tuple[int, int] | None = None
+        self._denied_tokens: int | None = None
         self.usage = dict.fromkeys(ProviderUsage._fields, 0)
 
     @property
@@ -83,12 +83,13 @@ class ProviderBudget:
 
     @property
     def stop(self) -> ProviderBudgetStop | None:
-        if self._blocked is None:
+        if self._denied_tokens is None:
             return None
-        used, needed = self._blocked
-        proposed = min(_MAX_LIMIT, max(self.limit * 2, used + needed))
+        used = self.billable
+        required = self.used + self._denied_tokens
+        proposed = min(_MAX_LIMIT, max(self.limit * 2, required))
         continuation: BudgetContinuation | None = None
-        if proposed > self.limit and proposed >= used + needed:
+        if proposed > self.limit and proposed >= required:
             continuation = {"action": "continue_with_higher_budget", "proposed_limit": proposed}
         return {
             "reason_code": "provider_budget_exhausted",
@@ -107,7 +108,7 @@ class ProviderBudget:
                 or type(action.get("proposed_limit")) is not int or action != stop["continuation"]):
             return False
         self.limit = action["proposed_limit"]
-        self._blocked = None
+        self._denied_tokens = None
         return True
 
     def reserve(self, payload: bytes, output_tokens: int, *, frames: int = 0) -> int:
@@ -116,10 +117,10 @@ class ProviderBudget:
         if type(output_tokens) is not int or output_tokens <= 0 or type(frames) is not int or frames < 0:
             raise ValueError("invalid request token bound")
         tokens = len(payload) + 4096 + 64 * frames + output_tokens
-        if self._blocked is not None:
+        if self._denied_tokens is not None:
             return 0
         if tokens > self.remaining:
-            self._blocked = self.used, tokens
+            self._denied_tokens = tokens
             return 0
         self._charged += tokens * _SCALE
         return tokens
@@ -133,6 +134,9 @@ class ProviderBudget:
         self._charged += actual - reserved * _SCALE
         for field, count in usage._asdict().items():
             self.usage[field] += count
+        # A denial caused by an overlapping reservation can expire on settlement.
+        if self._denied_tokens is not None and self._denied_tokens <= self.remaining:
+            self._denied_tokens = None
         return sum(usage) <= reserved
 
     @property

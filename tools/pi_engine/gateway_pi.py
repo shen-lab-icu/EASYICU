@@ -356,16 +356,16 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             encoding="utf-8",
         )
 
-    def consume(self, event: dict[str, Any], reserved: int) -> None:
+    def consume(self, event: dict[str, Any], reserved: int) -> bool:
         if event.get("type") not in {"response.completed", "response.incomplete"}:
-            return
+            return True
         resp = event.get("response")
         if not isinstance(resp, dict) or resp.get("model") != self.model:
             self.failure = "resolved_model_mismatch"
-            return
+            return False
         if not isinstance(raw := resp.get("usage"), dict):
             self.failure = "provider_usage_missing"
-            return
+            return False
         try:
             components = ProviderUsage.from_response(raw, explicit=self.provider == "openai-codex")
             details = raw.get("output_tokens_details", {})
@@ -374,14 +374,16 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
                 raise ValueError("invalid reasoning token count")
         except ValueError:
             self.failure = "provider_usage_invalid"
-            return
+            return False
         usage = {"input_tokens": raw["input_tokens"], "output_tokens": components.output_tokens, "cached_input_tokens": components.cache_read_tokens, "reasoning_output_tokens": reasoning}
+        within_reservation = self.budget.settle(reserved, components)
         self.events.consume(json.dumps({"type": "provider.receipt", "model": self.model}))
         self.events.consume(json.dumps({"type": "turn.completed", "usage": usage}))
-        if not self.budget.settle(reserved, components):
+        if not within_reservation:
             self.failure = "provider_usage_exceeded_reservation"
         self.stamp("token_usage_record")
         self.audit(self.event_sink, {"type": "model.turn", "timestamp": self.utc_now(), "provider": self.provider, "model": self.model, "usage": usage | components._asdict()})
+        return within_reservation
 
 
 _LOGGED_ARGUMENT_TOOLS = ("pe_data_build_table", "pe_concepts_get", "pe_methods_")
@@ -607,8 +609,7 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
     def _stream_sse(self, lines: Iterable[bytes], selected: set[str]) -> None:
         self._send(200, "text/event-stream")
         for line in lines:
-            self._observe(line, selected)
-            if self.server.failure:
+            if not self._observe(line, selected):
                 break
             self.wfile.write(line)
             self.wfile.flush()
@@ -714,6 +715,14 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             error = {"code": stop["reason_code"], "type": "insufficient_quota", "message": stop["message"]["en"]}
             self._send(429, "application/json", json.dumps({"error": error, "stop": stop}).encode())
             return
+        try:
+            self._forward_model(request, payload, selected, index)
+        finally:
+            # Unverified requests keep their upfront charge but cannot settle later.
+            self.reserved = 0
+
+    def _forward_model(self, request: dict[str, Any], payload: bytes, selected: set[str], index: int) -> None:
+        gw = self.server
         if gw.stub:
             outputs = [i.get("output") for i in request.get("input", []) if isinstance(i, dict) and i.get("type") == "function_call_output"]
             if index > 0 and (index > len(gw.stub_rounds) or not outputs or not any(k in json.dumps(outputs[-1]) for k in ("status", "guard"))):
@@ -733,25 +742,26 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         else:
             self._forward_codex(payload, selected, index)
 
-    def _observe(self, line: bytes, selected: set[str]) -> None:
+    def _observe(self, line: bytes, selected: set[str]) -> bool:
         if not line.startswith(b"data: "):
-            return
+            return True
         try:
             event = strict_json(line[6:])
         except (ValueError, UnicodeError):
-            return
+            return True
         if not isinstance(event, dict):
-            return
+            return True
         kind = event.get("type")
         response = event.get("response")
         items = [event.get("item")] if kind in {"response.output_item.added", "response.output_item.done"} else (response.get("output", []) if isinstance(response, dict) and kind in {"response.completed", "response.incomplete"} else [])
         if not isinstance(items, list) or any(not approved_item(item, selected) for item in items):
             self.server.failure = "unexpected_provider_tool_call"
-            return
+            return False
         with self.server.lock:
             if self.reserved and kind in {"response.completed", "response.incomplete"}:
-                self.server.consume(event, self.reserved)
-                self.reserved = 0
+                reserved, self.reserved = self.reserved, 0
+                return self.server.consume(event, reserved)
+        return True
 
     def _forward_codex(self, payload: bytes, selected: set[str], index: int) -> None:
         gw = self.server
