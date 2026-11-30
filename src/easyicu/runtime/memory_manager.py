@@ -389,7 +389,7 @@ def get_available_memory_mb() -> float:
 # 每概念内存模型: (fixed_mb, marginal_mb_per_patient)
 # 内存消耗 ≈ fixed + marginal × num_patients
 #
-# 🔧 2026-05-11 重新校准（基于 MIMIC-IV 实测，data on /Volumes/新加卷）：
+# 🔧 2026-05-11 重新校准（基于 MIMIC-IV 实测）：
 #   分桶+DuckDB pushdown 让重概念的 peak 主要由"内部 hash join 工作集"决定，
 #   而不是患者数。轻概念的 peak 由 output DataFrame 行数决定 (~0.16 KB/row)。
 #
