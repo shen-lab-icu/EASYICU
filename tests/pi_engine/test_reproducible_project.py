@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import numpy as np
 import pandas as pd
 import pytest
+from pydantic import ValidationError
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
@@ -350,7 +351,13 @@ def test_project_replays_extension_on_its_bound_build(tmp_path, native):
     assert (project / "aggregate.json").is_file()
 
     args = recipe["calls"][-1][1]
-    args["params"]["model"]["time_column"] = CANARIES[-1]
+    model = args["params"]["model"]
+    model["time_column"] = None
+    with pytest.raises(ValidationError):
+        _preflight(recipe, ctx.config, "miiv")
+    model["time_column"] = CANARIES[-1]
+    with pytest.raises(Refusal, match="project_privacy_blocked"):
+        _preflight(recipe, ctx.config, "miiv")
     recipe_path.write_text(json.dumps(recipe))
     _expect_refusal(project, "project_privacy_blocked")
     assert not (project / "aggregate.json").exists()
