@@ -87,7 +87,10 @@ class SurvivalWorkflow(Reconciliation, _RiskSetSpec):
         return self
 
 
-SurvivalWorkflowParams = TableParams[SurvivalWorkflow]
+class SurvivalWorkflowParams(TableParams[SurvivalWorkflow]):
+    table_path: str = Field(description="Build journal key (build_table_key).")
+
+
 GROUPS = ("group_1", "group_2")
 
 

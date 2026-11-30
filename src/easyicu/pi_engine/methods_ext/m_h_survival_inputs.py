@@ -24,6 +24,7 @@ from ..guard import (
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_methods import _check_risk_set, _minimum
 from ..tools_w6_common import Column, Level, Spec, TableParams, rounded
+from ._survival_table_binding import resolve_build_table
 
 _TABLE_ENTITY = re.compile(
     r"(?:^|_)(?:patient|subject|(?:icu_?)?stay|hadm|person)(?:_|$)"
@@ -55,7 +56,8 @@ class Reconciliation(Spec):
         return self
 
 
-ReconciliationParams = TableParams[Reconciliation]
+class ReconciliationParams(TableParams[Reconciliation]):
+    table_path: str = Field(description="Build journal key (build_table_key).")
 
 
 class SurvivalMethodError(ValueError):
@@ -106,14 +108,14 @@ def _identifier_table_part(part):
 
 
 def read_survival_table(ctx, params, columns, *, risk_set=None):
-    path = Path(params.table_path)
+    path = Path(resolve_build_table(ctx, params.table_path))
     if (
         len(path.parts) < 2
         or path.parts[0] != "tables"
         or path.suffix != ".parquet"
         or not all(
             safe_file_part(part) and not _identifier_table_part(part)
-            for part in params.table_path.split("/")
+            for part in path.parts
         )
         or not safe_text(path.as_posix())
         or _time_val(path.as_posix())
@@ -147,7 +149,7 @@ def read_survival_table(ctx, params, columns, *, risk_set=None):
             if not isinstance(semantics, dict):
                 raise ValueError("Invalid table semantics.")
             frame = parquet.read(columns=columns).to_pandas(ignore_metadata=True)
-    return path.as_posix(), frame, semantics, origin
+    return params.table_path, frame, semantics, origin
 
 
 def numeric(series, *, allow_boolean=False):
