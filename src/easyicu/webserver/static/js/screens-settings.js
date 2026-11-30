@@ -85,6 +85,32 @@
   function extensionUi() { return window.EU_SETTINGS_EXTENSIONS || {}; }
   function personalSection() { return window.EU_SETTINGS_PERSONALIZATION ? window.EU_SETTINGS_PERSONALIZATION.section() : ''; }
   function piEngineSection() { return window.EU_SETTINGS_PI_ENGINE ? window.EU_SETTINGS_PI_ENGINE.section() : ''; }
+  function modelConnectionSection() {
+    const text = window.EU_FIRST_RUN_TEXT;
+    if (!text) return '';
+    return `<div class="card pad">${row(text('status'), '<span data-settings-model-status role="status">' + text('checking') + '</span>',
+      hostedInstance() ? '' : `<button class="btn sm" type="button" data-settings-model-change>${text('change')}</button>`)}</div>`;
+  }
+  async function readModelConnection(root) {
+    const status = root.querySelector('[data-settings-model-status]');
+    if (!status) return;
+    const text = window.EU_FIRST_RUN_TEXT, api = window.EU_API;
+    root.querySelector('[data-settings-model-change]')?.addEventListener('click', () => {
+      window.EasyICU.guidedPi.optional('shell')?.openModelConnection();
+      window.location.hash = '#guided';
+    });
+    const hosted = hostedInstance();
+    const [service, account] = await Promise.allSettled([
+      api?.loadPiCopilotStatus?.(), hosted ? null : api?.loadPiCopilotCodexStatus?.(),
+    ]);
+    const runtime = service.value?.runtime, config = runtime?.configuration || {}, auth = account.value?.auth;
+    const model = runtime?.status === 'ready' && (config.api_transport || runtime.api_transport) === 'openai-completions'
+      ? [config.provider || runtime.provider, config.model || runtime.model]
+      : (runtime?.shell_ready || runtime?.status === 'ready') && auth?.authentication_verified && auth.model_selection?.model
+        ? ['Codex', auth.model_selection.model] : [];
+    status.textContent = model.length ? [text('connected'), ...model].filter(Boolean).join(' · ')
+      : runtime ? text('disconnected') : text('unavailable');
+  }
 
   function row(t, d, ctl) {
     return `<div class="set-row"><div class="sr-main"><div class="sr-t">${t}</div><div class="sr-d">${d}</div></div><div class="sr-ctl">${ctl}</div></div>`;
@@ -592,6 +618,7 @@
         <p class="lead">${T('The administrator sets up the model and the data. Here you adjust your own display.', '模型和数据由管理员统一配置。这里只调整你自己的界面。')}</p>
       </div>
       ${settingsNotice ? `<div class="note ok mt-12" data-settings-notice><div class="ico">${icon('check', 14)}</div><div class="body"><div class="t">${T('Settings updated', '设置已更新')}</div><div class="d">${h(settingsNotice)}</div></div></div>` : ''}
+      ${modelConnectionSection()}
       ${languageSection()}
       ${accountSection()}
       ${aboutSection(true)}
@@ -646,6 +673,7 @@
       </div>
       ${settingsNotice ? `<div class="note ok mt-12" data-settings-notice><div class="ico">${icon('check', 14)}</div><div class="body"><div class="t">${T('Settings updated', '设置已更新')}</div><div class="d">${h(settingsNotice)}</div></div></div>` : ''}
 
+      ${modelConnectionSection()}
       ${rememberedKeysSection()}
       ${storageSection()}
 
@@ -678,6 +706,7 @@
       </div>`;
     },
     afterRender(root) {
+      void readModelConnection(root);
       const rerender = () => { if (typeof window.__euRender === 'function') window.__euRender(); };
       const setNotice = msg => { settingsNotice = msg || ''; rerender(); };
       if (!hostedInstance() && (S0().about || {}).deployment === 'desktop' && !settingsKeysLoading && Date.now() - settingsKeysReadAt > 3000 && window.EU_API?.loadRememberedProviderKeys) {

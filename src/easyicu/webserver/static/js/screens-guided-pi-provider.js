@@ -6,7 +6,7 @@
   'use strict';
 
   function connectionChoice(options) {
-    const { state, tr, esc } = options;
+    const { state, tr, esc, neutral } = options;
     const auth = state.codexAuth || {};
     const login = state.codexLogin || {};
     const models = Array.isArray(state.codexModels) ? state.codexModels : [];
@@ -21,10 +21,10 @@
           <h3 id="gpi-model-connection-title">${tr('Choose a connection', '选择连接方式')}</h3>
         </div>
         <div class="gpi-provider-choices" role="radiogroup" aria-label="${tr('Model connection', '模型连接')}">
-          <button type="button" role="radio" data-gpi-research-provider="codex" aria-checked="${selected === 'codex'}">
+          <button type="button" role="radio" data-gpi-research-provider="codex" aria-checked="${selected === 'codex'}" ${state.setupSaving ? 'disabled' : ''}>
             <span class="gpi-provider-radio"></span><strong>${tr('ChatGPT / Codex account', 'ChatGPT / Codex 账户')}</strong>
           </button>
-          <button type="button" role="radio" data-gpi-research-provider="api" aria-checked="${selected === 'api'}">
+          <button type="button" role="radio" data-gpi-research-provider="api" aria-checked="${selected === 'api'}" ${state.setupSaving ? 'disabled' : ''}>
             <span class="gpi-provider-radio"></span><strong>${tr('API connection', 'API 连接')}</strong>
           </button>
         </div>
@@ -32,7 +32,7 @@
           <div class="gpi-account-box ${accountReady ? 'ready' : ''}">
             ${accountReady ? `
               <div class="gpi-account-row"><span class="gpi-dot"></span><div><strong>${tr('Codex account connected', 'Codex 账户已连接')}</strong>${[auth.account_label, auth.plan_type].filter(Boolean).length ? `<span class="gpi-account-meta">${esc([auth.account_label, auth.plan_type].filter(Boolean).join(' · '))}</span>` : ''}</div><button class="gpi-link" type="button" data-gpi-codex-logout ${state.codexBusy ? 'disabled' : ''}>${tr('Sign out', '退出')}</button></div>
-              <label class="gpi-model-field"><span>${tr('Account model', '账户模型')}</span><select data-gpi-codex-model ${state.codexBusy ? 'disabled' : ''}>${models.map(row => `<option value="${esc(row.id)}" ${row.id === model ? 'selected' : ''} ${row.conversation_supported === false ? 'disabled' : ''}>${esc(row.label || row.id)}${state.codexRecommended && row.id === state.codexRecommended ? tr(' · recommended', ' · 推荐') : (row.is_default && !state.codexRecommended ? tr(' · default', ' · 默认') : '')}${row.conversation_supported === false ? tr(' · not yet available in EasyICU', ' · EasyICU 暂不支持') : ''}</option>`).join('')}</select>${state.codexRecommendationReason === 'model_recommendation_no_callable_candidate' ? `<small class="gpi-field-hint">${tr('No callable model was found in the recommended tier. Choose a model manually.', '推荐档位里没有可调用的模型，请手动选择模型。')}</small>` : (state.codexRecommendationReason === 'model_recommendation_catalog_unavailable' ? `<small class="gpi-field-hint">${tr('Could not refresh models. Your current selection was kept.', '无法刷新模型列表，已保留当前选择。')}</small>` : '')}</label>
+              <label class="gpi-model-field"><span>${tr('Account model', '账户模型')}</span><select data-gpi-codex-model ${state.codexBusy || state.setupSaving ? 'disabled' : ''}>${(neutral ? usable.slice().sort((a, b) => a.id.localeCompare(b.id)) : models).map(row => `<option value="${esc(row.id)}" ${row.id === model ? 'selected' : ''} ${row.conversation_supported === false ? 'disabled' : ''}>${esc(row.label || row.id)}${!neutral && state.codexRecommended && row.id === state.codexRecommended ? tr(' · recommended', ' · 推荐') : ''}</option>`).join('')}</select></label>
               ${models.length ? '' : `<button class="btn sm" type="button" data-gpi-codex-models>${tr('Load available models', '读取可用模型')}</button>`}
             ` : `
               <div class="gpi-account-row"><span class="gpi-dot waiting"></span><strong>${pending ? tr('Complete sign-in in the OpenAI window', '请在 OpenAI 窗口完成登录') : tr('Connect your ChatGPT account', '连接你的 ChatGPT 账户')}</strong></div>
@@ -60,7 +60,7 @@
     doubao: { label: 'Doubao (Volcengine Ark)', zh: '豆包（火山方舟）', provider: 'volcengine-ark', base_url: 'https://ark.cn-beijing.volces.com/api/v3', api_transport: 'openai-completions', group: 'cn' },
     siliconflow: { label: 'SiliconFlow', zh: '硅基流动', provider: 'siliconflow', base_url: 'https://api.siliconflow.cn/v1', api_transport: 'openai-completions', group: 'cn' },
     minimax: { label: 'MiniMax', provider: 'minimax', base_url: 'https://api.minimaxi.com/v1', api_transport: 'openai-completions', group: 'cn' },
-    openai: { label: 'OpenAI API', provider: 'openai', base_url: 'https://api.openai.com/v1', api_transport: 'openai-responses', group: 'intl' },
+    openai: { label: 'OpenAI API', provider: 'openai', base_url: 'https://api.openai.com/v1', api_transport: 'openai-completions', group: 'intl' },
     anthropic: { label: 'Anthropic / Claude API', provider: 'anthropic', base_url: 'https://api.anthropic.com/v1', api_transport: 'anthropic-messages', group: 'intl' },
     google: { label: 'Google Gemini API', provider: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta', api_transport: 'google-generative-ai', group: 'intl' },
     // OpenRouter also signs in with its own account (OAuth PKCE); the key
@@ -137,7 +137,7 @@
     const selected = catalog.models.includes(values.model) ? values.model : catalog.recommended;
     return `
         <div class="gpi-setup-grid gpi-api-model-step">
-          <label class="wide"><span>${tr('Model', '模型')}</span><select name="model" required>${selected ? '' : `<option value="" selected disabled>${tr('Choose a model', '选择模型')}</option>`}${catalog.models.map(model => option(model, selected, model === catalog.recommended ? model + tr(' · recommended', ' · 推荐') : model)).join('')}</select><small class="gpi-field-hint">${tr(`${catalog.models.length} models reported by this service`, `该服务返回了 ${catalog.models.length} 个模型`)}</small></label>
+          <label class="wide"><span>${tr('Model', '模型')}</span><select name="model" required>${selected ? '' : `<option value="" selected disabled>${tr('Choose a model', '选择模型')}</option>`}${catalog.models.map(model => option(model, selected, !options.neutral && model === catalog.recommended ? model + tr(' · recommended', ' · 推荐') : model)).join('')}</select><small class="gpi-field-hint">${tr(`${catalog.models.length} models reported by this service`, `该服务返回了 ${catalog.models.length} 个模型`)}</small></label>
         </div>`;
   }
 
@@ -186,7 +186,7 @@
         <div class="gpi-connection-notice">${tr('Connecting uses this credential to read the service’s model list. After saving, conversation text and files you choose may be sent to this service.', '连接时会用这个凭据读取该服务的模型列表。保存后，对话内容和你选择的文件可能发送至该服务。')}</div>
         <button class="btn ${options.connectionConfigured ? '' : 'primary'} gpi-provider-submit" type="submit" ${busy || options.staticPreview ? 'disabled' : ''}>${submitLabel}</button>
         ${catalog && !busy ? `<button class="gpi-link gpi-provider-rediscover" type="button" data-gpi-provider-rediscover>${tr('List models again', '重新读取模型')}</button>` : ''}
-        ${!options.staticPreview && config.connection_verified === true && values.api_transport !== 'openai-completions' ? `<div class="gpi-config-note warn"><span class="gpi-dot"></span>${tr('Use the OpenAI Chat Completions protocol for full research assistance.', '完整研究协助需要 OpenAI Chat Completions 兼容协议。')}</div>` : ''}
+        ${!options.neutral && !options.staticPreview && config.connection_verified === true && values.api_transport !== 'openai-completions' ? `<div class="gpi-config-note warn"><span class="gpi-dot"></span>${tr('Use the OpenAI Chat Completions protocol for full research assistance.', '完整研究协助需要 OpenAI Chat Completions 兼容协议。')}</div>` : ''}
       </form>`;
   }
 
@@ -195,7 +195,7 @@
   function renderConnectionBody(options) {
     const { state, tr, esc } = options;
     return `
-      ${connectionChoice({ state, tr, esc })}
+      ${connectionChoice(options)}
       ${state.researchProvider === 'api' ? apiConnectionForm(options) : ''}
       ${state.error ? `<div class="gpi-error inline">${esc(state.error)}</div>` : ''}`;
   }

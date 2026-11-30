@@ -2074,6 +2074,12 @@
     bindSourceToCopilot,
     syncToCopilot: syncExtractionToCopilot,
     handoffReceipt: extractionHandoffReceipt,
+    openLocalFolder(path) {
+      if (!this.beginSourceBinding()) return false;
+      exPath = path;
+      startScan(null);
+      return true;
+    },
     applyExtractionScope(scope) {
       if (extractionTaskRunning()) return false;
       if (scope === 'all_supported') {

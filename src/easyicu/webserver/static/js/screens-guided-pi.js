@@ -83,7 +83,7 @@
   }
   function connectionReady() {
     return state.researchProvider === 'codex'
-      ? connectionConfigured() && shellReady()
+      ? connectionConfigured() && shellReady() && state.codexProbeFailedModel !== state.researchModel
       : apiResearchReady();
   }
   function projectId() { return String((state.project && state.project.id) || '').trim(); }
@@ -207,8 +207,21 @@
   } = PROVIDER_CONTROL;
   // 遇到问题: a reference the administrator can look up (ids only).
   const HELP = MODULES.require('help').create({ tr, esc, context: () => ({ projectId: projectId(), sessionId: state.session && state.session.session_id, runId: state.latestRun && state.latestRun.run_id, jobId: state.childJobId || state.jobId }) });
+  const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
+  const FIRST_RUN = MODULES.optional('firstRun')?.create({
+    state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
+    async fillQuestion(text) {
+      if (!projectId()) state.firstQuestionDraft = text;
+      else {
+        if (!state.session) await createSession();
+        state.draft = text;
+      }
+      render();
+      state.host?.querySelector('[data-gpi-first-question], [data-gpi-input]')?.focus();
+    },
+  });
   const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
-    body: () => MODULES.require('provider').renderConnectionBody(setupOptions()) });
+    wizard: FIRST_RUN, body: connectionBody });
   const RUN_OUTCOME = MODULES.require('runOutcome').create({
     tr, esc, iconHtml, resourceButton, api, projectId, host: () => state.host, session: () => state.session,
     canPreview: () => Boolean(state.session) && !state.busy && !state.childJobId && !sessionIsStale(),
@@ -636,8 +649,9 @@
     // A menu the researcher has open (layout, more, composer) survives the
     // repaint that every progress event of a running job triggers.
     const menus = window.EU_POPOVER_MENUS;
-    if (menus && menus.keepOpen) menus.keepOpen(state.host, () => { state.host.innerHTML = markup; });
-    else state.host.innerHTML = markup;
+    const wizard = !restoring && state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
+    if (menus && menus.keepOpen) menus.keepOpen(state.host, () => { state.host.innerHTML = markup + wizard; });
+    else state.host.innerHTML = markup + wizard;
     EVENTS.restoreComposer(); PROVIDER_CONTROL.restoreForm(state.host);
     const preview = MODULES.optional('preview');
     if (preview && preview.setWorkflowContext) {
@@ -704,7 +718,7 @@
         try { await prepareProject(); }
         catch (error) { state.error = errorText(error); }
       }
-      if (!connectionReady() && !state.connectionDeferred) state.showSetup = true;
+      if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;
     } catch (error) {
       state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
       state.error = errorText(error);
@@ -1119,6 +1133,7 @@
     if (!queued || Date.now() - queued.at > FIRST_QUESTION_MS || projectId() !== expectedId) return;
     await startEntry({ pendingQuestion: queued.text });
     if (projectId() !== expectedId || !state.session) return;
+    state.firstQuestionDraft = null;
     state.draft = queued.text;
     render();
     await sendMessage();
@@ -1746,6 +1761,10 @@
     // seeding before it completed made Open from Skill Hub silently disappear.
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
+    host.addEventListener('click', event => FIRST_RUN?.handleClick(event));
+    host.addEventListener('input', event => {
+      if (event.target.matches('[data-gpi-first-question]')) state.firstQuestionDraft = event.target.value;
+    });
     // Plans to review and finished runs, marked on their rows (owner: attention).
     const attention = MODULES.optional('attention');
     if (attention) attention.bind({
@@ -1757,6 +1776,10 @@
       : Promise.resolve(null);
     // Capabilities first: the status read needs to know a hosted instance.
     state.startupPromise = capabilitiesReady.then(() => loadStatus()).then(async () => {
+      if (FIRST_RUN && !isStaticPreview() && !MODULES.optional('hosted')?.active()) {
+        const registry = await api().hydrateWorkspaceRegistry().catch(() => null);
+        if (state.host === host) FIRST_RUN.open(registry);
+      }
       if (state.host) render(true);
       // Get Started's workflow demo asks once for the read-only replay (screens-help.js).
       let helpDemo = false;
@@ -1802,6 +1825,8 @@
     startEntry,
     bindProject,
     queueFirstQuestion,
+    requireModel: resume => CONNECT.ask('send_message', resume),
+    openModelConnection: () => CONNECT.ask('manual', null, true),
     isActive,
     rebind,
     notifyExtractionHandoff,

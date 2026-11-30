@@ -227,6 +227,35 @@
     return '<span class="term" tabindex="0" data-tip="' + tip + '">' + label + '</span>';
   };
 
+  const firstRun = {
+    model: ['Connect a model', '连接模型'],
+    modelHint: ['Sign in with your OpenAI account or enter an API key. EasyICU sends a short test prompt to check the connection.', '登录 OpenAI 账户或输入 API 密钥。EasyICU 会发送一条简短的测试消息来检查连接。'],
+    modelError: ['The model check failed. Check the connection and try again.', '模型检查失败。请检查连接后重试。'],
+    verify: ['Verify and continue', '验证并继续'],
+    verifying: ['Checking model…', '正在检查模型…'],
+    data: ['Choose data', '选择数据'],
+    demo: ['Download an official demo', '下载官方演示数据'],
+    destination: ['Download and prepare the official demo in this folder?', '在此文件夹中下载并准备官方演示数据？'],
+    folder: ['Use my own MIMIC-IV / eICU folder', '使用自己的 MIMIC-IV / eICU 文件夹'],
+    validate: ['Validate folder', '验证文件夹'],
+    working: ['Validating or preparing data…', '正在验证或准备数据…'],
+    dataReady: ['Data validated and registered.', '数据已验证并登记。'],
+    dataError: ['Data setup could not finish. Check the folder or download location and try again.', '数据设置未完成。请检查文件夹或下载位置后重试。'],
+    raw: ['Database folder detected. Prepare an EasyICU export before registering it.', '已识别数据库文件夹。请先准备 EasyICU 导出，再进行登记。'],
+    extract: ['Open Data Extraction', '打开数据提取'],
+    examples: ['Try an example question', '试用示例问题'],
+    exampleHint: ['Choose a question to fill the composer.', '选择一个问题填入输入框。'],
+    skip: ['Skip setup', '跳过设置'],
+    finish: ['Finish', '完成'],
+    status: ['Model connection', '模型连接'],
+    checking: ['Reading connection status…', '正在读取连接状态…'],
+    connected: ['Connected', '已连接'],
+    disconnected: ['No model connected', '未连接模型'],
+    change: ['Sign in again or change model', '重新登录或更换模型'],
+    unavailable: ['Connection status could not be read.', '无法读取连接状态。'],
+  };
+  window.EU_FIRST_RUN_TEXT = key => window.t(...firstRun[key]);
+
   /* ---- study depth / goal: where the study STOPS (mirrors copilot DEPTH axis) ---- */
   try { window.EU_GOAL = localStorage.getItem('easyicu_goal') || 'full'; } catch (e) { window.EU_GOAL = 'full'; }
   window.goalPhase = function () { return { extract: 1, review: 2, full: 3 }[window.EU_GOAL] || 3; };

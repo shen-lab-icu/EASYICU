@@ -681,3 +681,52 @@ def test_model_discovery_requires_a_configured_connection(tmp_path: Path) -> Non
         store.discover_models(verifier=_catalog_transport(["anything"], []))
 
     assert caught.value.code == "pi_provider_connection_not_configured"
+
+
+def test_first_run_provider_http_responses_and_probe_keep_the_key_private(tmp_path, monkeypatch, caplog):
+    from fastapi.testclient import TestClient
+
+    from easyicu.webserver import settings
+    from easyicu.webserver.app import app
+    from easyicu.webserver.pi_copilot import provider_config
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+    from easyicu.webserver.routes import pi_copilot
+    from tests.webserver.copilot.pi_copilot_contract_fixtures import FakeCredentialBackend, FakeGateway
+
+    monkeypatch.setattr(settings, "_CONFIG_PATH", tmp_path / "settings.json")
+    store = PiProviderConfigStore(
+        config_path=tmp_path / "provider.env", receipt_path=tmp_path / "receipt.json",
+        credential_backend=FakeCredentialBackend(),
+    )
+    service = PiCopilotService(
+        store_path=tmp_path / "sessions.json", gateway=FakeGateway(), provider_store=store,
+    )
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    wire = []
+
+    def verify(method, url, headers, body, timeout):
+        if method == "POST":
+            wire.append(body)
+        return _models_ok(method, url, headers, body, timeout)
+
+    monkeypatch.setattr(provider_config, "_default_verification_transport", verify)
+    monkeypatch.setenv("EASYICU_OPENAI_AUTH_HEADER", "x-api-key")
+    client = TestClient(app)
+    url = "/api/copilot/pi/provider-config"
+    secret = "test-private-key"
+    fields = {"api_key": secret, "model": "gpt5.6 luna", "enable_ai": True}
+
+    for invalid in ({**fields, "extra": True}, {**fields, "enable_ai": False}):
+        response = client.post(url, json=invalid)
+        assert response.status_code >= 400
+        assert secret not in response.text
+    assert not wire
+    saved = client.post(url, json=fields)
+    assert saved.status_code == 200
+    assert saved.json()["configuration"]["inference_verified"] is True
+    assert wire == [{
+        "model": "gpt5.6 luna", "messages": [{"role": "user", "content": provider_config.PROBE_PROMPT}],
+        "max_tokens": 8, "stream": False,
+    }]
+    for text in (saved.text, client.get("/api/copilot/pi/status").text, caplog.text, store.receipt_path.read_text()):
+        assert secret not in text

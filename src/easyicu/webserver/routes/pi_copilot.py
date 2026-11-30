@@ -1061,6 +1061,22 @@ def post_pi_copilot_codex_model(body: PiProviderModelRequest, request: Request) 
         _raise_codex_http(exc)
 
 
+def post_pi_copilot_codex_verify(body: PiProviderModelRequest, request: Request) -> dict:
+    try:
+        codex_account_sessions.verify_selected_model(request, body.model)
+    except codex_account_sessions.CodexAccountSessionError as exc:
+        _raise_codex_http(exc)
+    return {"ok": True}
+
+
+router.add_api_route(
+    "/api/copilot/pi/research-provider/codex/verify",
+    post_pi_copilot_codex_verify,
+    methods=["POST"],
+    route_class_override=_PrivateProviderModelsRoute,
+)
+
+
 @router.get("/api/copilot/pi/research-provider/api/models")
 def get_pi_copilot_api_models() -> dict:
     try:

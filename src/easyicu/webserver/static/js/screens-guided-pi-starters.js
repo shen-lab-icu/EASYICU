@@ -335,5 +335,5 @@
   }
 
   function exampleQuestion(id, tr) { return exampleQuestions(tr).find(row => row.id === id) || null; }
-  window.EasyICU.guidedPi.declare('starters', { render, filter, actionFromEvent, actionFromDiscoveryChoice, exampleQuestion });
+  window.EasyICU.guidedPi.declare('starters', { render, filter, actionFromEvent, actionFromDiscoveryChoice, exampleQuestion, exampleQuestions });
 })();

@@ -1072,6 +1072,7 @@
   window.EU_API.discoverPiCopilotProviderModels = discoverPiCopilotProviderModels;
   window.EU_API.startPiCopilotOpenRouterLogin = startPiCopilotOpenRouterLogin;
   window.EU_API.loadPiCopilotCodexStatus = loadPiCopilotCodexStatus;
+  window.EU_API.verifyPiCopilotCodexModel = model => postJSON('/api/copilot/pi/research-provider/codex/verify', { model });
   window.EU_API.startPiCopilotCodexLogin = startPiCopilotCodexLogin;
   window.EU_API.cancelPiCopilotCodexLogin = cancelPiCopilotCodexLogin;
   window.EU_API.logoutPiCopilotCodex = logoutPiCopilotCodex;

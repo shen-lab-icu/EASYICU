@@ -840,6 +840,17 @@ def validated_model_for_request(
         return _validated_model(managed, selection.model or "", conversation=True, rows=rows)
 
 
+def verify_selected_model(request: Request, model: str) -> None:
+    coordinates = _coordinates(_request_token(request), create=False)
+    managed = _runtime_for(coordinates)
+    with managed.lock:
+        if not _status_for_managed(managed).get("authentication_verified"):
+            raise CodexAccountSessionError("codex_auth_login_required")
+        selected = _validated_model(managed, model, conversation=True)
+        if not _probe_account_model(managed, coordinates.runtime_cwd, selected):
+            raise CodexAccountSessionError("codex_auth_model_probe_failed")
+
+
 def status_for_coordinates(coordinates: CodexSessionCoordinates) -> dict[str, Any]:
     """Internal status variant used after the response cookie is created."""
 
