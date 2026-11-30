@@ -35,7 +35,8 @@ def test_replication_uses_selected_estimate_provenance(
                     window=owner["window"],
                     aggregation=owner["aggregation"],
                     owner=owner,
-                )
+                ),
+                definition_record(spec["outcome"]["key"], args["population"]),
             ]
         return result
 

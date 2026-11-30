@@ -3,7 +3,7 @@
 import json
 from stat import S_IMODE
 
-from easyicu.pi_engine import cancel, receipts, registry, tools_replication
+from easyicu.pi_engine import cancel, receipts, registry, tools_data, tools_replication
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.workspace import EngineWorkspace, run_directories
 from easyicu.webserver.pi_copilot.service import PiCopilotService
@@ -72,6 +72,8 @@ def test_replication_build_leaves_primary_private_flow_unchanged(tmp_path, monke
         n=30, estimate=1.5, ci_low=1.2, ci_high=2.0, measure="OR"
     )
     locations = []
+    evidence = {"path": f"tables/{NAME}.parquet", "definitions": [tools_data.definition_record(NAME, {})]}
+    monkeypatch.setattr(tools_replication, "read_builder_definitions", lambda _: [evidence])
     monkeypatch.setattr(
         tools_replication, "bind_demo_source", lambda _: {"database": "fixture"}
     )
@@ -106,7 +108,7 @@ def test_replication_build_leaves_primary_private_flow_unchanged(tmp_path, monke
         locations.append((target.workspace, target.private_dir))
         return {
             "status": "ok",
-            "data": {"path": f"tables/{NAME}.parquet", "n_rows": 30},
+            "data": evidence | {"n_rows": 30},
         }
 
     monkeypatch.setattr(registry, "dispatch", dispatch)

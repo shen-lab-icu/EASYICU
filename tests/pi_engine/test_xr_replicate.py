@@ -50,7 +50,7 @@ def run(tmp_path, monkeypatch):
     def build(params, target):
         db = target.source["database"]
         calls.append((TABLE, db, params.model_dump(mode="json", exclude_unset=True)))
-        defs = [tools_data.definition_record(c.key, {"adult": True}, owner={"absence": "as_recorded"}) for c in params.concepts]
+        defs = [tools_data.definition_record(c.key, {"adult": True}) for c in params.concepts]
         return ToolResult(status="ok", summary="Synthetic table built.", files=[f"tables/{params.name}.parquet"], data={
             "path": f"tables/{params.name}.parquet",
             "n_rows": 7 if db == "source_e" else 43,

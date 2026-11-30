@@ -16,8 +16,6 @@ _RATIOS = {"or", "hr", "rr", "irr", "odds_ratio", "hazard_ratio", "risk_ratio", 
 _DIFFERENCES = {"coefficient", "rd", "risk_difference", "mean_difference"}
 _DIFF_RE = r"^(?:definitions|units|absence_semantics|rule_elements|missing_components|window)_mismatch$"
 _DEF_DIFF = Annotated[str, Field(pattern=_DIFF_RE)]
-_REASON_RE = r"^(?:no_verified_source|registered_mapping_missing|concept_producer_unavailable|guard_blocked|table_build_failed|small_cell|table_receipt_mismatch|primary_definitions_unavailable|absence_semantics_mismatch|evidence_unavailable|frozen_aggregation_mismatch|frozen_definition_mismatch|method_failed|estimate_unavailable)$"
-_REASON = Annotated[str, Field(pattern=_REASON_RE)]
 
 class _Effect(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -47,7 +45,7 @@ class _Effect(BaseModel):
 class _DatabaseResult(BaseModel):
     model_config = ConfigDict(extra="forbid")
     status: Literal["replicated_estimate", "not_estimable", "concept_unavailable", "source_unavailable"]
-    reason: _REASON | None = None
+    reason: str | None = None
     n: int | None = None
     estimate: FiniteFloat | None = None
     ci_low: FiniteFloat | None = None
@@ -62,10 +60,9 @@ class _DatabaseResult(BaseModel):
     @model_validator(mode="after")
     def supported_effect(self) -> _DatabaseResult:
         fields = self.model_dump(include=set(_Effect.model_fields))
-        diffs = {x for r in self.definition_differences.values() for x in r}
         if self.status == "replicated_estimate":
-            if self.reason or "absence_semantics_mismatch" in diffs:
-                raise ValueError("Incompatible estimate cannot be replicated.")
+            if self.reason in {"absence_semantics_mismatch", "evidence_unavailable"}:
+                raise ValueError("Refused replication cannot carry an estimate.")
             _Effect.model_validate(fields)
         elif not self.reason or any(value is not None for value in fields.values()):
             raise ValueError("Unavailable estimates require a reason and suppressed effect fields.")

@@ -27,7 +27,8 @@ def engine(tmp_path, monkeypatch):
     def build(params, _ctx):
         state["calls"].append(("build", params.model_dump(mode="json")))
         path = f"tables/{params.name}.parquet"
-        definitions = [tools_data.definition_record(c.key, params.population.model_dump(mode="json")) for c in params.concepts]
+        columns = [*params.concepts, *params.outcome_columns()]
+        definitions = [tools_data.definition_record(c.key, params.population.model_dump(mode="json")) for c in columns]
         return ToolResult(status="ok", summary="Synthetic table built.", files=[path],
                           data={"path": path, "n_rows": 40, "columns": {}, "cohort_flow": {}, **({"definitions": definitions} if definitions else {})})
 

@@ -23,7 +23,7 @@ from .contracts import ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import latest_protocol
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
-from .replication_absence import check_absence_semantics
+from .replication_absence import absence_issue
 from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
 from .workspace import atomic_write
 
@@ -168,7 +168,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             return _DatabaseResult(status="not_estimable", reason="guard_blocked" if built["guard"] == "blocked"
                                    else "table_build_failed", concept_gaps=gaps)
         slots = [ConceptColumn(**c) for c in columns if isinstance(c, dict)]
-        keys.extend(_output_names(slots))
+        names = _output_names(slots) + [c for c in columns if isinstance(c, str)]
+        keys.extend(names)
         for key, meta in built["data"].get("columns", {}).items():
             if key in keys and meta.get("non_missing") in {None, f"<{ctx.config.min_cell}"}:
                 gaps[key] = "missing_is_unknown"
@@ -181,16 +182,16 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         cutoff = call.get("builder_definition_count")
         base = [b for b in read_builder_definitions(ctx)[:cutoff] if b.get("path") == p]
         pinned = base[-1] if base and (cutoff is not None or len(base) == 1) else None
-        left = definition_digests(pinned, cross_db=True)
-        diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
         spec = latest_protocol(ctx, p, call)
         bound = call.get("idea_id") or call.get("spec_hash")
-        if (spec or bound) and (spec is None or not left):
+        if (spec or bound) and (spec is None or pinned is None and len(base) > 1):
             return _DatabaseResult(
                 status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
             )
-        if issue := check_absence_semantics(pinned, built["data"], diffs):
+        if issue := absence_issue(pinned, built["data"], names):
             return _DatabaseResult(status="not_estimable", concept_gaps=gaps, **issue)
+        left = definition_digests(pinned, cross_db=True)
+        diffs = diff_definitions(left, built["data"], cross_db=True)
         if spec:
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             primary_records = {r["key"]: r for r in (pinned or {}).get("definitions", ())}
