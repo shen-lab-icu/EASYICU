@@ -367,6 +367,28 @@ def _has_glob(path: Path, pattern: str) -> bool:
         return False
 
 
+def setup_data_candidates() -> Dict[str, Any]:
+    """Check immediate children of the home folders named in setup."""
+    home = Path.home().resolve()
+    candidates = []
+    for root in (home, home / "Data", home / "Documents", home / "Downloads"):
+        for path in sorted(root.glob("*")) if not root.is_symlink() else ():
+            if path.name.startswith(".") or path.is_symlink() or not _safe_dir(path):
+                continue
+            tables = {
+                entry.name.casefold().split(".", 1)[0]
+                for folder in (path, path / "icu", path / "hosp")
+                if not folder.is_symlink()
+                for entry in folder.glob("*")
+                if entry.name.casefold().endswith((".csv", ".csv.gz", ".parquet"))
+                and not entry.is_symlink() and entry.is_file()
+            }
+            matches = [db for db, signature in _CORE_TABLES.items() if db != "miii" and tables.issuperset(signature)]
+            if len(matches) == 1:
+                candidates.append({"path": str(path), "db": _database_label(matches[0])})
+    return {"candidates": candidates}
+
+
 def _detect_database(path: Path) -> str:
     """Map the canonical schema-first identity to Web surface aliases."""
     from easyicu.databases.detection import (

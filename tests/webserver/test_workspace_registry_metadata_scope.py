@@ -27,3 +27,27 @@ def test_registry_registered_and_autodiscovered_typed_exports_do_not_open_tables
     assert rows[str(discovered)]['ok'] is True
     assert rows[str(registered)]['file_count'] == 2
     assert rows[str(discovered)]['file_count'] == 2
+
+
+def test_legacy_export_discovery_requires_opt_in_and_state_exports_require_registration(tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path))
+    monkeypatch.setattr(sources, "_CONFIG_PATH", tmp_path / "registry.json")
+    monkeypatch.setattr(sources.settings_store, "_CONFIG_PATH", tmp_path / "settings.json")
+    legacy, conventional, state_export = (tmp_path / name for name in (
+        "easyicu_export/legacy", "easyicu/exports/conventional", ".easyicu/exports/state-export",
+    ))
+    for path in (legacy, conventional, state_export):
+        path.parent.mkdir(parents=True)
+        typed_export(path)
+    (legacy.parent / "linked-state-export").symlink_to(state_export, target_is_directory=True)
+    client = TestClient(app)
+
+    def paths():
+        return {row["path"] for row in client.get("/api/workspaces/registry").json()["sources"]}
+
+    assert paths() == set()
+    response = client.post("/api/settings", json={"discover_legacy_exports": True, "export_dir": str(state_export.parent)})
+    assert response.status_code == 200
+    assert paths() == {str(legacy), str(conventional)}
+    assert client.post("/api/workspaces/register", json={"path": str(state_export)}).json()["ok"]
+    assert str(state_export) in paths()

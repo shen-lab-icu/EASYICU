@@ -1002,6 +1002,7 @@
   window.EU_API.listDir = listDir;
   window.EU_API.createDir = createDir;
   window.EU_API.scanPath = scanPath;
+  window.EU_API.scanSetupFolders = () => postJSON('/api/data/setup-candidates', {});
   window.EU_API.loadExtractionFilterOptions = loadExtractionFilterOptions;
   window.EU_API.previewExtractionFilters = previewExtractionFilters;
   window.EU_API.startExtractionJob = startExtractionJob;

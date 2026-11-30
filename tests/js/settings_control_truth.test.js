@@ -8,7 +8,7 @@ const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 
 function settings() {
   const tabs = {};
-  const window = { EU_LANG: 'zh', SCREENS: {}, EU_SETTINGS: {}, EU_CAPABILITIES: { capabilities: {
+  const window = { EU_FIRST_RUN_TEXT: key => key, EU_LANG: 'zh', SCREENS: {}, EU_SETTINGS: {}, EU_CAPABILITIES: { capabilities: {
     mcp_tools: { allowed_tools: [], blocked_tools: [] }, tool_audit: { event_count: 10 },
   } }, EU_DATABASE_NAMES: { keys: () => [], name: x => x } };
   const context = vm.createContext({ window, t: (_en, zh) => zh, icon: () => '', location: {}, document: {} });

@@ -6,7 +6,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException
 
-from easyicu.webserver import dataio
+from easyicu.webserver import dataio, hosted
 
 router = APIRouter()
 
@@ -30,6 +30,13 @@ def fs_mkdir(body: Dict[str, Any]) -> dict:
 def data_scan(body: Dict[str, Any]) -> dict:
     """Inspect a folder: detect database, layout, and extraction readiness."""
     return dataio.scan_path(str(body.get("path", "")), body.get("source"))
+
+
+@router.post("/api/data/setup-candidates")
+def data_setup_candidates() -> dict:
+    if hosted.is_hosted():
+        raise HTTPException(status_code=403, detail="local_setup_only")
+    return dataio.setup_data_candidates()
 
 
 @router.post("/api/workspace/summary")

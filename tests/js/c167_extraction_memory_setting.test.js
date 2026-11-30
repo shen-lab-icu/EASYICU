@@ -11,6 +11,7 @@ test('advanced extraction settings show the detected default and confirm above-l
   let allow = false;
   const window = {
     EU_LANG: 'en',
+    EU_FIRST_RUN_TEXT: key => key,
     SCREENS: {},
     EU_SETTINGS: { extraction_memory_budget_default: { budget_mb: 9216, source: 'detected_default', limit_mb: 12288 } },
     EU_DATABASE_NAMES: { keys: () => [], name: name => name },

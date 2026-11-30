@@ -71,7 +71,7 @@ def source_paths(source: DemoSourceSpec) -> DemoSourcePaths:
     """Compile all private paths for one immutable allowlist entry."""
 
     root = cache_root() / source.id
-    if not os.getenv(CACHE_ENV) and not hosted.is_hosted():
+    if not os.getenv(CACHE_ENV) and not hosted.is_hosted() and storage_locations.data_directory_confirmed():
         # Completed and resumable older locations retain their markers and
         # coordinates. An unrecognised folder is never adopted as a cache.
         candidates = tuple(_paths_at(parent / source.id, source) for parent in (

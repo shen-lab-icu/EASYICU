@@ -54,8 +54,8 @@ async function exercise(browser, lang) {
   await context.route(api('data/scan'), route => {
     scans++;
     const next = route.request().postDataJSON().path;
-    const db_key = next === '/wrong-db' ? 'hirid' : 'eicu';
-    return route.fulfill({ json: { ok: true, path: source.path, db_key, source: next === '/raw' ? 'raw' : 'module' } });
+    if (next === '/wrong-db') return route.fulfill({ json: { ok: false, db_key: 'unknown' } });
+    return route.fulfill({ json: { ok: true, path: next, db_key: 'eicu', source: next === '/raw' ? 'raw' : 'module' } });
   });
   await context.route(api('workspaces/register'), route => {
     assert.equal(route.request().postDataJSON().path, source.path);
@@ -89,11 +89,17 @@ async function exercise(browser, lang) {
   await steps(1).waitFor();
   assert.match(await steps(1).innerText(), lang === 'zh' ? /连接模型/ : /Connect a model/);
   await shot(1);
-  await button('skip').click();
-  await steps(1).waitFor({ state: 'hidden' });
+  await button('skip-model').click();
+  for (const n of [2, 3, 4]) {
+    await steps(n).waitFor();
+    await button('skip').click();
+  }
+  await steps(5).waitFor();
+  await button('next').click();
+  await first.waitFor();
   await page.reload();
-  await steps(1).waitFor();
-  await button('skip').click();
+  await first.waitFor();
+  assert.equal(await page.locator('[data-first-run-step]').count(), 0);
   await first.fill(question);
   await first.press('Enter');
   await setup.waitFor();
@@ -120,16 +126,23 @@ async function exercise(browser, lang) {
   assert.ok((await Promise.all(publicResponses)).every(body => !body.includes(key)));
   assert.ok(!(await page.locator('body').innerText()).includes(key));
 
-  await page.reload();
+  await page.goto(base + '/#settings');
+  await page.locator('[data-setup-reset]').click();
+  await steps(1).waitFor();
+  await button('model').click();
   await steps(2).waitFor();
   await shot(2);
+  await button('skip').click();
+  await steps(3).waitFor();
+  const folder = page.locator('[data-setup-key="data_dir"]');
+  const defaultData = await folder.inputValue();
+  await folder.fill('');
   await button('folder').click();
-  await steps(2).getByRole('alert').waitFor();
+  await steps(3).getByRole('alert').waitFor();
   assert.equal(scans, 0);
-  const folder = page.locator('[data-first-run-path]');
   await folder.fill('/wrong-db');
   await button('folder').click();
-  await steps(2).getByRole('alert').waitFor();
+  await steps(3).getByRole('alert').waitFor();
   assert.equal(registered, false);
   await folder.fill('/raw');
   await button('folder').click();
@@ -139,15 +152,22 @@ async function exercise(browser, lang) {
     await folder.fill(source.path);
     await button('folder').click();
   } else {
-    await steps(2).locator('summary').click();
-    await button('eicu_demo_v2_0_1').click();
+    await folder.fill(defaultData);
+    await steps(3).locator('summary').click();
+    await page.locator('[data-official-demo="eicu_demo_v2_0_1"]').click();
   }
-  await steps(3).waitFor();
+  await steps(3).getByText(/validated and registered|已验证并登记/).waitFor();
   assert.equal(demoJobs, lang === 'zh' ? 1 : 0);
-  assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
-  assert.equal(await steps(3).locator('[data-gpi-starter-example]').count(), 8);
   await shot(3);
-  await steps(3).locator('[data-gpi-starter-example="example-eicu-demo"]').click();
+  await button('skip').click();
+  await steps(4).waitFor();
+  await button('skip').click();
+  await steps(5).waitFor();
+  assert.equal(await steps(5).locator('[data-gpi-starter-example]').count(), 8);
+  await steps(5).locator('[data-gpi-starter-example="example-eicu-demo"]').click();
+  await button('next').click();
+  await first.waitFor();
+  assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
   assert.match(await first.inputValue(), /eICU demo/);
   await page.goto(base + '/#settings');
   const status = page.locator('[data-settings-model-status]');
@@ -161,9 +181,11 @@ async function exercise(browser, lang) {
   assert.equal(await page.locator('[data-first-run-step]').count(), 0);
   if (lang === 'en') {
     registered = false;
-    await page.request.post(api('settings'), { data: { first_run_completed: false } });
-    await page.reload();
-    await steps(2).waitFor();
+    await page.goto(base + '/#settings');
+    await page.locator('[data-setup-reset]').click();
+    await button('model').click();
+    await button('skip').click();
+    await steps(3).waitFor();
     await folder.fill('/raw');
     await button('folder').click();
     await button('extract').click();
@@ -171,6 +193,11 @@ async function exercise(browser, lang) {
     registered = true; // The extraction owner's completed export is now registered.
     await page.goto(base + '/#guided');
     await steps(3).waitFor();
+    assert.equal(await folder.inputValue(), '/raw');
+    await button('skip').click();
+    await button('skip').click();
+    await button('next').click();
+    await first.waitFor();
     assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
   }
   await context.close();
