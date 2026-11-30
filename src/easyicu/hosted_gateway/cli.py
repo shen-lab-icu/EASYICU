@@ -11,6 +11,7 @@ import re
 import secrets
 import ssl
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -91,15 +92,18 @@ def main(argv: list[str] | None = None) -> int:
     for command in ("add-user", "reset-password", "remove-user", "list-users",
                     "make-self-signed-cert", "serve"):
         sub = commands.add_parser(command)
-        sub.add_argument("--config", type=Path, default=Path("~/easyicu_dev9/gateway/config.json"))
+        sub.add_argument("--config", type=Path, default=Path("~/.easyicu/hosted-gateway/config.json"))
         if command in {"add-user", "reset-password", "remove-user"}:
             sub.add_argument("name")
         if command == "add-user":
             sub.add_argument("--instance", required=True)
-            sub.add_argument("--users-root", type=Path, default=Path("~/easyicu_dev9/users"))
+            sub.add_argument("--users-root", help="Administrator-provided root of hosted instances.")
         if command == "make-self-signed-cert":
             sub.add_argument("--host", required=True)
     args = parser.parse_args(argv)
+    if args.command == "add-user" and not (args.users_root or "").strip():
+        print("gateway_users_root_required: pass --users-root.", file=sys.stderr)
+        return 2
     try:
         config = load_config(args.config)
         if args.command == "serve":
@@ -114,7 +118,7 @@ def main(argv: list[str] | None = None) -> int:
                 print(name)
             return 0
         name = account_name(args.name)
-        socket = (instance_socket(args.users_root, args.instance, config.public_origin)
+        socket = (instance_socket(Path(args.users_root), args.instance, config.public_origin)
                   if args.command == "add-user" else None)
         with admin_lock(config.users_file):
             try:
