@@ -77,7 +77,7 @@ from .contracts import (
     ToolSpec,
 )
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text, safe_file_part
+from .guard import _identifier, _is_count, _normalize, _project, _unsafe_text, safe_file_part
 from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -688,9 +688,31 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     from collections import Counter
     from math import log1p
 
+    pubmed = None
+    if ctx.pubmed_egress:
+        from .pubmed import authorized_query, search
+
+        query = authorized_query(params.query, ctx.config.pubmed_question)
+        if query is None:
+            return ToolResult(
+                status="error",
+                error_code="pubmed_query_refused",
+                summary="Use the original question or comma-separated registered concept keys.",
+            )
+        pubmed = search(query, params.limit, ctx.config.pubmed_email, ctx.proxy_env)
+        if pubmed and pubmed["citations"]:
+            return ToolResult(
+                status="ok",
+                summary="Searched PubMed.",
+                data={"source": "pubmed", **pubmed},
+            )
+
     legacy_words = params.query.casefold().split()
     terms = set(_lit_tokens(params.query))
-    packet = _packet_citations(ctx)
+    try:
+        packet = _packet_citations(ctx)
+    except (OSError, ValueError):
+        packet = {}
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
@@ -740,11 +762,12 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
             safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""
         ):
             item["abstract"] = snippet
-        matches[key] = item
+        with suppress(ValueError):
+            matches.update(_project({key: item}, 10, 10))
     return ToolResult(
         status="ok",
         summary="Searched the offline literature sources.",
-        data={"citations": matches},
+        data={"source": "offline_staged", **(pubmed or {}), "citations": matches},
     )
 
 
