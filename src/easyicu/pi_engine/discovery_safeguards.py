@@ -25,6 +25,7 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
 from . import review_checkpoint as review
+from .review_checkpoint import PlanLockIntegrityError
 from .tools_data import _run_build_table
 from .guard import safe_file_part, _unsafe_text, _unique_pairs
 from .receipts import _utc_now
@@ -245,10 +246,6 @@ def _spec_path(idea: str) -> str:
     if not safe_file_part(idea):
         raise ValueError("Use a disclosure-safe idea name.")
     return f"results/specs/{idea}.json"
-
-
-class PlanLockIntegrityError(ValueError):
-    """The live frozen spec lacks matching private authority."""
 
 
 def assert_plan_lock_byte_identity(ctx, idea_id=None) -> dict[str, str]:

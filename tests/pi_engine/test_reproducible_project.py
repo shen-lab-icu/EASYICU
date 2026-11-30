@@ -555,7 +555,8 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
 def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
-    ctx = replace(ctx, config=EngineConfig(engine="pi"))
+    (private := tmp_path / "private").mkdir()
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), private_dir=private)
     recipe = _json(project / "analysis/recipe.json")
     tool, arguments = recipe["calls"][-1]
     arguments["table_path"] = "tables/analysis.parquet"

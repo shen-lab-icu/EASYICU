@@ -379,6 +379,8 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
     return _dispatch(name, args, ctx)
 
 def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=None) -> dict[str, Any]:
+    from .review_checkpoint import PlanLockIntegrityError
+
     tool, is_err, advisory = "unknown_tool", True, False
     try:
         spec = next((s for s in all_tools(ctx.config) if s.name == name), None)
@@ -412,7 +414,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
                               {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
-    except import_module(f"{__package__}.discovery_safeguards").PlanLockIntegrityError as exc:
+    except PlanLockIntegrityError as exc:
         return {**_err("plan_lock_mismatch", str(exc)), "guard": "blocked"}
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")

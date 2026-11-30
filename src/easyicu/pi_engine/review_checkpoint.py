@@ -38,6 +38,10 @@ _INVALID = (
 )
 
 
+class PlanLockIntegrityError(ValueError):
+    """The live frozen spec lacks matching private authority."""
+
+
 def load(folder):
     from .tools_results import _open_artifact
 
@@ -79,8 +83,13 @@ def _source_digest(path):
     members = {key: files[key] for key in files.keys() - manifests}
     for name in files.keys() & manifests:
         raw = _read(root, name)
-        records = publication.manifest_member_records(json.loads(raw, object_pairs_hook=_unique_pairs))
+        declaration = json.loads(raw, object_pairs_hook=_unique_pairs)
+        records = publication.manifest_member_records(declaration)
         expected = {key: rec[0] if rec else None for key, rec in records.items()}
+        if sidecar := declaration.get("column_metadata"):
+            if files[sidecar["file"]] != sidecar["sha256"]:
+                raise ValueError
+            expected.setdefault(sidecar["file"], sidecar["sha256"])
         if not records or files[name] != sha256_bytes(raw) or expected != members:
             raise ValueError
     return canonical_sha256(files)

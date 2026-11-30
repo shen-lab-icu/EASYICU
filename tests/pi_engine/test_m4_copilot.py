@@ -356,11 +356,8 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
     service, project = offline_sidecar, "synthetic-review-route"
     demo, manifest = _native_demo(tmp_path / "demo")
     (demo / "patient.csv").write_text("patientunitstayid,uniquepid,age\n1,1,40\n2,2,60\n")
-    listed = {entry["file"] for entry in manifest["files"]}
-    manifest["exported_files"] = [
-        {"file": path.name, "sha256": sha256_file(path), "bytes": path.stat().st_size}
-        for path in demo.iterdir() if path.name not in listed | {"_manifest.json"}
-    ]
+    raw = demo / "patient.csv"
+    manifest["exported_files"] = [{"file": raw.name, "sha256": sha256_file(raw), "bytes": raw.stat().st_size}]
     (demo / "_manifest.json").write_text(json.dumps(manifest))
     if action == "park_failure":
         monkeypatch.setattr(review, "save_provider_context", lambda *_: None)
