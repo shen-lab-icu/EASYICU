@@ -49,6 +49,7 @@ from .contracts import (
 )
 from .receipts import read_analysis
 from .receipts import read_builder_definitions
+from . import validators_epi_rigor as _epi
 from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
@@ -511,6 +512,7 @@ def _adjustment(
                 "End predictor measurements at or before the declared prediction time.",
                 pointer,
             )
+    yield from _epi.post_treatment_adjustment_findings(document, params, _ctx)
 
 
 _MEASURES = {
@@ -1149,6 +1151,7 @@ def _causal_language(
                         f"{path}#line={line}",
                         severity="warning",
                     )
+    yield from _epi.causal_identification_findings(_document, ctx)
 
 
 def _effect_measure(
@@ -1682,6 +1685,7 @@ def _validity(
 ) -> Iterator[_Finding]:
     yield from _adjusted_balance(document, ctx)
     yield from _prediction_validation(document, params, ctx)
+    yield from _epi.validity_epi_rigor_findings(document, ctx)
     for table in document.tables:
         if not re.search(
             r"\b(positivity|overlap)\b", _normalized(table.id + " " + table.title)
