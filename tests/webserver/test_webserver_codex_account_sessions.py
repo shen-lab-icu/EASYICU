@@ -215,6 +215,17 @@ def test_pi_conversation_projection_returns_only_private_auth_coordinate() -> No
         "account/read",
         {"refreshToken": True},
     ) in _FakeRuntime.instances[0].calls
+    assert not any(method == "model/list" for method, _ in _FakeRuntime.instances[0].calls)
+
+    # A conversation switched away from its original model can reopen after
+    # that model leaves the catalog. The sidecar admits only the current one.
+    retired = codex_account_sessions.pi_conversation_environment_for_binding(
+        binding, model="gpt-5.0-retired",
+    )
+    assert retired["EASYICU_PI_MODEL"] == "gpt-5.0-retired"
+    with pytest.raises(codex_account_sessions.CodexAccountSessionError) as invalid:
+        codex_account_sessions.pi_conversation_environment_for_binding(binding, model=" ")
+    assert invalid.value.code == "codex_auth_model_unavailable"
 
 
 def test_two_browser_sessions_never_share_codex_home() -> None:

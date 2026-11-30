@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -70,6 +71,7 @@ const MAX_TEXT_CHARS = 12000;
 const MAX_CODEX_AUTH_BYTES = 256 * 1024;
 const CODEX_PROVIDER = "openai-codex";
 const CODEX_API = "openai-codex-responses";
+const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const SESSION_DIR = resolve(
   process.env.EASYICU_PI_SESSION_DIR || join(process.cwd(), ".easyicu-pi-sessions"),
 );
@@ -214,6 +216,7 @@ const HOST_LANGUAGE_MARKER = "\n\n[EASYICU_INTERNAL_RESPONSE_LANGUAGE_V1]\n";
 const OWNER_CONTEXT_MARKER = "\n\n[EASYICU_CURRENT_TURN_OWNER_CONTEXT_V1]\n";
 const HOST_TRANSITION_MARKER = "\n\n[EASYICU_HOST_TRANSITION_V1]\n";
 let modelRuntimePromise;
+let accountRuntime;
 let temporaryModelDir;
 
 mkdirSync(SESSION_DIR, { recursive: true, mode: 0o700 });
@@ -484,7 +487,9 @@ function modelConfig() {
   const codexAuthFile = String(process.env.EASYICU_PI_CODEX_AUTH_FILE || "").trim();
   const accountBacked = Boolean(codexAuthFile);
   const apiKey = String(process.env.EASYICU_PI_API_KEY || "").trim();
-  const baseUrl = String(process.env.EASYICU_PI_BASE_URL || (accountBacked ? "https://chatgpt.com/backend-api" : "http://127.0.0.1:8317/v1")).trim();
+  const baseUrl = accountBacked
+    ? CODEX_BASE_URL
+    : String(process.env.EASYICU_PI_BASE_URL || "http://127.0.0.1:8317/v1").trim();
   const model = String(process.env.EASYICU_PI_MODEL || "").trim();
   const provider = accountBacked
     ? CODEX_PROVIDER
@@ -537,49 +542,126 @@ function modelConfig() {
   };
 }
 
-async function getModelRuntime() {
+function accountModelFailure(reason) {
+  return Object.assign(new Error("Pi could not load the selected account model"), {
+    code: "pi_session_model_unavailable",
+    details: { reason_code: reason },
+  });
+}
+
+function modelFamily(id) {
+  const [family, version = "", ...variant] = id.split("-");
+  return { family, version, variant: variant.join("-") };
+}
+
+function templateAffinity(id, candidate) {
+  const wanted = modelFamily(id);
+  const existing = modelFamily(candidate.id);
+  if (wanted.family !== existing.family) return 0;
+  return 1 + 4 * Number(wanted.version === existing.version)
+    + 2 * Number(wanted.variant === existing.variant);
+}
+
+async function registerAccountModels(config, models) {
+  const credentials = new CodexAuthFileCredentialStore(config.codexAuthFile);
+  const options = { credentials, refreshOnCreate: false };
+  const bundled = await ModelRuntime.create({ ...options, modelsPath: null });
+  const registryUrl = new URL(
+    "./providers/data/openai-codex.json", import.meta.resolve("@earendil-works/pi-ai"),
+  );
+  const registry = JSON.parse(readFileSync(registryUrl, "utf8"))[CODEX_API];
+  const templates = Object.entries(registry)
+    .filter(([, entry]) => (entry.type ?? "chat") === "chat")
+    .map(([key, entry]) => bundled.getModel(CODEX_PROVIDER, entry.id ?? key))
+    .filter(Boolean)
+    .sort((a, b) => b.id.localeCompare(a.id, "en", { numeric: true }));
+  const rows = models.map(id => {
+    const template = bundled.getModel(CODEX_PROVIDER, id) ?? templates.reduce(
+      (best, entry) => !best || templateAffinity(id, entry) > templateAffinity(id, best)
+        ? entry : best, undefined,
+    );
+    const { reasoning, input, contextWindow, maxTokens, cost, compat } = template;
+    return { id, name: id, reasoning, input, contextWindow, maxTokens, cost, compat };
+  });
+
+  temporaryModelDir ??= mkdtempSync(join(SESSION_DIR, ".account-models-"));
+  const modelsPath = join(temporaryModelDir, "models.json");
+  const pending = join(temporaryModelDir, `models.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(pending, JSON.stringify({
+      providers: { [CODEX_PROVIDER]: { baseUrl: config.baseUrl, api: CODEX_API, models: rows } },
+    }), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(pending, modelsPath);
+  } finally {
+    rmSync(pending, { force: true });
+  }
+  return ModelRuntime.create({ ...options, modelsPath });
+}
+
+async function getAccountModelRuntime(config, models, requested) {
+  if (!Array.isArray(models) || !models.length || !models.every(
+    id => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id),
+  ) || new Set(models).size !== models.length) {
+    throw accountModelFailure("account_catalog_invalid");
+  }
+  if (!models.includes(requested)) throw accountModelFailure("model_not_in_account_catalog");
+  const ids = [...models].sort();
+  const key = JSON.stringify(ids);
+  if (accountRuntime?.key !== key) {
+    // Serialize snapshots so the SDK always reads the file for its own catalog.
+    const previous = accountRuntime?.ready.catch(() => {});
+    const ready = Promise.resolve(previous).then(() => registerAccountModels(config, ids));
+    accountRuntime = { key, ready };
+  }
+  const current = accountRuntime;
+  let runtime;
+  try {
+    runtime = await current.ready;
+  } catch {
+    if (accountRuntime === current) accountRuntime = undefined;
+    throw accountModelFailure("account_registry_load_failed");
+  }
+  const selected = runtime.getModel(CODEX_PROVIDER, requested);
+  if (!selected) throw accountModelFailure("account_model_lookup_failed");
+  return { runtime, selected, config };
+}
+
+async function getModelRuntime(models, requested) {
+  const config = modelConfig();
+  if (config.codexAuthFile) {
+    return getAccountModelRuntime(config, models, requested === undefined ? config.model : requested);
+  }
   if (modelRuntimePromise) return modelRuntimePromise;
   modelRuntimePromise = (async () => {
-    const config = modelConfig();
-    let runtime;
-    if (config.codexAuthFile) {
-      const credentials = new CodexAuthFileCredentialStore(config.codexAuthFile);
-      runtime = await ModelRuntime.create({
-        credentials,
-        modelsPath: null,
-        refreshOnCreate: false,
-      });
-    } else {
-      temporaryModelDir = mkdtempSync(join(tmpdir(), "easyicu-pi-model-"));
-      const modelsPath = join(temporaryModelDir, "models.json");
-      const openAICompatible = config.api === "openai-completions" || config.api === "openai-responses";
-      const payload = {
-        providers: {
-          [config.provider]: {
-            baseUrl: config.baseUrl,
-            api: config.api,
-            authHeader: openAICompatible,
-            ...(openAICompatible && config.provider === "easyicu-local"
-              ? { compat: { promptCacheKeyMode: "enabled" } } : {}),
-            models: [
-              {
-                id: config.model,
-                name: config.model,
-                reasoning: true,
-                input: ["text"],
-                contextWindow: config.contextWindow,
-                maxTokens: config.maxTokens,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
-          },
+    temporaryModelDir = mkdtempSync(join(tmpdir(), "easyicu-pi-model-"));
+    const modelsPath = join(temporaryModelDir, "models.json");
+    const openAICompatible = config.api === "openai-completions" || config.api === "openai-responses";
+    const payload = {
+      providers: {
+        [config.provider]: {
+          baseUrl: config.baseUrl,
+          api: config.api,
+          authHeader: openAICompatible,
+          ...(openAICompatible && config.provider === "easyicu-local"
+            ? { compat: { promptCacheKeyMode: "enabled" } } : {}),
+          models: [
+            {
+              id: config.model,
+              name: config.model,
+              reasoning: true,
+              input: ["text"],
+              contextWindow: config.contextWindow,
+              maxTokens: config.maxTokens,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
         },
-      };
-      writeFileSync(modelsPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
-      const credentials = new InMemoryCredentialStore();
-      runtime = await ModelRuntime.create({ credentials, modelsPath });
-      await runtime.setRuntimeApiKey(config.provider, config.apiKey);
-    }
+      },
+    };
+    writeFileSync(modelsPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
+    const credentials = new InMemoryCredentialStore();
+    const runtime = await ModelRuntime.create({ credentials, modelsPath });
+    await runtime.setRuntimeApiKey(config.provider, config.apiKey);
     const selected = runtime.getModel(config.provider, config.model);
     if (!selected) throw Object.assign(new Error("configured Pi model did not load"), { code: "pi_model_not_found" });
     return { runtime, selected, config };
@@ -1405,7 +1487,7 @@ function sessionState(record, options = {}) {
 }
 
 async function createSession(params) {
-  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "preferences", "pi_engine"]), "pi_session_create_invalid");
+  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "account_models", "preferences", "pi_engine"]), "pi_session_create_invalid");
   const externalId = boundedText(params.session_id, 160).trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(externalId)) {
     throw Object.assign(new Error("invalid external session id"), { code: "pi_session_id_invalid" });
@@ -1435,10 +1517,10 @@ async function createSession(params) {
     sessionLifecycle.touch(externalId);
     return sessionState(existing);
   }
-  sessionLifecycle.admit({ incoming: 1 });
-  const modelRuntime = await getModelRuntime();
+  const modelRuntime = await getModelRuntime(params.account_models, params.model);
   const { runtime, config } = modelRuntime;
   const selected = conversationModel(modelRuntime, params.model);
+  sessionLifecycle.admit({ incoming: 1 });
   let manager;
   let createdSessionFile = "";
   if (params.session_file) {
@@ -1505,7 +1587,14 @@ async function createSession(params) {
       noTools: "builtin",
       tools: piEngine ? [...piEngine.tools.map(tool => tool.name), ...extToolNames] : (agentMode === "workspace" ? ALL_TOOL_NAMES : RESEARCH_TOOL_NAMES),
       customTools: piEngine ? piEngineTools(externalId, piEngine.tools) : customTools(externalId, agentMode, extensionSnapshot),
+    }).catch(error => {
+      if (!config.codexAuthFile || String(error?.code ?? "").startsWith("pi_")) throw error;
+      throw accountModelFailure("account_model_start_failed");
     }));
+    if (config.codexAuthFile && session.model?.id !== selected.id) {
+      await session.dispose();
+      throw accountModelFailure("account_model_start_failed");
+    }
   } catch (error) {
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
     throw error;
@@ -1957,10 +2046,19 @@ async function handleRequest(request) {
       });
     }
     case "session.set_model": {
-      assertExactKeys(params, new Set(["session_id", "model"]), "pi_session_model_invalid");
+      assertExactKeys(params, new Set(["session_id", "model", "account_models"]), "pi_session_model_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
       if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
-      await switchConversationModel(record, activeRequestBySession, await getModelRuntime(), params.model);
+      const runtime = await getModelRuntime(params.account_models, params.model ?? null);
+      try {
+        await switchConversationModel(record, activeRequestBySession, runtime, params.model);
+      } catch (error) {
+        if (!runtime.config.codexAuthFile || error?.code === "pi_session_busy") throw error;
+        throw accountModelFailure("account_model_switch_failed");
+      }
+      if (runtime.config.codexAuthFile && record.session.model?.id !== params.model) {
+        throw accountModelFailure("account_model_switch_failed");
+      }
       sessionLifecycle.touch(record.externalId);
       return sessionState(record);
     }

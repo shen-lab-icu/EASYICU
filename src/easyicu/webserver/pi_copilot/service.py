@@ -1838,6 +1838,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             unified=True,
             refresh_account=True,
         )
+        account_model_params = self._account_model_params(
+            selected_model_connection, selected_model_connection.model
+        )
         install = conversation_gateway.installation_status()
         if not install.get("api_key_configured"):
             raise PiCopilotError(
@@ -1917,6 +1920,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "language": resolved_language,
                     "extension_snapshot": extension_activation.model_dump(mode="json"),
                     "preferences": preferences.model_dump(),
+                    **account_model_params,
                     **self._engine_session_params(engine_config),
                 },
                 timeout=30,
@@ -1975,6 +1979,36 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             getattr(gateway, "environ", {}),
         )
 
+    @staticmethod
+    def _account_model_catalog(binding: ResearchProviderBinding) -> list[str]:
+        from easyicu.webserver import codex_account_sessions
+
+        try:
+            return codex_account_sessions.discovered_models_for_binding(
+                str(binding.account_session_sha256)
+            )
+        except codex_account_sessions.CodexAccountSessionError as exc:
+            raise PiCopilotError(
+                exc.code, "The saved account's models are unavailable.", status_code=409
+            ) from exc
+
+    def _account_model_params(
+        self,
+        binding: ResearchProviderBinding,
+        model: str,
+        models: Optional[list[str]] = None,
+    ) -> Dict[str, Any]:
+        if binding.provider != "codex":
+            return {}
+        catalog = self._account_model_catalog(binding) if models is None else models
+        if model not in catalog:
+            raise PiCopilotError(
+                "pi_session_model_unavailable",
+                "Choose a model discovered by this account.",
+                status_code=422,
+            )
+        return {"model": model, "account_models": catalog}
+
     def _conversation_model_catalog(self, record: PiSessionRecord) -> list[str]:
         if not record.uses_unified_model_connection:
             raise PiCopilotError(
@@ -1983,22 +2017,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 status_code=409,
             )
         if record.research_provider.provider == "codex":
-            from easyicu.webserver import codex_account_sessions
-
-            try:
-                return [
-                    model
-                    for model in codex_account_sessions.discovered_models_for_binding(
-                        str(record.research_provider.account_session_sha256),
-                    )
-                    if is_conversation_model(model)
-                ]
-            except codex_account_sessions.CodexAccountSessionError as exc:
-                raise PiCopilotError(
-                    exc.code,
-                    "The saved account's models are unavailable.",
-                    status_code=409,
-                ) from exc
+            return self._account_model_catalog(record.research_provider)
         fingerprint = record.conversation_connection_sha256
         if not fingerprint:
             raise PiCopilotError(
@@ -2057,7 +2076,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "Choose a model discovered by this connection.",
                     status_code=422,
                 )
-            state = self._ensure_open(record)
+            state = self._ensure_open(record, account_models=models)
             if state.get("streaming"):
                 raise PiCopilotError(
                     "pi_session_busy",
@@ -2075,7 +2094,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if previous != model:
                 state = self._conversation_gateway(record).request(
                     "session.set_model",
-                    {"session_id": session_id, "model": model},
+                    {
+                        "session_id": session_id,
+                        "model": model,
+                        **(
+                            {"account_models": models}
+                            if record.research_provider.provider == "codex"
+                            else {}
+                        ),
+                    },
                     timeout=10,
                 )
                 self._save_record(candidate, model_change=True)
@@ -2108,6 +2135,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         *,
         transcript_cursor: Optional[str] = None,
         transcript_limit: int = 100,
+        account_models: Optional[list[str]] = None,
     ) -> Dict[str, Any]:
         gateway = self._conversation_gateway(record)
         state_params: Dict[str, Any] = {
@@ -2125,16 +2153,17 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         except PiCopilotError as exc:
             if exc.code != "pi_session_not_open":
                 raise
+        model_params = {"model": record.conversation_model} if record.conversation_model else {}
+        if record.uses_unified_model_connection:
+            model_params.update(self._account_model_params(
+                record.research_provider, record.conversation_provider.model, account_models
+            ))
         opened = gateway.request(
             "session.create",
             {
                 "session_id": record.session_id,
                 "session_file": record.pi_session_file,
-                **(
-                    {"model": record.conversation_model}
-                    if record.conversation_model
-                    else {}
-                ),
+                **model_params,
                 "thinking_level": resolve_thinking_level(record.thinking_level),
                 "agent_mode": record.agent_mode,
                 "language": record.language,
@@ -7132,6 +7161,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 self._cohort_eligibility_selection_projection(record)
             ),
             "research_provider": record.research_provider.public_projection(),
+            "conversation_model": (
+                record.conversation_provider.model
+                if record.uses_unified_model_connection
+                else None
+            ),
             "model_connection": (
                 record.conversation_provider.public_projection()
                 if record.uses_unified_model_connection

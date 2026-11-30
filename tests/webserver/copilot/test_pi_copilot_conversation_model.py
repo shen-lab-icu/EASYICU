@@ -334,6 +334,10 @@ for line in sys.stdin:
         assert created.status_code == 200
         sid = created.json()["session"]["session_id"]
         assert created.json()["session"]["model_connection"]["model"] == older
+        assert created.json()["session"]["conversation_model"] == older
+        create_params = [row for method, row, _ in gateway.calls if method == "session.create"][-1]
+        assert create_params["model"] == older
+        assert create_params["account_models"] == [newer, older]
         path = f"/api/copilot/pi/sessions/{sid}"
         params = {"project_id": "project-model"}
         assert client.get(path + "/models", params=params).status_code == 200
@@ -357,6 +361,9 @@ for line in sys.stdin:
         assert quick("GET", prefix + "/status")["auth"]["model_selection"]["model"] == older
         switched = quick("POST", path + "/model", json={**params, "model": newer})
         assert switched["session"]["model_connection"]["model"] == newer
+        assert switched["session"]["conversation_model"] == newer
+        switch_params = [row for method, row, _ in gateway.calls if method == "session.set_model"][-1]
+        assert switch_params["account_models"] == [newer, older]
         assert client.get(path, params=params).json()["session"]["model_connection"]["model"] == newer
         calls = requests_log.read_text().splitlines()
         assert calls.count("initialize") == 1
@@ -364,6 +371,62 @@ for line in sys.stdin:
         assert not any(method.startswith(("thread/", "turn/")) for method in calls)
     finally:
         accounts.shutdown_all()
+
+
+def test_account_picker_failure_and_restart_keep_the_acknowledged_model(model_session, monkeypatch):
+    from easyicu.webserver import codex_account_sessions as accounts
+
+    client, service, gateway, store, session, _ = model_session
+    sid = session["session_id"]
+    record = service._get_record(sid).model_copy(update={
+        "research_provider": ResearchProviderBinding(
+            provider="codex", credential_source="codex_user_auth",
+            authentication_mode="chatgpt_account", model="model-a",
+            account_session_sha256="a" * 64,
+        ),
+    })
+    service._save_record(record)
+    monkeypatch.setattr(accounts, "discovered_models_for_binding", lambda _: ["model-a", "model-b"])
+    monkeypatch.setattr(service.codex_gateway_pool, "gateway_for", lambda *a, **kw: gateway)
+    request = gateway.request
+
+    def reject_switch(method, params, **kwargs):
+        if method == "session.set_model":
+            raise PiCopilotError(
+                "pi_session_model_unavailable", "Pi could not load the selected account model",
+                status_code=502, details={"reason_code": "account_model_lookup_failed"},
+            )
+        return request(method, params, **kwargs)
+
+    monkeypatch.setattr(gateway, "request", reject_switch)
+    failed = switch(model_session)
+    assert failed.status_code == 502
+    assert failed.json()["detail"]["error"] == "pi_session_model_unavailable"
+    assert failed.json()["detail"]["details"]["reason_code"] == "account_model_lookup_failed"
+    assert service._get_record(sid).conversation_model is None
+    monkeypatch.setattr(gateway, "request", request)
+    assert switch(model_session).json()["session"]["conversation_model"] == "model-b"
+
+    reopened = PiCopilotService(store_path=service.store_path, gateway=gateway, provider_store=store)
+    monkeypatch.setattr(reopened.codex_gateway_pool, "gateway_for", lambda *a, **kw: gateway)
+
+    def reopen(method, params, **kwargs):
+        if method == "session.state":
+            raise PiCopilotError("pi_session_not_open", "Synthetic restart", status_code=409)
+        return request(method, params, **kwargs)
+
+    monkeypatch.setattr(gateway, "request", reopen)
+    monkeypatch.setattr(accounts, "discovered_models_for_binding", lambda _: ["model-b"])
+    restored = reopened._ensure_open(reopened._get_record(sid))
+    assert restored["model"]["id"] == "model-b"
+    assert gateway.calls[-1][1]["account_models"] == ["model-b"]
+
+    monkeypatch.setattr(accounts, "discovered_models_for_binding", lambda _: ["model-a"])
+    last_call = gateway.calls[-1]
+    with pytest.raises(PiCopilotError) as missing:
+        reopened._ensure_open(reopened._get_record(sid))
+    assert missing.value.code == "pi_session_model_unavailable"
+    assert gateway.calls[-1] == last_call
 
 
 @pytest.mark.parametrize("legacy", ["missing_pin", "v1"])
