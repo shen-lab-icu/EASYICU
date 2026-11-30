@@ -177,3 +177,24 @@ def test_routes_answer_quietly_and_refuse_bad_input(monkeypatch):
         trust_help.open_update_page()
     assert caught.value.status_code == 409
     assert json.loads(trust_help.snooze_update({"version": "0.2.0"}).body)["status"] == "snoozed"
+
+
+def test_the_clinician_preview_chain_is_offered_in_order():
+    """0.1.4 is offered the 0.1.6 pre-release, and 0.1.6 is offered a later 0.1.7; suffixed tags never count."""
+    shipped = [
+        release("official-demo-data-v1", prerelease=False),
+        release("v0.1.5", draft=True),
+        release("v0.1.6"),
+        release("v0.1.4"),
+        release("v0.1.0-preview.1"),
+    ]
+    status = update_check.update_status(current="0.1.4", fetch=feed(shipped))
+    assert (status["status"], status["latest_version"], status["prerelease"]) == ("update_available", "0.1.6", True)
+    assert status["release_url"] == PAGE + "v0.1.6"
+    update_check.reset_cache()
+    assert update_check.update_status(current="0.1.6", fetch=feed(shipped))["status"] == "current"
+    update_check.reset_cache()
+    assert update_check.update_status(current="0.1.6", fetch=feed(shipped + [release("v0.1.7-rc.1")]))["status"] == "current"
+    update_check.reset_cache()
+    later = update_check.update_status(current="0.1.6", fetch=feed([release("v0.1.7", prerelease=False)] + shipped))
+    assert (later["status"], later["latest_version"]) == ("update_available", "0.1.7")
