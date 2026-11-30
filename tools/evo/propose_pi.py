@@ -9,11 +9,10 @@ from subprocess import check_output, run
 from tempfile import TemporaryDirectory
 
 from easyicu.pi_engine.evo import launcher
-from easyicu.pi_engine.tools_data import default_snapshot_registry
 from tools.pi_engine.sandbox_pi import read_scope_deny
 
 OK = {(".", ".md"), ("skills", ".md"), ("rules", ".json")}
-READ_SCOPE_DENY = (*read_scope_deny(), default_snapshot_registry().parent.name)
+READ_SCOPE_DENY = (*read_scope_deny(), "eval_registry")
 R = "Generalise; never name benchmark items or reference answers; use only evidence."
 OLD = "old must be an exact verbatim substring."
 P_SYS = f"Minimal *.md/rules/*.json edit. {OLD} {R} JSON:path,old,new,rationale."
@@ -38,13 +37,25 @@ def _call_model(system: str, user: str, cwd: Path) -> tuple[str, str]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    registry = os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY")
+    registry_parent = (
+        Path(os.path.realpath(Path(registry).parent))
+        if registry and os.path.isabs(registry)
+        else None
+    )
+
     def _ok(r: str) -> bool:
         p = Path(r)
         return (p.parent.as_posix(), p.suffix) in OK and ".." not in p.parts
 
     def _bad(p: str | Path) -> bool:
-        r, d = os.path.realpath(str(p)) + "/", READ_SCOPE_DENY
-        return any(fnmatchcase(r, f"{'' if s[0] == '/' else '*/'}{s}/*") for s in d)
+        resolved = Path(os.path.realpath(p))
+        if registry_parent is not None and resolved.is_relative_to(registry_parent):
+            return True
+        return any(
+            fnmatchcase(f"{resolved}/", f"{'' if s[0] == '/' else '*/'}{s}/*")
+            for s in READ_SCOPE_DENY
+        )
 
     def _unsafe(p: Path, root: Path, strict: bool = True) -> bool:
         rel = p.relative_to(root).parts if strict else ()

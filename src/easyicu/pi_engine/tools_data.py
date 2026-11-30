@@ -232,15 +232,32 @@ def _snapshot_cache_cutoff() -> int:
     return time.time_ns() - 1_000_000_000
 
 
-def default_snapshot_registry() -> Path:
-    return Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
-
-
 def bind_snapshot(
-    snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()
+    snapshot_id: str,
+    database: str,
+    *,
+    registry: str | Path | None = None,
+    baseline_root: str | Path | None = None,
+    excluded: tuple[Path, ...] = (),
 ) -> SnapshotEntry:
-    default = default_snapshot_registry()
-    reg = Path(os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default))
+    if registry is None:
+        registry = os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY")
+    if registry is None or not str(registry).strip():
+        raise Refused("snapshot_registry_unconfigured")
+    if baseline_root is None:
+        baseline_root = os.environ.get("PI_ENGINE_BASELINE_ROOT")
+    raw_str = str(baseline_root) if baseline_root is not None else ""
+    if not raw_str.strip():
+        raise Refused("snapshot_exclusion_unconfigured")
+    raw = Path(raw_str)
+    if (
+        raw_str != raw_str.strip()
+        or not raw.is_absolute()
+        or ".." in raw.parts
+        or re.search(r"[\x00-\x1f\x7f-\x9f]", raw_str)
+    ):
+        raise Refused("snapshot_exclusion_invalid")
+    reg = Path(registry)
     try:
         if not reg.is_absolute() or ".." in reg.parts:
             raise ValueError
@@ -282,11 +299,6 @@ def bind_snapshot(
         raise Refused("role_not_allowed")
     if entry.database != database:
         raise Refused("snapshot_database_mismatch")
-    raw = Path(
-        os.environ.get(
-            "PI_ENGINE_BASELINE_ROOT", Path.home() / "easyicu_dev9/baseline_s2432"
-        )
-    )
     baseline = Path(os.path.realpath(raw.parent)) / raw.name
     if baseline.is_relative_to(path) or (
         path.is_relative_to(baseline)
@@ -1879,7 +1891,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         database = profile.schema_database
         source = Path(ctx.source["path"])
         if ctx.source.get("binding") == "evaluator_snapshot":
-            entry = bind_snapshot(ctx.source["snapshot_id"], database)
+            entry = bind_snapshot(
+                ctx.source["snapshot_id"],
+                database,
+                registry=os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY"),
+                baseline_root=os.environ.get("PI_ENGINE_BASELINE_ROOT"),
+            )
             if source != Path(entry.path) or ctx.source[
                 "registry_entry_sha256"
             ] != canonical_sha256(entry.model_dump()):
