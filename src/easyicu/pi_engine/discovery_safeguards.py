@@ -904,17 +904,16 @@ def _validate(params: Disclosure, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS = (
-    ToolSpec("pe_idea_register", "safeguards", "Register a discovery idea name before trying it.", Idea, _register, True),
+    ToolSpec("pe_idea_register", "safeguards", "Register discovery idea name before testing.", Idea, _register, True),
     ToolSpec(
         "pe_spec_freeze",
         "safeguards",
-        "Freeze a protocol. Copy the requested endpoints from the user's question. Amend with a new idea_id.",
+        "Freeze protocol. Copy requested endpoints from user's question. Amend with new idea_id.",
         Spec,
         _freeze,
         True,
     ),
-    ToolSpec("pe_spec_confirm", "safeguards", "Run the declared negative control and confirm the frozen spec "
-             "on independent databases.", Idea, _confirm, True),
-    ToolSpec("pe_ledger_summary", "safeguards", "Summarize discovery attempts and deviations.", _Params, _report),
-    ToolSpec("pe_validators_discovery", "safeguards", "Check disclosure against the discovery ledger.", Disclosure, _validate),
+    ToolSpec("pe_spec_confirm", "safeguards", "Run declared negative control and confirm frozen spec on independent databases.", Idea, _confirm, True),
+    ToolSpec("pe_ledger_summary", "safeguards", "Summarize discovery attempts/deviations.", _Params, _report),
+    ToolSpec("pe_validators_discovery", "safeguards", "Check disclosure against discovery ledger.", Disclosure, _validate),
 )

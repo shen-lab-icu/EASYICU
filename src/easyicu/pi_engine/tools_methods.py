@@ -1231,20 +1231,20 @@ def _tool(verb, description, params, run):
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    _tool("describe", "Table one or prevalence.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Grouped Kaplan-Meier survival at declared times + log-rank test.", TableParams[KMSpec], _km),
-    _tool("cox", "Cox fit + PH test. Numeric covariates, optional strata/patient clustering. Admission/landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Complete-case logistic regression, admission/landmark table.",
+    _tool("describe", "Table 1 or prevalence.", TableParams[DescribeSpec], _describe),
+    _tool("km", "Grouped Kaplan-Meier at declared times. Log-rank test.", TableParams[KMSpec], _km),
+    _tool("cox", "Cox + PH test. Numeric covariates, optional strata/patient clustering, admission/landmark tables.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Complete-case logistic on admission/landmark tables.",
           TableParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Complete-case linear regression: coefficients and intervals.",
+    _tool("linear", "Complete-case linear regression coefficients/intervals.",
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark hours with exposure known then.",
+    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark h. Exposure known then.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
-    _tool("iptw", "Stabilized IPTW: outcome contrast and covariate balance.",
+    _tool("iptw", "Stabilized IPTW outcome contrast/covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture at declared coordinates. ≥2 declared time windows.",
+    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture. Declared coordinates, ≥2 declared windows.",
           TableParams[TrajectorySpec], _trajectory),
 )

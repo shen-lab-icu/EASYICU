@@ -387,13 +387,13 @@ def _gformula(params, ctx):
 
 
 TOOLS = (
-    tool("competing_risks", "Compute CIF curves, Gray's test and optional Fine-Gray.", TableParams[Competing], _competing),
-    tool("rmst", "Compute grouped restricted mean survival at tau and its difference.", TableParams[RestrictedMean], _rmst),
-    tool("multiple_testing", "Apply BH and Bonferroni to declared aggregate hypothesis families.", Multiplicity, _multiplicity),
-    tool("delong_auc", "Compute a DeLong AUROC interval and optional paired test.", TableParams[Delong], _delong),
-    tool("decision_curve", "Compute clinical net benefit at declared thresholds.", TableParams[DecisionCurve], _decision_curve),
-    tool("prediction_validation", "Evaluate a binary risk model and optional development bootstrap optimism.",
+    tool("competing_risks", "CIF curves, Gray's test, optional Fine-Gray.", TableParams[Competing], _competing),
+    tool("rmst", "Grouped restricted mean survival and difference at tau.", TableParams[RestrictedMean], _rmst),
+    tool("multiple_testing", "BH/Bonferroni for declared aggregate hypothesis families.", Multiplicity, _multiplicity),
+    tool("delong_auc", "DeLong AUROC interval. Optional paired test.", TableParams[Delong], _delong),
+    tool("decision_curve", "Clinical net benefit at declared thresholds.", TableParams[DecisionCurve], _decision_curve),
+    tool("prediction_validation", "Binary risk evaluation. Optional development bootstrap optimism.",
          TableParams[Prediction], _prediction),
-    tool("doubly_robust", "Estimate AIPTW with positivity diagnostics.", TableParams[Treatment], _aiptw),
-    tool("gformula", "Standardize a point treatment contrast using the parametric g-formula.", TableParams[GFormula], _gformula),
+    tool("doubly_robust", "AIPTW with positivity diagnostics.", TableParams[Treatment], _aiptw),
+    tool("gformula", "Standardize point-treatment contrast via parametric g-formula.", TableParams[GFormula], _gformula),
 )
