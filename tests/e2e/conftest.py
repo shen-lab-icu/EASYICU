@@ -18,6 +18,8 @@ AUTH_URL = "https://auth.openai.com/authorize?state=easyicu-e2e"
 DEVICE_URL = "https://auth.openai.com/codex/device"
 DEVICE_CODE = "TEST-1234"
 MODEL = "gpt-5-easyicu-e2e"
+UPDATE_VERSION = "99.0.1"
+UPDATE_URL = f"https://example.invalid/releases/v{UPDATE_VERSION}"
 READY_TIMEOUT_S = 30.0
 ROOT = Path(__file__).resolve().parents[2]
 SERIAL_L2_ERROR = "tests/e2e must run serially (-n 0); pytest-xdist is disabled for L2"
@@ -114,15 +116,27 @@ class ModelHandler(BaseHTTPRequestHandler):
     def log_message(self, *_args):
         pass
 
-    def reply(self, status, body):
-        payload = json.dumps(body).encode()
+    def reply(self, status, body, *, stream=False):
+        data = json.dumps(body)
+        payload = (f"data: {data}\n\ndata: [DONE]\n\n" if stream else data).encode()
         self.send_response(status)
-        self.send_header("Content-Type", "application/json")
+        self.send_header(
+            "Content-Type", "text/event-stream" if stream else "application/json"
+        )
         self.send_header("Content-Length", str(len(payload)))
         self.end_headers()
         self.wfile.write(payload)
 
     def do_GET(self):
+        if self.path == "/releases":
+            release = {
+                "tag_name": f"v{UPDATE_VERSION}",
+                "html_url": UPDATE_URL,
+                "draft": False,
+                "body": "- Synthetic release note",
+            }
+            self.reply(200, [release])
+            return
         if self.path != "/v1/models":
             self.reply(404, {})
             return
@@ -133,9 +147,29 @@ class ModelHandler(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions" or body.get("model") != MODEL:
             self.reply(404, {})
             return
-        self.reply(
-            200, {"choices": [{"message": {"role": "assistant", "content": "OK"}}]}
-        )
+        prompt = json.dumps(body.get("messages", []), ensure_ascii=False)
+        answer = "OK"
+        if "Describe an ICU stay without analyzing" in prompt:
+            answer = "An ICU stay is one episode of ICU care."
+        elif body.get("tools") and "MIMIC-IV demo" in prompt:
+            if "How many ICU stays and unique patients" in prompt:
+                answer = "Synthetic demo totals: 30 ICU stays and 20 unique patients."
+            else:
+                answer = "The synthetic demo has no first-day lactate measurements."
+        message = {"role": "assistant", "content": answer}
+        if not body.get("stream"):
+            self.reply(200, {"choices": [{"message": message}]})
+            return
+        choice = {"index": 0, "delta": message, "finish_reason": "stop"}
+        chunk = {
+            "id": "synthetic-turn",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": MODEL,
+            "choices": [choice],
+            "usage": {"prompt_tokens": 10, "completion_tokens": 10, "total_tokens": 20},
+        }
+        self.reply(200, chunk, stream=True)
 
 
 @pytest.fixture(scope="session")
@@ -198,12 +232,23 @@ def locale(request):
 
 
 @pytest.fixture
-def web(artifacts, request, tmp_path):
+def web_launch():
+    """Per-flow server environment and optional setup script."""
+    return {}, None
+
+
+@pytest.fixture
+def web(artifacts, request, tmp_path, web_launch):
     home = tmp_path / "home"
-    home.mkdir()
+    home.mkdir(exist_ok=True)
     missing_codex = request.node.originalname == "test_a4_missing_codex"
     env = build_web_env(home, tmp_path, strip_path=missing_codex)
+    overrides, setup = web_launch
+    env.update(overrides)
+    env.setdefault("BROWSER", "/bin/true")
     command = [sys.executable, "-m", "uvicorn"]
+    if setup:
+        command = [sys.executable, str(setup)]
     if not missing_codex:
         write_codex(tmp_path / "bin")
         env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
