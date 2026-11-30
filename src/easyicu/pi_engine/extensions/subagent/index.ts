@@ -597,8 +597,7 @@ async function runSingleAgent(
 
 			try {
 				const runGuard = (globalThis as any).__easyicuRunGuardEnv?.(dispatchDefaults.sessionId);
-				const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(agent.tools?.length ? { EASYICU_PI_SUBAGENT_TOOLS: agent.tools.join(",") } : {}) };
-				if (runGuard && typeof runGuard === "object") { for (const [k, v] of Object.entries(runGuard)) { if (typeof v === "string" && v) childEnv[k] = v; else delete childEnv[k]; } }
+				const childEnv: NodeJS.ProcessEnv = { ...process.env, ...(agent.tools?.length ? { EASYICU_PI_SUBAGENT_TOOLS: agent.tools.join(",") } : {}), ...runGuard };
 				proc = spawn(invocation.command, invocation.args, { cwd: effectiveCwd, env: childEnv, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
 				const pidsFile = proc.pid && ((globalThis as any).__easyicuRunPidsFile?.(dispatchDefaults.sessionId) || process.env.EASYICU_PI_RUN_PIDS_FILE);
 				if (pidsFile) { try { fs.appendFileSync(pidsFile, `${JSON.stringify({ pid: proc.pid, pgid: proc.pid, kind: "subagent" })}\n`, "utf8"); } catch {} }

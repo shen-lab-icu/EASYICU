@@ -1742,7 +1742,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         confirm_points = ext.parent.parent / "confirm_points.ts"
         if "questionnaire" not in config.disabled_tools and confirm_points.is_file():
             exts.append(str(confirm_points))
-        exts.insert(0, _hg.guard_hook_path())
+        exts.insert(0, str(ext.parent.parent / "guard_hook.ts"))
         return {
             "pi_engine": {
                 "tools": pi_engine_registry.catalog(config),

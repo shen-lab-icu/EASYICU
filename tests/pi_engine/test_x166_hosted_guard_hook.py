@@ -51,15 +51,12 @@ def test_hosted_guard_hook_digest_and_bad_paths_refused(tmp_path: Path, monkeypa
         (tampered := tmp_path / "t/guard_hook.ts").write_text(_GUARD_HOOK.read_text(encoding="utf-8") + "\n// x\n", encoding="utf-8")
         (link := tmp_path / "s/guard_hook.ts").symlink_to(_GUARD_HOOK)
         os.mkfifo(fifo := tmp_path / "f/guard_hook.ts")
-        cases = {"missing": [], "tampered": [str(tampered)], "symlink": [str(link)], "fifo": [str(fifo)], "duplicate": [str(_GUARD_HOOK), str(_GUARD_HOOK)], "blank": ["   "], "non_string": [123]}
+        cases = {"missing": [], "absent": [str(tmp_path / "guard_hook.ts")], "tampered": [str(tampered)], "symlink": [str(link)], "fifo": [str(fifo)], "duplicate": [str(_GUARD_HOOK), str(_GUARD_HOOK)], "blank": ["   "], "non_string": [123], "null": None}
         for case, exts in cases.items():
             with pytest.raises(PiCopilotError) as exc:
                 gw.request("session.create", {"session_id": f"bad-{case}", "pi_engine": {"tools": [], "skills": [], "extensions": exts}})
             assert exc.value.code == "pi_guard_hook_unverified"
-        monkeypatch.setenv("EASYICU_PI_GUARD_HOOK", str(tampered))
-        with pytest.raises(PiCopilotError) as exc:
-            gw.request("session.create", {"session_id": "bad-env", **PiCopilotService._engine_session_params(EngineConfig(engine="pi"))})
-        assert exc.value.code == "pi_guard_hook_unverified" and not list((tmp_path / "sessions").glob("*.jsonl"))
+        assert not list((tmp_path / "sessions").glob("*.jsonl"))
     finally:
         _close_gateway(gw)
 
@@ -101,7 +98,7 @@ def test_hosted_per_run_guard_roots_and_logs_isolated(tmp_path: Path, monkeypatc
                 d.mkdir(parents=True)
             for f, body in ((ws / "tables/row.parquet", "x"), (ws / "results/ok.json", "{}"), (data_dir / "raw.csv", "x")):
                 f.write_text(body, encoding="utf-8")
-            gw.request("session.create", {"session_id": f"sess-{tag}", "pi_engine": {"tools": tools, "skills": [], "extensions": [str(_GUARD_HOOK), str(_SUBAGENT_EXT)]}})
+            gw.request("session.create", {"session_id": f"sess-{tag}", "pi_engine": {"tools": tools, "skills": [], "extensions": [str(_SUBAGENT_EXT), str(_GUARD_HOOK)]}})
             runs[tag] = (ws, data_dir, ws / "guard_log.jsonl", tmp_path / f"trace_{tag}.json")
         def run_one(tag: str) -> None:
             ws, data_dir, log_path, trace = runs[tag]
@@ -115,7 +112,9 @@ def test_hosted_per_run_guard_roots_and_logs_isolated(tmp_path: Path, monkeypatc
             entries = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines() if line.strip()]
             assert len(entries) == 2 and all(e["run_id"] == f"run-{tag}" and e["tool"] == "read" and e["status"] == "blocked" for e in entries)
             assert json.loads(trace.read_text(encoding="utf-8")) == {"ws": str(ws), "data": str(data_dir), "log": str(log_path), "run_id": f"run-{tag}", "sandbox_ws": None}
-        for bad_params in ({"run_workspace": "relative/ws"}, {"guard_log_path": "relative.jsonl"}, {"guard_data_root": "relative/root"}, {"run_id": "bad\x00id"}):
+        ws, data, log, _ = runs["a"]
+        valid = {"run_id": "run-a", "run_workspace": str(ws), "guard_log_path": str(log), "guard_data_root": str(data)}
+        for bad_params in ({**valid, "run_workspace": "relative/ws"}, {**valid, "guard_log_path": None}, {**valid, "guard_data_root": str(data) + os.pathsep}, {**valid, "run_id": "bad\x00id"}, {**valid, "run_id": ""}, {"run_id": "partial"}):
             with pytest.raises(PiCopilotError) as exc:
                 gw.request("session.prompt", {"session_id": "sess-a", "message": "probe", **bad_params})
             assert exc.value.code == "pi_prompt_invalid"
@@ -123,8 +122,7 @@ def test_hosted_per_run_guard_roots_and_logs_isolated(tmp_path: Path, monkeypatc
         _close_gateway(gw)
 
 
-def test_run_guard_params_and_service_extension_wiring(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EASYICU_PI_GUARD_HOOK", raising=False)
+def test_run_guard_params_and_service_extension_wiring(tmp_path: Path) -> None:
     assert Path(PiCopilotService._engine_session_params(EngineConfig(engine="pi"))["pi_engine"]["extensions"][0]).resolve() == _GUARD_HOOK.resolve()
     run = SimpleNamespace(run_id="r1", workspace=tmp_path / "ws", guard_log=tmp_path / "ws/guard_log.jsonl", private_dir=tmp_path / "priv", source={"path": str(tmp_path / "src")})
     out = hosted_guard.run_guard_params(run, extra=[tmp_path / "hosted_root", tmp_path / "src"])
@@ -132,4 +130,4 @@ def test_run_guard_params_and_service_extension_wiring(tmp_path: Path, monkeypat
     assert out["guard_data_root"].split(os.pathsep) == [str((tmp_path / p).resolve()) for p in ("priv", "src", "hosted_root")]
     assert hosted_guard.run_guard_params(SimpleNamespace(run_id="r2", workspace=tmp_path / "ws", guard_log=tmp_path / "ws/guard_log.jsonl", private_dir=None, source=None))["guard_data_root"] == ""
     with pytest.raises(ValueError, match="pi_guard_root_invalid"):
-        hosted_guard.run_guard_params(run, extra=[f"{tmp_path}/bad\x00root"])
+        hosted_guard.run_guard_params(run, extra=[f"{tmp_path}/bad{os.pathsep}root"])
