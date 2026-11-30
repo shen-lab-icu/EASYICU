@@ -30,6 +30,7 @@ from easyicu.research_agent.canonical_json import sha256_bytes
 from . import contracts, guard, receipts
 from . import tools_data as data
 from . import tools_results as delivery
+from .builder_context import population_context_from_build
 from .builder_definitions import _resolve_public_definition_id
 from .discovery_safeguards import _db, latest_protocol
 from .registry import _schema_at, all_tools
@@ -100,6 +101,34 @@ def _definitions(build, database):
         notes.append(f"- `{key}` (`{effective}`). {meta.units or ''} {detail}".rstrip())
         notes.extend(f"  - Effective input `{pin}`." for pin in pins.values())
     return sorted(versions), "\n".join([heading, *notes]), levels
+
+
+def _population_notes(builds):
+    def rounded(value):
+        return 10 * int((value + 5) // 10)
+
+    notes = []
+    for i, build in enumerate(builds, 1):
+        if (context := population_context_from_build(build)) is None:
+            continue
+        pop, zero = context["population"], context["time_zero"]
+        note = dict(time_zero_hours=rounded(zero["time_zero_hours"]), criteria=[])
+        for key in ("age_min_years", "age_max_years", "los_min_hours", "los_max_hours"):
+            if (value := pop["bounds"].get(key)) is not None:
+                note[key] = rounded(value)
+        note.update(anchor=zero["anchor"], binding_policy=zero["binding_policy"])
+        note["exclude_chronic_dialysis"] = context["dialysis"]["status"] != "disabled"
+        for rule in pop["criteria"]:
+            if not data.registered_definition(rule["key"]):
+                raise Refusal("project_privacy_blocked")
+            item = {key: rule[key] for key in ("key", "action", "missing_policy")}
+            item.update({key: rounded(value) for key, value in rule["window"].items()})
+            note["criteria"].append(item)
+        title = f"\n\n### Population and time zero for `t{i}` (rounded bounds)"
+        notes.append(title + "\n```json\n" + json.dumps(note, indent=2) + "\n```")
+    if guard.scan_text_lines(notes):
+        raise Refusal("project_privacy_blocked")
+    return "".join(notes)
 
 
 def _estimate(row, minimum):
@@ -347,6 +376,7 @@ def _export(ctx, params):
         concept_dict_audit.verify_recorded_dict_match(build, require_recorded=True)
         if build.get("source_binding") != binding:
             raise Refusal("project_cross_database")
+    notes += _population_notes(builds)
     fingerprint = digest(_manifest(Path(ctx.source["path"])))
     if binding:
         entry = data.bind_snapshot(ctx.source["snapshot_id"], db)
@@ -431,10 +461,10 @@ def _replay(root, work):
     versions, expected_notes = _preflight(recipe, config, database)
     if receipt.get("concept_definitions") != versions:
         raise Refusal(_VERSIONS)
-    notes = expected_notes.encode()
+    notes = _read(root, "definitions/used.md")
     expected = dict(schema=_SCHEMA, recipe_digest=digest(recipe))
     expected["definitions_digest"] = sha256_bytes(notes)
-    if receipt | expected != receipt or _read(root, "definitions/used.md") != notes:
+    if receipt | expected != receipt or not notes.startswith(expected_notes.encode()):
         raise ValueError
     if any(receipt[k] != v for k, v in _runtime().items()):
         raise Refusal("project_environment_mismatch")
@@ -445,6 +475,9 @@ def _replay(root, work):
     for tool, args in recipe["calls"]:
         if receipts.dispatch_recorded(tool, args, ctx)["status"] != "ok":
             raise Refusal("project_replay_failed")
+    builds = receipts.read_builder_definitions(ctx)
+    if notes != (expected_notes + _population_notes(builds)).encode():
+        raise ValueError
     indices = (i for i, (tool, _) in enumerate(recipe["calls"]) if tool != _BUILD)
     outputs = dict(zip(indices, receipts.read_analysis(ctx)["analyses"], strict=True))
     aggregate = _payload(ctx, recipe, outputs)

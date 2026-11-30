@@ -15,11 +15,12 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.guard import scan_text_lines
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.reproducible_project import Refusal, _db, _preflight
 from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.research_agent.acquisition import first_icu_stay
-from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
 from tests.pi_engine.test_w6_tools import ARGS
 
 ARCHIVE = "results/reproducible_project.zip"
@@ -41,6 +42,7 @@ CANARIES = (
 )
 PRIVATE_NAME = "ABC-7182"
 SECOND_NAME = "SECOND-7182"
+PRIVATE_LABEL = "Private synthetic cohort - retrospective review"
 MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
 ICU_UNITS = [
     "Medical Intensive Care Unit (MICU)",
@@ -138,7 +140,8 @@ def native(tmp_path, monkeypatch, request):
     }
     _source(
         path,
-        chart=variant in ("trajectory", "first_per_hospitalization", "aki_any"),
+        chart=variant
+        in ("trajectory", "first_per_hospitalization", "aki_any", "criteria"),
         unit_levels=units.get(variant, ()),
         aki_any=variant == "aki_any",
     )
@@ -185,6 +188,7 @@ def native(tmp_path, monkeypatch, request):
     method = "pe_methods_describe"
     if variant == "first":
         population["icu_stays"] = "first"
+        population["age_min"] = 34.25
         concepts[0]["definition_versions"] = {"age": "raw_anchor_age"}
     if variant == "first_per_hospitalization":
         population["index_stay"] = variant
@@ -218,6 +222,15 @@ def native(tmp_path, monkeypatch, request):
         model = dict(features=["hr", "map"], clusters=2)
     name = PRIVATE_NAME if variant == "portable_names" else "analysis"
     args = dict(name=name, population=population, concepts=concepts)
+    if variant == "criteria":
+        population["criteria"] = [
+            dict(
+                key="rrt",
+                action="exclude",
+                missing_policy="treat_as_not_met",
+                window=dict(start_hours=-15.0, end_hours=0.0),
+            )
+        ]
     build = dispatch_recorded("pe_data_build_table", args, ctx)
     assert build["status"] == "ok", build.get("error_code")
     args = dict(table_path=f"tables/{name}.parquet", model=model)
@@ -231,7 +244,7 @@ def native(tmp_path, monkeypatch, request):
     ]
     tables = [t for t in fit["data"].get("tables", []) if t["id"] == "table_one"]
     delivery = dict(
-        question="Summarize the invented cohort",
+        question=PRIVATE_LABEL,
         database="MIMIC-IV",
         estimates=estimates,
         tables=tables,
@@ -259,7 +272,13 @@ def _unpack(tmp_path, ctx):
             content = archive.read(name)
             assert all(
                 text.encode() not in content
-                for text in (*CANARIES, str(tmp_path), PRIVATE_NAME, SECOND_NAME)
+                for text in (
+                    *CANARIES,
+                    str(tmp_path),
+                    PRIVATE_NAME,
+                    SECOND_NAME,
+                    PRIVATE_LABEL,
+                )
             )
         archive.extractall(destination)
     return destination
@@ -618,6 +637,9 @@ def test_registered_definition_disclosures(tmp_path, native, request):
     if variant == "first":
         assert "age@raw_anchor_age" in notes and "age@v1" not in notes
         assert "Column only" in notes and "(first)" in notes
+        assert '"age_min_years": 30' in notes and "34.25" not in notes
+        assert '"anchor": "icu_admission"' in notes
+        assert '"exclude_chronic_dialysis": false' in notes
     elif variant == "first_per_hospitalization":
         assert f"({variant})" in notes and "crrt_mode_input@sha1-" in notes
         assert "kdigo_aki@" in notes
@@ -634,6 +656,44 @@ def test_registered_definition_disclosures(tmp_path, native, request):
         ):
             portable.update(id=row["id"], model_id=row["model_id"])
         assert delivered == {k: replayed[k] for k in delivered}
+
+
+@pytest.mark.parametrize("native", ["criteria"], indirect=True)
+def test_portable_criteria_and_time_zero(tmp_path, native):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    path = project / "definitions/used.md"
+    text = path.read_text()
+    projection = text.split("```json\n", 1)[1].split("\n```", 1)[0]
+    assert json.loads(projection) == dict(
+        age_min_years=20,
+        time_zero_hours=0,
+        anchor="icu_admission",
+        binding_policy="candidate",
+        exclude_chronic_dialysis=False,
+        criteria=[
+            dict(
+                key="rrt",
+                action="exclude",
+                missing_policy="treat_as_not_met",
+                start_hours=-10,
+                end_hours=0,
+            )
+        ],
+    )
+    assert not scan_text_lines(projection.splitlines())
+    (project / "config.toml").write_text(CONFIG)
+    assert _rerun(project).returncode == 0
+
+    # Even a self-consistent receipt digest does not authorize a different rule.
+    path.write_text(text.replace('"exclude"', '"include"'))
+    receipt_path = project / "receipt.json"
+    receipt = _json(receipt_path)
+    receipt["definitions_digest"] = sha256_bytes(path.read_bytes())
+    receipt_path.write_text(json.dumps(receipt))
+    replay = _rerun(project)
+    assert replay.returncode and replay.stderr.splitlines()[-1] == "project_invalid"
+    assert not (project / "aggregate.json").exists()
 
 
 @pytest.mark.parametrize("native", ["protocol"], indirect=True)
