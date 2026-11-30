@@ -106,8 +106,11 @@ def verify_updates(release_dir: Path, tag: str, config: Path) -> None:
     from make_update_manifest import release_platforms, tag_version
 
     manifest_path = release_dir / "latest.json"
-    if not (manifest_path.exists() or any(release_dir.glob("*.sig"))
-            or any(release_dir.glob("*.app.tar.gz"))):
+    if not (
+        manifest_path.exists()
+        or any(release_dir.glob("*.sig"))
+        or any(release_dir.glob("*.app.tar.gz"))
+    ):
         return
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("version") != tag_version(tag):

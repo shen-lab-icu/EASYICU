@@ -25,11 +25,14 @@ def release_platforms(release_dir: Path, tag: str) -> dict:
     platforms = {}
     for signature in sorted(release_dir.glob("*.sig")):
         asset = signature.with_suffix("")
-        platform = next((key for suffix, key in UPDATERS.items() if asset.name.endswith(suffix)), None)
-        versions = re.findall(rf"(?<![\d.]){VERSION}(?![\d.])", asset.stem)
+        suffix = next((suffix for suffix in UPDATERS if asset.name.endswith(suffix)), None)
+        if suffix is None:
+            raise ValueError(f"unexpected updater signature: {signature.name}")
+        platform = UPDATERS[suffix]
+        versions = re.findall(rf"(?<![\d.]){VERSION}(?![\d.])", asset.name.removesuffix(suffix))
         if versions != [version]:
             raise ValueError(f"asset version does not match {tag}: {asset.name}")
-        if not platform or platform in platforms or not asset.is_file():
+        if platform in platforms or not asset.is_file():
             raise ValueError(f"unexpected, duplicate or missing updater asset: {asset.name}")
         contents = signature.read_text(encoding="utf-8").strip()
         if not contents:

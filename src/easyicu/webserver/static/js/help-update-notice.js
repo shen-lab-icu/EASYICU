@@ -73,7 +73,6 @@
 
   async function act(action, details) {
     if (!shown) return;
-    if (action === "install") return installDesktopUpdate(root);
     if (action === 'later') {
       const version = shown.latest_version;
       clear();
@@ -146,7 +145,9 @@
       button.disabled = false;
       installing.delete(root);
     } finally {
-      if (unlisten) unlisten();
+      if (unlisten) {
+        try { await unlisten(); } catch (_) { /* The webview can exit during cleanup. */ }
+      }
     }
   }
 
@@ -168,6 +169,7 @@
   }
 
   async function dialogAct(action, root) {
+    if (action === "install") return installDesktopUpdate(root);
     if (!shown) { closeDialog(); return; }
     if (action === 'later') {
       const version = shown.latest_version;
@@ -206,7 +208,8 @@
     });
     root.addEventListener('keydown', event => { if (event.key === 'Escape' && !installing.has(root)) closeDialog(); });
     document.body.appendChild(root);
-    const primary = root.querySelector && root.querySelector('[data-update-dialog="download"]');
+    const action = desktopUpdater() ? "install" : "download";
+    const primary = root.querySelector && root.querySelector(`[data-update-dialog="${action}"]`);
     if (primary && typeof primary.focus === 'function') primary.focus();
   }
 

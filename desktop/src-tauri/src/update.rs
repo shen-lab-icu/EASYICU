@@ -75,7 +75,11 @@ async fn install(
         .map_err(|_| "invalid-endpoint")?
         .build()
         .map_err(|_| "updater-unavailable")?;
-    let update = updater.check().await.map_err(|_| "check-failed")?.ok_or("update-unavailable")?;
+    let update = updater
+        .check()
+        .await
+        .map_err(|_| "check-failed")?
+        .ok_or("update-unavailable")?;
     let asset_prefix = format!("{RELEASES}/v{version}/");
     if update.version != version || !update.download_url.as_str().starts_with(&asset_prefix) {
         return Err("unexpected-release");
@@ -93,7 +97,7 @@ async fn install(
         .await
         .map_err(|_| "download-or-signature-failed")?;
 
-    // The updater verifies the download before the backend is stopped.
+    // Split download_and_install at the verified-download boundary to stop the backend.
     stop_backend(app);
     if update.install(bytes).is_err() {
         spawn_backend(app, address.port, &address.token).map_err(|_| "backend-restore-failed")?;

@@ -191,12 +191,12 @@ fn spawn_backend(
 fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let port = available_loopback_port()?;
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    update::grant_access(app, port)?;
     app.manage(BackendProcess(Mutex::new(None)));
     spawn_backend(app.handle(), port, &token)?;
     if app.try_state::<DockerConfigError>().is_some() {
         return Ok(());
     }
-    update::grant_access(app, port)?;
     app.manage(update::BackendAddress { port, token: token.clone() });
 
     let window = app
