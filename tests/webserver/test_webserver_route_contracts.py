@@ -202,6 +202,11 @@ EXPECTED_PI_COPILOT_ROUTES = [
         "post_pi_copilot_codex_model",
     ),
     (
+        "POST",
+        "/api/copilot/pi/research-provider/codex/verify",
+        "post_pi_copilot_codex_verify",
+    ),
+    (
         "GET",
         "/api/copilot/pi/research-provider/api/models",
         "get_pi_copilot_api_models",

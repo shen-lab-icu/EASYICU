@@ -120,8 +120,9 @@ def test_a_turn_that_binds_a_registered_export_ends_the_selection_unconfirmed(
     assert rebound["session"]["data_source_authorization"]["status"] == "pending"
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_an_explicit_choice_of_the_registered_export_still_confirms_it(
-    tmp_path: Path, study_state: dict[str, Any], registry: None,
+    research_engine: str, tmp_path: Path, study_state: dict[str, Any], registry: None,
 ) -> None:
     study_state["data_source"] = {}
     gateway = BindingGateway(study_state, REGISTERED)
@@ -132,6 +133,16 @@ def test_an_explicit_choice_of_the_registered_export_still_confirms_it(
         service, session_id, "确认使用 EasyICU 中已准备好的 eICU v2.0 数据导出",
     )
 
+    if research_engine == "pi":
+        # TA36: on Pi the text only ends the abandoned selection; the host's
+        # typed source action is what confirms the bound export.
+        assert authorization["status"] == "pending"
+        assert authorization["reason"] == "project_source_confirmation_required"
+        assert authorization["confirmed_at"] is None
+        assert authorization["source"]["database"] == "eicu"
+        authorization = service.authorize_data_source(
+            session_id, project_id=PROJECT, action="reuse_project_source",
+        )["session"]["data_source_authorization"]
     assert authorization["status"] == "confirmed"
     assert authorization["confirmation_mode"] == "reuse_project_source"
     assert gateway.authorization_during_turn == ["selection_in_progress"]

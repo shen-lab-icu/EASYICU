@@ -1,4 +1,5 @@
 import json
+from importlib.resources import files
 
 import easyicu
 import pytest
@@ -42,16 +43,26 @@ def test_invalid_last_seen_is_rejected_and_default_source_is_packaged():
 
 
 def test_packaged_notes_are_filtered_through_the_installed_build(monkeypatch):
-    monkeypatch.setattr(easyicu, "__version__", "0.1.9")
+    # Follows the packaged catalog: the latest entry is the shipped version
+    # (pinned to pyproject by test_desktop_distribution_contract), so no
+    # release number is hard-coded here.
+    packaged = parse_release_notes(
+        files("easyicu.data").joinpath("release_notes.json").read_text(encoding="utf-8")
+    )
+    assert len(packaged) >= 3
+    latest, previous, older = (entry["version"] for entry in packaged[:3])
+    # A build one release behind the packaged notes lists them all on request
+    # but announces only what it actually installs.
+    monkeypatch.setattr(easyicu, "__version__", previous)
     catalog = whats_new(None)
-    assert catalog["latest_version"] == "0.1.10"
-    assert catalog["installed_version"] == "0.1.9"
-    assert "check_for_updates_button" in {change["code"] for change in catalog["entries"][0]["changes"]}
+    assert catalog["latest_version"] == latest
+    assert catalog["installed_version"] == previous
+    assert catalog["entries"][0]["changes"] == packaged[0]["changes"]
 
-    same = whats_new("0.1.9")
+    same = whats_new(previous)
     assert same["entries"] == [] and not same["show_after_update"]
-    upgraded = whats_new("0.1.8")
-    assert [entry["version"] for entry in upgraded["entries"]] == ["0.1.9"]
+    upgraded = whats_new(older)
+    assert [entry["version"] for entry in upgraded["entries"]] == [previous]
     assert upgraded["show_after_update"]
 
 
