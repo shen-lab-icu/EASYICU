@@ -9,6 +9,7 @@ from easyicu.pi_engine.registry import catalog
 @pytest.mark.parametrize(
     ("name", "requirement"),
     [
+        ("pe_methods_landmark", "Exposure known by then."),
         ("pe_methods_trajectory", "≥2 declared time windows"),
         ("pe_ideas_novelty", "Cite source IDs and verbatim quotes"),
         ("pe_replicate_across_dbs", "in other bound DBs"),

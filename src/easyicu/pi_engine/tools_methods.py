@@ -68,6 +68,7 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from . import methods_dx8b as dx8b
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import exception_label, masked_cause, validation_fields
+from .landmark_exposure import exposure_window_end
 from .receipts import read_builder_definitions
 from .registry import _invalid_fields, _published_parameters
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
@@ -805,6 +806,9 @@ def _km(params, ctx):
 
 def _landmark(params, ctx):
     spec = params.model
+    end = exposure_window_end(ctx, params.table_path, spec.group_by)
+    if end is not None and end > spec.landmark_hours:
+        raise _RiskSetMismatch("The exposure must be known by the landmark.")
     rows = _read(params, ctx, [spec.event, spec.event_time, spec.observation_duration, spec.group_by])
     valid, alive, observed = landmark_eligibility_mask(
         rows, outcome_column=spec.event, event_time_column=spec.event_time,
@@ -1264,7 +1268,7 @@ TOOLS: tuple[ToolSpec, ...] = (
           RegressionParams[LogisticSpec], partial(_regression, kind="logistic")),
     _tool("linear", "Complete-case linear coefficients/CIs. Numeric covariates, relative tables/Parquet.",
           RegressionParams[LinearSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark h with known exposure.",
+    _tool("landmark", "Grouped Kaplan-Meier from landmark h. Exposure known by then.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
     _tool("iptw", "Stabilized IPTW outcome contrast/covariate balance.",
