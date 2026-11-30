@@ -657,8 +657,10 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
             probes = avail.real_data_concept_feasibility(
                 keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
             )
-        except (Refused, _hf.Refused) as exc:
+        except _hf.Refused as exc:
             return _error(str(exc), "pe_feasibility")
+        except Refused as exc:
+            return _error(str(exc))
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
             return _error("The workspace Parquet table could not be read.")
         fields = {"denominator_n", "n_present", "n_joint_complete"}
@@ -1524,7 +1526,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
-    hospital_followup: bytes | None = None,
+    hf: bytes | None = None,
 ) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
@@ -1541,8 +1543,7 @@ def _stage_table(
                     ).encode()
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
-                if hospital_followup:
-                    metadata[_hf.META] = hospital_followup
+                metadata.update({_hf.META: hf} if hf else {})
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             yield directory.stat(staged)
             directory.replace(staged, destination.name)
@@ -2403,7 +2404,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
-                hospital_followup=hf if hospital else None,
+                hf=hf if hospital else None,
             ) as generation:
                 stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
                 flow_path = write_cohort_flow(
