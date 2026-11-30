@@ -349,7 +349,12 @@ def _export(ctx, params):
             raise Refusal("project_cross_database")
     fingerprint = digest(_manifest(Path(ctx.source["path"])))
     if binding:
-        entry = data.bind_snapshot(ctx.source["snapshot_id"], db)
+        entry = data.bind_snapshot(
+            ctx.source["snapshot_id"],
+            db,
+            registry=os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY"),
+            baseline_root=os.environ.get("PI_ENGINE_BASELINE_ROOT"),
+        )
         if (digest(entry.model_dump()), digest(entry.manifest)) != (
             binding,
             fingerprint,
@@ -408,7 +413,9 @@ def _local_source(root, work, receipt):
     bound.update(snapshot_id="project", restriction="local_project", role="evolve")
     bound.update(path=str(path), manifest=manifest)
     delivery._write_artifact(work, registry.name, encode([bound]))
-    os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"] = str(registry)
+    os.environ.update(
+        PI_ENGINE_SNAPSHOT_REGISTRY=str(registry), PI_ENGINE_BASELINE_ROOT=str(work)
+    )
     return bound | dict(
         binding="evaluator_snapshot", registry_entry_sha256=digest(bound)
     )

@@ -155,6 +155,7 @@ def native(tmp_path, monkeypatch, request):
     registry.write_text(json.dumps([entry]), encoding="utf-8")
     registry.chmod(0o600)
     monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
     work = tmp_path / "work"
     work.mkdir()
     binding = dict(
@@ -432,7 +433,7 @@ def test_portable_unit_levels_follow_bound_source():
 
 
 @pytest.mark.parametrize("native", ["portable_names"], indirect=True)
-def test_portable_roundtrip_and_mismatch(tmp_path, native):
+def test_portable_roundtrip_and_mismatch(tmp_path, native, monkeypatch):
     ctx, path = native
     call = read_analysis(ctx)["analyses"][0]
     population = call["table"]["population"] | {"age_min": 35}
@@ -453,7 +454,9 @@ def test_portable_roundtrip_and_mismatch(tmp_path, native):
         assert calls[2 * n + 1][1]["table_path"] == f"tables/{name}.parquet" in notes
     relocated = path.rename(tmp_path / "relocated")
     (project / "config.toml").write_text(CONFIG.replace("original", "relocated"))
-    result = _rerun(project)
+    with monkeypatch.context() as ambient:
+        ambient.setenv("PI_ENGINE_BASELINE_ROOT", str(relocated))
+        result = _rerun(project)
     assert result.returncode == 0, result.stderr
     receipt = _json(project / "receipt.json")
     aggregate = project / "aggregate.json"

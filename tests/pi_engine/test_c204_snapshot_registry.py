@@ -92,6 +92,60 @@ def fixture(tmp_path, monkeypatch):
     return built
 
 
+@pytest.mark.parametrize(
+    ("setting", "reason"),
+    [
+        ("PI_ENGINE_SNAPSHOT_REGISTRY", "snapshot_registry_unconfigured"),
+        ("PI_ENGINE_BASELINE_ROOT", "snapshot_exclusion_unconfigured"),
+    ],
+    ids=["registry", "exclusion"],
+)
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["unset", "empty", "blank"])
+def test_snapshot_stage_requires_configuration(
+    fixture, monkeypatch, setting, reason, value
+):
+    if value is None:
+        monkeypatch.delenv(setting)
+    else:
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: fixture.root / "home"))
+
+    def unexpected_open(*args):
+        pytest.fail("unconfigured binding must refuse before opening any directory")
+
+    monkeypatch.setattr(tools_data, "SecureDirectory", unexpected_open)
+    attempt = fixture.root / "attempt"
+    with pytest.raises(tools_data.Refused, match=f"^{reason}$"):
+        evo.stage_study(
+            attempt,
+            "fixture",
+            fixture.root / "task",
+            evo.Study.model_validate(fixture.study),
+            fixture.root / "skills",
+            stub=False,
+        )
+    assert not attempt.exists()
+
+
+def test_snapshot_explicit_paths_override_environment(fixture, monkeypatch):
+    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", "unusable")
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(fixture.root))
+    args = (fixture.entry["snapshot_id"], "miiv")
+    config = dict(registry=fixture.register(), baseline_root=fixture.root / "baseline")
+    assert tools_data.bind_snapshot(*args, **config).model_dump() == fixture.entry
+
+    fixture.entry["path"] = str(config["baseline_root"] / "sealed_ref_fixture")
+    fixture.register()
+    with pytest.raises(tools_data.Refused, match="^snapshot_sealed_path_refused$"):
+        tools_data.bind_snapshot(*args, **config)
+
+
+@pytest.mark.parametrize("root", ["bad\x00root", "baseline/.."])
+def test_snapshot_malformed_exclusion_root_refused(fixture, root):
+    with pytest.raises(tools_data.Refused, match="^snapshot_path_refused$"):
+        tools_data.bind_snapshot("fixture-snapshot", "miiv", baseline_root=root)
+
+
 def test_unregistered_snapshot(fixture):
     fixture.study["snapshot_id"] = "unregistered"
     fixture.assert_refused("snapshot_unregistered")
