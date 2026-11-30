@@ -1,7 +1,7 @@
 import http.client
-import io
 import json
 import runpy
+import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -59,16 +59,35 @@ def test_stub_serves_catalog_probe_and_streamed_turn():
 
 
 @pytest.mark.parametrize(
-    ("create_status", "turn_status", "reply", "expected"),
+    ("create_status", "turn_status", "reply", "slow_part", "expected"),
     [
-        (500, None, None, "session create: HTTP 500"),
-        (200, "failed", None, "first turn: failed"),
-        (200, "done", None, "first turn: completed without the stub reply"),
-        (200, "done", GATE["REPLY"], None),
+        (500, None, None, None, "session create: HTTP 500"),
+        (200, "failed", None, None, "first turn: failed"),
+        pytest.param(
+            200, "cancelled", None, None, "first turn: cancelled", id="cancelled"
+        ),
+        (200, "done", None, None, "first turn: completed without the stub reply"),
+        (200, "done", GATE["REPLY"], None, None),
+        pytest.param(
+            200,
+            "done",
+            GATE["REPLY"],
+            "headers",
+            "first turn poll: timed out",
+            id="slow-terminal-headers",
+        ),
+        pytest.param(
+            200,
+            "done",
+            GATE["REPLY"],
+            "body",
+            "first turn poll: timed out",
+            id="slow-terminal-body",
+        ),
     ],
 )
 def test_gate_reports_outcome(
-    monkeypatch, capsys, create_status, turn_status, reply, expected
+    capsys, create_status, turn_status, reply, slow_part, expected
 ):
     api = GATE["API"]
     token = "synthetic-desktop-token"
@@ -76,6 +95,11 @@ def test_gate_reports_outcome(
     declaration = provider + "/declaration"
     session_path = api + "/sessions/pi-test"
     calls = []
+    authenticated = []
+    session_options = []
+    stop_stream = threading.Event()
+    sent_multiple_chunks = threading.Event()
+    reply_finished = threading.Event()
     config = {"connection_verified": True, "inference_verified": True}
     declaration_state = {
         "connection": {},
@@ -102,33 +126,70 @@ def test_gate_reports_outcome(
         ("GET", session_path): (200, {"session": session}),
     }
 
-    class MockConnection:
-        def __init__(self, host, port, timeout):
-            assert (host, port) == ("127.0.0.1", 80)
-            assert timeout > 0
+    class BackendHandler(GATE["ModelHandler"]):
+        def do_GET(self):
+            self.respond()
 
-        def request(self, method, path, body, headers):
-            assert headers["X-EasyICU-Desktop-Token"] == token
-            calls.append((method, path))
-            self.route = (method, path.split("?")[0])
-            if self.route == ("POST", api + "/sessions"):
-                payload = json.loads(body)
-                assert payload["agent_mode"] == "research"
-                assert payload["research_provider"] == "api"
+        def do_POST(self):
+            self.respond()
 
-        def getresponse(self):
-            status, result = responses[self.route]
-            response = io.BytesIO(json.dumps(result).encode())
-            response.status = status
-            return response
+        def respond(self):
+            calls.append((self.command, self.path))
+            authenticated.append(self.headers.get("X-EasyICU-Desktop-Token") == token)
+            route = (self.command, self.path.split("?")[0])
+            request = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if route == ("POST", api + "/sessions"):
+                session_options.append(json.loads(request))
+            status, result = responses[route]
+            if slow_part and route == ("GET", session_path):
+                self.send_slow(status, json.dumps(result).encode())
+            else:
+                self.send_json(status, result)
 
-        def close(self):
-            pass
+        def send_slow(self, status, body):
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body)))
+            if slow_part == "headers":
+                self.flush_headers()
+                chunks = [b"X-Test: pending\r\n"] * 10
+                tail = b"\r\n" + body
+            else:
+                self.end_headers()
+                chunks = [body[index : index + 1] for index in range(10)]
+                tail = body[10:]
+            for index, chunk in enumerate(chunks):
+                self.wfile.write(chunk)
+                if index == 1:
+                    sent_multiple_chunks.set()
+                if stop_stream.wait(0.12):
+                    return
+            reply_finished.set()
+            self.wfile.write(tail)
 
-    monkeypatch.setattr(http.client, "HTTPConnection", MockConnection)
-    code = GATE["main"](["--backend-port", "80", "--token", token])
+    with GATE["ModelServer"]((GATE["HOST"], 0), BackendHandler) as server:
+        server_thread = threading.Thread(
+            target=server.serve_forever, kwargs={"poll_interval": 0.05}
+        )
+        server_thread.start()
+        try:
+            code = GATE["main"](
+                [
+                    "--backend-port",
+                    str(server.server_port),
+                    "--token",
+                    token,
+                    "--timeout",
+                    "0.8",
+                ]
+            )
+        finally:
+            stop_stream.set()
+            server.shutdown()
+            server_thread.join()
+
     captured = capsys.readouterr()
-    assert captured.err == "" and token not in captured.out
+    clean_output = captured.err == "" and token not in captured.out
+    assert clean_output
     outcome = json.loads(captured.out)
     assert outcome["gate"] == "research_turn"
     assert outcome["ok"] is (expected is None)
@@ -136,11 +197,17 @@ def test_gate_reports_outcome(
     assert code == int(expected is not None)
     assert outcome["seconds"]["session_create"] >= 0
     assert (outcome["seconds"]["first_turn"] is None) is (create_status != 200)
+    assert all(authenticated)
+    assert len(session_options) == 1
+    assert session_options[0]["agent_mode"] == "research"
+    assert session_options[0]["research_provider"] == "api"
     assert calls[:4] == [
         ("POST", provider),
         ("GET", declaration),
         ("POST", declaration),
         ("POST", provider),
     ]
-    polled = any(path.startswith(session_path + "?project_id=") for _, path in calls)
-    assert polled is (create_status == 200)
+    polls = [path for _, path in calls if path.startswith(session_path + "?project_id=")]
+    assert len(polls) == (1 if create_status == 200 else 0)
+    assert sent_multiple_chunks.is_set() is bool(slow_part)
+    assert not reply_finished.is_set()
