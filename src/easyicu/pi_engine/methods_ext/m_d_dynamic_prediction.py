@@ -34,6 +34,7 @@ from ..receipts import _ANALYSIS_FILE
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_results import _open_artifact
 from ..tools_w6_common import Column, Spec, rounded
+from ._dynamic_prediction_history import GridHistory
 from ._dynamic_prediction_metrics import projected_metrics
 
 UNIT = "stay_id"
@@ -251,35 +252,36 @@ def _supported(labels, patients, minimum):
     return all(patients[labels == level].nunique() >= minimum for level in (0, 1))
 
 
-def _calibration(ctx, labels, probabilities, patients, bins, minimum):
-    # Match sklearn calibration_curve's quantile assignment, including tied edges.
-    quantiles = np.linspace(0, 1, min(bins, len(labels)) + 1)
-    edges = np.percentile(probabilities, quantiles * 100)
+def _calibration(ctx, labels, probabilities, patients, bins, minimum, reference):
+    # Freeze bins and representatives before looking at held-out score frequencies.
+    edges = np.quantile(reference, np.linspace(0, 1, bins + 1))
+    development_groups = np.searchsorted(edges[1:-1], reference)
+    representatives = pd.Series(reference).groupby(development_groups).median()
     membership = np.searchsorted(edges[1:-1], probabilities)
     reported = {}
     supports = []
     for i, cell in enumerate(np.unique(membership), start=1):
         selected = membership == cell
         if not _supported(labels[selected], patients.iloc[selected], minimum):
-            return {}, []
+            return {}, [], membership
         y = labels[selected]
         counts = rounded(ctx, n=len(y), events=int(y.sum()))
         if None in counts.values():
-            return {}, []
+            return {}, [], membership
         n, events = counts["n"], counts["events"]
-        score = round(float(probabilities[selected].mean()), 12)
+        score = round(float(representatives.get(cell, edges[cell])), 2)
         reported[f"bin_{i}"] = {
             "observed_event_rate": events / n,
             "mean_predicted_probability": score,
         }
         supports.append((n, events, score))
-    return reported, supports
+    return reported, supports, membership
 
 
-def _evaluate(ctx, features, labels, patients, held_out, bins, released):
+def _evaluate(ctx, features, labels, patients, held_out, bins, history):
     minimum = ctx.config.min_cell
     current = labels.fillna(-1)
-    for old in released:
+    for old in history.labels:
         changed = patients[old.ne(current)].groupby([held_out, old, current])
         if changed.nunique().lt(minimum).any():
             return {"supported": False}
@@ -308,18 +310,27 @@ def _evaluate(ctx, features, labels, patients, held_out, bins, released):
     probabilities = model.predict_proba(features.loc[evaluation])[:, 1]
     if np.ptp(probabilities) < 1e-12:
         return {"supported": False}
-    released.append(current)
-    calibration, supports = _calibration(
-        ctx, test, probabilities, patients[evaluation], bins, minimum
+    history.labels.append(current)
+    reference = model.predict_proba(features.loc[development])[:, 1]
+    calibration, supports, membership = _calibration(
+        ctx, test, probabilities, patients[evaluation], bins, minimum, reference
     )
-    rank_supported = _supported(
-        test, patients[evaluation], max(minimum, _AUROC_MIN_CLASS_SUPPORT)
-    )
+    coarse = current[held_out].astype(int)
+    subjects = patients[held_out]
+    fine = coarse.copy()
+    fine.loc[coarse.ge(0)] += 2 * (membership + 1)
+    if not supports or not history.record(fine, subjects, minimum):
+        history.record(coarse, subjects)
+        calibration, supports = {}, []
+    distinct = patients[evaluation].groupby(test).nunique().min()
+    support = rounded(ctx, support=distinct)["support"]
+    rank_floor = max(minimum, _AUROC_MIN_CLASS_SUPPORT) + ctx.config.round_to // 2
     return {
         "supported": True,
         **counts,
         "observed_event_rate": counts["events"] / counts["n"],
-        **projected_metrics(supports, rank_supported=rank_supported),
+        **projected_metrics(supports, rank_supported=(support or 0) >= rank_floor),
+        "calibration_status": "ok" if supports else "withheld_small_cells",
         "calibration": calibration,
     }
 
@@ -338,7 +349,7 @@ def _run(ctx, spec):
         _, evaluation = next(split.split(roster, groups=patients))
         held_out.iloc[evaluation] = True
     grid = {}
-    released = []
+    history = GridHistory()
     for i, landmark in enumerate(spec.landmark_hours, start=1):
         matrix = _feature_matrix(roster, rows, spec, landmark)
         grid[f"landmark_{i}"] = {
@@ -352,7 +363,7 @@ def _run(ctx, spec):
                     patients,
                     held_out,
                     spec.calibration_bins,
-                    released,
+                    history,
                 )
                 for j, horizon in enumerate(spec.horizon_hours, start=1)
             },

@@ -153,15 +153,28 @@ def test_legacy_parity(case, monkeypatch):
     fitted = []
     calibrate = dynamic._calibration
 
-    def observe(ctx, labels, probabilities, patients, bins, minimum):
+    def observe(ctx, labels, probabilities, patients, bins, minimum, reference):
+        edges = np.quantile(probabilities, np.linspace(0, 1, bins + 1))
+        membership = np.searchsorted(edges[1:-1], probabilities)
+        calibration = []
+        for cell in np.unique(membership):
+            selected = membership == cell
+            n, events = selected.sum(), int(labels[selected].sum())
+            calibration.append(
+                dict(
+                    mean_predicted_probability=probabilities[selected].mean(),
+                    observed_event_rate=((events + 5) // 10) / ((n + 5) // 10),
+                )
+            )
         fitted.append(
             dict(
                 auroc=roc_auc_score(labels, probabilities),
                 brier_score=brier_score_loss(labels, probabilities),
                 mean_predicted_probability=probabilities.mean(),
+                calibration=calibration,
             )
         )
-        return calibrate(ctx, labels, probabilities, patients, bins, minimum)
+        return calibrate(ctx, labels, probabilities, patients, bins, minimum, reference)
 
     monkeypatch.setattr(dynamic, "_calibration", observe)
     actual = dict(_cells(_public(ctx)))
@@ -178,7 +191,7 @@ def test_legacy_parity(case, monkeypatch):
     for expected in reference["metrics"]:
         key = expected["prediction_time_hours"], expected["target_horizon_hours"]
         cell = actual[key]
-        if key in WITHHELD_CELLS:
+        if key in WITHHELD_CELLS or cell["calibration_status"] != "ok":
             isolated = ARGS | {"landmark_hours": [key[0]], "horizon_hours": [key[1]]}
             cell = dict(_cells(_public(ctx, isolated)))[key]
             legacy[key] = fitted[-1]
@@ -207,7 +220,7 @@ def test_legacy_parity(case, monkeypatch):
         ]
         assert len(cell["calibration"]) == len(bins)
         for idx, row in enumerate(bins, start=1):
-            actual_bin = cell["calibration"][f"bin_{idx}"]
+            actual_bin = legacy[key]["calibration"][idx - 1]
             assert actual_bin["mean_predicted_probability"] == pytest.approx(
                 row["mean_predicted_probability"], rel=1e-6, abs=1e-10
             )
@@ -279,7 +292,13 @@ def test_sparse_calibration_partition_is_withheld(case):
     ctx, _, _ = case
     result = _public(ctx, ARGS | {"calibration_bins": 20})
     assert all(
-        cell["supported"] and cell["calibration"] == {}
+        cell["supported"]
+        and cell["calibration"] == {}
+        and cell["calibration_status"] == "withheld_small_cells"
+        and all(
+            cell[key] is None
+            for key in ("mean_predicted_probability", "brier_score", "auroc")
+        )
         for key, cell in _cells(result)
         if key not in WITHHELD_CELLS
     )
@@ -429,6 +448,7 @@ def _probe_cells(ctx, hours=(4,)):
 
 def test_joint_metric_vector_uses_rounded_supports(case):
     ctx, trajectory, roster, train, held_out = _probe_inputs(case)
+    held_out = held_out.reshape(-1, 2).T.ravel()
     event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
     high = np.r_[train[:150], train[180:300], held_out[:61], held_out[103:334]]
     trajectory["value_num"] = trajectory["stay_id"].isin(high).astype(float)
@@ -451,7 +471,29 @@ def test_joint_metric_vector_uses_rounded_supports(case):
     assert first["auroc"] == round((1 + 60 / 100 - 230 / 480) / 2, 3)
 
 
-@pytest.mark.parametrize("per_class", [10, 49, 50])
+def test_mixed_score_bin_preserves_the_joint_release(case):
+    ctx, trajectory, roster, train, held_out = _probe_inputs(case)
+    held_out = held_out.reshape(-1, 2).T.ravel()
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    scores = np.zeros(len(roster))
+    scores[np.r_[train[:150], train[180:300], held_out[:61], held_out[103:282]]] = 2
+    scores[np.r_[train[300:360], held_out[:31], held_out[103:192], held_out[585]]] = 1
+    trajectory["value_num"] = scores[trajectory["stay_id"]]
+    _write(ctx, "trajectory", trajectory)
+    roster.loc[held_out[:585], end] = 20
+    roster.loc[held_out[:103], event] = 6
+    _write(ctx, "followup", roster)
+    before = _probe_cells(ctx)[4, 4]
+    assert before["supported"] and before["auroc_status"] == "ok"
+    assert len(before["calibration"]) == 2
+
+    # The mixed-score bin goes from 120 to 121 middle scores in the same bucket.
+    roster.loc[held_out[585], [end, event]] = [20, 6]
+    _write(ctx, "followup", roster)
+    assert _probe_cells(ctx)[4, 4] == before
+
+
+@pytest.mark.parametrize("per_class", [10, 49, 50, 55])
 def test_small_auroc_rank_lattice_is_withheld(case, per_class):
     ctx, trajectory, roster, train, held_out = _probe_inputs(case)
     event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
@@ -471,9 +513,31 @@ def test_small_auroc_rank_lattice_is_withheld(case, per_class):
     _write(ctx, "trajectory", trajectory)
     _write(ctx, "followup", roster)
     cell = _probe_cells(ctx)[4, 4]
-    assert cell["supported"] and cell["n"] == (20 if rank_probe else 100)
-    expected = (None, "withheld_small_support") if per_class < 50 else (0.5, "ok")
+    expected_n = 20 if rank_probe else ((2 * per_class + 5) // 10) * 10
+    assert cell["supported"] and cell["n"] == expected_n
+    expected = (None, "withheld_small_support") if per_class < 55 else (0.5, "ok")
     assert (cell["auroc"], cell["auroc_status"]) == expected
+    if per_class in (49, 50):
+        assert (cell["events"], cell["calibration_status"]) == (50, "ok")
+
+
+def test_rank_eligibility_matches_at_equal_rounded_support(case):
+    ctx, trajectory, roster, train, held_out = _probe_inputs(case)
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    evaluation = held_out.reshape(-1, 2).T.ravel()[:120]
+    high = np.r_[train[:180], evaluation[29:49], evaluation[80:]]
+    trajectory["value_num"] = trajectory["stay_id"].isin(high).astype(float)
+    _write(ctx, "trajectory", trajectory)
+    roster.loc[evaluation, end] = 20
+    roster.loc[evaluation[:49], event] = 6
+    _write(ctx, "followup", roster)
+    before = _probe_cells(ctx)[4, 4]
+    assert before["supported"] and len(before["calibration"]) == 2
+    assert (before["auroc"], before["auroc_status"]) == (None, "withheld_small_support")
+
+    roster.loc[evaluation[49], event] = 6
+    _write(ctx, "followup", roster)
+    assert _probe_cells(ctx)[4, 4] == before
 
 
 def test_overlapping_landmarks_withhold_small_transition(case):
@@ -487,6 +551,45 @@ def test_overlapping_landmarks_withhold_small_transition(case):
     grid = _probe_cells(ctx, (4, 5))
     assert grid[4, 4] == _probe_cells(ctx)[4, 4] and grid[4, 4]["supported"]
     assert grid[5, 4] == {"target_horizon_hours": 4, "supported": False}
+
+
+def test_landmark_horizon_grid_withholds_only_the_fine_transition(case):
+    ctx, trajectory, roster, train, held_out = _probe_inputs(case)
+    held_out = held_out.reshape(-1, 2).T.ravel()
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    high = np.r_[train[:150], train[180:300], held_out[21:290]]
+    trajectory["value_num"] = trajectory["stay_id"].isin(high).astype(float)
+    _write(ctx, "trajectory", trajectory)
+    roster.loc[held_out[:585], end] = 20
+    roster.loc[held_out[:105], event] = 6
+    # One low-score and nine high-score events leave at the final landmark.
+    roster.loc[held_out[20:30], event] = 5
+    _write(ctx, "followup", roster)
+    args = EXPLICIT | {"landmark_hours": [4, 5, 6], "horizon_hours": [4, 5]}
+    grid = dict(_cells(_public(ctx, args)))
+    assert grid[6, 4]["calibration"] == grid[6, 5]["calibration"] == {}
+
+    for (landmark, horizon), cell in grid.items():
+        assert cell["supported"]
+        if landmark < 6:
+            assert cell["calibration_status"] == "ok" and len(cell["calibration"]) == 2
+            continue
+        isolated = args | {"landmark_hours": [landmark], "horizon_hours": [horizon]}
+        alone = dict(_cells(_public(ctx, isolated)))[landmark, horizon]
+        assert alone["calibration_status"] == "ok"
+        assert cell == {
+            "supported": True,
+            "target_horizon_hours": horizon,
+            "n": alone["n"],
+            "events": alone["events"],
+            "observed_event_rate": alone["observed_event_rate"],
+            "calibration_status": "withheld_small_cells",
+            "calibration": {},
+            "mean_predicted_probability": None,
+            "brier_score": None,
+            "auroc": None,
+            "auroc_status": "withheld_small_support",
+        }
 
 
 @pytest.mark.parametrize(
