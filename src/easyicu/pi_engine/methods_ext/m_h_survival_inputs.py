@@ -12,7 +12,7 @@ from pydantic import Field, ValidationError, model_validator
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from ..guard import _identifier, _time_val, guard_output, safe_text
+from ..guard import _identifier, _time_val, guard_output, safe_file_part, safe_text
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_methods import _check_risk_set, _minimum
 from ..tools_w6_common import Column, Level, Spec, TableParams, rounded
@@ -92,9 +92,11 @@ def read_survival_table(ctx, params, columns, *, risk_set=None):
     if (
         len(path.parts) < 2
         or path.parts[0] != "tables"
-        or ".." in path.parts
         or path.suffix != ".parquet"
-        or "\\" in params.table_path
+        or not all(
+            safe_file_part(part) and not _identifier(part)
+            for part in params.table_path.split("/")
+        )
         or not safe_text(path.as_posix())
         or _time_val(path.as_posix())
     ):

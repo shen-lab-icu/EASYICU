@@ -16,6 +16,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.methods_ext import m_h_survival_inputs as h
 from easyicu.pi_engine.methods_ext import m_k_survival_workflow as k
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.tools_data import (
     ABSENCE_SEMANTICS_METADATA,
     LANDMARK_HOURS_METADATA,
@@ -347,6 +348,43 @@ def test_tables_are_run_local_and_links_rejected(ctx):
         result = guarded_run(h, ctx, h_model(), path=path)
         assert result["status"] == "error"
         assert result["data"] == {}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tables/patient_id_123.parquet",
+        "tables/run.patient_id_123/synthetic.parquet",
+        "tables/run/patient_id_123.parquet",
+    ],
+)
+def test_identifier_table_names_never_reach_native_receipts(ctx, path):
+    (ctx.workspace / path).parent.mkdir(exist_ok=True)
+    write_table(ctx, reconciliation_fixture(), path=path)
+    (ctx.workspace / "receipts").mkdir()
+    result = dispatch_recorded(
+        "pe_methods_ext",
+        {
+            "method": "event_time_reconciliation",
+            "params": {"table_path": path, "model": h_model()},
+        },
+        ctx,
+    )
+    assert (result["status"], result["error_code"], result["guard"]) == (
+        "error",
+        "pe_invalid_arguments",
+        "passed",
+    )
+    assert result["data"] == {}
+    assert read_analysis(ctx)["analyses"] == []
+
+
+def test_benign_nested_table_name_passes_guard(ctx):
+    path = "tables/study-arm.v1/synthetic-12.parquet"
+    (ctx.workspace / path).parent.mkdir()
+    write_table(ctx, reconciliation_fixture(), path=path)
+    result = guarded_run(h, ctx, h_model(), path=path)
+    assert result["data"]["time_to_event_reconciliation"]["table_path"] == path
 
 
 @pytest.mark.parametrize(
