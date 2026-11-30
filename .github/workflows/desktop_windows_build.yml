@@ -194,5 +194,5 @@ jobs:
           # A 0.x version is a preview: GitHub labels it Pre-release, never Latest.
           $stage = @()
           if ($env:RELEASE_TAG -like 'v0.*') { $stage = @('--prerelease') }
-          gh release create "$env:RELEASE_TAG" "$installer" "$dmg" "$releaseDir\SHA256SUMS.txt" --draft @stage --verify-tag --generate-notes --target "$env:GITHUB_SHA"
+          gh release create "$env:RELEASE_TAG" "$installer" "$dmg" "$releaseDir\SHA256SUMS.txt" --draft @stage --verify-tag --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

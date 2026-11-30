@@ -131,11 +131,12 @@ def test_the_switch_turns_the_check_off(monkeypatch):
     assert calls == []
 
 
-def test_remind_later_lasts_a_week_for_that_version_only():
+def test_remind_later_lasts_a_day_for_that_version_only():
+    # S3075 (user): the launch dialog's "Remind me later" asks again the next day, not a week later.
     fetch = feed([release("v0.2.0")])
     update_check.snooze("0.2.0", now=NOW)
-    assert update_check.update_status(current="0.1.0", fetch=fetch, now=NOW + timedelta(days=6))["status"] == "snoozed"
-    assert update_check.update_status(current="0.1.0", fetch=fetch, now=NOW + timedelta(days=8))["status"] == "update_available"
+    assert update_check.update_status(current="0.1.0", fetch=fetch, now=NOW + timedelta(hours=20))["status"] == "snoozed"
+    assert update_check.update_status(current="0.1.0", fetch=fetch, now=NOW + timedelta(days=2))["status"] == "update_available"
     update_check.reset_cache()
     newer = feed([release("v0.2.0"), release("v0.3.0")])
     assert update_check.update_status(current="0.1.0", fetch=newer, now=NOW + timedelta(days=1))["status"] == "update_available"
@@ -177,3 +178,147 @@ def test_routes_answer_quietly_and_refuse_bad_input(monkeypatch):
         trust_help.open_update_page()
     assert caught.value.status_code == 409
     assert json.loads(trust_help.snooze_update({"version": "0.2.0"}).body)["status"] == "snoozed"
+
+
+def test_the_clinician_preview_chain_is_offered_in_order():
+    """0.1.4 is offered the 0.1.6 pre-release, and 0.1.6 is offered a later 0.1.7; suffixed tags never count."""
+    shipped = [
+        release("official-demo-data-v1", prerelease=False),
+        release("v0.1.5", draft=True),
+        release("v0.1.6"),
+        release("v0.1.4"),
+        release("v0.1.0-preview.1"),
+    ]
+    status = update_check.update_status(current="0.1.4", fetch=feed(shipped))
+    assert (status["status"], status["latest_version"], status["prerelease"]) == ("update_available", "0.1.6", True)
+    assert status["release_url"] == PAGE + "v0.1.6"
+    update_check.reset_cache()
+    assert update_check.update_status(current="0.1.6", fetch=feed(shipped))["status"] == "current"
+    update_check.reset_cache()
+    assert update_check.update_status(current="0.1.6", fetch=feed(shipped + [release("v0.1.7-rc.1")]))["status"] == "current"
+    update_check.reset_cache()
+    later = update_check.update_status(current="0.1.6", fetch=feed([release("v0.1.7", prerelease=False)] + shipped))
+    assert (later["status"], later["latest_version"]) == ("update_available", "0.1.7")
+
+
+def test_the_fetch_verifies_tls_with_certifi_and_uses_the_system_proxies(monkeypatch):
+    """A frozen app has no system CA path: verify with certifi, through ProxyHandler, 10 s."""
+    import certifi
+    import ssl
+    import urllib.request
+
+    seen = {}
+    real_context = ssl.create_default_context
+
+    def context(*args, **kwargs):
+        seen["cafile"] = kwargs.get("cafile")
+        return real_context(*args, **kwargs)
+
+    class Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self, limit):
+            return json.dumps([release("v0.2.0")]).encode()
+
+    class Opener:
+        def open(self, request, timeout):
+            seen["timeout"] = timeout
+            seen["url"] = request.full_url
+            return Response()
+
+    def build_opener(*handlers):
+        seen["handlers"] = [type(handler).__name__ for handler in handlers]
+        return Opener()
+
+    monkeypatch.setattr(ssl, "create_default_context", context)
+    monkeypatch.setattr(urllib.request, "build_opener", build_opener)
+    status = update_check.update_status(current="0.1.0")
+    assert status["status"] == "update_available"
+    assert seen["cafile"] == certifi.where()
+    assert "ProxyHandler" in seen["handlers"] and "HTTPSHandler" in seen["handlers"]
+    assert seen["timeout"] == 10.0 and seen["url"] == update_check.DEFAULT_FEED
+
+
+def test_a_failed_check_is_logged_by_class_only_and_retried_once_in_the_background(monkeypatch, caplog):
+    timers = []
+
+    class Timer:
+        def __init__(self, seconds, function):
+            self.seconds, self.function, self.daemon = seconds, function, False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(update_check.threading, "Timer", Timer)
+    answers = [urllib.error.URLError("proxy.example.internal refused"), [release("v0.2.0")]]
+
+    def flaky(url):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    with caplog.at_level("WARNING", logger=update_check.__name__):
+        assert update_check.update_status(current="0.1.0", fetch=flaky)["status"] == "unavailable"
+        update_check.update_status(current="0.1.0", fetch=feed([]))  # a second failure-free call path
+    assert "update check failed: URLError" in caplog.text
+    assert "proxy.example.internal" not in caplog.text
+    assert len(timers) == 1 and timers[0].seconds == 60.0 and timers[0].daemon is True
+
+
+def test_the_background_retry_answers_the_next_page_load(monkeypatch):
+    timers = []
+
+    class Timer:
+        def __init__(self, seconds, function):
+            self.function, self.daemon = function, False
+            timers.append(self)
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(update_check.threading, "Timer", Timer)
+    answers = [TimeoutError(), [release("v0.2.0")]]
+
+    def flaky(url):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    assert update_check.update_status(current="0.1.0", fetch=flaky)["status"] == "unavailable"
+    timers[0].function()
+    offline = feed(None)
+    assert update_check.update_status(current="0.1.0", fetch=offline)["status"] == "update_available"
+
+
+def test_the_dialog_summary_comes_from_the_release_body():
+    body = (
+        "**Clinician preview — not a final release.**\n"
+        "- Not this one either: it comes before the What's new heading.\n\n"
+        "**What's new in 0.2.0 / 本版更新**\n"
+        "- **Sign in works.** Opens your [browser](https://example.org).\n"
+        "- Codex is `included`.\n"
+        "- Third.\n- Fourth.\n\n"
+        "**Install**\n- Not this one.\n"
+    )
+    row = dict(release("v0.2.0"), body=body)
+    status = update_check.update_status(current="0.1.0", fetch=feed([row]))
+    assert status["summary"] == ["Sign in works. Opens your browser.", "Codex is included.", "Third."]
+    plain = dict(release("v0.3.0"), body="Intro line\n- one\n- " + "x" * 200)
+    update_check.reset_cache()
+    summary = update_check.update_status(current="0.1.0", fetch=feed([plain]))["summary"]
+    assert summary[0] == "one" and len(summary[1]) == update_check.SUMMARY_CHARS and summary[1].endswith("…")
+    update_check.reset_cache()
+    assert update_check.update_status(current="0.1.0", fetch=feed([release("v0.2.0")]))["summary"] == []
