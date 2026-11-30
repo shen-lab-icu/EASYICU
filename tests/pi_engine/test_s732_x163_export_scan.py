@@ -1,0 +1,150 @@
+import json
+import os
+import signal
+import socket
+import sys
+from pathlib import Path
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.export_scan import scan_export_workspace
+from easyicu.pi_engine.guard import guard_output
+from tests.pi_engine import test_m1c_results as m1
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
+import deliverables_bridge as db  # noqa: E402
+
+
+def _timed(fn):
+    old = signal.signal(signal.SIGALRM, lambda *_: 1 / 0)
+    signal.alarm(2)
+    try:
+        return fn()
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old)
+
+
+def _setup(ws: Path, mc: int = 10) -> ToolContext:
+    ws.mkdir(parents=True, exist_ok=True)
+    cfg = EngineConfig(engine="pi", min_cell=mc)
+    ctx = ToolContext("s", "r", ws, {}, cfg, ws / "g")
+    assert m1.record(ctx, estimates=[m1.ESTIMATE]).status == "ok"
+    m1.stub_deliverables(ctx)
+    (ws / "manuscript/manuscript.md").write_text(m1.COMPLETE_MANUSCRIPT)
+    return ctx
+
+
+def _refused(ctx: ToolContext, code: str, bad=()):
+    res = _timed(lambda: m1.call(ctx, "pe_export_package"))
+    assert res.status == "error" and res.error_code == code
+    assert not (ctx.workspace / "deliverables/result_tables.json").exists()
+    assert not (ctx.workspace / "receipts/deliverables.json").exists()
+    blob = json.dumps(res.model_dump())
+    assert all(tok not in blob for tok in (str(ctx.workspace), "/", *bad))
+    out, status = guard_output(res.model_dump(), ctx)
+    assert status == "passed" and out["error_code"] == code
+
+
+def _link(ws: Path, target: Path, dir_link: bool, name: str = "r.csv"):
+    if dir_link:
+        return (ws / "work").symlink_to(target)
+    (ws / "work").mkdir()
+    (ws / "work" / name).symlink_to(target)
+
+
+def test_work_symlink_small_cell_csv_blocked(tmp_path: Path):
+    for mode, body, mc in (
+        ("file", "group,n,mean\nA,5,1.2\nB,40,2.3\n", 10),
+        ("dir", "group,n\nA,5\nB,30\n", 10),
+        ("floor", "group,n\nA,12\nB,30\n", 15),
+        ("float", "group,n\nA,5.0\nB,30\n", 10),
+    ):
+        ctx = _setup(tmp_path / mode, mc)
+        (st := ctx.workspace / "staged").mkdir()
+        (st / "small.csv").write_text(body)
+        _link(ctx.workspace, st if mode == "dir" else st / "small.csv", mode == "dir")
+        _refused(ctx, "export_small_cell_blocked", ("5", "1.2", "small.csv"))
+
+
+def test_work_symlink_escape_refused(tmp_path: Path):
+    (out := tmp_path / "outside").mkdir()
+    (out / "ok.csv").write_text("group,n\nA,30\nB,40\n")
+    for dir_link in (False, True):
+        ctx = _setup(tmp_path / f"ws_{dir_link}")
+        _link(ctx.workspace, out if dir_link else out / "ok.csv", dir_link, "e.csv")
+        _refused(ctx, "export_symlink_escape", ("outside", "ok.csv", "30"))
+
+
+def test_work_symlink_loop_and_dangling_refused(tmp_path: Path):
+    for kind, pairs in (
+        ("self", [("l.csv", "l.csv")]),
+        ("two", [("a.csv", "b.csv"), ("b.csv", "a.csv")]),
+        ("dir", [("up", "..")]),
+        ("dangling", [("d.csv", "missing.csv")]),
+    ):
+        ctx = _setup(tmp_path / kind)
+        (w := ctx.workspace / "work").mkdir()
+        for src, dst in pairs:
+            (w / src).symlink_to(dst)
+        _refused(ctx, "export_symlink_invalid", ("missing.csv", "l.csv"))
+
+
+def test_work_fifo_and_nonregular_refused(tmp_path: Path, monkeypatch):
+    for kind in ("fifo", "link_fifo", "socket"):
+        ctx, sock = _setup(tmp_path / kind), None
+        (w := ctx.workspace / "work").mkdir()
+        if kind == "fifo":
+            os.mkfifo(w / "p.csv")
+        elif kind == "link_fifo":
+            (st := ctx.workspace / "staged").mkdir()
+            os.mkfifo(st / "p.csv")
+            (w / "l.csv").symlink_to(st / "p.csv")
+        else:
+            monkeypatch.chdir(w)
+            (sock := socket.socket(socket.AF_UNIX)).bind("s.csv")
+        try:
+            _refused(ctx, "export_nonregular_file", ("p.csv", "s.csv"))
+        finally:
+            sock and sock.close()
+
+
+def test_valid_large_cell_export_and_plain(tmp_path: Path):
+    for mode in ("plain", "file", "dir"):
+        ctx = _setup(tmp_path / mode)
+        if mode != "plain":
+            (st := ctx.workspace / "staged").mkdir()
+            (st / "ok.csv").write_text("group,n,mean\nA,20,1.2\nB,30,1.8\n")
+            _link(ctx.workspace, st if mode == "dir" else st / "ok.csv", mode == "dir")
+        assert all(m1.call(ctx, "pe_export_package").status == "ok" for _ in range(2))
+        assert (ctx.workspace / "receipts/deliverables.json").is_file()
+
+
+def test_direct_scanner_malformed_inputs(tmp_path: Path):
+    for ws, mc in ((None, 10), (tmp_path, True), (tmp_path, 0)):
+        assert scan_export_workspace(ws, mc)[0] == "export_scan_failed"  # type: ignore[arg-type]
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work/bad.bin").write_bytes(b"\x00\xff")
+    assert scan_export_workspace(tmp_path)[0] == "export_scan_failed"
+
+
+def test_scan_deliverables_smalln_symlinks(tmp_path: Path):
+    ok, bad = ('{"cohort_flow":[{"n":%d,"mean":1}]}' % n for n in (30, 5))
+    for case in ("clean", "smalln", "sym_work", "sym_sib", "fifo", "dir", "sym_sub"):
+        want = {"clean": "clear", "smalln": "flagged"}.get(case, "unavailable")
+        run, deliv = tmp_path / case, tmp_path / case / "work/deliverables"
+        deliv.mkdir(parents=True)
+        (deliv / "result_tables.json").write_text(bad if case == "smalln" else ok)
+        if case == "sym_work":
+            (run / "work").symlink_to((run / "work").rename(tmp_path / f"{case}_ext"))
+        elif case == "sym_sib":
+            (lk := tmp_path / f"{case}.json").write_text(bad)
+            (deliv / "leaked.json").symlink_to(lk)
+        elif case == "fifo":
+            os.mkfifo(deliv / "extra.json")
+        elif case == "dir":
+            (deliv / "dir.json").mkdir()
+        elif case == "sym_sub":
+            (sub := tmp_path / f"{case}_sub").mkdir()
+            (sub / "a.json").write_text(bad)
+            (deliv / "sub").symlink_to(sub)
+        assert _timed(lambda r=run: db.scan_deliverables_smalln(r)) == want

@@ -1559,10 +1559,13 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from .export_scan import scan_export_workspace
     from .validators import _finding
     from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
 
     with _workspace_lock(ctx.workspace):
+        if ref := scan_export_workspace(ctx.workspace, ctx.config.min_cell):
+            return _error(*ref)
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
