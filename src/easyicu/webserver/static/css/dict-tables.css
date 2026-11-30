@@ -1,6 +1,7 @@
 /* Owner: the Data Dictionary's source-table view (js/screens-dict-tables.js). */
 .dtb{display:grid;gap:12px;min-width:0;--dtb-band:color-mix(in srgb,var(--ink-4) 22%,transparent)}
 .dtb-note{margin:0;color:var(--ink-3);font-size:12.5px;line-height:1.5}
+.dtb-error{align-items:center}
 .dtb-dbs{display:flex;flex-wrap:wrap;gap:6px}
 .dtb-dbs button{min-height:32px;padding:6px 12px;border:1px solid var(--hair-2);border-radius:var(--r-pill);background:var(--surface);color:var(--ink-3);font:650 12.5px/1 var(--font);cursor:pointer}
 .dtb-dbs button.on{border-color:var(--accent);background:var(--accent-soft);color:var(--accent-ink)}

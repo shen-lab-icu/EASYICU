@@ -32,28 +32,31 @@
   const DERIVED = '~derived';
   const FUNCTIONS = '~functions';
 
-  const state = { database: 'miiv', table: '', group: '', filter: '', maps: {}, loading: '', failed: '' };
+  const state = { database: 'miiv', table: '', group: '', filter: '', maps: new Map(), loading: new Set(), failed: new Set() };
 
-  function current() { return state.maps[state.database] || null; }
+  function current() { return state.maps.get(state.database) || null; }
   function selectedTable(map) {
     const tables = map.tables || [];
     if (state.table === DERIVED || state.table === FUNCTIONS) return null;
     return tables.find(table => table.table === state.table) || tables[0] || null;
   }
 
-  function load(host) {
+  async function load() {
     const database = state.database;
-    if (state.maps[database] || state.loading === database) return;
-    if (typeof api().loadCatalogSourceMap !== 'function') { state.failed = tr('The source-table API is unavailable.', '来源表 API 不可用。'); return; }
-    state.loading = database; state.failed = '';
-    api().loadCatalogSourceMap(database).then(map => {
-      state.maps[database] = map;
-    }).catch(error => {
-      state.failed = String((error && error.message) || error);
-    }).finally(() => {
-      if (state.loading === database) state.loading = '';
-      repaint();
-    });
+    if (state.maps.has(database) || state.loading.has(database)) return;
+    state.loading.add(database);
+    state.failed.delete(database);
+    repaint();
+    try {
+      const map = await api().loadCatalogSourceMap(database);
+      if (!map) throw new Error('Missing source map');
+      state.maps.set(database, map);
+    } catch {
+      state.failed.add(database);
+    } finally {
+      state.loading.delete(database);
+      if (state.database === database) repaint();
+    }
   }
 
   function databaseTabs(map) {
@@ -213,8 +216,11 @@
 
   function body() {
     const map = current();
-    if (state.failed && !map) return `<div class="note warn"><div class="body"><div class="t">${esc(tr('Source tables unavailable', '来源表暂不可用'))}</div><div class="d">${esc(state.failed)}</div></div></div>`;
-    if (!map) return `<div class="state loading"><span class="spin"></span><div class="t">${esc(tr('Loading declared source tables…', '正在加载声明的来源表…'))}</div></div>`;
+    if (state.failed.has(state.database)) return `<div class="note warn dtb-error">
+      <div class="body"><div class="t" role="alert">${esc(tr('Source tables unavailable', '来源表暂不可用'))}</div></div>
+      <button type="button" class="btn sm end" data-dtb-retry>${esc(tr('Retry', '重试'))}</button>
+    </div>`;
+    if (!map) return `<div class="state loading" role="status"><span class="spin"></span><div class="t">${esc(tr('Loading declared source tables…', '正在加载声明的来源表…'))}</div></div>`;
     const mapped = new Set((map.tables || []).flatMap(table => table.concepts)).size;
     return `<p class="dtb-summary">${esc(tr(
       `${map.label}: ${(map.tables || []).length} source tables · ${mapped} variables read from them · ${(map.derived || []).length} derived · ${(map.functions || []).length} from the stay record`,
@@ -255,13 +261,14 @@
 
   let boundRoot = null;
   function bind(host) {
-    load(host);
+    void load();
     const root = host.querySelector('[data-dict-tables]');
     if (!root || boundRoot === root) return;
     boundRoot = root;
     root.addEventListener('click', event => {
+      if (event.target.closest('[data-dtb-retry]')) { void load(); return; }
       const db = event.target.closest('[data-dtb-db]');
-      if (db) { state.database = db.dataset.dtbDb; state.table = ''; state.group = ''; repaint(); load(host); return; }
+      if (db) { state.database = db.dataset.dtbDb; state.table = ''; state.group = ''; repaint(); void load(); return; }
       const table = event.target.closest('[data-dtb-table]');
       if (table) { state.table = table.dataset.dtbTable; state.group = ''; repaint(); return; }
       const group = event.target.closest('[data-dtb-group]');
