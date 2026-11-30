@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pandas as pd
@@ -410,12 +411,28 @@ def test_tables_are_run_local_and_links_rejected(ctx):
         "tables/patient_id_123.parquet",
         "tables/run.patient_id_123/synthetic.parquet",
         "tables/run/patient_id_123.parquet",
+        pytest.param("tables/patient_id123.parquet", id="attached-suffix"),
+        pytest.param(
+            "tables/run.patient_id123/synthetic.parquet", id="attached-directory"
+        ),
+        pytest.param("tables/PATIENTID123.parquet", id="fused-uppercase"),
+        pytest.param("tables/batch.subject-ID42.parquet", id="dotted-prefix"),
+        pytest.param("tables/stay23.parquet", id="stay-with-digits"),
+        pytest.param("tables/hadmid42.parquet", id="hadm-without-separators"),
+        pytest.param("tables/icu-stay.44.parquet", id="icu-stay-mixed-separators"),
+        pytest.param("tables/PersonId9.parquet", id="camel-case"),
+        pytest.param("tables/batch-subject.parquet", id="bare-token"),
+        pytest.param(
+            "tables/admission-key777.parquet", id="existing-identifier-family"
+        ),
     ],
 )
-def test_identifier_table_names_never_reach_native_receipts(ctx, path):
+def test_identifier_table_names_never_reach_native_receipts(ctx, path, monkeypatch):
     (ctx.workspace / path).parent.mkdir(exist_ok=True)
     write_table(ctx, reconciliation_fixture(), path=path)
     (ctx.workspace / "receipts").mkdir()
+    open_directory = Mock(wraps=h.SecureDirectory)
+    monkeypatch.setattr(h, "SecureDirectory", open_directory)
     result = dispatch_recorded(
         "pe_methods_ext",
         {
@@ -430,11 +447,20 @@ def test_identifier_table_names_never_reach_native_receipts(ctx, path):
         "passed",
     )
     assert result["data"] == {}
+    assert result["summary"] == "Select a run table under tables."
+    assert path not in json.dumps(result)
     assert read_analysis(ctx)["analyses"] == []
+    open_directory.assert_not_called()
 
 
-def test_benign_nested_table_name_passes_guard(ctx):
-    path = "tables/study-arm.v1/synthetic-12.parquet"
+@pytest.mark.parametrize(
+    "path",
+    [
+        "tables/study-arm.v1/synthetic-12.parquet",
+        "tables/outpatient-study/staying-power.v12.parquet",
+    ],
+)
+def test_benign_nested_table_name_passes_guard(ctx, path):
     (ctx.workspace / path).parent.mkdir()
     write_table(ctx, reconciliation_fixture(), path=path)
     result = guarded_run(h, ctx, h_model(), path=path)
