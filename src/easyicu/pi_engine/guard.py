@@ -928,9 +928,9 @@ def publication_hits(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
 
 def _zero_count(line: str, m: re.Match) -> bool:
     key, after = re.match(r"\w*", m[0])[0].lower(), line[m.end():]
-    if int(m[1] or m[2]) or re.match(r"[.,]\d", after):
+    if int(m[1] or m[2]) or re.match(r"\.\d*[1-9]", after):
         return False
-    absent = re.search(r"(?:^|_)(?:missing|excluded)$", key) and not re.search(r"non_?missing$", key)
+    absent = re.search(r"(?:^|_)(?:missing|excluded)$", key) and not re.search(r"no[nt]_?missing$", key)
     return not (absent or m[2] is not None and re.match(r"\s+(?:missing|excluded)\b", after, re.I))
 
 
@@ -986,12 +986,30 @@ def _nt(e, d):
     return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
 
 
-_SVG_REFS = re.compile(r"#(?:[mp][0-9a-f]{10}|[0-9a-fA-F]{3,8})\b")  # clip/marker ids, colours
+_MPL_ID = r"(?:[mp]|image|C\d+_\d+_)[0-9a-f]{10}"  # matplotlib random clip/marker/image/collection ids
+_SVG_REFS = re.compile(rf"#(?:{_MPL_ID}|[0-9a-fA-F]{{3,8}})\b")  # ids and colours
+_SVG_DOCTYPE = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+_SVG_NS = {"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://purl.org/dc/elements/1.1/",
+           "http://creativecommons.org/ns#", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"}
+
+
+def _png_lines(raw: bytes) -> list[str]:
+    if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
+        raise ValueError
+    from PIL import Image
+
+    with Image.open(BytesIO(raw)) as im:
+        im.load()
+    return _png_text(raw)
 
 
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
-    if re.search(r"<!ENTITY|<\?(?!xml\s)", txt, re.I) or len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
-        raise ValueError  # declarations and instructions are not scanned content
+    decl = [" ".join(d.split()) for d in re.findall(r"<!(?!--|\[CDATA\[)[^>]*>", txt)]
+    ns = re.findall(r"\sxmlns(?::[\w.-]+)?\s*=\s*[\"']([^\"']*)", txt)
+    if svg and (decl not in ([], [_SVG_DOCTYPE]) or set(ns) - _SVG_NS or re.search(r"<\?(?!xml\s)", txt)):
+        raise ValueError  # declarations, instructions and namespace URIs are not scanned content
+    if len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
+        raise ValueError
     root = ET.fromstring(txt)
     if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
         raise ValueError
@@ -1018,13 +1036,13 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
-            elif al == "href" and av.startswith("data:"):
-                if not av.startswith("data:image/png;base64,"):
+            elif re.search(r"data:", av, re.I):
+                if not (al == "href" and av.startswith("data:image/png;base64,")):
                     raise ValueError
-                out += _png_text(base64.b64decode(re.sub(r"\s", "", av[22:]), validate=True))
+                out += _png_lines(base64.b64decode(re.sub(r"\s", "", av[22:]), validate=True))
                 continue
             elif al in ("id", "class", "title", "desc", "href") or al[:5] in ("data-", "aria-"):
-                if al in ("id", "href") and re.fullmatch(r"#?[mp][0-9a-f]{10}", av):
+                if al in ("id", "href") and re.fullmatch(f"#?{_MPL_ID}", av):
                     continue
                 v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
             else:  # presentation attributes too: name=value, minus matplotlib's random clip/marker refs
@@ -1076,13 +1094,7 @@ def scan_figure_file(
         if ext == ".svg":
             lines = _svg_lines(raw.decode("utf-8"))
         elif ext == ".png":
-            if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
-                raise ValueError
-            from PIL import Image
-
-            with Image.open(BytesIO(raw)) as im:
-                im.load()
-            lines = _png_text(raw)
+            lines = _png_lines(raw)
         else:
             if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):
                 raise ValueError
@@ -1090,9 +1102,11 @@ def scan_figure_file(
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
                 attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
-                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs():
+                acts = r"/(?:JavaScript|JS|OpenAction|AA|Launch|SubmitForm|ImportData|GoToR)\b"
+                scripted = any(re.search(acts, doc.xref_object(x)) for x in range(1, doc.xref_length()))
+                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs() or scripted:
                     raise ValueError
-                lines = _pdf_lines(doc)
+                lines = _pdf_lines(doc) + [p.get_label() for p in doc if p.get_label()]
     except Exception:
         return ["unsafe_artifact"]
     return publication_hits(lines, min_cell=min_cell)

@@ -227,7 +227,7 @@ def _kind(path: Path) -> str:
         head = handle.read(4096)
     if head.startswith(b"\x89PNG"):
         return ".png"
-    if b"%PDF-" in head[:1024]:
+    if head.startswith(b"%PDF-"):
         return ".pdf"
     if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<") and re.search(rb"<svg\b", head, re.I):
         return ".svg"

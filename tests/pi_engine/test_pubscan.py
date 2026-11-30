@@ -558,9 +558,9 @@ def _ctx(tmp_path: Path, min_cell: int = 15) -> ToolContext:
         ),
         (
             "results/admit_time_n_count.csv",
-            "admit_time_n_count,age,lactate\n20,67,4.2\n",
+            "admit_time_n_count,age,lactate\n20,QZ7,4.2\n",
             "timestamp_blocked",
-            ("4.2", "67"),
+            ("4.2", "QZ7"),
         ),
         ("results/quoted_zero.txt", '{"n":0}', "small_cell", ('{"n":0}',)),
     ],

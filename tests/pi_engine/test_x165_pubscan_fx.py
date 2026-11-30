@@ -14,9 +14,13 @@ from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _artifacts, _p
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{}</svg>'
 
 
-def _pdf(text: str, attach: bool = False, hidden: str = "") -> bytes:
+def _pdf(text: str, attach: bool = False, hidden: str = "", js: str = "", label: str = "") -> bytes:
     doc = pymupdf.open()
     page = doc.new_page()
+    if js:
+        doc.xref_set_key(doc.pdf_catalog(), "OpenAction", f"<</S/JavaScript/JS({js})>>")
+    if label:
+        doc.set_page_labels([{"startpage": 0, "prefix": label, "style": "D", "firstpagenum": 1}])
     page.insert_text((72, 72), text)
     if hidden:
         page.insert_text((72, 144), hidden, oc=doc.add_ocg("layer", on=False))
@@ -27,7 +31,7 @@ def _pdf(text: str, attach: bool = False, hidden: str = "") -> bytes:
     return raw
 
 
-def _imshow() -> bytes:
+def _imshow(kind: str = "imshow", fmt: str = "svg") -> bytes:
     import io
 
     import matplotlib
@@ -36,10 +40,16 @@ def _imshow() -> bytes:
     import matplotlib.pyplot as plt
 
     fig, ax = plt.subplots()
-    ax.imshow([[1, 2], [3, 4]])
+    if kind == "imshow":
+        fig.colorbar(ax.imshow([[1, 2], [3, 4]]))
+    elif kind == "scatter":
+        ax.scatter([1, 2, 3], [2, 1, 3], c=[1, 2, 3], label="arm")
+        ax.legend()
+    else:
+        ax.bar(["a", "b"], [20, 30])
     ax.set_title("Summary")
     buffer = io.BytesIO()
-    fig.savefig(buffer, format="svg")
+    fig.savefig(buffer, format=fmt)
     plt.close(fig)
     return buffer.getvalue()
 
@@ -77,6 +87,19 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
         ("figures", "datauri.svg", SVG.format('<a href="data:text/plain;base64,bj0z"><text>A</text></a>').encode(), "unsafe_artifact"),
         ("figures", "hidden.pdf", _pdf("Summary n=20", hidden="n=3"), "unsafe_artifact"),
         ("figures", "heat.svg", _imshow(), None),
+        ("figures", "doctype.svg", b'<!DOCTYPE svg PUBLIC "deaths n=3" "x">' + SVG.format("<text>A</text>").encode(), "unsafe_artifact"),
+        ("figures", "attlist.svg", b'<!DOCTYPE svg [<!ATTLIST g n CDATA "3">]>' + SVG.format("<g/>").encode(), "unsafe_artifact"),
+        ("figures", "ns.svg", SVG.format('<g xmlns:q="urn:n=3"/>').encode(), "unsafe_artifact"),
+        ("figures", "upper.svg", SVG.format('<a href="DATA:text/plain;base64,bj0z"><text>A</text></a>').encode(), "unsafe_artifact"),
+        ("figures", "style.svg", SVG.format('<g style="background:url(data:text/plain;base64,bj0z)"/>').encode(), "unsafe_artifact"),
+        ("figures", "badpng.svg", SVG.format('<image href="data:image/png;base64,bj0z"/>').encode(), "unsafe_artifact"),
+        ("figures", "js.pdf", _pdf("Summary n=20", js="var n=3;"), "unsafe_artifact"),
+        ("figures", "label.pdf", _pdf("Summary n=20", label="n=3 "), "small_cell"),
+        ("figures", "mpl.pdf", _imshow("bar", "pdf"), None),
+        ("results", "pdfnote.md", b"# Summary\nSaved as %PDF-1.7, n=20.\n", None),
+        ("results", "z00.txt", b"count: 0.0\n", "small_cell"),
+        ("results", "zlist.txt", b"counts: 0,12,40\n", "small_cell"),
+        ("results", "notmiss.md", b"# Summary\ndeaths_not_missing: 0\n", "small_cell"),
         ("results", "chart.svg", SVG.format("<text>Summary</text>").encode(), None),
         ("results", "bad.svg", SVG.format("<text>n=3</text>").encode(), "small_cell"),
         ("results", "q.svg", SVG.format('<g data-n="&quot;3&quot;"/>').encode(), "small_cell"),
@@ -105,6 +128,12 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
 )
 def test_publication_probe(tmp_path, area, name, body, rule):
     assert _scan(tmp_path, area, name, body) == rule
+
+
+@pytest.mark.parametrize("kind", ["imshow", "scatter"])
+def test_matplotlib_random_ids_publish(tmp_path, kind):
+    for i in range(20):
+        assert _scan(tmp_path / str(i), "figures", f"{kind}.svg", _imshow(kind)) is None
 
 
 def test_structural_refusal_keeps_opaque_token(tmp_path):
