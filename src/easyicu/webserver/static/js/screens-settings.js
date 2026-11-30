@@ -88,23 +88,45 @@
   function modelConnectionSection() {
     const text = window.EU_FIRST_RUN_TEXT;
     if (!text) return '';
-    return `<div class="card pad">${row(text('status'), '<span data-settings-model-status role="status">' + text('checking') + '</span>',
-      hostedInstance() ? '' : `<button class="btn sm" type="button" data-settings-model-change>${text('change')}</button>`)}</div>`;
+    return `<div class="sec-stack" id="set-model"><h2>${text('modelSection')}</h2></div>
+      <div class="card pad">${row(text('status'), '<span data-settings-model-status role="status">' + text('checking') + '</span>',
+        hostedInstance() ? '' : `<button class="btn sm" type="button" data-settings-model-change>${text('change')}</button>
+        <button class="btn sm" type="button" data-settings-model-relogin hidden>${text('relogin')}</button>
+        <button class="btn sm" type="button" data-settings-model-logout hidden>${text('logout')}</button>`)}
+      ${hostedInstance() ? '' : `<div data-settings-model-key hidden>${text('apiKey')} · <span aria-label="${text('keySaved')}">••••••••</span></div>`}</div>`;
   }
   async function readModelConnection(root) {
     const status = root.querySelector('[data-settings-model-status]');
     if (!status) return;
     const text = window.EU_FIRST_RUN_TEXT, api = window.EU_API;
-    root.querySelector('[data-settings-model-change]')?.addEventListener('click', () => {
+    const change = root.querySelector('[data-settings-model-change]');
+    const relogin = root.querySelector('[data-settings-model-relogin]');
+    const logout = root.querySelector('[data-settings-model-logout]');
+    const key = root.querySelector('[data-settings-model-key]');
+    const open = () => {
       window.EasyICU.guidedPi.optional('shell')?.openModelConnection();
       window.location.hash = '#guided';
-    });
+    };
+    if (change) change.onclick = open;
+    for (const control of [relogin, logout].filter(Boolean)) {
+      control.onclick = async () => {
+        relogin.disabled = logout.disabled = true;
+        try {
+          await api.logoutPiCopilotCodex();
+          if (control === relogin) open();
+          if (root.contains(status)) await readModelConnection(root);
+        } catch (_) { status.textContent = text('unavailable'); }
+        finally { relogin.disabled = logout.disabled = false; }
+      };
+    }
     const hosted = hostedInstance();
     const [service, account] = await Promise.allSettled([
       api?.loadPiCopilotStatus?.(), hosted ? null : api?.loadPiCopilotCodexStatus?.(),
     ]);
     const runtime = service.value?.runtime, config = runtime?.configuration || {}, auth = account.value?.auth;
-    const model = runtime?.status === 'ready' && (config.api_transport || runtime.api_transport) === 'openai-completions'
+    if (relogin) relogin.hidden = logout.hidden = auth?.authentication_verified !== true;
+    if (key) key.hidden = config.credential_present !== true;
+    const model = runtime?.status === 'ready' && config.connection_verified !== false
       ? [config.provider || runtime.provider, config.model || runtime.model]
       : (runtime?.shell_ready || runtime?.status === 'ready') && auth?.authentication_verified && auth.model_selection?.model
         ? ['Codex', auth.model_selection.model] : [];
@@ -638,6 +660,7 @@
         <div class="set-nav col gap-6" style="font-size:12.5px;">
           ${[
             [dual('Capabilities', '能力'), 'layers', 'set-capabilities'],
+            [window.EU_FIRST_RUN_TEXT('modelSection'), 'agent', 'set-model'],
             [T('Workspace', '工作区'), 'folder', 'set-workspace'],
             [T('Storage locations', '存储位置'), 'folder', 'set-storage'],
             [T('Privacy', '隐私'), 'shield', 'set-privacy'],

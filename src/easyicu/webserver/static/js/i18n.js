@@ -256,7 +256,12 @@
     checking: ['Reading connection status…', '正在读取连接状态…'],
     connected: ['Connected', '已连接'],
     disconnected: ['No model connected', '未连接模型'],
-    change: ['Sign in again or change model', '重新登录或更换模型'],
+    modelSection: ['Model', '模型'],
+    change: ['Change connection', '更改连接'],
+    relogin: ['Sign in again', '重新登录'],
+    logout: ['Sign out', '退出登录'],
+    apiKey: ['API key', 'API 密钥'],
+    keySaved: ['API key saved', '已保存 API 密钥'],
     unavailable: ['Connection status could not be read.', '无法读取连接状态。'],
   };
   window.EU_FIRST_RUN_TEXT = key => window.t(...firstRun[key]);
