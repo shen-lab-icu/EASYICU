@@ -118,6 +118,7 @@ from .receipts import write_cohort_flow
 from .receipts import read_analysis
 from .receipts import update_failed_builds
 from . import target_trial_binding as _trial_bind
+from .target_trial_clock import endpoint_clock_consistency
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -2397,6 +2398,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 else None
             )
             non_missing = {key: int(table[key].count()) for key in keys}
+            clock_consistency = endpoint_clock_consistency(table, hours or 0)
             audit = {}
             if ctx.private_dir:
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
@@ -2476,6 +2478,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 key: {
                     "dtype": str(table[key].dtype),
                     "non_missing": _public_count(non_missing[key], ctx),
+                    **({"clock_consistent": clock_consistency[key]}
+                       if key in clock_consistency else {}),
                     **({"is_binary": True}
                        if _trial_bind.DEATH_TIME in keys and _trial_bind.binary_domain(table[key])
                        else {}),

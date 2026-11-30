@@ -295,6 +295,20 @@ def test_rejects_unverified_all_cause_clock(synthetic_trial, clock):
 
 
 @pytest.mark.parametrize(
+    ("clock", "accepted"),
+    [(5.0, False), (6.0, False), (6.5, True), (672.0, True), (673.0, False)],
+)
+def test_fixed_horizon_status_agrees_with_admission_clock(synthetic_trial, clock, accepted):
+    ctx, state = synthetic_trial
+    state["clock"] = clock
+    built = build(ctx)
+    assert built["status"] == "ok" and built["guard"] == "passed"
+    assert built["data"]["columns"]["mort_28d"]["clock_consistent"] is accepted
+    assert (freeze(ctx)["status"] == "ok") is accepted
+    assert (ctx.workspace / "results/specs/trial.json").exists() is accepted
+
+
+@pytest.mark.parametrize(
     "clock",
     ["2020-01-01", 1600000000, {"dtype": "float64", "unscoped_value": 48}],
 )

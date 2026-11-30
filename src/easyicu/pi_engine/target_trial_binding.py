@@ -99,6 +99,8 @@ def recorded_inputs(protocol, ctx):
     columns = build["columns"]
     if any(columns[k].get("is_binary") is not True for k in status):
         raise ValueError("Expected binary all-cause status.")
+    if columns[endpoint.event_concept].get("clock_consistent") is not True:
+        raise ValueError("The fixed-horizon outcome and all-cause clock must agree.")
     label = dts.native_export_death_time_semantics(database)
     if defs[DEATH_TIME]["profile"] != label:
         raise ValueError("Expected the database's verified hourly all-cause clock.")
