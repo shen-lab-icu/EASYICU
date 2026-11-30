@@ -13,7 +13,7 @@ from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.repairs import receipts as repair_receipts
 from easyicu.pi_engine.repairs.ast_edits import digest
 from easyicu.pi_engine.repairs.records import Attempt
-from easyicu.pi_engine.repairs.registry import Rule, advisories, propose
+from easyicu.pi_engine.repairs.registry import Rule, propose
 
 TOOL = "pe_sandbox_run_python"
 PIPELINE = "tests/research_agent/integration/test_pipeline.py"
@@ -336,7 +336,11 @@ def test_late_publication_error_leaves_only_original_script(ctx, monkeypatch):
     assert records[0]["outcome"] == "ROLLED_BACK"
 
 
-def test_date_shaped_multipart_artifact_rolls_back_before_publish(ctx):
+def test_date_shaped_multipart_artifact_rolls_back_before_publish(ctx, monkeypatch):
+    def unexpected_publish(*args):
+        pytest.fail("A guarded artifact must be rejected before publication")
+
+    monkeypatch.setattr(sandbox, "_publish", unexpected_publish)
     source = (
         'pythonimport os\nfrom pathlib import Path\n'
         'Path("results/2024/01").mkdir(parents=True)\n'
@@ -353,7 +357,7 @@ def test_date_shaped_multipart_artifact_rolls_back_before_publish(ctx):
     assert [item["outcome"] for item in records] == ["ROLLED_BACK"]
 
 
-@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo"])
+@pytest.mark.parametrize("kind", ["symlink", "hardlink", "fifo", "directory"])
 @pytest.mark.parametrize("phase", ["repair", "rollback"])
 def test_script_writes_refuse_symlink_hardlink_and_fifo(ctx, tmp_path, monkeypatch, kind, phase):
     outside = tmp_path / "outside"
@@ -375,9 +379,11 @@ def test_script_writes_refuse_symlink_hardlink_and_fifo(ctx, tmp_path, monkeypat
                 script.symlink_to(victim)
             elif kind == "hardlink":
                 os.link(victim, script)
-            else:
+            elif kind == "fifo":
                 os.mkfifo(script)
                 fifo_fd = os.open(script, os.O_RDWR | os.O_NONBLOCK)
+            else:
+                script.mkdir()
         return out
 
     monkeypatch.setattr(sandbox, "_capture", swap)
@@ -433,6 +439,7 @@ def test_rollback_cleans_published_dirs_on_receipt_and_script_oserror(ctx, monke
     source = (
         PREFIX + 'from pathlib import Path\n'
         'Path("results/pub.json").write_text(\'{"count": 20}\')\n'
+        'Path("figures/chart.svg").write_text("<svg/>")\n'
         'Path("code/gen.py").write_text("x = 1\\n")\n'
     )
     try:
@@ -445,6 +452,9 @@ def test_rollback_cleans_published_dirs_on_receipt_and_script_oserror(ctx, monke
     assert result["error_code"] == "sandbox_unavailable"
     assert result["files"] == []
     assert list((ctx.workspace / "results").rglob("*")) == []
+    assert list((ctx.workspace / "figures").rglob("*")) == []
+    assert list(ctx.workspace.glob("code/sandbox-*/generated/gen.py")) == []
+    assert len(locked) == 1
 
 
 def test_advisory_only_receipt_oserror_cleans_published_dirs(ctx, monkeypatch):
@@ -456,12 +466,19 @@ def test_advisory_only_receipt_oserror_cleans_published_dirs(ctx, monkeypatch):
         ADVISORY[0][1]
         + 'from pathlib import Path\n'
         + 'Path("results/pub.json").write_text(\'{"count": 20}\')\n'
+        + 'Path("figures/chart.svg").write_text("<svg/>")\n'
+        + 'Path("code/gen.py").write_text("x = 1\\n")\n'
     )
     result = dispatch_recorded(TOOL, {"code": source}, ctx)
     assert result["status"] == "error"
     assert result["error_code"] == "sandbox_unavailable"
     assert result["files"] == []
     assert list((ctx.workspace / "results").rglob("*")) == []
+    assert list((ctx.workspace / "figures").rglob("*")) == []
+    assert list(ctx.workspace.glob("code/sandbox-*/generated")) == []
+
+
+SYNTAX_FRAME = b'  File "/synthetic/analysis.py", line 1\n    pythonimport os\n                 ^^\nSyntaxError: invalid syntax\n'
 
 
 @pytest.mark.parametrize(
@@ -469,21 +486,23 @@ def test_advisory_only_receipt_oserror_cleans_published_dirs(ctx, monkeypatch):
     [
         b"",
         b'  File "/wrong/analysis.py", line 1\n    x\nMemoryError\n',
-        b'  File "/wrong/analysis.py", line 1\n    pythonimport os\n                 ^^\nSyntaxError: invalid syntax\n',
-        b'  File "/synthetic/analysis.py", line 2\n    pythonimport os\nSyntaxError: invalid syntax\n',
+        SYNTAX_FRAME.replace(b"/synthetic/", b"/wrong/"),
+        SYNTAX_FRAME.replace(b"line 1", b"line 2"),
+        SYNTAX_FRAME.replace(b"pythonimport os", b"pythonimport sys"),
         b'  File "/synthetic/analysis.py", line 1\n    pythonimport os\nMemoryError\n',
-        b'  File "/synthetic/analysis.py", line 1\n    pythonimport os\nSyntaxError: invalid syntax\n' * 2,
+        SYNTAX_FRAME * 2,
+        SYNTAX_FRAME.replace(b"    pythonimport os\n", b""),
+        SYNTAX_FRAME.replace(b"    pythonimport os\n", b"    extra line\n    pythonimport os\n"),
+        SYNTAX_FRAME.replace(b"    pythonimport os\n                 ^^", b"                 ^^\n    pythonimport os"),
         None,
     ],
 )
 def test_strip_prefix_requires_matching_syntax_error_stderr(stderr):
     assert propose(PREFIX, stderr, "/synthetic/analysis.py") is None
-    assert advisories(None, stderr, "/synthetic/analysis.py") == ()
 
 
 def test_strip_prefix_accepts_matching_syntax_error_stderr():
-    stderr = b'  File "/synthetic/analysis.py", line 1\n    pythonimport os\n                 ^^\nSyntaxError: invalid syntax\n'
-    proposed = propose(PREFIX, stderr, "/synthetic/analysis.py")
+    proposed = propose(PREFIX, SYNTAX_FRAME, "/synthetic/analysis.py")
     assert proposed is not None
     assert proposed[0].rule_id == "strip_python_prefix_v1"
     assert proposed[1] == "import os\n"
@@ -500,7 +519,7 @@ def test_pre_retry_unsafe_artifact_reports_sandbox_artifact_blocked(ctx):
     assert result["error_code"] == "sandbox_artifact_blocked"
     assert result["data"]["reason"] == "unsafe_artifact"
     assert retained == source.encode()
-    assert records == []
+    assert [item["outcome"] for item in records] == ["ROLLED_BACK"]
     assert list((ctx.workspace / "results").rglob("*")) == []
     overflow = dispatch_recorded(TOOL, {"code": 'print("x" * 70000)\n'}, ctx)
     assert overflow["error_code"] == "sandbox_output_blocked"

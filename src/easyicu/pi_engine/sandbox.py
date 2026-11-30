@@ -306,10 +306,12 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
 
 
 def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
+    from .repairs import workspace as repair_workspace
+
     workspace = ctx.workspace.resolve()
     files: list[str] = []
-    run, code_dir = "", None
-    advice, candidate, applied, completed, edited = (), None, False, False, False
+    advice, candidate, applied = (), None, False
+    completed = edited = False
     try:
         for name in _WRITABLE:
             _directory(workspace / name)
@@ -339,19 +341,17 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                 returncode, stdout, stderr = _capture(argv)
                 mounted = workspace / "code" / script.name
                 advice = advisories(params.code, stderr if returncode == 1 else b"", mounted)
-                proposed = None
                 if returncode == 1 and not advice and time.monotonic() < deadline:
-                    proposed = propose(params.code, stderr, mounted)
-                if proposed:
+                    candidate = propose(params.code, stderr, mounted)
+                if candidate:
                     if is_cancelled(workspace):
                         return _failure("sandbox_cancelled", files)
                     _artifacts(stage)
-                    candidate = proposed
                     shutil.rmtree(stage)
                     stage.mkdir(mode=0o700)
                     _prepare_stage(stage)
                     edited = True
-                    repair_receipts.write_script(code_dir, candidate[1], workspace)
+                    repair_workspace.write_script(code_dir, candidate[1], workspace)
                     returncode, stdout, stderr = _capture(argv)
             except InterruptedError:
                 return _failure("sandbox_cancelled", files)
@@ -373,13 +373,13 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
             data.update(notice)
             try:
                 artifacts = _artifacts(stage)
-                planned = [
-                    f"{a}/{run}/{'generated/' * (a == 'code')}{r.as_posix()}"
-                    for a, r in artifacts
+                all_files = files + [
+                    f"{area}/{run}/{'generated/' if area == 'code' else ''}{relative.as_posix()}"
+                    for area, relative in artifacts
                 ]
-                if not guard._safe_files(all_files := [*files, *planned]):
-                    hit = any(map(guard._time_val, planned))
-                    reason = "timestamp_blocked" if hit else "unsafe_artifact"
+                if not guard._safe_files(all_files):
+                    dated = any(map(guard._time_val, all_files))
+                    reason = "timestamp_blocked" if dated else "unsafe_artifact"
                     return _failure("sandbox_artifact_blocked", files, reason=reason)
                 if candidate:
                     data["repair"] = candidate[0].rule_id
@@ -397,9 +397,9 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
         completed = True
         applied = candidate is not None
     except (OSError, ValueError, TypeError, KeyError):
-        return _failure("sandbox_unavailable", files)
+        return _failure("sandbox_unavailable", files[:1])
     finally:
-        cleanup_err = None
+        cleanup_error = None
         if advice or candidate:
             attempts = [Attempt.record(rule, params.code, params.code, "ADVISORY") for rule in advice]
             if candidate:
@@ -409,15 +409,14 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
             try:
                 repair_receipts.write(code_dir, attempts, root=workspace)
             except OSError as exc:
-                completed = applied = False
-                cleanup_err = exc
-        if code_dir and not completed:
-            purge_err = repair_receipts.purge(workspace, run, code_dir)
-            cleanup_err = cleanup_err or purge_err
-            if edited and not applied:
-                repair_receipts.write_script(code_dir, params.code, workspace)
-        if cleanup_err is not None:
-            raise cleanup_err
+                completed = False
+                cleanup_error = exc
+        if files and not completed:
+            cleanup_error = repair_workspace.purge(workspace, run, code_dir) or cleanup_error
+            if edited:
+                repair_workspace.write_script(code_dir, params.code, workspace)
+        if cleanup_error is not None:
+            raise cleanup_error
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
 
 
