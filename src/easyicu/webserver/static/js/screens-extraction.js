@@ -2074,12 +2074,6 @@
     bindSourceToCopilot,
     syncToCopilot: syncExtractionToCopilot,
     handoffReceipt: extractionHandoffReceipt,
-    openLocalFolder(path) {
-      if (!this.beginSourceBinding()) return false;
-      exPath = path;
-      startScan(null);
-      return true;
-    },
     applyExtractionScope(scope) {
       if (extractionTaskRunning()) return false;
       if (scope === 'all_supported') {
@@ -2088,18 +2082,17 @@
       }
       return true;
     },
-    beginSourceBinding() {
+    beginSourceBinding(path = '') {
       if (extractionTaskRunning()) return false;
       abandonExtractionContinuity();
       minuteModules?.resetForConnection();
       exView = 'home';
       exSetupStep = 'modules';
       exReal = 'connect';
-      exPath = '';
+      exPath = path;
       exSource = null;
-      exScanResult = null;
-      exScanError = null;
-      exDatabaseMismatch = null;
+      exScanResult = exScanError = exDatabaseMismatch = null;
+      if (path) startScan(null);
       return true;
     },
   };

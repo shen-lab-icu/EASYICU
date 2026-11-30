@@ -5,14 +5,16 @@
   const { esc } = window.EU_HTML;
   const t = window.EU_FIRST_RUN_TEXT;
 
-  function create({ state, api, render, configured, ready, verify, connectionBody, fillQuestion }) {
+  function create({ state, api, render, configured, ready, verify, connectionBody, projectId, createSession, isStaticPreview }) {
     let step = 0, skipped = false, busy = false, valid = false, notice = '', path = '', raw = '', waitingForExport = false;
     const registered = registry => (registry?.sources || []).some(source => source?.ok === true);
     const button = (action, label, disabled = false, style = '') =>
       `<button type="button" class="btn ${style}" data-first-run="${esc(action)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
 
-    function open(registry) {
-      if (busy || window.EU_SETTINGS?.first_run_completed === true) return;
+    async function open(host) {
+      if (isStaticPreview() || modules.optional('hosted')?.active()) return;
+      const registry = await api().hydrateWorkspaceRegistry().catch(() => null);
+      if (state.host !== host || busy || window.EU_SETTINGS?.first_run_completed === true) return;
       skipped = false;
       valid = registered(registry);
       step = ready() ? (valid ? 0 : 2) : 1;
@@ -22,6 +24,16 @@
         waitingForExport = false;
         void act('done-data');
       }
+    }
+
+    async function fillQuestion(text) {
+      if (!projectId()) state.firstQuestionDraft = text;
+      else {
+        if (!state.session) await createSession();
+        state.draft = text;
+      }
+      render();
+      state.host?.querySelector('[data-gpi-first-question], [data-gpi-input]')?.focus();
     }
 
     async function complete() {
@@ -103,7 +115,7 @@
       if (!step || busy || skipped) return;
       if (step === 3) {
         const example = modules.require('starters').exampleQuestion(action, window.t);
-        if (example) { skipped = true; await fillQuestion(example.prompt); render(); }
+        if (example) { skipped = true; await fillQuestion(example.prompt); }
         return;
       }
       if (step === 1) {
@@ -113,7 +125,7 @@
         action = 'done-data';
       }
       if (action === 'extract') {
-        if (raw && window.EU_EXTRACTION_NATIVE_OWNER?.openLocalFolder(raw)) {
+        if (raw && window.EU_EXTRACTION_NATIVE_OWNER?.beginSourceBinding(raw)) {
           waitingForExport = true;
           window.location.hash = '#extraction';
         }
@@ -133,7 +145,14 @@
       return true;
     }
 
-    return { open, html, handleClick };
+    function bind(host) {
+      host.addEventListener('click', handleClick);
+      host.addEventListener('input', event => {
+        if (event.target.matches('[data-gpi-first-question]')) state.firstQuestionDraft = event.target.value;
+      });
+    }
+
+    return { open, html, bind };
   }
 
   modules.declare('firstRun', { create });
