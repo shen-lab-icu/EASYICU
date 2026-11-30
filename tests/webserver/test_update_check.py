@@ -305,7 +305,8 @@ def test_the_background_retry_answers_the_next_page_load(monkeypatch):
 
 def test_the_dialog_summary_comes_from_the_release_body():
     body = (
-        "**Clinician preview — not a final release.**\n\n"
+        "**Clinician preview — not a final release.**\n"
+        "- Not this one either: it comes before the What's new heading.\n\n"
         "**What's new in 0.2.0 / 本版更新**\n"
         "- **Sign in works.** Opens your [browser](https://example.org).\n"
         "- Codex is `included`.\n"
