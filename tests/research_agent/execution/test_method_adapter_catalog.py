@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from easyicu.research_agent.contracts.family_primary import PROPENSITY_PRIMARY_METHOD
 from easyicu.research_agent.planning.analysis_types import list_analysis_types
 from easyicu.research_agent.planning.method_adapter_catalog import (
     HIGH_FREQUENCY_METHOD_ADAPTERS,
@@ -109,7 +110,13 @@ def test_adapter_contracts_project_into_the_planner_action_surface() -> None:
         # Computed by the prediction executor, with no method adapter of its own.
         "prediction.benchmark_comparison",
         "causal_emulation.evalue",
+        # The primary family executor owns the baseline propensity contrast.
+        "causal_emulation.iptw_or",
     }
+    propensity = actions["causal_emulation.iptw_or"]
+    assert propensity.tier == "primary"
+    assert propensity.runner == PROPENSITY_PRIMARY_METHOD
+    assert propensity.method_adapter is None
     causal_guide = planner_scientific_action_guide(
         "causal_inference", detail="names_only"
     )

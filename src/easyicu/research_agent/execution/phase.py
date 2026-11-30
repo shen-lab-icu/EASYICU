@@ -451,6 +451,7 @@ from .step_attempt_bootstrap import (
     resumed_cohort_translation_budget,
     snapshot_step_numeric_claims,
     record_invalid_provider_receipt,
+    step_contract_preflight,
 )
 from .step_authority_resume import (
     StepAuthorityResumeRequest,
@@ -2393,43 +2394,25 @@ def _step_prepare_execution_authority(
             cohort_path=cohort_path,
         )
     )
-    locked_measurement_issues = _locked_measurement_data_quality_issues(
-        locked_measurement_findings
+    preflight = step_contract_preflight(
+        step=step,
+        plan=plan,
+        analysis_path=run_input_authority_state.analysis_path,
+        measurement_findings=locked_measurement_findings,
+        measurement_issues=_locked_measurement_data_quality_issues(
+            locked_measurement_findings
+        ),
     )
-    if locked_measurement_issues:
-        step_record.update(
-            {
-                "status": "contract_failed",
-                "diagnostic_only": True,
-                "measurement_provenance_preflight": True,
-                "measurement_provenance_repair_suppressed": True,
-                "measurement_provenance_terminal_reason": (
-                    "locked_cohort_data_quality_failed"
-                ),
-                "measurement_provenance_terminal_issues": (
-                    locked_measurement_issues
-                ),
-                "contract_findings": [
-                    finding.model_dump() for finding in locked_measurement_findings
-                ],
-                "step_summary": {},
-                "llm_repair_used": False,
-                "generation_mode": "system",
-                "code_repair_attempts": 0,
-                "contract_repair_attempts": 0,
-            }
-        )
+    if preflight is not None:
+        fields, run_findings, message = preflight
+        step_record.update(fields)
         with shared_lock:
-            findings.extend(locked_measurement_findings)
+            findings.extend(run_findings)
             _append_terminal_step_record(per_step_records, step_record)
             _flush_partial_manifest()
         emit_progress(
             "contract",
-            (
-                "Locked-cohort measurement provenance failed before code "
-                f"generation for {step.step_id}; retained diagnostics "
-                "without attempting a repair."
-            ),
+            message,
             status="error",
             run_id=run_id,
             step_id=step.step_id,

@@ -136,6 +136,16 @@ jobs:
           # (which also includes the much larger torch runtime).
           pip install "lifelines>=0.27" "shap>=0.44" "xgboost>=2.0"
 
+      - name: Set up the Pi Node runtime
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: src/easyicu/webserver/pi_copilot/node_app/package-lock.json
+
+      - name: Install locked Pi sidecar dependencies
+        run: npm ci --prefix src/easyicu/webserver/pi_copilot/node_app
+
       - name: Compile Python source and tests
         if: ${{ matrix.shard == 1 }}
         run: python -m compileall -q src tests
@@ -194,6 +204,7 @@ jobs:
           EASYICU_TEST_RUNNER_KIND=subprocess \
           EASYICU_ALLOW_UNSAFE_HOST_FALLBACK=1 \
             python -m pytest -q -rs -m "" -n auto --dist loadfile \
+              --basetemp="$RUNNER_TEMP/pytest" \
               --ignore=tests/research_agent/execution/test_runner.py \
               -p tests.support.ci_shard --ci-shard=${{ matrix.shard }}/5 \
               -p tests.support.figure2_versioned_ci --figure2-current-v4 \
