@@ -52,12 +52,16 @@ def ensure_serial_l2(env=None):
 
 
 def _valid_hashseed(value):
-    text = str(value or "").strip()
-    if text == "random":
-        return text
-    if text.isdigit() and 0 <= int(text) <= 4294967295:
-        return text
-    return ""
+    if not isinstance(value, str):
+        return ""
+    if value == "random":
+        return value
+    if not value.isascii() or not value.isdecimal():
+        return ""
+    try:
+        return value if int(value.lstrip("0") or "0") <= 4294967295 else ""
+    except ValueError:
+        return ""
 
 
 def build_web_env(home, tmp_dir, *, strip_path=False, base_env=None):

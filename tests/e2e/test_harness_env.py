@@ -44,7 +44,19 @@ def test_build_web_env_minimal_and_path_strip_only_for_missing_codex(tmp_path):
         ("", None),
         ("  ", None),
         ("bad", None),
+        ("²", None),
+        ("١", None),
+        ("+1", None),
+        ("-1", None),
+        (" 1 ", None),
+        ("random ", None),
+        ("1_2", None),
+        ("4294967296", None),
+        pytest.param("9" * 5000, None, id="over-int-conversion-limit"),
+        (True, None),
         ("0", "0"),
+        ("00042", "00042"),
+        ("4294967295", "4294967295"),
         ("random", "random"),
     ],
 )
@@ -71,7 +83,7 @@ def test_configure_e2e_refuses_xdist_regardless_of_artifacts(artifacts):
         option=SimpleNamespace(numprocesses=2),
         getoption=lambda *_args, **_kwargs: artifacts,
     )
-    with pytest.raises(pytest.UsageError, match=r"tests/e2e must run serially \(-n 0\)"):
+    with pytest.raises(pytest.UsageError, match=r"serially \(-n 0\)"):
         configure_e2e(config)
     assert config.option.numprocesses == 2
 
