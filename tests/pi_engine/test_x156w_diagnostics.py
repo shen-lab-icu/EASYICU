@@ -165,15 +165,17 @@ def test_calibration_legacy_parity(ctx):
     assert result["data"]["n"] == 110
 
 
+# A constant probability makes the exact Brier score reveal exact prevalence.
 @pytest.mark.parametrize("mode", ["constant", "separated"])
-def test_calibration_nonestimable_keeps_brier(ctx, mode):
+def test_calibration_nonestimable_brier(ctx, mode):
     frame = scores()
     frame[CAL["probability"]] = 0.4 if mode == "constant" else frame.event.astype(float)
     result = direct(ctx, calibration, params(ctx, frame, CAL))
     data = result["data"]
     assert result["status"] == "ok"
     assert data["calibration_intercept"] is data["calibration_slope"] is None
-    parity(data, json.loads(REF.read_text())[mode])
+    expected = json.loads(REF.read_text())[mode]
+    parity(data, expected | ({"brier_score": None} if mode == "constant" else {}))
 
 
 def test_km_small_complement(ctx):
@@ -205,6 +207,46 @@ def test_cox_small_and_early_event(ctx):
     frame.loc[frame.index[early][0], "event"] = 1
     result = direct(ctx, cox, params(ctx, frame, COX))
     assert result["error_code"] == "method_failed" and not result["data"]
+
+
+def late_panel(late_events, late=3):
+    """Reviewer probe: arm 1 has 25 clusters but only `late` at risk after t=10."""
+    rng, rows = np.random.default_rng(3), []
+    for arm, n, low, high in (
+        (0, 120, 2, 30),
+        (1, 25 - late, 2, 10),
+        (1, late, 12, 30),
+    ):
+        for i in range(n):
+            event = i < late_events if low == 12 else arm or i % 2
+            stop = float(rng.integers(low, high))
+            rows.append(
+                (len(rows), len(rows), 0.0, stop, int(event), arm, rng.normal())
+            )
+    roles = [COX[key] for key in ("stay", "cluster", "start", "stop", "event")]
+    return pd.DataFrame(rows, columns=roles + COX["covariates"])
+
+
+@pytest.mark.parametrize("k", [0, 1, 2])
+def test_cox_time_cut_withholds_small_late_cell(ctx, k):
+    result = direct(ctx, cox, params(ctx, late_panel(k), COX | dict(time_cut=10.0)))
+    assert result["error_code"] == "withheld_small_cells" and not result["data"]
+    args = params(ctx, late_panel(12, late=14), COX | dict(time_cut=10.0))
+    result = direct(ctx, cox, args)
+    assert result["status"] == "ok"
+
+
+@pytest.mark.parametrize("k", [0, 1, 12])
+def test_cox_binary_level_event_floor(ctx, k):
+    frame = late_panel(0, late=0)
+    arm = frame[COX["covariates"][0]].eq(1)
+    frame.loc[arm, "event"] = (np.arange(arm.sum()) < k).astype(int)
+    args = params(ctx, frame, COX)
+    port = direct(ctx, cox, args)
+    legacy = dispatch_recorded("pe_methods_time_varying_cox", args, ctx)
+    assert legacy["guard"] == "passed"
+    assert [port["status"], legacy["status"]] == ["ok" if k > 9 else "error"] * 2
+    assert k > 9 or port["error_code"] == "method_small_cell"
 
 
 CASES = [(cox, panel, COX), (km, survival, KM), (calibration, scores, CAL)]

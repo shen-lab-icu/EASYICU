@@ -40,6 +40,18 @@ write.table(cbind(rbind(hr, 0), ph), row.names=FALSE, col.names=FALSE)
 """
 
 
+def _cells(panel, at_risk, window=True):
+    """Event clusters, then clusters at risk and with events per binary level."""
+    events = at_risk & panel.e.eq(1) & window
+    yield panel.loc[events, "g"].nunique()
+    for term in panel.filter(regex="^x"):
+        levels = panel[term].unique()
+        if len(levels) == 2:
+            for rows in (panel[at_risk], panel[events]):
+                pairs = rows[[term, "g"]].drop_duplicates()[term]
+                yield from pairs.value_counts().reindex(levels, fill_value=0)
+
+
 def _panel(ctx, params):
     s = params.model
     cols = [s.start, s.stop, s.event, *s.covariates]
@@ -65,14 +77,11 @@ def _panel(ctx, params):
         raise ValueError("Require contiguous intervals with binary terminal events.")
     for mask in (final & panel.e.eq(0), panel.e.eq(1)):
         require_support(ctx, panel.loc[mask, "g"].nunique())
-    for term in panel.filter(regex="^x"):
-        counts = panel[[term, "g"]].drop_duplicates()[term].value_counts()
-        if len(counts) == 2:
-            require_support(ctx, *counts)
+    require_support(ctx, *_cells(panel, panel.e.notna()))
     if s.time_cut is not None:
-        for late in (False, True):
-            mask = panel.e.eq(1) & panel.b.gt(s.time_cut).eq(late)
-            require_support(ctx, panel.loc[mask, "g"].nunique())
+        cut, late = s.time_cut, panel.b.gt(s.time_cut)
+        cells = [*_cells(panel, panel.a.lt(cut), ~late), *_cells(panel, late)]
+        require_support(ctx, *cells, code="withheld_small_cells")
     return panel
 
 

@@ -52,7 +52,7 @@ def _fit(ctx, params):
         calibration_status=status,
         calibration_intercept=intercept,
         calibration_slope=slope,
-        brier_score=float(((y - p) ** 2).mean()),
+        brier_score=None if "constant" in status else float(((y - p) ** 2).mean()),
     )
 
 

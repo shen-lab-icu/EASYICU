@@ -41,6 +41,6 @@ def read_table(ctx, params, columns, *, private=()):
         return parquet.read(columns=roles).to_pandas(ignore_metadata=True)
 
 
-def require_support(ctx, *counts):
+def require_support(ctx, *counts, code="method_small_cell"):
     if min(counts) < _minimum(ctx):
-        raise SurvivalMethodError("method_small_cell", str(_small_cell()))
+        raise SurvivalMethodError(code, str(_small_cell()))

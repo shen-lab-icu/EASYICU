@@ -186,6 +186,8 @@ def _time_varying_cox(params, ctx):
         unique = rows[[s.stay, covariate]].drop_duplicates()[covariate].value_counts()
         if len(unique) == 2:
             require(ctx, *unique)
+            hit = rows[pd.to_numeric(rows[s.event]).eq(1)][[s.stay, covariate]].drop_duplicates()
+            require(ctx, *hit[covariate].value_counts().reindex(unique.index, fill_value=0))
     fit = fit_cluster_robust_time_varying_cox(
         rows, id_col=s.stay, group_col=s.cluster, start_col=s.start, stop_col=s.stop,
         event_col=s.event, covariates=s.covariates,
