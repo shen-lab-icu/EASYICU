@@ -1,5 +1,6 @@
 """Exercise the extension tool through native catalog, receipt and guard paths."""
 
+import json
 from pkgutil import ModuleInfo
 from types import SimpleNamespace
 
@@ -151,6 +152,43 @@ def test_catalog_list_and_schema(ctx, extension):
     description = call(ctx, f"describe:{KEY}")
     assert description["guard"] == "passed"
     assert description["data"]["schema"] == Params.model_json_schema()
+    assert read_analysis(ctx)["analyses"] == []
+
+
+@pytest.mark.parametrize(
+    ("field", "marker"),
+    [
+        ("summary", "Synthetic traceback marker."),
+        ("hub_keys", "Synthetic traceback marker."),
+        ("schema", "Synthetic traceback marker."),
+        ("schema", "Synthetic date 2000-01-01."),
+        ("schema", "Synthetic identifier 123456."),
+    ],
+)
+def test_introspection_blocks_unsafe_metadata(ctx, modules, declaration, field, marker):
+    if field == "schema":
+
+        class UnsafeAggregate(Aggregate):
+            n: int = Field(ge=0, strict=True, description=marker)
+
+        class UnsafeParams(Params):
+            aggregate: UnsafeAggregate
+
+        declaration["params_model"] = UnsafeParams
+        selector = f"describe:{KEY}"
+    else:
+        declaration[field] = [marker] if field == "hub_keys" else marker
+        selector = "list"
+    modules[0]["m_fixture"] = SimpleNamespace(METHODS=[declaration])
+
+    result = call(ctx, selector)
+    assert (result["error_code"], result["guard"], result["data"]) == (
+        "privacy_blocked",
+        "blocked",
+        {},
+    )
+    (decision,) = map(json.loads, ctx.guard_log.read_text().splitlines())
+    assert (decision["tool"], decision["status"]) == (TOOL, "blocked")
     assert read_analysis(ctx)["analyses"] == []
 
 
