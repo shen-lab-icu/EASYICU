@@ -118,6 +118,101 @@ evidence, the release remains blocked or its scope and claims must be reduced.
       release (`npm view <pkg> version time`, read only), and record speed- or
       reliability-relevant upstream changes and any local patch that blocks an upgrade.
 
+## macOS one-line installer
+
+- [ ] Set the single `EASYICU_VERSION=` assignment in `scripts/install_macos.sh`
+      to the release version without the leading `v`.
+- [ ] Attach that script as `install_macos.sh` alongside the Apple Silicon DMG
+      and `SHA256SUMS.txt`. Add the script's checksum line to `SHA256SUMS.txt`
+      after finalizing the script and the DMG.
+- [ ] Verify the command in `README.md` and `docs/installation.md` using the
+      release tag in place of `vX.Y.Z` on an Apple Silicon Mac.
+
+## Optional desktop signing
+
+Paste the `env` entries into the bundle job's environment and the steps after
+bundling, before checksum generation and upload. Set absolute `MAC_APP`, `MAC_DMG`
+and `WINDOWS_INSTALLER` paths on the respective runners. Certificates are
+base64-encoded PKCS#12 files. GitHub Actions evaluates the secret expressions
+in `env` so the step conditions can use `env` instead of `secrets` directly.
+Pass any required target-specific entitlements when signing the corresponding app
+or helper. Repeat the Windows step for each installer that will ship.
+
+```yaml
+env:
+  MAC_SIGN_READY: ${{ secrets.APPLE_CERTIFICATE != '' && secrets.APPLE_CERTIFICATE_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+  WINDOWS_SIGN_READY: ${{ secrets.WINDOWS_CERTIFICATE != '' && secrets.WINDOWS_CERTIFICATE_PASSWORD != '' }}
+steps:
+  - name: Sign and notarize macOS desktop bundle
+    if: ${{ runner.os == 'macOS' && env.MAC_SIGN_READY == 'true' }}
+    shell: bash
+    env:
+      APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+      APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+      APPLE_ID: ${{ secrets.APPLE_ID }}
+      APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+      APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+    run: |
+      umask 077
+      work=$(mktemp -d "$RUNNER_TEMP/easyicu-sign.XXXXXXXX")
+      keychain="$work/build.keychain-db"
+      trap 'security delete-keychain "$keychain" || true; rm -rf "$work"' EXIT
+      password=$(openssl rand -hex 24)
+      printf '%s' "$APPLE_CERTIFICATE" | base64 -D > "$work/cert.p12"
+      security create-keychain -p "$password" "$keychain"
+      security unlock-keychain -p "$password" "$keychain"
+      security import "$work/cert.p12" -f pkcs12 -k "$keychain" \
+        -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+      security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain"
+      identity=$(security find-identity -v -p codesigning "$keychain" |
+        awk '/Developer ID Application:/ && !found {print $2; found=1}')
+      test -n "$identity"
+      while IFS= read -r -d '' item; do
+        if [[ -f "$item" && $(file -b "$item") != *Mach-O* ]]; then continue; fi
+        codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$item"
+      done < <(find "$MAC_APP/Contents" -depth \( -type f -o \( -type d \( \
+        -name '*.framework' -o -name '*.app' -o -name '*.xpc' -o -name '*.appex' \) \) \) -print0)
+      codesign --force --timestamp --options runtime --keychain "$keychain" --sign "$identity" "$MAC_APP"
+      codesign --verify --deep --strict "$MAC_APP"
+      notarize() {
+        xcrun notarytool submit "$1" --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+          --password "$APPLE_APP_PASSWORD" --wait
+      }
+      ditto -c -k --keepParent "$MAC_APP" "$work/EasyICU.zip"
+      notarize "$work/EasyICU.zip"
+      xcrun stapler staple "$MAC_APP"
+      mkdir "$work/image"
+      ditto "$MAC_APP" "$work/image/EasyICU.app"
+      ln -s /Applications "$work/image/Applications"
+      hdiutil create -ov -volname EasyICU -srcfolder "$work/image" -format UDZO "$MAC_DMG"
+      codesign --force --timestamp --keychain "$keychain" --sign "$identity" "$MAC_DMG"
+      notarize "$MAC_DMG"
+      xcrun stapler staple "$MAC_DMG"
+      xcrun stapler validate "$MAC_APP"
+      xcrun stapler validate "$MAC_DMG"
+  - name: Authenticode-sign Windows installer
+    if: ${{ runner.os == 'Windows' && env.WINDOWS_SIGN_READY == 'true' }}
+    shell: pwsh
+    env:
+      WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+      WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+    run: |
+      $tool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+        Sort-Object FullName -Descending | Select-Object -First 1
+      if (!$tool) { throw 'Windows SDK SignTool is required' }
+      $pfx = Join-Path $env:RUNNER_TEMP ("easyicu-" + [guid]::NewGuid() + ".pfx")
+      try {
+        [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+        & $tool.FullName sign /fd SHA256 /td SHA256 /tr http://timestamp.digicert.com `
+          /f $pfx /p $env:WINDOWS_CERTIFICATE_PASSWORD $env:WINDOWS_INSTALLER
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticode signing failed' }
+        & $tool.FullName verify /pa /v $env:WINDOWS_INSTALLER
+        if ($LASTEXITCODE -ne 0) { throw 'Authenticode verification failed' }
+      } finally {
+        Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+      }
+```
+
 ## Release decision
 
 - [ ] **Ready:** every required gate above has concrete evidence.
