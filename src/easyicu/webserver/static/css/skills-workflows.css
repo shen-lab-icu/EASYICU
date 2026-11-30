@@ -20,9 +20,9 @@
 .eusk-workflow-products details summary{font-size:12px;min-height:32px;padding-block:6px;cursor:pointer}.eusk-workflow-checks{margin-top:12px}
 .eusk-workflow-gates{display:flex;flex-wrap:wrap;gap:8px 28px;padding-left:20px;margin:16px 0 0;font-size:12px;line-height:1.7;color:var(--sk-ink-2)}
 .eusk-workflow-database small{display:block;font-size:11px;font-weight:400;margin-top:4px;color:var(--sk-ink-2)}
-.eusk-workflow-graph{max-width:100%;overflow-x:auto;border:1px solid var(--sk-line);border-radius:8px;background:var(--sk-surface)}
-.eusk-workflow-graph svg{display:block;max-width:100%;height:auto}.eusk-workflow-graph path[data-wf-edge]{fill:none;stroke:var(--sk-muted);stroke-width:1.4}.eusk-workflow-graph marker path{fill:var(--sk-muted)}
-.eusk-workflow-graph rect{fill:var(--sk-accent-soft);stroke:var(--sk-accent-border)}.eusk-workflow-graph text{fill:var(--sk-ink);font-size:12px}.eusk-workflow-graph .is-optional rect{stroke-dasharray:4 3}.eusk-workflow-graph .wf-optional{fill:var(--sk-muted);font-size:10px}
+.eusk-workflow-graph{max-width:100%;margin:0;overflow-x:auto;border:1px solid var(--sk-line);border-radius:8px;background:var(--sk-surface)}
+.eusk-workflow-graph svg{display:block;max-width:none;height:auto}.eusk-workflow-graph path[data-wf-edge]{fill:none;stroke:var(--sk-muted);stroke-width:1.4}.eusk-workflow-graph marker path{fill:var(--sk-muted)}
+.eusk-workflow-graph rect{fill:var(--sk-accent-soft);stroke:var(--sk-accent-border)}.eusk-workflow-graph text{fill:var(--sk-ink);font-size:12px}.eusk-workflow-graph .is-optional rect{stroke-dasharray:4 3}.eusk-workflow-graph .wf-optional{fill:var(--sk-muted);font-size:11px}
 .eusk-workflow-graph path.is-optional{stroke-dasharray:4 3}
 .eusk-workflow-databases{position:relative;display:flex;flex-wrap:wrap;gap:8px}.eusk-workflow-database{padding:6px 9px;border:1px solid var(--sk-line);border-radius:6px;font-size:11px;color:var(--sk-muted)}
 .eusk-workflow-reason{display:none;position:absolute;top:calc(100% + 6px);left:0;right:0;z-index:1;padding:10px;border:1px solid var(--sk-line);border-radius:6px;background:var(--sk-surface);color:var(--sk-ink);overflow-wrap:anywhere;box-shadow:0 4px 12px #0001}.eusk-workflow-database:hover .eusk-workflow-reason,.eusk-workflow-database:focus .eusk-workflow-reason{display:block}
