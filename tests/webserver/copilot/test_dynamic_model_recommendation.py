@@ -80,7 +80,6 @@ def browser_request(cookie=""):
 def account(monkeypatch, tmp_path):
     runtime = CatalogRuntime()
     monkeypatch.setattr(accounts, "_sessions_root", lambda: tmp_path)
-    monkeypatch.setattr(accounts, "_conversation_models", lambda: None)
     monkeypatch.setattr(accounts, "CodexAppServerRuntime", lambda **kwargs: runtime)
     response = Response()
     accounts.start_login(browser_request(), response)
@@ -118,12 +117,32 @@ def test_relay_picker_probes_the_live_catalog(monkeypatch, unavailable, expected
     assert requests == ([NEWER, OLDER] if unavailable else [NEWER])
 
 
-def test_login_and_refresh_replace_only_an_untouched_default(account):
+def wait_for_recommendation(request):
+    managed = accounts._runtime_for(accounts._coordinates(accounts._request_token(request), create=False))
+    if managed.catalog_update:
+        managed.catalog_update.result(timeout=2)
+    worker = managed.recommendation_update
+    assert worker is not None
+    worker.join(timeout=2)
+    assert not worker.is_alive()
+
+
+def refresh_catalog(request, monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setattr(accounts, "_MODEL_CATALOG_TTL_SECONDS", 0)
+        accounts.models(request)
+        wait_for_recommendation(request)
+
+
+def test_login_and_refresh_replace_only_an_untouched_default(account, monkeypatch):
     request, runtime = account
     runtime.catalog = [OLDER, *VARIANTS]
     runtime.callable_models = {OLDER, NEWER}
+    assert accounts.status(request)["authentication_verified"] is True
+    wait_for_recommendation(request)
     assert accounts.status(request)["model_selection"] == {"model": OLDER, "source": "recommended"}
     runtime.catalog.append(NEWER)
+    refresh_catalog(request, monkeypatch)
     state = accounts.models(request)
     assert state["model_selection"] == {"model": NEWER, "source": "recommended"}
     assert next(row["id"] for row in state["models"] if row["is_default"]) == NEWER
@@ -145,12 +164,15 @@ def test_manual_selection_survives_refresh_and_restart(account):
         accounts.validated_model_for_request(request, "")
 
 
-def test_failed_probes_leave_setting_unchanged_and_return_typed_reason(account):
+def test_failed_probes_leave_setting_unchanged_and_return_typed_reason(account, monkeypatch):
     request, runtime = account
     runtime.catalog = [OLDER, NEWER]
     runtime.callable_models = {OLDER}
+    accounts.models(request)
+    wait_for_recommendation(request)
     assert accounts.models(request)["model_selection"]["model"] == OLDER
     runtime.callable_models.clear()
+    refresh_catalog(request, monkeypatch)
     state = accounts.models(request)
     assert state["model_selection"] == {"model": OLDER, "source": "recommended"}
     assert state["recommendation_reason_code"] == "model_recommendation_no_callable_candidate"
@@ -165,6 +187,8 @@ def test_manual_route_can_pin_the_recommended_model(account):
     request, runtime = account
     runtime.catalog = [OLDER, NEWER]
     runtime.callable_models = {OLDER}
+    accounts.models(request)
+    wait_for_recommendation(request)
     assert accounts.models(request)["recommended"] == OLDER
     route.post_pi_copilot_codex_model(route.PiProviderModelRequest(model=OLDER), request)
     runtime.callable_models.add(NEWER)

@@ -1,5 +1,8 @@
 """Conversation-only model changes, with synthetic transports and ASGI requests."""
 
+import os
+import sys
+import time
 from copy import deepcopy
 from dataclasses import replace
 
@@ -283,6 +286,84 @@ def test_account_catalogue_is_resolved_from_the_saved_account(model_session, mon
     assert switch(model_session).status_code == 200
     assert calls == ["a" * 64, "a" * 64]
     assert service._get_record(record.session_id).research_provider == binding
+
+
+@pytest.mark.skipif(os.name == "nt", reason="fake App Server uses a POSIX executable")
+def test_account_picker_and_status_stay_fast_during_live_refresh(model_session, monkeypatch, tmp_path):
+    from easyicu.webserver import codex_account_sessions as accounts
+
+    client, service, gateway, _, _, _ = model_session
+    older, newer = "gpt-5.6-luna", "gpt-6.2-luna"
+    requests_log = tmp_path / "rpc-methods.log"
+    server = tmp_path / "fake-codex"
+    server.write_text(f'''#!{sys.executable}
+import json, os, sys, time
+assert sys.argv[1:] == ["app-server"]
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request["method"]
+    with open({str(requests_log)!r}, "a") as log:
+        log.write(method + "\\n")
+    if method == "initialize":
+        result = {{"codexHome": os.environ["CODEX_HOME"]}}
+    elif method == "account/read":
+        time.sleep(3)
+        result = {{"account": {{"type": "chatgpt"}}}}
+    elif method == "model/list":
+        time.sleep(3)
+        result = {{"data": [{{"model": model}} for model in [{older!r}, {newer!r}]]}}
+    else:
+        raise AssertionError(method)
+    print(json.dumps({{"id": request["id"], "result": result}}), flush=True)
+''', encoding="utf-8")
+    server.chmod(0o700)
+    monkeypatch.setenv("EASYICU_CODEX_EXECUTABLE", str(server))
+    monkeypatch.setenv("EASYICU_CODEX_MODEL", older)
+    monkeypatch.setattr(accounts, "_sessions_root", lambda: tmp_path / "account-sessions")
+    monkeypatch.setattr(service.codex_gateway_pool, "gateway_for", lambda *a, **kw: gateway)
+    prefix = "/api/copilot/pi/research-provider/codex"
+    try:
+        assert client.post(prefix + "/login", json={"flow": "browser"}).status_code == 200
+        assert client.post(prefix + "/model", json={"model": older}).status_code == 200
+        gateway.environ["EASYICU_PI_MODEL"] = older
+        created = client.post("/api/copilot/pi/sessions", json={
+            "project_id": "project-model", "external_llm_opt_in": True, "research_provider": "codex",
+        })
+        assert created.status_code == 200
+        sid = created.json()["session"]["session_id"]
+        assert created.json()["session"]["model_connection"]["model"] == older
+        path = f"/api/copilot/pi/sessions/{sid}"
+        params = {"project_id": "project-model"}
+        assert client.get(path + "/models", params=params).status_code == 200
+        warmed = requests_log.read_text().splitlines()
+        monkeypatch.setattr(accounts, "_MODEL_CATALOG_TTL_SECONDS", 0)
+
+        def quick(method, route, **kwargs):
+            start = time.monotonic()
+            resp = client.request(method, route, **kwargs)
+            assert time.monotonic() - start <= 1
+            assert resp.status_code == 200
+            assert "unsupported" not in resp.text
+            return resp.json()
+
+        assert quick("GET", path + "/models", params=params)["models"] == [newer, older]
+        deadline = time.monotonic() + 1
+        refresh_count = warmed.count("model/list") + 1
+        while requests_log.read_text().count("model/list") < refresh_count and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert requests_log.read_text().count("model/list") == refresh_count
+        assert quick("GET", prefix + "/status")["auth"]["model_selection"]["model"] == older
+        switched = quick("POST", path + "/model", json={**params, "model": newer})
+        assert switched["session"]["model_connection"]["model"] == newer
+        assert client.get(path, params=params).json()["session"]["model_connection"]["model"] == newer
+        calls = requests_log.read_text().splitlines()
+        assert calls.count("initialize") == 1
+        assert calls.count("account/read") == warmed.count("account/read")
+        assert not any(method.startswith(("thread/", "turn/")) for method in calls)
+    finally:
+        accounts.shutdown_all()
 
 
 @pytest.mark.parametrize("legacy", ["missing_pin", "v1"])

@@ -62,9 +62,11 @@
 
   function rowsHtml() {
     const missing = !state.loading && !state.error && state.current && !state.models.includes(state.current);
-    const status = state.loading ? tr('Reading models…', '正在读取模型…') : state.error || (missing
+    const status = state.switching ? tr('Switching model…', '正在切换模型…')
+      : state.loading ? tr('Reading models…', '正在读取模型…') : state.error || (missing
       ? tr(`The saved model (${state.current}) is not listed by this connection. Choose an available model or check the connection.`, `当前模型（${state.current}）未出现在此连接的列表中。请选择可用模型，或检查连接。`) : '');
-    const message = status ? `<p class="gpi-model-note${state.error ? ' is-error' : ''}" role="status">${esc(status)}</p>${state.error ? (state.errorAction === 'new' ? `<button type="button" data-gpi-new>${tr('New conversation', '新建对话')}</button>` : `<button type="button" data-gpi-refresh-status>${tr('Refresh conversation', '刷新对话')}</button>`) : ''}` : '';
+    const spinner = state.loading || state.switching ? '<span class="gpi-running-spinner" aria-hidden="true"></span> ' : '';
+    const message = status ? `<p class="gpi-model-note${state.error ? ' is-error' : ''}" role="status">${spinner}${esc(status)}</p>${state.error ? (state.errorAction === 'new' ? `<button type="button" data-gpi-new>${tr('New conversation', '新建对话')}</button>` : `<button type="button" data-gpi-refresh-status>${tr('Refresh conversation', '刷新对话')}</button>`) : ''}` : '';
     if (!state.models.length) return message || `<p class="gpi-model-note">${esc(tr('No models available.', '暂无可用模型。'))}</p>`;
     return message + state.models.map(model => `<button type="button" data-gpi-pick-model="${esc(model)}" role="menuitemradio" aria-checked="${model === state.current}" ${state.switching ? 'disabled' : ''}><span>${esc(model)}</span><span aria-hidden="true">${model === state.current ? '✓' : ''}</span></button>`).join('');
   }
@@ -74,6 +76,7 @@
     popover.querySelectorAll('.gpi-model-rows').forEach(node => node.remove());
     const list = document.createElement('div');
     list.className = 'gpi-model-rows'; list.role = 'menu'; list.innerHTML = rowsHtml();
+    list.ariaBusy = String(state.loading || state.switching);
     const settings = popover.querySelector('.gpi-model-settings');
     if (settings) popover.insertBefore(list, settings); else popover.appendChild(list);
   }
@@ -101,19 +104,25 @@
     if (!kind || !session.session_id || !project || session.project_id !== project) { paint(control); return; }
     state.loading = true; paint(control);
     try {
-      if (typeof api().loadPiCopilotSession !== 'function') throw new Error(tr('The saved model connection is unavailable.', '无法读取已保存的模型连接。'));
-      const acknowledged = await api().loadPiCopilotSession(session.session_id, project);
-      if (!live(control, key, request)) return;
-      if (!acknowledged || bindingKey(acknowledged.session, project) !== key) {
-        throw new Error(tr('The connection changed. Reopen this conversation to view its model.', '连接状态已变化，请重新打开对话后查看模型。'));
+      if (kind === 'api') {
+        const read = api().loadPiCopilotSession;
+        if (typeof read !== 'function') throw new Error(tr('The saved model connection is unavailable.', '无法读取已保存的模型连接。'));
+        const acknowledged = await read(session.session_id, project);
+        if (!live(control, key, request)) return;
+        if (!acknowledged || bindingKey(acknowledged.session, project) !== key) {
+          throw Object.assign(new Error(), { code: 'pi_session_connection_changed' });
+        }
       }
-      state.current = clean(acknowledged.session.model_connection.model);
       const caller = api().loadPiCopilotConversationModels;
       if (typeof caller !== 'function') throw new Error(tr('Model listing is unavailable.', '模型列表不可用。'));
       const payload = await caller(session.session_id, project);
       if (!live(control, key, request)) return;
+      if (kind === 'account' && (!payload || bindingKey({ ...session, model_connection: payload.model_connection }, project) !== key)) {
+        throw Object.assign(new Error(), { code: 'pi_session_connection_changed' });
+      }
       const rows = Array.isArray(payload && payload.models) ? payload.models : [];
-      state.models = newestFirst([...new Set(rows.map(row => clean(typeof row === 'string' ? row : row && row.id)).filter(Boolean))]);
+      const models = [...new Set(rows.map(row => clean(typeof row === 'string' ? row : row && row.id)).filter(Boolean))];
+      state.models = kind === 'account' ? models : newestFirst(models);
     } catch (error) {
       if (!live(control, key, request)) return;
       state.error = friendlyError(error);
@@ -126,6 +135,8 @@
     const messages = {
       pi_session_busy: ['Wait for the current reply to finish.', '请等待当前回复结束。'],
       pi_session_model_unavailable: ['This model is not available on the saved connection.', '已保存的连接中没有此模型。'],
+      pi_codex_model_start_failed: ['Pi could not start this account model. Choose another model or update EasyICU.', 'Pi 无法启动此账户模型。请选择其他模型，或更新 EasyICU。'],
+      codex_auth_login_required: ['Sign in again to use the saved account models.', '请重新登录以使用此账户的模型。'],
       pi_session_project_mismatch: ['This conversation belongs to another project.', '本对话属于另一个项目。'],
       pi_session_connection_changed: ['The saved connection changed. Reopen this conversation.', '已保存的连接已变化，请重新打开对话。'],
       pi_session_connection_unpinned: ['This conversation predates model switching. Start a new conversation to use another model.', '这条对话创建于旧版本，不能切换模型。新建对话即可选择其他模型。'],
@@ -148,6 +159,15 @@
       || !live(control, key, state.request)) return;
     const session = context.session(), project = context.projectId();
     const request = ++state.request;
+    const previous = state.current;
+    const optimistic = connectionKind(session.model_connection) === 'account';
+    let confirmed = false;
+    const label = control.querySelector('.gpi-model-binding > span');
+    const show = value => {
+      state.current = value;
+      if (label) label.textContent = label.title = [session.model_connection.provider, value].join(' · ');
+    };
+    if (optimistic) show(model);
     state.switching = true; state.error = ''; paint(control);
     try {
       if (typeof api().setPiCopilotConversationModel !== 'function') throw new Error(tr('Model switching is unavailable.', '模型切换不可用。'));
@@ -162,15 +182,16 @@
         throw new Error(tr('The model change could not be confirmed. Reopen this conversation.', '无法确认模型切换，请重新打开对话。'));
       }
       context.applySession(updated);
-      state.current = model; state.key = currentKey();
+      confirmed = true;
+      show(model);
+      state.key = currentKey();
       control.querySelector('[data-gpi-model-popover]').dataset.gpiModelKey = state.key;
-      const label = control.querySelector('.gpi-model-binding > span');
-      if (label) label.textContent = label.title = [updated.model_connection.provider, model].join(' · ');
       control.open = false;
     } catch (error) {
-      if (live(control, key, request)) { state.error = friendlyError(error); paint(control); }
+      if (live(control, key, request)) state.error = friendlyError(error);
     } finally {
       if (request === state.request) {
+        if (optimistic && !confirmed && controlKey(control) === key) show(previous);
         state.switching = false;
         if (control.isConnected !== false && controlKey(control) === currentKey()) paint(control);
       }

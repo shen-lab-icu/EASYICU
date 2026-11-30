@@ -10,14 +10,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
+import stat
 import tempfile
 import threading
 import time
 import webbrowser
+from concurrent.futures import Future
 from dataclasses import dataclass, field
+from functools import wraps
 from pathlib import Path
 from typing import Any, Literal, Mapping
 from urllib.parse import urlsplit
@@ -40,8 +44,13 @@ from easyicu.webserver.model_recommendation import (
     ModelRecommendation,
     ModelSelection,
     RecommendationReason,
+    newest_models,
     recommend_model,
 )
+
+_LOG = logging.getLogger(__name__)
+_ACCOUNT_TTL_SECONDS = 10.0
+_MODEL_CATALOG_TTL_SECONDS = 60.0
 
 COOKIE_NAME = "easyicu_codex_user_session"
 SESSION_MAX_AGE_SECONDS = 30 * 24 * 60 * 60
@@ -109,12 +118,38 @@ class _ManagedRuntime:
     auth_url: str = ""
     verification_url: str = ""
     user_code: str = ""
+    account_status: dict[str, Any] | None = None
+    account_checked_at: float = 0
+    account_refreshed_at: float = float("-inf")
+    account_identity: tuple[str, str] | None = None
+    account_notification_cursor: int = 0
+    catalog: list[dict[str, Any]] | None = None
+    catalog_failure: str = ""
+    catalog_checked_at: float = float("-inf")
+    catalog_update: Future[None] | None = None
+    recommendation_update: threading.Thread | None = None
+    model_lock: Any = field(default_factory=threading.RLock, repr=False)
     last_recommendation: ModelRecommendation | None = None
     lock: Any = field(default_factory=threading.RLock, repr=False)
 
 
 _RUNTIMES: dict[str, _ManagedRuntime] = {}
 _RUNTIMES_LOCK = threading.RLock()
+
+
+def _timed(metric: str):
+    def decorate(operation):
+        @wraps(operation)
+        def measured(*args, **kwargs):
+            started = time.monotonic()
+            try:
+                return operation(*args, **kwargs)
+            finally:
+                _LOG.info("%s=%.1f", metric, (time.monotonic() - started) * 1000)
+
+        return measured
+
+    return decorate
 
 
 def _sessions_root() -> Path:
@@ -298,7 +333,7 @@ def environment_for_binding(
     with managed.lock:
         if not _status_for_managed(managed).get("authentication_verified"):
             raise CodexAccountSessionError("codex_auth_login_required")
-        selected = _validated_model(managed, model)
+    selected = _validated_model(model, _catalog_for(coordinates, managed))
     environment = environment_for_coordinates(coordinates)
     environment["EASYICU_CODEX_MODEL"] = selected
     return environment
@@ -337,18 +372,11 @@ def pi_conversation_environment_for_binding(
     coordinates = _coordinates_from_binding(binding_sha256)
     managed = _runtime_for(coordinates)
     with managed.lock:
-        try:
-            account = managed.runtime.request(
-                "account/read",
-                {"refreshToken": True},
-                timeout=30.0,
-            ).get("account")
-        except CodexAppServerError as exc:
-            raise CodexAccountSessionError(exc.code) from exc
-        if not isinstance(account, Mapping) or account.get("type") != "chatgpt":
-            raise CodexAccountSessionError("codex_auth_login_required")
-        selected = _validated_model(managed, model, conversation=True)
-        auth_file = _private_auth_file(coordinates)
+        current = _status_for_managed(managed, refresh_token=True)
+        if not current["authentication_verified"]:
+            raise CodexAccountSessionError(current["account_session_status"])
+    selected = _validated_model(model, _catalog_for(coordinates, managed))
+    auth_file = _private_auth_file(coordinates)
     environment = environment_for_coordinates(coordinates)
     environment.update(
         {
@@ -386,6 +414,7 @@ def _discard_runtime(
     with _RUNTIMES_LOCK:
         if _RUNTIMES.get(binding_sha256) is managed:
             _RUNTIMES.pop(binding_sha256, None)
+    _invalidate_catalog(managed)
     managed.runtime.close()
 
 
@@ -415,6 +444,7 @@ def _base_status(*, session_present: bool) -> dict[str, Any]:
     }
 
 
+@_timed("status_ms")
 def status(request: Request) -> dict[str, Any]:
     """Read sanitized account state for this browser only."""
 
@@ -427,33 +457,71 @@ def status(request: Request) -> dict[str, Any]:
         return _status_with_model(coordinates, managed)
 
 
+def _recommendation_for(
+    coordinates: CodexSessionCoordinates, managed: _ManagedRuntime
+) -> ModelRecommendation:
+    selection = _read_model_selection(coordinates)
+    recommendation = managed.last_recommendation
+    if recommendation is not None and recommendation.selection == selection:
+        return recommendation
+    return ModelRecommendation(selection)
+
+
 def _status_with_model(coordinates: CodexSessionCoordinates, managed: _ManagedRuntime) -> dict[str, Any]:
-    login_pending = bool(managed.login_id)
     current = _status_for_managed(managed)
     if current["authentication_verified"]:
-        if login_pending:
-            _refresh_model_selection(coordinates, managed, *_model_rows(managed))
-        selection = _read_model_selection(coordinates)
-        recommendation = managed.last_recommendation
-        if recommendation is None or recommendation.selection != selection:
-            recommendation = ModelRecommendation(selection)
-        current.update(recommendation.public_fields())
+        with managed.model_lock:
+            _schedule_catalog_refresh(coordinates, managed)
+            try:
+                current.update(_recommendation_for(coordinates, managed).public_fields())
+            except CodexAccountSessionError as exc:
+                current["recommendation_reason_code"] = exc.code
     return current
 
 
-def _status_for_managed(managed: _ManagedRuntime) -> dict[str, Any]:
+def _invalidate_catalog(managed: _ManagedRuntime) -> None:
+    with managed.model_lock:
+        managed.catalog = None
+        managed.catalog_failure = ""
+        managed.catalog_checked_at = float("-inf")
+        managed.catalog_update = None
+        managed.recommendation_update = None
+        managed.last_recommendation = None
+
+
+def _status_for_managed(
+    managed: _ManagedRuntime, *, refresh_token: bool = False
+) -> dict[str, Any]:
+    now = time.monotonic()
+    cursor = managed.runtime.notification_count
+    events = managed.runtime.notifications_since(managed.account_notification_cursor)
+    managed.account_notification_cursor = cursor
+    if any(event.get("method") == "account/updated" for event in events):
+        managed.account_status = None
+        managed.account_refreshed_at = float("-inf")
+        _invalidate_catalog(managed)
+    checked_at = managed.account_refreshed_at if refresh_token else managed.account_checked_at
+    if managed.account_status is not None and now - checked_at < _ACCOUNT_TTL_SECONDS:
+        return dict(managed.account_status)
     public = _base_status(session_present=True)
     try:
         result = managed.runtime.request(
             "account/read",
-            {"refreshToken": False},
-            timeout=15.0,
+            {"refreshToken": refresh_token},
+            timeout=30.0 if refresh_token else 15.0,
         )
     except CodexAppServerError as exc:
+        managed.account_status = None
+        managed.account_refreshed_at = float("-inf")
+        _invalidate_catalog(managed)
         public["account_session_status"] = exc.code
         return public
     account = result.get("account")
     if isinstance(account, Mapping) and account.get("type") == "chatgpt":
+        identity = (str(account.get("email") or ""), str(account.get("planType") or ""))
+        if managed.account_identity != identity:
+            _invalidate_catalog(managed)
+            managed.account_identity = identity
         public.update(
             {
                 "authentication_verified": True,
@@ -468,7 +536,14 @@ def _status_for_managed(managed: _ManagedRuntime) -> dict[str, Any]:
         managed.auth_url = ""
         managed.verification_url = ""
         managed.user_code = ""
+        managed.account_status = dict(public)
+        managed.account_checked_at = time.monotonic()
+        if refresh_token:
+            managed.account_refreshed_at = managed.account_checked_at
         return public
+    managed.account_status = managed.account_identity = None
+    managed.account_refreshed_at = float("-inf")
+    _invalidate_catalog(managed)
     if managed.login_id:
         failure = next(
             (
@@ -626,74 +701,129 @@ def start_login(
         }
 
 
-def _model_rows(
-    managed: _ManagedRuntime,
-) -> tuple[list[dict[str, Any]], str]:
-    app_server_failure_code = ""
-    try:
-        result = managed.runtime.request(
-            "model/list",
-            {"includeHidden": False, "limit": 100},
-            timeout=20.0,
-        )
-    except CodexAppServerError as exc:
-        result = {}
-        app_server_failure_code = exc.code
-    data = result.get("data")
-    if not isinstance(data, list):
-        return [], app_server_failure_code or "codex_auth_model_catalog_invalid"
-    rows: list[dict[str, Any]] = []
-    for raw in data:
-        if not isinstance(raw, Mapping) or bool(raw.get("hidden")):
-            continue
-        model = str(raw.get("model") or raw.get("id") or "").strip()
-        if _MODEL_RE.fullmatch(model) is None:
-            continue
-        rows.append(
-            {
+def _model_rows(managed: _ManagedRuntime) -> tuple[list[dict[str, Any]], str]:
+    rows: dict[str, dict[str, Any]] = {}
+    params: dict[str, Any] = {"includeHidden": False, "limit": 100}
+    cursors: set[str] = set()
+    while True:
+        try:
+            result = managed.runtime.request("model/list", params, timeout=20.0)
+        except CodexAppServerError as exc:
+            return [], exc.code
+        data = result.get("data") if isinstance(result, Mapping) else None
+        if not isinstance(data, list):
+            return [], "codex_auth_model_catalog_invalid"
+        for raw in data:
+            if not isinstance(raw, Mapping) or raw.get("hidden"):
+                continue
+            canonical = raw.get("model")
+            model = canonical if "model" in raw else raw.get("id")
+            if not isinstance(model, str):
+                continue
+            model = model.strip()
+            if not _MODEL_RE.fullmatch(model) or (model.isalpha() and not canonical):
+                continue
+            rows.setdefault(model, {
                 "id": model,
                 "label": str(raw.get("displayName") or model).strip()[:160],
                 "description": str(raw.get("description") or "").strip()[:400],
-                "is_default": False,
                 "catalog_source": "codex_app_server",
-            }
-        )
-    conversation = _conversation_models()
-    for row in rows:
-        row["conversation_supported"] = conversation is None or row["id"] in conversation
-    return rows, app_server_failure_code
+                "conversation_supported": True,
+            })
+        cursor = result.get("nextCursor")
+        if cursor is None:
+            return [rows[model] for model in newest_models(rows)], ""
+        if not isinstance(cursor, str) or not cursor.strip() or cursor in cursors:
+            return [], "codex_auth_model_catalog_invalid"
+        cursors.add(cursor)
+        params = {**params, "cursor": cursor}
 
 
-def _conversation_models() -> frozenset[str] | None:
-    from easyicu.webserver.pi_copilot.install import codex_conversation_models
+def _schedule_catalog_refresh(
+    coordinates: CodexSessionCoordinates, managed: _ManagedRuntime, *, recommend: bool = True,
+) -> Future[None] | None:
+    if managed.account_status is None:
+        return None
+    if managed.catalog_update is not None:
+        return managed.catalog_update
+    if time.monotonic() - managed.catalog_checked_at < _MODEL_CATALOG_TTL_SECONDS:
+        return None
+    update: Future[None] = Future()
+    managed.catalog_update = update
+    threading.Thread(target=_refresh_catalog, args=(coordinates, managed, update, recommend), daemon=True).start()
+    return update
 
-    return codex_conversation_models()
 
-
-def _validated_model(
-    managed: _ManagedRuntime, model: str, *, conversation: bool = False,
-    rows: list[dict[str, Any]] | None = None,
-) -> str:
-    requested = str(model or "").strip()
-    if rows is None:
+def _refresh_catalog(
+    coordinates: CodexSessionCoordinates, managed: _ManagedRuntime, update: Future[None], recommend: bool,
+) -> None:
+    try:
         rows, failure = _model_rows(managed)
-        if failure:
-            raise CodexAccountSessionError(failure)
-    row = next((row for row in rows if row["id"] == requested), None)
-    if row is None:
+        with managed.model_lock:
+            if managed.catalog_update is update:
+                previous = managed.catalog
+                managed.catalog_checked_at = time.monotonic()
+                managed.catalog_failure = failure
+                if previous != rows:
+                    managed.catalog = rows
+                if failure:
+                    managed.last_recommendation = ModelRecommendation(
+                        _read_model_selection(coordinates), reason=RecommendationReason.CATALOG_UNAVAILABLE,
+                    )
+                elif recommend and (previous != rows or not (
+                    managed.recommendation_update and managed.recommendation_update.is_alive()
+                )):
+                    managed.recommendation_update = threading.Thread(
+                        target=_refresh_model_selection, args=(coordinates, managed, managed.catalog), daemon=True,
+                    )
+                    managed.recommendation_update.start()
+    except Exception as exc:
+        update.set_exception(exc)
+        return
+    finally:
+        with managed.model_lock:
+            if managed.catalog_update is update:
+                managed.catalog_update = None
+    update.set_result(None)
+
+
+def _catalog_for(
+    coordinates: CodexSessionCoordinates, managed: _ManagedRuntime, *, recommend: bool = True,
+) -> tuple[list[dict[str, Any]], str]:
+    with managed.model_lock:
+        update = _schedule_catalog_refresh(coordinates, managed, recommend=recommend)
+        if managed.catalog is not None:
+            return managed.catalog, managed.catalog_failure
+    if update is not None:
+        update.result()
+    with managed.model_lock:
+        if managed.catalog is None:
+            raise CodexAccountSessionError("codex_auth_login_required")
+        return managed.catalog, managed.catalog_failure
+
+
+def _validated_model(model: str, catalog: tuple[list[dict[str, Any]], str]) -> str:
+    rows, failure = catalog
+    if failure:
+        raise CodexAccountSessionError(failure)
+    requested = model.strip() if isinstance(model, str) else ""
+    if not any(row["id"] == requested for row in rows):
         raise CodexAccountSessionError("codex_auth_model_unavailable")
-    if conversation and not row["conversation_supported"]:
-        raise CodexAccountSessionError("codex_auth_model_conversation_unsupported")
     return requested
 
 
 def _read_model_selection(coordinates: CodexSessionCoordinates) -> ModelSelection:
     path = coordinates.root / "model-selection.json"
     try:
-        if path.is_symlink():
-            raise ValueError("symbolic link")
-        with path.open(encoding="utf-8") as handle:
-            value = json.loads(handle.read(1024))
+        metadata = path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_size > 1024:
+            raise ValueError("invalid selection file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        with os.fdopen(os.open(path, flags), encoding="utf-8") as handle:
+            opened = os.fstat(handle.fileno())
+            if not os.path.samestat(metadata, opened) or opened.st_nlink != 1:
+                raise ValueError("selection file changed")
+            value = json.loads(handle.read(1025))
         model, source = value["model"], value["source"]
         if not isinstance(model, str) or not _MODEL_RE.fullmatch(model) or source not in ("user", "recommended"):
             raise ValueError("invalid selection")
@@ -751,7 +881,7 @@ def _probe_account_model(managed: _ManagedRuntime, cwd: Path, model: str) -> boo
             "developerInstructions": "Answer briefly without inspecting files, running commands, or using tools.",
         }, timeout=remaining())
         thread = started.get("thread") or {}
-        thread_id = thread.get("id")
+        thread_id = thread.get("id") if isinstance(thread, Mapping) else None
         if not thread_id or started.get("model") != model:
             return False
         after = runtime.notification_count
@@ -760,7 +890,8 @@ def _probe_account_model(managed: _ManagedRuntime, cwd: Path, model: str) -> boo
             "approvalPolicy": "never", "sandboxPolicy": {"type": "readOnly", "networkAccess": False},
             "environments": [], "runtimeWorkspaceRoots": [str(cwd)],
         }, timeout=remaining())
-        turn_id = (started_turn.get("turn") or {}).get("id")
+        turn = started_turn.get("turn")
+        turn_id = turn.get("id") if isinstance(turn, Mapping) else None
         if not turn_id:
             return False
         completed = runtime.wait_for_notification(
@@ -795,113 +926,123 @@ def _probe_account_model(managed: _ManagedRuntime, cwd: Path, model: str) -> boo
 
 def _refresh_model_selection(
     coordinates: CodexSessionCoordinates, managed: _ManagedRuntime,
-    rows: list[dict[str, Any]], failure: str,
-) -> ModelRecommendation:
-    previous = _read_model_selection(coordinates)
-    if failure:
-        result = ModelRecommendation(previous, reason=RecommendationReason.CATALOG_UNAVAILABLE)
-    else:
+    rows: list[dict[str, Any]],
+) -> None:
+    try:
+        with managed.model_lock:
+            if managed.catalog is not rows:
+                return
+            previous = _read_model_selection(coordinates)
         result = recommend_model(
             previous,
-            (row["id"] for row in rows if row["conversation_supported"]),
+            (row["id"] for row in rows),
             lambda model: _probe_account_model(managed, coordinates.runtime_cwd, model),
         )
-    if result.selection != previous:
-        current = _save_model_selection(coordinates, result.selection, expected=previous)
-        if current != result.selection:
-            result = ModelRecommendation(current)
-    managed.last_recommendation = result
-    return result
+        with managed.model_lock:
+            if managed.catalog is not rows:
+                return
+            current = _read_model_selection(coordinates)
+            if current != previous:
+                return
+            if result.selection != previous:
+                current = _save_model_selection(coordinates, result.selection, expected=previous)
+                if current != result.selection:
+                    return
+            managed.last_recommendation = result
+    except CodexAccountSessionError:
+        return  # Interactive reads report the typed selection error.
 
 
+def _require_account(managed: _ManagedRuntime) -> None:
+    with managed.lock:
+        if not _status_for_managed(managed)["authentication_verified"]:
+            raise CodexAccountSessionError("codex_auth_login_required")
+
+
+@_timed("model_catalog_ms")
 def models(request: Request) -> dict[str, Any]:
     coordinates = _coordinates(_request_token(request), create=False)
     managed = _runtime_for(coordinates)
-    with managed.lock:
-        if not _status_for_managed(managed).get("authentication_verified"):
-            raise CodexAccountSessionError("codex_auth_login_required")
-        rows, app_server_failure_code = _model_rows(managed)
-        recommendation = _refresh_model_selection(coordinates, managed, rows, app_server_failure_code)
-        for row in rows:
-            row["is_default"] = row["id"] == recommendation.recommended
-        rows.sort(key=lambda row: row["id"] != recommendation.selection.model)
+    _require_account(managed)
+    rows, failure = _catalog_for(coordinates, managed)
+    with managed.model_lock:
+        recommendation = _recommendation_for(coordinates, managed)
     return {
         "schema_version": "easyicu.codex-user-model-catalog/1",
         "provider": "codex",
         "catalog_authority": _SUBSCRIPTION_MODEL_CATALOG_AUTHORITY,
         "catalog_status": (
             "app_server_unavailable"
-            if app_server_failure_code
+            if failure
             else "app_server_verified"
         ),
         **(
-            {"catalog_failure_reason_code": app_server_failure_code}
-            if app_server_failure_code
+            {"catalog_failure_reason_code": failure}
+            if failure
             else {}
         ),
-        "models": rows,
+        "models": [{**row, "is_default": row["id"] == recommendation.recommended} for row in rows],
         **recommendation.public_fields(),
         "secrets_returned": False,
     }
 
 
+@_timed("model_catalog_ms")
 def discovered_models_for_binding(binding_sha256: str) -> list[str]:
     """Read only this saved account's discovered models (no browser fallback)."""
-    managed = _runtime_for(_coordinates_from_binding(binding_sha256))
-    with managed.lock:
-        if not _status_for_managed(managed).get("authentication_verified"):
-            raise CodexAccountSessionError("codex_auth_login_required")
-        rows, failure = _model_rows(managed)
-        if failure:
-            raise CodexAccountSessionError(failure)
-        return [
-            row["id"]
-            for row in rows
-            if row["catalog_source"] == "codex_app_server" and row["conversation_supported"]
-        ]
+    coordinates = _coordinates_from_binding(binding_sha256)
+    managed = _runtime_for(coordinates)
+    _require_account(managed)
+    rows, failure = _catalog_for(coordinates, managed)
+    if failure:
+        raise CodexAccountSessionError(failure)
+    return [row["id"] for row in rows]
 
 
+@_timed("model_select_ms")
 def validated_model_for_request(
     request: Request, model: str, *, source: Literal["recommended", "user"] | None = None,
 ) -> str:
     """Compile a browser selection against the signed-in account catalog."""
-
+    explicit = source == "user" or (model and source != "recommended")
+    if explicit and (not isinstance(model, str) or not _MODEL_RE.fullmatch(model.strip())):
+        raise CodexAccountSessionError("codex_auth_model_unavailable")
     coordinates = _coordinates(_request_token(request), create=False)
     managed = _runtime_for(coordinates)
-    with managed.lock:
-        if not _status_for_managed(managed).get("authentication_verified"):
+    _require_account(managed)
+    catalog = _catalog_for(coordinates, managed, recommend=not explicit)
+    with managed.model_lock:
+        if managed.account_status is None:
             raise CodexAccountSessionError("codex_auth_login_required")
-        rows, failure = _model_rows(managed)
-        if failure:
-            raise CodexAccountSessionError(failure)
-        selection = _read_model_selection(coordinates)
-        if model and source != "recommended":
-            selected = _validated_model(managed, model, conversation=True, rows=rows)
-            if source == "user" or selected != selection.model:
+        if managed.catalog is not None:
+            catalog = managed.catalog, managed.catalog_failure
+        recommendation = _recommendation_for(coordinates, managed)
+        if explicit:
+            selected = _validated_model(model, catalog)
+            if source == "user" or selected != recommendation.selection.model:
                 choice = ModelSelection(selected, "user")
                 _save_model_selection(coordinates, choice)
                 managed.last_recommendation = ModelRecommendation(choice)
             return selected
-        if selection.model is None:
-            recommendation = _refresh_model_selection(coordinates, managed, rows, failure)
-            selection = recommendation.selection
-            if recommendation.reason:
-                raise CodexAccountSessionError(recommendation.reason.value)
-        previous = managed.last_recommendation
-        if previous and previous.selection == selection and previous.reason:
-            raise CodexAccountSessionError(previous.reason.value)
-        return _validated_model(managed, selection.model or "", conversation=True, rows=rows)
+        if catalog[1]:
+            raise CodexAccountSessionError(catalog[1])
+        if recommendation.reason:
+            raise CodexAccountSessionError(recommendation.reason.value)
+        if recommendation.selection.model is None:
+            raise CodexAccountSessionError("codex_auth_model_recommendation_pending")
+        return _validated_model(recommendation.selection.model, catalog)
 
 
 def verify_selected_model(request: Request, model: str) -> None:
+    if not isinstance(model, str) or not _MODEL_RE.fullmatch(model.strip()):
+        raise CodexAccountSessionError("codex_auth_model_unavailable")
     coordinates = _coordinates(_request_token(request), create=False)
     managed = _runtime_for(coordinates)
-    with managed.lock:
-        if not _status_for_managed(managed).get("authentication_verified"):
-            raise CodexAccountSessionError("codex_auth_login_required")
-        selected = _validated_model(managed, model, conversation=True)
-        if not _probe_account_model(managed, coordinates.runtime_cwd, selected):
-            raise CodexAccountSessionError("codex_auth_model_probe_failed")
+    _require_account(managed)
+    catalog = _catalog_for(coordinates, managed)
+    selected = _validated_model(model, catalog)
+    if not _probe_account_model(managed, coordinates.runtime_cwd, selected):
+        raise CodexAccountSessionError("codex_auth_model_probe_failed")
 
 
 def status_for_coordinates(coordinates: CodexSessionCoordinates) -> dict[str, Any]:
@@ -956,6 +1097,9 @@ def logout(request: Request) -> dict[str, Any]:
         managed.auth_url = ""
         managed.verification_url = ""
         managed.user_code = ""
+        managed.account_status = managed.account_identity = None
+        managed.account_refreshed_at = float("-inf")
+        _invalidate_catalog(managed)
         return {"ok": True, "auth": _status_for_managed(managed)}
 
 
@@ -966,6 +1110,7 @@ def shutdown_all() -> None:
         managed = list(_RUNTIMES.values())
         _RUNTIMES.clear()
     for entry in managed:
+        _invalidate_catalog(entry)
         entry.runtime.close()
 
 
