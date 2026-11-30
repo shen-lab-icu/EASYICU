@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+from contextlib import suppress
 from contextvars import ContextVar
 import selectors
 import signal
@@ -394,6 +395,8 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                 return _failure(
                     "sandbox_artifact_blocked", files, reason="unsafe_artifact"
                 )
+        summary = "Sandbox computation completed."
+        result = ToolResult(status="ok", summary=summary, data=data, files=files)
         completed = True
         applied = candidate is not None
     except (OSError, ValueError, TypeError, KeyError):
@@ -411,13 +414,16 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
             except OSError as exc:
                 completed = False
                 cleanup_error = exc
+                directory = repair_workspace.open_directory(code_dir, workspace)
+                with suppress(OSError), directory as dfd:
+                    os.unlink("repair.jsonl", dir_fd=dfd)
         if files and not completed:
             cleanup_error = repair_workspace.purge(workspace, run, code_dir) or cleanup_error
             if edited:
                 repair_workspace.write_script(code_dir, params.code, workspace)
         if cleanup_error is not None:
             raise cleanup_error
-    return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
+    return result
 
 
 TOOLS = (

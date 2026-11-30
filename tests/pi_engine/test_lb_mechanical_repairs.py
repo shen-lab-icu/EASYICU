@@ -1,8 +1,10 @@
 """Replay the legacy triggers with isolated synthetic Pi submissions."""
 
+import errno
 import json
 import os
-from dataclasses import FrozenInstanceError
+import resource
+from dataclasses import FrozenInstanceError, asdict
 from pathlib import Path
 
 import pytest
@@ -422,6 +424,57 @@ def test_receipt_write_refuses_symlink_and_outside_workspace(tmp_path):
         repair_receipts.write(outside, [attempt], root=ws)
     assert not (sub / "repair.jsonl").exists()
     assert not (outside / "repair.jsonl").exists()
+
+
+def test_receipt_write_preserves_existing_destination(tmp_path):
+    attempt = Attempt.record(Rule("SYNTACTIC", "strip_python_prefix_v1"), PREFIX, "import os\n", "APPLIED")
+    repair_receipts.write(tmp_path, [attempt])
+    with pytest.raises(FileExistsError):
+        repair_receipts.write(tmp_path, [attempt, attempt])
+    (receipt,) = tmp_path.iterdir()
+    assert receipt.name == "repair.jsonl"
+    assert receipt.read_text().endswith("\n")
+    assert [json.loads(line) for line in receipt.read_text().splitlines()] == [asdict(attempt)]
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["file-size-limit", "after-rename"])
+def test_late_receipt_error_rolls_back(ctx, monkeypatch, installed):
+    write = repair_receipts.write
+
+    def fail_late(directory, attempts, *, root):
+        assert any((ctx.workspace / "results").glob("*/pub.json"))
+        if installed:
+            write(directory, attempts, root=root)
+            assert (directory / "repair.jsonl").is_file()
+            raise OSError("synthetic post-install error")
+
+        (attempt,) = attempts
+        cutoff = len(json.dumps(asdict(attempt), sort_keys=True).encode())
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (cutoff, limits[1]))
+        try:
+            with pytest.raises(OSError) as caught:
+                write(directory, attempts, root=root)
+            assert caught.value.errno == errno.EFBIG
+            assert not (directory / "repair.jsonl").exists()
+            raise caught.value
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+
+    monkeypatch.setattr(repair_receipts, "write", fail_late)
+    source = (
+        PREFIX + 'from pathlib import Path\n'
+        'Path("results/pub.json").write_text(\'{"count": 20}\')\n'
+    )
+    result = dispatch_recorded(TOOL, {"code": source}, ctx)
+    assert result["status"] == "error"
+    assert result["error_code"] == "sandbox_unavailable"
+    assert result["files"] == []
+    assert not list((ctx.workspace / "results").iterdir())
+    (directory,) = (ctx.workspace / "code").iterdir()
+    (script,) = directory.iterdir()
+    assert script.name == "analysis.py"
+    assert script.read_text() == source
 
 
 def test_rollback_cleans_published_dirs_on_receipt_and_script_oserror(ctx, monkeypatch):

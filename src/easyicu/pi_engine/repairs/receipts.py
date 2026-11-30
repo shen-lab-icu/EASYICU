@@ -14,6 +14,16 @@ def write(directory, attempts: list[Attempt], *, root=None):
     lines = [json.dumps(asdict(item), sort_keys=True) for item in attempts]
     if lines:
         with open_directory(directory, root) as dfd:
-            fd = os.open("repair.jsonl", _NEW, 0o600, dir_fd=dfd)
-            with os.fdopen(fd, "w", encoding="utf-8") as receipt:
-                receipt.write("\n".join(lines) + "\n")
+            pending, name = ".repair.jsonl.tmp", "repair.jsonl"
+            fd = os.open(pending, _NEW, 0o600, dir_fd=dfd)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as receipt:
+                    receipt.write("\n".join(lines) + "\n")
+                    receipt.flush()
+                    os.fsync(fd)
+                if name in os.listdir(dfd):
+                    raise FileExistsError(name)
+                os.rename(pending, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except BaseException:
+                os.unlink(pending, dir_fd=dfd)
+                raise
