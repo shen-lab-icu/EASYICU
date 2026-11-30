@@ -199,8 +199,15 @@ class RunReceipt:
                     ]
             self._write()
 
+    def record_scope_refusal(self, refusal: Mapping[str, Any]) -> None:
+        with self._lock:
+            self._receipt["scope_refusal"] = dict(refusal)
+            self._write()
+
     def finish(self, status: str) -> None:
         with self._lock:
+            if status == "done" and "scope_refusal" in self._receipt:
+                status = "refused"
             self._receipt.update(
                 ended=_utc_now(),
                 status="failed"

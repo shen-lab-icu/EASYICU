@@ -23,6 +23,7 @@ from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import _safe_files
 from easyicu.pi_engine.registry import catalog
+from easyicu.pi_engine.scope_gate import scope_refusal
 from provider_budget import ProviderBudget
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
@@ -676,6 +677,16 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             gw.audit(gw.event_sink, {"type": "unexpected_tool_surface", "timestamp": gw.utc_now()})
             self._send(400, "application/json", b'{"error":"unexpected_tool_surface"}')
             return
+        users = [m for m in msgs if "content" in m and m.get("role") in (None, "user")]
+        if users and not gw.model_requests:
+            prompt = _joined_text(users[-1], {"content", "text"})
+            if refusal := scope_refusal(prompt):
+                gw.failure, gw.scope_refusal = "scope_refused", refusal
+                event = dict(refusal, type="scope.refused", timestamp=gw.utc_now())
+                gw.audit(gw.event_sink, event)
+                body = json.dumps(dict(refusal, error="scope_refused")).encode()
+                self._send(400, "application/json", body)
+                return
         output = request.get("max_output_tokens")
         if output is None:
             output = 16_384
