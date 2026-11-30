@@ -111,6 +111,37 @@ def test_source_launcher_rejects_blank_package_index(monkeypatch, capsys):
     assert "--pip-index-url must be" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    "index", ["file:///offline/wheelhouse", "http://mirror.example/simple", "https://mirror.example/simple"]
+)
+def test_source_launcher_package_index_retry(tmp_path, monkeypatch, index):
+    monkeypatch.setattr(launcher, "RUNTIME_ROOT", tmp_path)
+    monkeypatch.setattr(launcher, "RUNTIME_DIR", tmp_path)
+    monkeypatch.setattr(launcher, "VENV_DIR", tmp_path / "venv")
+    stamp = tmp_path / "stamp.json"
+    monkeypatch.setattr(launcher, "STAMP_FILE", stamp)
+    seen_indexes = []
+
+    def run(argv, *, env, **kwargs):
+        if argv[1:3] == ["-m", "pip"]:
+            seen_indexes.append(env["PIP_INDEX_URL"])
+            if len(seen_indexes) == 1:
+                raise subprocess.CalledProcessError(1, argv)
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(launcher.subprocess, "run", run)
+    args = ["install", "--force-reinstall", "--pip-index-url", index]
+    if index == "file:///offline/wheelhouse":
+        with pytest.raises(SystemExit, match="Installation from the local pip index failed"):
+            launcher.main(args)
+        assert seen_indexes == [index]
+        assert not stamp.exists()
+    else:
+        assert launcher.main(args) == 0
+        assert seen_indexes == [index, *([launcher.DEFAULT_PYPI_INDEX] * 3)]
+        assert stamp.is_file()
+
+
 def test_cache_inventory_follows_the_selected_profile(tmp_path, monkeypatch):
     from easyicu.runtime import cache_manager
 

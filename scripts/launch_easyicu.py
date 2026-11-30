@@ -391,6 +391,10 @@ def install_easyicu(force: bool = False, *, pip_index_url: str = DEFAULT_PYPI_IN
     try:
         _install_runtime_with_index(python_bin, pip_index_url=pip_index_url)
     except subprocess.CalledProcessError:
+        if urlsplit(pip_index_url).scheme == "file":
+            raise SystemExit(
+                "Installation from the local pip index failed. Check the index and its packages."
+            ) from None
         if pip_index_url.rstrip("/").lower() == DEFAULT_PYPI_INDEX:
             raise
         print(
