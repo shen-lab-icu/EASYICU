@@ -27,10 +27,8 @@ _MORTALITY_COLUMNS = (
         for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
     }
 )
-# The legacy time-to-event request words; each needs the paired follow-up.
 _SURVIVAL = re.compile(r"surviv|time[\s-]+to[\s-]+event|\bcox\b|hazard", re.IGNORECASE)
 _CLAUSE = re.compile(r"[^.!?;。！？；]+")
-_UNAVAILABLE = "pe_outcome_authority_unavailable"
 _replay_authority = ContextVar("replay_authority", default=None)
 
 
@@ -86,23 +84,18 @@ def _clearance(ctx, path, outcomes, columns, population=None) -> ToolResult | No
     if not (outcomes or requested or criteria or stay):
         return None
     try:
-        # The table's own first freeze decides. Without it, or when it states no
-        # question beside stated studies, no freeze authorizes a mortality column.
+        # Only the table's own first freeze, stated or alone, authorizes mortality.
         protocol = latest_protocol(ctx, path, oldest=True)
         others = (
-            _frozen(ctx)
-            if protocol is None or requested and not protocol.question
-            else []
+            [] if protocol and (protocol.question or not requested) else _frozen(ctx)
         )
     except (KeyError, OSError, TypeError, ValueError):
-        return refusal(_UNAVAILABLE)
+        return refusal("pe_outcome_authority_unavailable")
     if requested and others and (protocol is None or any(s.question for s in others)):
-        return refusal(_UNAVAILABLE)
-    trials = [
-        s.target_trial for s in ([protocol] if protocol else others) if s.target_trial
-    ]
+        return refusal("pe_outcome_authority_unavailable")
+    trials = [s.target_trial for s in ([protocol] if protocol else others)]
+    zeros = [t.time_zero.hours_after_icu_admission for t in trials if t]
     ends = [c.window.end_hours for c in criteria]
-    zeros = [trial.time_zero.hours_after_icu_admission for trial in trials]
     if zeros and max(stay or 0, 0, *ends) > min(zeros):
         return refusal("pe_criterion_window")
     if protocol is None or not protocol.question or not (outcomes or requested):
@@ -112,17 +105,13 @@ def _clearance(ctx, path, outcomes, columns, population=None) -> ToolResult | No
     declared = {primary, *(ep.outcome.key for ep in protocol.endpoints or ())}
     events = declared & columns
     duration = protocol.method.arguments["model"].get("duration")
-    question = protocol.question
-    survival = (
-        duration
-        or _SURVIVAL.search(question)
-        or stated_mean_survival_mentions(question)
-    )
+    q = protocol.question
+    survival = duration or _SURVIVAL.search(q) or stated_mean_survival_mentions(q)
     if survival and (endpoint := _fixed(primary)) and primary in columns:
         if duration != endpoint.followup_concept or duration not in columns:
             return refusal()
     if requested - events - {duration} or not _matches_question(
-        question, events | {primary}, primary
+        q, events | {primary}, primary
     ):
         return refusal()
     return None
@@ -146,13 +135,9 @@ def method_clearance(ctx: ToolContext, args: Mapping) -> ToolResult | None:
         if (idea := args.get("idea_id")) is not None:
             _registered_spec(ctx, idea, _events(ctx, _BINDINGS))
     except (KeyError, OSError, TypeError, ValueError):
-        return refusal(_UNAVAILABLE)
+        return refusal("pe_outcome_authority_unavailable")
     if not isinstance(model, Mapping) or not isinstance(path, str):
         return None
-    values = [
-        v
-        for item in model.values()
-        for v in (item if isinstance(item, list) else [item])
-    ]
+    values = [v for i in model.values() for v in (i if isinstance(i, list) else [i])]
     used = {value for value in values if isinstance(value, str)} & _MORTALITY_COLUMNS
     return _clearance(ctx, path, used, used) if used else None

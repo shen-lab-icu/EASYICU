@@ -720,7 +720,8 @@ def _observe_build(args, ctx, dispatch):
     if result["status"] == "ok":
         _append(ctx, _BINDINGS, receipt | {"completed": True})
     database = receipt["database"]
-    if database and result["status"] == "ok" and not any(row["event"] == "freeze" for row in _events(ctx, _BINDINGS)):
+    frozen = any(row["event"] == "freeze" for row in _events(ctx, _BINDINGS))
+    if database and result["status"] == "ok" and not frozen:
         scaffold = _protocol_scaffold(table, database, registered)
         if scaffold:
             advice = {"protocol_status": "missing", "protocol_scaffold": scaffold}

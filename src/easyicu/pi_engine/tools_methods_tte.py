@@ -127,11 +127,12 @@ def _late_eligibility(ctx, params, zero):
 
     path = PurePosixPath(params.table_path).as_posix()
     # The build receipt names each column as the table does, window aliases included.
-    builds = [row["design"]["columns"] for row in _events(ctx, _BINDINGS)
-              if row["event"] == "build" and row["completed"] and row["path"] == _table_key(path)]
+    rows = [row for row in _events(ctx, _BINDINGS) if row.get("completed")]
+    builds = [r["design"]["columns"] for r in rows if r["path"] == _table_key(path)]
     if not builds and (record := read_analysis(ctx)["tables"].get(path)):
         concepts = BuildTableParams.model_validate(record).concepts
-        builds = [{n: c.model_dump(mode="json") for c, n in zip(concepts, _output_names(concepts))}]
+        names = _output_names(concepts)
+        builds = [{n: c.model_dump() for n, c in zip(names, concepts)}]
     if not builds:
         return ()
     variables = []
