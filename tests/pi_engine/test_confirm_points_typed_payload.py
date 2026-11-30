@@ -50,13 +50,13 @@ if (req.mode === "schema_bytes") {
   const pub = { name: tool.name, description: tool.description, parameters: tool.parameters };
   console.log(JSON.stringify({ bytes: Buffer.byteLength(JSON.stringify(pub)), pub }));
 } else {
-  let idx = 0;
+  let idx = 0; const prompts = [];
   const ctx = {
     hasUI: Boolean(req.hasUI), mode: req.hasUI ? "tui" : "json",
-    ui: { async select(_p, labels) { return labels[(req.picks || [])[idx++] ?? 0]; } },
+    ui: { async select(p, labels) { prompts.push(p); return labels[(req.picks || [])[idx++] ?? 0]; } },
   };
   const res = await tool.execute("tc1", req.params, undefined, undefined, ctx);
-  console.log(JSON.stringify({ details: res.details, isError: Boolean(res.isError), text: res.content?.[0]?.text || "" }));
+  console.log(JSON.stringify({ details: res.details, isError: Boolean(res.isError), text: res.content?.[0]?.text || "", prompts }));
 }
 """
 
@@ -316,3 +316,96 @@ def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path:
     assert export_payload["plan_digest"] == hashlib.sha256(encoded).hexdigest()
     assert len(export_payload["plan_digest"]) == 64
     assert receipt["confirmations"][-1]["payload"] == {**export_payload, "deliverables": ["report.md"]}
+
+
+# X216 / X214: typed CP2 design summary and consolidated open plan choices.
+_SCOPE_Q = {"id": "eligibility_scope", "prompt": "Scope?", "recommended": "adult_first_stay",
+            "options": [{"value": "adult_first_stay", "label": "First"}, {"value": "adult_all_stays", "label": "All"}]}
+_BASE_PAYLOAD = '{"eligibility_scope":"adult_first_stay","eligibility_options":["adult_first_stay","adult_all_stays"]}'
+_SUMMARY = {"time_zero": "ICU admission", "grace_period": "x" * 200, "treatment_strategies": ["early", "late"],
+            "eligibility": "adults, first ICU stay", "confounders": [f"c{i}" for i in range(12)], "limitations": ["residual confounding"]}
+
+
+def _choice(qid: str, rec: str | None = "b", values: tuple[str, ...] = ("a", "b")) -> dict:
+    return {"id": qid, "prompt": qid, **({"recommended": rec} if rec else {}),
+            "options": [{"value": v, "label": v.upper()} for v in values]}
+
+
+def test_x216_design_summary_recorded_headless_and_shown_in_ui(tmp_path: Path) -> None:
+    shuffled = {"limitations": [" residual confounding "], **{k: v for k, v in _SUMMARY.items() if k != "limitations"}}
+    params = {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": {"summary": shuffled}}
+    out, receipt = _exec_node(tmp_path / "h", params)
+    rec = json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]
+    assert rec["auto_accepted"] is True and rec["payload"]["summary"] == _SUMMARY
+    assert list(rec["payload"]["summary"]) == list(_SUMMARY) and out["prompts"] == []
+    out_u, receipt_u = _exec_node(tmp_path / "u", params, has_ui=True, picks=[1])
+    assert out_u["prompts"][0].startswith("Design summary:\n- time zero: ICU admission\n") and out_u["prompts"][0].endswith("\n\nScope?")
+    assert "- confounders: c0; c1" in out_u["prompts"][0]
+    rec_u = json.loads(receipt_u.read_text(encoding="utf-8"))["confirmations"][-1]
+    assert rec_u["auto_accepted"] is False and rec_u["payload"]["eligibility_scope"] == "adult_all_stays"
+
+
+@pytest.mark.parametrize("case,payload", [
+    ("too_long", {"summary": {"time_zero": "x" * 201}}),
+    ("unknown_field", {"summary": {"time_zero": "ICU admission", "protocol": "x"}}),
+    ("too_many_items", {"summary": {"confounders": [f"c{i}" for i in range(13)]}}),
+    ("blank_item", {"summary": {"limitations": ["ok", " "]}}),
+    ("empty_list", {"summary": {"limitations": []}}),
+    ("string_for_list", {"summary": {"treatment_strategies": "early"}}),
+    ("list_for_string", {"summary": {"time_zero": ["ICU admission"]}}),
+    ("null_field", {"summary": {"time_zero": None}}),
+    ("empty_summary", {"summary": {}}),
+    ("not_object", {"summary": "time zero at admission"}),
+    ("unknown_payload_key", {"summary": {"time_zero": "ICU admission"}, "open_choices": {"sensitivity_pair": "a"}}),
+])
+def test_x216_invalid_design_summary_refused(tmp_path: Path, case: str, payload: dict) -> None:
+    out, receipt = _exec_node(tmp_path / case, {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": payload})
+    assert out["isError"] is True and out["details"]["cancelled"] is True
+    assert "Expected:" in out["text"] and out["prompts"] == [] and not receipt.exists()
+
+
+def test_x216_summary_never_confirms_by_itself(tmp_path: Path) -> None:
+    summary = {"summary": {"time_zero": "ICU admission"}}
+    untyped = [{"id": "design", "prompt": "Proceed?", "options": [{"value": "proceed", "label": "Go"}]}]
+    out, receipt = _exec_node(tmp_path / "untyped", {"confirm_point": "study_design", "questions": untyped, "payload": summary})
+    assert out["isError"] is True and not receipt.exists()
+    out, receipt = _exec_node(tmp_path / "cancel", {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": summary},
+                              has_ui=True, picks=[9])
+    assert out["details"]["cancelled"] is True and not receipt.exists()
+
+
+def test_x214_open_choices_consolidated_headless_recommended_and_ui(tmp_path: Path) -> None:
+    qs = [_SCOPE_Q, _choice("sensitivity_pair"), _choice("definition_scope", rec=None), _choice("phenotyping_scope", rec="a")]
+    out, receipt = _exec_node(tmp_path / "h", {"confirm_point": "study_design", "questions": qs})
+    rec = json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]
+    assert rec["auto_accepted"] is True and len(json.loads(receipt.read_text(encoding="utf-8"))["confirmations"]) == 1
+    assert rec["payload"]["open_choices"] == {"sensitivity_pair": {"value": "b", "options": ["a", "b"]},
+                                              "definition_scope": {"value": "a", "options": ["a", "b"]},
+                                              "phenotyping_scope": {"value": "a", "options": ["a", "b"]}}
+    assert "sensitivity_pair: system auto-accepted (recommended): B (b)" in out["text"]
+    _, rec_u = _invoke(tmp_path / "u", {"confirm_point": "study_design", "questions": qs}, has_ui=True, picks=[0, 0, 1, 1])
+    assert rec_u["auto_accepted"] is False
+    assert {k: v["value"] for k, v in rec_u["payload"]["open_choices"].items()} == {
+        "sensitivity_pair": "a", "definition_scope": "b", "phenotyping_scope": "b"}
+
+
+@pytest.mark.parametrize("case,choice", [
+    ("recommended_off_list", _choice("sensitivity_pair", rec="c")),
+    ("duplicate_option", _choice("phenotyping_scope", values=("a", "a"))),
+    ("untrimmed_option", _choice("definition_scope", values=("a ", "b"))),
+])
+def test_x214_open_choice_off_list_refused(tmp_path: Path, case: str, choice: dict) -> None:
+    out, receipt = _exec_node(tmp_path / case, {"confirm_point": "study_design", "questions": [_SCOPE_Q, choice]})
+    assert out["isError"] is True and "offered options" in out["text"] and not receipt.exists()
+    dup, receipt = _exec_node(tmp_path / f"{case}_dup", {"confirm_point": "study_design",
+                                                          "questions": [_SCOPE_Q, _choice("sensitivity_pair"), _choice("sensitivity_pair")]})
+    assert dup["isError"] is True and not receipt.exists()
+
+
+def test_x214_no_choices_payload_byte_identical(tmp_path: Path) -> None:
+    out, receipt = _exec_node(tmp_path / "h", {"confirm_point": "study_design", "questions": [_SCOPE_Q]})
+    rec = json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]
+    assert json.dumps(rec["payload"], separators=(",", ":")) == _BASE_PAYLOAD
+    assert out["text"] == "eligibility_scope: system auto-accepted (recommended): First (adult_first_stay)\nstatus: confirmed (study_design)"
+    out_u, _ = _exec_node(tmp_path / "u", {"confirm_point": "study_design", "questions": [_SCOPE_Q]}, has_ui=True)
+    assert out_u["prompts"] == ["Scope?"]
