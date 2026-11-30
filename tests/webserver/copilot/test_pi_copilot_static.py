@@ -35,7 +35,7 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     assert "css/guided-pi.css?v=20261028-wait1-cfg1" in index
     assert "css/guided-pi-clinical-card.css?v=20261119-int1" in index
     # The connection dialog sheet reads the provider tokens the base sheet defines.
-    assert index.index("css/guided-pi.css?v=") < index.index("css/guided-pi-connect.css?v=20261026-openrouter1") < index.index("css/guided-pi-header.css?v=")
+    assert index.index("css/guided-pi.css?v=") < index.index("css/guided-pi-connect.css?v=20261130-s3056") < index.index("css/guided-pi-header.css?v=")
     # The header's narrow-width layout is its own owner, loaded right after the base sheet.
     assert index.index("css/guided-pi.css?v=") < index.index("css/guided-pi-header.css?v=20261029-freshfix6") < index.index("css/guided-pi-composer-menus.css?v=")
     assert _read("css/guided-pi-header.css").startswith("/* Owner: Guided Copilot conversation header")
@@ -94,10 +94,10 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
         in index
     )
     assert "js/screens-guided-pi-provider-control.js?v=20261130-s3059c" in index
-    assert "js/screens-guided-pi-connect.js?v=20261021-hosted1" in index
+    assert "js/screens-guided-pi-connect.js?v=20261130-s3056" in index
     assert index.index("js/screens-guided-pi-provider-control.js") < index.index(
         "js/screens-guided-pi-connect.js"
-    ) < index.index("js/screens-guided-pi.js")
+    ) < index.index("js/screens-guided-pi-first-run.js?v=20261130-firstrun2b") < index.index("js/screens-guided-pi.js")
     assert "js/screens-guided-pi-study-workspace.js?v=20261102-ui1" in index
     assert "js/screens-guided-pi-events.js?v=20261130-s3059c" in index
     assert "js/screens-guided-pi-project.js?v=20261026-projects1" in index
@@ -142,12 +142,12 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     assert "js/screens-guided-pi-childjob.js?v=20261026-recovered1" in index
     assert "js/screens-guided-pi-error-text.js?v=20261119-b9c" in index
     assert "js/screens-guided-pi.js?v=20261130-s3059c" in index
-    assert "js/screens-guided.js?v=20261117-startup1" in index
+    assert "js/screens-guided.js?v=20261130-s3056" in index
     assert (
         "js/screens-guided-project-continuity.js?v=20260813-project-continuity1"
         in index
     )
-    assert "js/api.js?v=20261119-reselect1" in index
+    assert "js/api.js?v=20261130-s3056" in index
     assert index.index("css/guided.css") < index.index("css/guided-pi.css")
     assert index.index("js/screens-guided-pi-literature.js") < index.index(
         "js/screens-guided-pi-markdown.js"
@@ -2168,7 +2168,7 @@ def test_activation_initializes_first_use_projects_and_surfaces_failures() -> No
     render = owner.split("function render(preserveScroll)", 1)[1].split(
         "async function loadStatus()", 1
     )[0]
-    panel_selection = render.split("const markup = restoring", 1)[1]
+    panel_selection = render.split("const markup = wizard || ((restoring", 1)[1]
     assert panel_selection.index(
         "state.projectIssue === 'pi_project_study_context_missing'"
     ) < (panel_selection.index("CONNECT.pageRequired() ? setupPanel()"))
@@ -6672,7 +6672,7 @@ def test_latest_idea_exploration_turn_hides_project_results_but_keeps_current_de
     assert "return { transcriptMessages, latestTurnCompletedIdeaExploration," in transcript
     index = _read("index.html")
     assert "screens-guided-pi-transcript.js?v=20261030-preparation1" in index
-    assert "screens-guided-pi.js?v=20261119-firstq2" in index
+    assert "screens-guided-pi.js?v=20261130-s3059c" in index
 
 
 def test_idea_mining_receipt_is_presented_in_the_conversation_without_a_card() -> None:
