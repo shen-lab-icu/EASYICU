@@ -371,7 +371,7 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                     return _failure("sandbox_output_rejected", files)
             try:
                 artifacts = _artifacts(stage)
-                files += _publish(stage, workspace, run, artifacts, ctx.config.min_cell)
+                files += list(_publish(stage, workspace, run, artifacts, ctx.config.min_cell))
             except SandboxPublishBlockedError as exc:
                 reason = str(exc).rpartition(": ")[2]
                 return _failure("sandbox_artifact_blocked", files, reason=reason)

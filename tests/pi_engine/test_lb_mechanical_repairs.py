@@ -311,3 +311,23 @@ def test_repaired_output_still_gets_small_cell_guard(ctx):
     assert result["data"]["aggregates"]["alpha"]["n"] == "<10"
     assert result["data"]["repair"] == "strip_python_prefix_v1"
     assert records[0]["outcome"] == "APPLIED"
+
+
+def test_late_publication_error_leaves_only_original_script(ctx, monkeypatch):
+    publish = sandbox._publish
+
+    def interrupted(*args):
+        yield from publish(*args)
+        raise OSError("synthetic publication error")
+
+    monkeypatch.setattr(sandbox, "_publish", interrupted)
+    source = (
+        PREFIX + "from pathlib import Path\n"
+        'Path("results/staged.json").write_text(\'{"count": 20}\')\n'
+    )
+    result, retained, records = run(ctx, source)
+    assert result["error_code"] == "sandbox_artifact_blocked"
+    assert len(result["files"]) == 1
+    assert not list((ctx.workspace / "results").iterdir())
+    assert retained == source.encode()
+    assert records[0]["outcome"] == "ROLLED_BACK"

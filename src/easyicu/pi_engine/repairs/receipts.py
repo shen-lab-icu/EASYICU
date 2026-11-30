@@ -7,9 +7,7 @@ from .records import Attempt
 
 
 def write(directory, attempts: list[Attempt]):
-    if attempts:
-        text = "".join(
-            json.dumps(asdict(item), sort_keys=True) + "\n" for item in attempts
-        )
+    lines = [json.dumps(asdict(item), sort_keys=True) for item in attempts]
+    if lines:
         with (directory / "repair.jsonl").open("x", encoding="utf-8") as receipt:
-            receipt.write(text)
+            receipt.write("\n".join(lines) + "\n")
