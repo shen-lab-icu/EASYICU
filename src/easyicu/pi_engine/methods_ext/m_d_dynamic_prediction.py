@@ -1,12 +1,10 @@
 """Dynamic landmark prediction on run-local trajectory and follow-up tables."""
 
+import json
 import math
-import operator
 import os
-import stat
 import warnings
 from collections.abc import Mapping
-from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 import numpy as np
@@ -27,10 +25,15 @@ from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
-from easyicu.runtime.platform_compat import SecureDirectory
+from easyicu.databases.profiles import DATABASE_ID_CONFIG
+from easyicu.research_agent.methods.temporal_features import _positive_mask
 
 from ..config import validate_privacy
 from ..contracts import ToolContext
+from ..guard import _unique_pairs, guard_output
+from ..receipts import _ANALYSIS_FILE
+from ..tools_data import ABSENCE_SEMANTICS_METADATA
+from ..tools_results import _open_artifact
 from ..tools_w6_common import Column, Spec, rounded
 
 UNIT = "stay_id"
@@ -46,20 +49,13 @@ TablePath = Annotated[
 Landmark = Annotated[float, Field(strict=True, ge=0, lt=_HOUR_LIMIT)]
 Duration = Annotated[float, Field(strict=True, gt=0, lt=_HOUR_LIMIT)]
 Aggregation = Literal["last", "mean", "min", "max"]
-_COMPARISONS = {
-    ">=": operator.ge,
-    ">": operator.gt,
-    "<=": operator.le,
-    "<": operator.lt,
-    "==": operator.eq,
-    "!=": operator.ne,
-}
 
 
 class Onset(Spec):
     concept: Column
-    op: Literal[">=", ">", "<=", "<", "==", "!="] = ">="
+    op: Literal[">=", ">", "<=", "<", "==", "!=", "present"] = ">="
     threshold: float = Field(default=1.0, strict=True, allow_inf_nan=False)
+    positive_values: list[Column] | None = Field(None, min_length=1, max_length=24)
 
 
 class DynamicPrediction(Spec):
@@ -107,22 +103,23 @@ class DynamicPrediction(Spec):
         for times in (self.landmark_hours, self.horizon_hours):
             if sorted(set(times)) != times:
                 raise ValueError("Landmarks and horizons must be strictly increasing.")
+            if self.onset and any(hour % 1 for hour in times):
+                raise ValueError("Trajectory onset requires an hourly grid.")
         return self
 
 
-def _read(ctx, table_path, columns):
-    path = PurePosixPath(table_path)
-    with SecureDirectory(ctx.workspace / "tables") as directory:
-        flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
-        with os.fdopen(directory.open(path.name, flags), "rb") as handle:
-            info = os.fstat(handle.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise ValueError("A private regular workspace table is required.")
-            return (
-                pq.ParquetFile(handle)
-                .read(columns=columns)
-                .to_pandas(ignore_metadata=True)[columns]
-            )
+def _read(ctx, journal, table_path, columns):
+    builds = {row["path"]: row for row in journal["builder_definitions"]}
+    build = builds[table_path]
+    with _open_artifact(ctx.workspace, table_path) as handle:
+        info = os.fstat(handle.fileno())
+        generation = f"{ctx.config.min_cell}/{info.st_ino:x}-{info.st_mtime_ns:x}"
+        if build["population_context"]["generation"] != generation:
+            raise ValueError("The workspace table does not match its build generation.")
+        parquet = pq.ParquetFile(handle)
+        meta = parquet.schema_arrow.metadata or {}
+        tags = json.loads(meta.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
+        return parquet.read(columns=columns).to_pandas(ignore_metadata=True), tags
 
 
 def _keys(values):
@@ -158,6 +155,22 @@ def _numeric(values, *, optional=False, hours=False):
 
 
 def _inputs(ctx, spec):
+    unit = DATABASE_ID_CONFIG[ctx.source.get("database") or "miiv"]["id_col"]
+    if spec.patient_column != SUBJECT or spec.unit_column != unit:
+        raise ValueError("Use the builder's stay and patient projections.")
+    onset = spec.onset
+    names = [spec.followup_column, *spec.feature_concepts, spec.event_column]
+    if onset:
+        names.extend([onset.concept, *(onset.positive_values or ())])
+    probe = dict(status="ok", data={"terms": dict.fromkeys(filter(None, names))})
+    probe["files"] = [spec.trajectory_path, spec.followup_path]
+    if guard_output(probe, ctx)[1] != "passed":
+        raise ValueError("Use safe table and analysis declarations.")
+    with _open_artifact(ctx.workspace, _ANALYSIS_FILE) as handle:
+        journal = json.load(handle, object_pairs_hook=_unique_pairs)
+    roster_build = journal["tables"][spec.followup_path]
+    if roster_build.get("include_patient_key") is not True:
+        raise ValueError("Use a build with the patient projection.")
     columns = {
         spec.unit_column: UNIT,
         spec.patient_column: SUBJECT,
@@ -165,30 +178,38 @@ def _inputs(ctx, spec):
     }
     if spec.event_column:
         columns[spec.event_column] = "event"
-    followup = _read(ctx, spec.followup_path, list(columns)).rename(columns=columns)
+    followup, tags = _read(ctx, journal, spec.followup_path, list(columns))
+    followup = followup.rename(columns=columns)
     followup[UNIT] = _keys(followup[UNIT])
     followup[SUBJECT] = _keys(followup[SUBJECT])
     followup["end"] = _numeric(followup["end"], hours=True)
     if followup[UNIT].duplicated().any():
         raise ValueError("Follow-up requires one record per stay.")
 
-    trajectory = _read(ctx, spec.trajectory_path, [UNIT, HOUR, CONCEPT, VALUE])
+    categorical = onset and (onset.op == "present" or onset.positive_values)
+    fields = [UNIT, HOUR, CONCEPT, VALUE, *(["value_str"] if categorical else [])]
+    trajectory, _ = _read(ctx, journal, spec.trajectory_path, fields)
     trajectory[UNIT] = _keys(trajectory[UNIT])
     if not trajectory[UNIT].isin(followup[UNIT]).all():
         raise ValueError("Every trajectory stay requires matching follow-up.")
     concepts = set(spec.feature_concepts)
     if spec.onset:
         concepts.add(spec.onset.concept)
+    if not trajectory.empty and concepts - set(trajectory[CONCEPT]):
+        raise ValueError("Requested concepts must occur in the bound trajectory.")
     rows = trajectory.loc[trajectory[CONCEPT].isin(concepts)].copy()
     rows[HOUR] = _numeric(rows[HOUR], hours=True)
     rows[VALUE] = _numeric(rows[VALUE], optional=True)
-    if onset := spec.onset:
-        event = rows.loc[
-            rows[CONCEPT].eq(onset.concept)
-            & rows[VALUE].notna()
-            & _COMPARISONS[onset.op](rows[VALUE], onset.threshold)
-        ]
+    if onset:
+        endpoint = rows.loc[rows[CONCEPT].eq(onset.concept)]
+        positive = _positive_mask(endpoint, **onset.model_dump(exclude={"concept"}))
+        event = endpoint.loc[positive]
+        values = endpoint["value_str" if categorical else VALUE]
+        observed = endpoint.loc[values.notna() & values.ne("")]
         followup["event"] = followup[UNIT].map(event.groupby(UNIT)[HOUR].min())
+        followup["assessed"] = followup[UNIT].map(observed.groupby(UNIT)[HOUR].max())
+    elif tags.get(spec.event_column) not in (None, "explicit_negative"):
+        followup["assessed"] = followup["end"].where(followup["event"].notna())
     followup["event"] = _numeric(followup["event"], optional=True, hours=True)
     if followup["event"].gt(followup["end"]).any():
         raise ValueError("Event timing must precede or equal follow-up end.")
@@ -205,7 +226,7 @@ def _inputs(ctx, spec):
 
 def _feature_matrix(roster, rows, spec, landmark):
     lower = landmark - spec.lookback_hours
-    window = rows.loc[rows[HOUR].ge(lower) & rows[HOUR].lt(landmark)]
+    window = rows.loc[rows[HOUR].ge(lower) & rows[HOUR].lt(math.floor(landmark))]
     columns = pd.MultiIndex.from_product([spec.aggregations, spec.feature_concepts])
     if window.empty:
         return pd.DataFrame(np.nan, index=roster.index, columns=columns)
@@ -219,7 +240,8 @@ def _outcomes(roster, landmark, horizon):
     event, end = roster["event"], roster["end"]
     at_risk = end.ge(landmark) & (event.isna() | event.ge(landmark))
     within_horizon = event.ge(landmark) & event.lt(landmark + horizon)
-    observed = at_risk & (within_horizon | end.ge(landmark + horizon))
+    complete = np.minimum(end, roster.get("assessed", end)).ge(landmark + horizon)
+    observed = at_risk & (within_horizon | complete)
     return within_horizon.astype(float).where(observed)
 
 
@@ -227,14 +249,14 @@ def _supported(labels, patients, minimum):
     return all(patients[labels == level].nunique() >= minimum for level in (0, 1))
 
 
-def _rate_summary(labels, probabilities):
+def _rate_summary(counts, probabilities):
     return {
-        "observed_event_rate": float(labels.mean()),
+        "observed_event_rate": counts["events"] / counts["n"],
         "mean_predicted_probability": float(probabilities.mean()),
     }
 
 
-def _calibration(labels, probabilities, patients, bins, minimum):
+def _calibration(ctx, labels, probabilities, patients, bins, minimum):
     # Match sklearn calibration_curve's quantile assignment, including tied edges.
     quantiles = np.linspace(0, 1, min(bins, len(labels)) + 1)
     edges = np.percentile(probabilities, quantiles * 100)
@@ -244,20 +266,35 @@ def _calibration(labels, probabilities, patients, bins, minimum):
         selected = membership == cell
         if not _supported(labels[selected], patients.iloc[selected], minimum):
             return {}
-        reported[f"bin_{i}"] = _rate_summary(labels[selected], probabilities[selected])
+        y = labels[selected]
+        counts = rounded(ctx, n=len(y), events=int(y.sum()))
+        if None in counts.values():
+            return {}
+        reported[f"bin_{i}"] = _rate_summary(counts, probabilities[selected])
     return reported
 
 
-def _evaluate(ctx, features, labels, patients, held_out, bins):
+def _evaluate(ctx, features, labels, patients, held_out, bins, released):
     minimum = ctx.config.min_cell
+    current = labels.fillna(-1)
+    for old in released:
+        changed = patients[old.ne(current)].groupby([held_out, old, current])
+        if changed.nunique().lt(minimum).any():
+            return {"supported": False}
     development = labels.notna() & ~held_out
     evaluation = labels.notna() & held_out
     train, test = labels[development].to_numpy(), labels[evaluation].to_numpy()
+    counts = rounded(ctx, n=len(test), events=int(test.sum()))
     if not (
-        _supported(train, patients[development], minimum)
+        None not in counts.values()
+        and _supported(train, patients[development], minimum)
         and _supported(test, patients[evaluation], minimum)
     ):
         return {"supported": False}
+    for subset in (development, evaluation):
+        support = features.loc[subset].notna().groupby(patients[subset]).any().sum()
+        if not support.ge(minimum).any() or (support.gt(0) & support.lt(minimum)).any():
+            return {"supported": False}
     model = make_pipeline(
         SimpleImputer(strategy="median", keep_empty_features=True),
         StandardScaler(),
@@ -267,14 +304,17 @@ def _evaluate(ctx, features, labels, patients, held_out, bins):
         warnings.simplefilter("error", ConvergenceWarning)
         model.fit(features.loc[development], train)
     probabilities = model.predict_proba(features.loc[evaluation])[:, 1]
+    if np.ptp(probabilities) < 1e-12:
+        return {"supported": False}
+    released.append(current)
     return {
         "supported": True,
-        **rounded(ctx, n=len(test), events=int(test.sum())),
-        **_rate_summary(test, probabilities),
-        "auroc": float(roc_auc_score(test, probabilities)),
+        **counts,
+        **_rate_summary(counts, probabilities),
+        "auroc": round(float(roc_auc_score(test, probabilities)), 3),
         "brier_score": float(brier_score_loss(test, probabilities)),
         "calibration": _calibration(
-            test, probabilities, patients[evaluation], bins, minimum
+            ctx, test, probabilities, patients[evaluation], bins, minimum
         ),
     }
 
@@ -295,6 +335,7 @@ def _run(ctx, spec):
     grid = {}
     for i, landmark in enumerate(spec.landmark_hours, start=1):
         matrix = _feature_matrix(roster, rows, spec, landmark)
+        released = []
         grid[f"landmark_{i}"] = {
             "prediction_time_hours": landmark,
             **{
@@ -306,6 +347,7 @@ def _run(ctx, spec):
                     patients,
                     held_out,
                     spec.calibration_bins,
+                    released,
                 )
                 for j, horizon in enumerate(spec.horizon_hours, start=1)
             },

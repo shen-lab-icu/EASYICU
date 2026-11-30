@@ -8,9 +8,18 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from easyicu.pi_engine.builder_context import builder_context_fields
+from easyicu.pi_engine.builder_definitions import definition_record
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.methods_ext import m_d_dynamic_prediction as dynamic
+from easyicu.pi_engine.receipts import (
+    _ANALYSIS_FILE,
+    dispatch_recorded,
+    read_analysis,
+    record_analysis,
+)
+from easyicu.pi_engine.tools_data import BuildTableParams, _stage_table
 
 REFERENCE = Path(__file__).with_name("fixtures") / "x156" / "d_reference.json"
 ARGS = {
@@ -26,6 +35,8 @@ ARGS = {
     "evaluation_fraction": 0.4,
     "seed": 71,
 }
+EXPLICIT = ARGS | {"onset": None, "event_column": "observed_endpoint_hour"}
+WITHHELD_CELL = (4, 8)
 
 
 def synthetic_inputs():
@@ -90,8 +101,31 @@ def case(tmp_path):
     return ctx, trajectory, followup
 
 
-def _write(ctx, name, frame):
-    frame.to_parquet(ctx.workspace / f"tables/{name}.parquet", index=False)
+def _write(ctx, name, frame, *, tags=None, grouped=True):
+    # Stage the synthetic input with the builder's writer and record its guarded result.
+    path = f"tables/{name}.parquet"
+    args = dict(
+        name=name,
+        concepts=[{"key": "age"}],
+        include_patient_key=name == "followup" and grouped,
+    )
+    params = BuildTableParams.model_validate(args)
+    rules = {"index_stay": "all", "chronic_dialysis": {"status": "disabled"}}
+    n = "<10" if len(frame) < 10 else ((len(frame) + 5) // 10) * 10
+    data = dict(
+        path=path,
+        definitions=[definition_record("population", rules)],
+        columns={},
+        cohort_flow={},
+        n_rows=n,
+        patient_identity_available=grouped,
+    )
+    with _stage_table(frame, ctx.workspace / path, absence_semantics=tags) as info:
+        stamp = f"{ctx.config.min_cell}/{info.st_ino:x}-{info.st_mtime_ns:x}"
+        data.update(builder_context_fields("miiv", params, data, stamp, None))
+    output, guard = guard_output(dict(status="ok", data=data, files=[path]), ctx)
+    assert guard == "passed"
+    record_analysis(ctx, "pe_data_build_table", args, output | {"guard": guard})
 
 
 def _public(ctx, args=ARGS):
@@ -116,27 +150,38 @@ def test_legacy_parity(case):
     ctx, trajectory, _ = case
     reference = json.loads(REFERENCE.read_text(encoding="utf-8"))
     actual = dict(_cells(_public(ctx)))
-    explicit = ARGS | {"onset": None, "event_column": "observed_endpoint_hour"}
-    model = dynamic.DynamicPrediction.model_validate(explicit)
+    model = dynamic.DynamicPrediction.model_validate(EXPLICIT)
     assert dict(_cells(_public(ctx, model))) == actual
     # Common workspace producers may serialize a complete integral identifier as a float.
     trajectory["stay_id"] = trajectory["stay_id"].astype(float)
     _write(ctx, "trajectory", trajectory)
     assert dict(_cells(_public(ctx))) == actual
     assert len(actual) == len(reference["metrics"])
+    assert actual[WITHHELD_CELL] == {"supported": False, "target_horizon_hours": 8}
+    isolated = ARGS | {"landmark_hours": [4], "horizon_hours": [8]}
     for expected in reference["metrics"]:
         key = expected["prediction_time_hours"], expected["target_horizon_hours"]
-        cell = actual[key]
+        cell = (
+            dict(_cells(_public(ctx, isolated)))[key]
+            if key == WITHHELD_CELL
+            else actual[key]
+        )
         assert cell["supported"] is True
         for name in ("n", "events"):
             assert cell[name] == ((expected[name] + 5) // 10) * 10
         for name in expected.keys() - {
             "n",
             "events",
+            "observed_event_rate",
+            "auroc",
             "prediction_time_hours",
             "target_horizon_hours",
         }:
             assert cell[name] == pytest.approx(expected[name], rel=1e-6, abs=1e-10)
+        assert cell["observed_event_rate"] == cell["events"] / cell["n"]
+        assert cell["auroc"] == pytest.approx(
+            round(expected["auroc"], 3), rel=1e-6, abs=1e-10
+        )
         bins = [
             row
             for row in reference["calibration"]
@@ -144,10 +189,16 @@ def test_legacy_parity(case):
         ]
         assert len(cell["calibration"]) == len(bins)
         for idx, row in enumerate(bins, start=1):
-            for name in ("observed_event_rate", "mean_predicted_probability"):
-                assert cell["calibration"][f"bin_{idx}"][name] == pytest.approx(
-                    row[name], rel=1e-6, abs=1e-10
-                )
+            actual_bin = cell["calibration"][f"bin_{idx}"]
+            assert actual_bin["mean_predicted_probability"] == pytest.approx(
+                row["mean_predicted_probability"], rel=1e-6, abs=1e-10
+            )
+            # The fixture's quantile bins have equal size up to one stay.
+            n = (expected["n"] + len(bins) - idx) // len(bins)
+            events = round(row["observed_event_rate"] * n)
+            assert actual_bin["observed_event_rate"] == ((events + 5) // 10) / (
+                (n + 5) // 10
+            )
 
 
 def test_landmark_boundary_changes_only_later_design(case):
@@ -186,7 +237,9 @@ def test_split_is_patient_disjoint_and_reused(case, monkeypatch):
             yield train, test
 
     monkeypatch.setattr(dynamic.GroupShuffleSplit, "split", observe)
-    assert all(cell["supported"] for _, cell in _cells(_public(ctx)))
+    assert {key for key, cell in _cells(_public(ctx)) if not cell["supported"]} == {
+        WITHHELD_CELL
+    }
     assert calls == [800]
 
 
@@ -209,7 +262,9 @@ def test_sparse_calibration_partition_is_withheld(case):
     ctx, _, _ = case
     result = _public(ctx, ARGS | {"calibration_bins": 20})
     assert all(
-        cell["supported"] and cell["calibration"] == {} for _, cell in _cells(result)
+        cell["supported"] and cell["calibration"] == {}
+        for key, cell in _cells(result)
+        if key != WITHHELD_CELL
     )
 
 
@@ -318,3 +373,134 @@ def test_guard_refuses_row_like_coordinates(case, value):
     raw = dynamic.run(ctx, ARGS)
     raw["data"]["landmarks"]["landmark_1"]["prediction_time_hours"] = value
     assert guard_output(raw, ctx)[1] == "blocked"
+
+
+def test_guarded_rates_hide_exact_counts_and_single_horizon_increment(case):
+    ctx, _, roster = case
+    groups = roster["patient_key"]
+    split = dynamic.GroupShuffleSplit(n_splits=1, test_size=0.4, random_state=71)
+    train, test = next(split.split(roster, groups=groups))
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    roster[event], roster[end] = np.nan, 20
+    roster.loc[train[:180], event] = 6
+    roster.loc[test[:103], event] = 6
+    roster.loc[test[103], event] = 8
+    roster.loc[test[585:], end] = 4
+    _write(ctx, "followup", roster)
+    first, later = dict(
+        _cells(
+            _public(ctx, EXPLICIT | {"landmark_hours": [4], "horizon_hours": [4, 5]})
+        )
+    ).values()
+    assert (first["n"], first["events"]) == (590, 100)
+    assert first["observed_event_rate"] == 100 / 590
+    assert first["observed_event_rate"] != 103 / 585
+    assert later == {"target_horizon_hours": 5, "supported": False}
+
+
+@pytest.mark.parametrize(
+    "problem", ["unreceipted", "role", "projection", "replacement", "corrupt"]
+)
+def test_table_generations_and_patient_projection_are_required(case, problem):
+    ctx, trajectory, roster = case
+    args = ARGS
+    journal = ctx.workspace / _ANALYSIS_FILE
+    if problem in {"unreceipted", "role"}:
+        roster["person_group"] = roster["stay_id"]
+        _write(ctx, "followup", roster)
+        args = ARGS | {"patient_column": "person_group"}
+        if problem == "unreceipted":
+            journal.unlink()
+            args = ARGS
+    elif problem == "projection":
+        _write(ctx, "followup", roster, grouped=False)
+    elif problem == "replacement":
+        trajectory.to_parquet(ctx.workspace / ARGS["trajectory_path"], index=False)
+    else:
+        journal.write_text('{"tables":', encoding="utf-8")
+    assert _public(ctx, args)["error_code"] == "pe_dynamic_inputs"
+
+
+def test_fractional_landmark_excludes_partly_future_bucket(case):
+    ctx, trajectory, _ = case
+    args = EXPLICIT | {"landmark_hours": [4.5], "horizon_hours": [4]}
+    before = dict(_cells(_public(ctx, args)))
+    assert before[(4.5, 4)]["supported"]
+    bucket = (trajectory["concept"] == "signal") & (trajectory["charttime"] == 4)
+    # A measurement charted at 4.75 is stored in bucket 4.
+    trajectory.loc[bucket, "value_num"] = np.random.default_rng(29).normal(
+        90, 9, bucket.sum()
+    )
+    _write(ctx, "trajectory", trajectory)
+    assert dict(_cells(_public(ctx, args))) == before
+
+
+def test_positive_only_and_unobserved_endpoints_stay_unknown(case):
+    ctx, trajectory, roster = case
+    assessed = dict(_cells(_public(ctx, EXPLICIT)))
+    event = EXPLICIT["event_column"]
+    _write(
+        ctx,
+        "followup",
+        roster,
+        tags={event: "positive_only_event", f"{event}\0": "as_recorded"},
+    )
+    without_negatives = dict(_cells(_public(ctx, EXPLICIT)))
+    assert without_negatives[(4, 4)]["n"] < assessed[(4, 4)]["n"]
+    late_negative = (
+        (trajectory["concept"] == "endpoint_marker")
+        & (trajectory["value_num"] == 0)
+        & (trajectory["charttime"] > 0)
+    )
+    _write(ctx, "trajectory", trajectory.loc[~late_negative])
+    assert dict(_cells(_public(ctx))) == without_negatives
+
+
+@pytest.mark.parametrize("mode", [{"op": "present"}, {"positive_values": ["Detected"]}])
+def test_categorical_onset_matches_numeric_reference(case, mode):
+    ctx, trajectory, _ = case
+    expected = dict(_cells(_public(ctx)))
+    endpoint = trajectory["concept"].eq("endpoint_marker")
+    trajectory.loc[endpoint, "value_str"] = trajectory.loc[endpoint, "value_num"].map(
+        {0: "no", 1: "detected"}
+    )
+    trajectory.loc[endpoint, "value_num"] = np.nan
+    _write(ctx, "trajectory", trajectory)
+    args = ARGS | {"onset": {"concept": "endpoint_marker", **mode}}
+    assert dict(_cells(_public(ctx, args))) == expected
+
+
+def test_unknown_feature_fails_closed(case):
+    ctx, _, _ = case
+    assert (
+        _public(ctx, ARGS | {"feature_concepts": ["misspelled_signal"]})["error_code"]
+        == "pe_dynamic_inputs"
+    )
+
+
+@pytest.mark.parametrize("term", ["patient_id", "2024-01-01", "Clinical signal-rate"])
+def test_declared_feature_names_pass_guard_before_receipt(case, term):
+    ctx, trajectory, _ = case
+    trajectory["concept"] = trajectory["concept"].replace("signal", term)
+    _write(ctx, "trajectory", trajectory)
+    args = ARGS | {"feature_concepts": [term]}
+    result = dispatch_recorded(
+        "pe_methods_ext", {"method": "dynamic_prediction", "params": args}, ctx
+    )
+    analyses = read_analysis(ctx)["analyses"]
+    if term != "Clinical signal-rate":
+        assert result["error_code"] == "pe_dynamic_inputs" and not analyses
+    else:
+        assert result["status"] == "ok" and result["guard"] == "passed" and analyses
+
+
+def test_single_patient_feature_is_withheld(case):
+    ctx, trajectory, _ = case
+    selected = trajectory["concept"].eq("signal") & trajectory["stay_id"].ne(0)
+    trajectory.loc[selected, "value_num"] = np.nan
+    _write(ctx, "trajectory", trajectory)
+    cells = list(_cells(_public(ctx)))
+    assert all(
+        cell == {"supported": False, "target_horizon_hours": key[1]}
+        for key, cell in cells
+    )
