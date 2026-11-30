@@ -1,12 +1,53 @@
 """Bind the legacy hospital follow-up endpoint to Pi's verified source."""
 
+from functools import partial
+import json
+from pathlib import Path
+
 from pandas.api.types import infer_dtype
 
 from easyicu.research_agent.acquisition import hospital_mortality_followup as followup
+from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.webserver import raw_source_authority as authority
 
 KEYS = frozenset(followup.HOSPITAL_MORTALITY_FOLLOWUP_COLUMNS[1:])
 _ID_KINDS = {"empty", "integer", "floating", "mixed-integer-float"}
+META = b"easyicu.pi_engine.hospital_followup"
+
+
+class Refused(Exception):
+    """Its message is a stable, value-free refusal code."""
+
+
+def authorize(source, database, grouping, time_varying=True):
+    from .tools_data import bind_snapshot
+
+    if grouping is not True or time_varying is not True:
+        raise Refused("hospital_followup_analysis_required")
+    try:
+        if source.get("binding") == "evaluator_snapshot":
+            entry = bind_snapshot(source["snapshot_id"], database)
+            grant = entry.model_dump()
+            run = partial(derive, Path(entry.path), database, entry.manifest)
+        else:
+            binding = authority.resolve_raw_hospital_source_binding(
+                export_path=source["path"], database=database.removesuffix("_demo")
+            )
+            grant = binding.public_receipt()
+            run = binding.materialize_hospital_mortality_followup
+    except (AttributeError, KeyError, TypeError, ValueError, OSError):
+        raise Refused("hospital_followup_authority_required") from None
+    return run, json.dumps([database, grouping, canonical_sha256(grant)]).encode()
+
+
+def reopen(raw, source, params=None):
+    try:
+        database, grouping, _ = json.loads(raw)
+    except (TypeError, ValueError):
+        raise Refused("hospital_followup_authority_required") from None
+    use = getattr(params, "time_varying", False)
+    if authorize(source, database, grouping, use)[1] != raw:
+        raise Refused("hospital_followup_authority_changed")
 
 
 def valid(outcomes, concepts, hours):

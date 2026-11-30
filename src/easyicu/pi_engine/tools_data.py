@@ -531,8 +531,8 @@ class BuildTableParams(EmptyParams):
         return self
 
 
-def _error(summary: str) -> ToolResult:
-    return ToolResult(status="error", summary=summary)
+def _error(summary: str, code: str | None = None) -> ToolResult:
+    return ToolResult(status="error", summary=summary, error_code=code)
 
 
 def bound_source_info(source: dict) -> tuple[str, str | None]:
@@ -626,6 +626,8 @@ def _feasibility_frame(path, ctx, concepts):
                 raise OSError("private regular file required")
             parquet = pq.ParquetFile(handle)
             metadata = parquet.schema_arrow.metadata or {}
+            if _hf.META in metadata:
+                _hf.reopen(metadata[_hf.META], ctx.source)
             tags = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
             if not isinstance(tags, dict):
                 raise ValueError("Invalid table absence metadata.")
@@ -643,7 +645,7 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
     data = avail.hypothesis_cross_database_feasibility(concepts=keys, databases=dbs)
     if params.table:
         if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
-            return _error("Feasibility requires non-outcome concepts.")
+            return _error("Feasibility requires non-outcome concepts.", "pe_outcome")
         label = avail.normalize_database_name(bound_source_info(ctx.source)[0])
         try:
             db = label.removesuffix("_demo")
@@ -655,8 +657,8 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
             probes = avail.real_data_concept_feasibility(
                 keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
             )
-        except Refused as exc:
-            return _error(str(exc))
+        except (Refused, _hf.Refused) as exc:
+            return _error(str(exc), "pe_feasibility")
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
             return _error("The workspace Parquet table could not be read.")
         fields = {"denominator_n", "n_present", "n_joint_complete"}
@@ -1522,6 +1524,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
+    hospital_followup: bytes | None = None,
 ) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
@@ -1538,6 +1541,8 @@ def _stage_table(
                     ).encode()
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
+                if hospital_followup:
+                    metadata[_hf.META] = hospital_followup
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             yield directory.stat(staged)
             directory.replace(staged, destination.name)
@@ -1770,7 +1775,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     if not _hf.valid(outcomes, params.concepts, params.landmark_hours):
-        return _error("Use all hospital follow-up outcomes at ICU admission.")
+        return _error("Use all hospital follow-up keys at ICU entry.", "pe_followup")
     hospital = outcome_keys & _hf.KEYS
     other = outcome_keys - hospital
     if any(key not in _OUTCOMES and not _renal_outcome(key) for key in other):
@@ -1894,7 +1899,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         ) is None or demo.database != database:
             raise ValueError
     except (KeyError, TypeError, ValueError, OSError):
-        return _error("A verified, bound analysis source is required.")
+        return _error("A verified, bound analysis source is required.", "pe_source")
+    if hospital:
+        try:
+            run, hf = _hf.authorize(ctx.source, database, params.include_patient_key)
+        except _hf.Refused as exc:
+            return _error(str(exc), str(exc))
     if any(
         column.key not in hospital
         and registered_definition(column.key) is None
@@ -1983,9 +1993,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         with _mute_extraction_logs():
             id_col = api.get_id_col_for_database(database)
             if hospital:
-                snapshot = ctx.source.get("binding") == "evaluator_snapshot"
-                manifest = entry.manifest if snapshot else None
-                endpoint = _hf.derive(source, database, manifest)
+                endpoint = run()
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
@@ -2395,6 +2403,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
+                hospital_followup=hf if hospital else None,
             ) as generation:
                 stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
                 flow_path = write_cohort_flow(

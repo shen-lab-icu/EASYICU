@@ -65,6 +65,7 @@ from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_es
 from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTest
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from . import hospital_followup as _hf
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import exception_label, masked_cause, validation_fields
 from .receipts import read_builder_definitions
@@ -345,6 +346,8 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
                     raise OSError("regular file required")
                 origin = _check_risk_set(risk_set, handle) if risk_set is not None else None
                 metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
+                if _hf.META in metadata:
+                    _hf.reopen(metadata[_hf.META], ctx.source, params)
                 semantics = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
                 handle.seek(0)
                 frame = pd.read_parquet(
@@ -1199,6 +1202,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
             if advisories := study_advisories(params, ctx, verb=verb):
                 result.data["advisories"] = advisories
         return result
+    except _hf.Refused as exc:
+        return ToolResult(status="error", summary=str(exc), error_code=str(exc))
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
