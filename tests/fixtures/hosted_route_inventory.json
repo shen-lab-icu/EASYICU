@@ -2267,6 +2267,24 @@
   },
   {
     "method": "POST",
+    "route": "/api/settings/codex-path",
+    "fields": ["body:path"],
+    "reaches": "system.post_codex_path -> last Test binding -> local settings store",
+    "protection": "administrator route refused before dispatch: unavailable_when_hosted",
+    "writes": "refused on hosted",
+    "write_owner": "settings.update_settings owns the local settings file; Save performs no executable probe."
+  },
+  {
+    "method": "POST",
+    "route": "/api/settings/codex-path/validate",
+    "fields": ["body:path"],
+    "reaches": "system.post_codex_path -> codex_app_server.probe_codex_version -> selected local executable",
+    "protection": "administrator route refused before dispatch: unavailable_when_hosted",
+    "writes": "refused on hosted",
+    "write_owner": "The selected local executable owns its own actions; hosted.guard_request refuses the probe."
+  },
+  {
+    "method": "POST",
     "route": "/api/settings/reset",
     "fields": [],
     "reaches": "settings reset",
