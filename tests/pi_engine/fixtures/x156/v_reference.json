@@ -1,0 +1,562 @@
+{
+  "ratio": {
+    "params": {
+      "reference_estimand": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "unit": "odds_ratio",
+      "rows": [
+        {
+          "database": "south-icu",
+          "n": 84,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "estimate": 0.7557837414557255,
+          "ci_low": 0.5416149252848633,
+          "ci_high": 1.0546405521383786,
+          "standard_error": 0.17
+        },
+        {
+          "database": "north-icu",
+          "n": 84,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "estimate": 0.7557837414557255,
+          "ci_low": 0.5416149252848633,
+          "ci_high": 1.0546405521383786,
+          "standard_error": 0.17
+        },
+        {
+          "database": "central cohort",
+          "n": 129,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "estimate": 1.3634251141321778,
+          "ci_low": 0.8518029996130394,
+          "ci_high": 2.182345028945453,
+          "standard_error": 0.24
+        },
+        {
+          "database": "east-icu",
+          "n": 96,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "estimate": 1.9738777322304477,
+          "ci_low": 1.3601568173831418,
+          "ci_high": 2.864517717369716,
+          "standard_error": 0.19
+        }
+      ],
+      "hartung_knapp": false
+    },
+    "output": {
+      "status": "pooled",
+      "claim_ceiling": "pooled_observational_estimate",
+      "scope": "analysis_level",
+      "included": [
+        {
+          "database": "north-icu",
+          "n": 84,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "estimate": 0.7557837414557255,
+          "ci_low": 0.5416149252848633,
+          "ci_high": 1.0546405521383786,
+          "standard_error": 0.17
+        },
+        {
+          "database": "central cohort",
+          "n": 129,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "estimate": 1.3634251141321778,
+          "ci_low": 0.8518029996130394,
+          "ci_high": 2.182345028945453,
+          "standard_error": 0.24
+        },
+        {
+          "database": "east-icu",
+          "n": 96,
+          "gate_passed": true,
+          "unit": "odds_ratio",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "estimate": 1.9738777322304477,
+          "ci_low": 1.3601568173831418,
+          "ci_high": 2.864517717369716,
+          "standard_error": 0.19
+        }
+      ],
+      "excluded": [
+        {
+          "database": "south-icu",
+          "reason_code": "changed_estimand"
+        }
+      ],
+      "leave_one_out": [
+        {
+          "omitted_database": "north-icu",
+          "random": {
+            "model": "random",
+            "tau_method": "REML",
+            "n_databases": 2,
+            "confidence": 0.95,
+            "estimate": 1.6888605217597175,
+            "standard_error": 0.182704301946523,
+            "ci_low": 1.1805261186971692,
+            "ci_high": 2.4160836569259927,
+            "interval_method": "normal",
+            "ci_df": null,
+            "hartung_knapp_scale": null,
+            "weights": [
+              0.4214755295987343,
+              0.5785244704012658
+            ],
+            "q": 1.4610458911419426,
+            "q_df": 1,
+            "q_p": 0.22676378184091875,
+            "i_squared": 31.55588020452886,
+            "tau_squared": 0.021600000013159707,
+            "prediction_low": null,
+            "prediction_high": null,
+            "prediction_df": null,
+            "prediction_reason": "at_least_three_databases_required"
+          }
+        },
+        {
+          "omitted_database": "central cohort",
+          "random": {
+            "model": "random",
+            "tau_method": "REML",
+            "n_databases": 2,
+            "confidence": 0.95,
+            "estimate": 1.2168310750812459,
+            "standard_error": 0.47998535138957643,
+            "ci_low": 0.47496982568945934,
+            "ci_high": 3.117414591830228,
+            "interval_method": "normal",
+            "ci_df": null,
+            "hartung_knapp_scale": null,
+            "weights": [
+              0.5039062499991764,
+              0.4960937500008235
+            ],
+            "q": 14.178461538461539,
+            "q_df": 1,
+            "q_p": 0.00016626283669004895,
+            "i_squared": 92.94704861111111,
+            "tau_squared": 0.4283000000971443,
+            "prediction_low": null,
+            "prediction_high": null,
+            "prediction_df": null,
+            "prediction_reason": "at_least_three_databases_required"
+          }
+        },
+        {
+          "omitted_database": "east-icu",
+          "random": {
+            "model": "random",
+            "tau_method": "REML",
+            "n_databases": 2,
+            "confidence": 0.95,
+            "estimate": 0.9907212814287732,
+            "standard_error": 0.2939956431530882,
+            "ci_low": 0.5568034876615133,
+            "ci_high": 1.7627918632444919,
+            "interval_method": "normal",
+            "ci_df": null,
+            "hartung_knapp_scale": null,
+            "weights": [
+              0.5412237864913562,
+              0.45877621350864395
+            ],
+            "q": 4.0242774566473996,
+            "q_df": 1,
+            "q_p": 0.044849827373133574,
+            "i_squared": 75.15081873024994,
+            "tau_squared": 0.13079999905829784,
+            "prediction_low": null,
+            "prediction_high": null,
+            "prediction_df": null,
+            "prediction_reason": "at_least_three_databases_required"
+          }
+        }
+      ],
+      "fixed": {
+        "model": "fixed",
+        "tau_method": "none",
+        "n_databases": 3,
+        "confidence": 0.95,
+        "estimate": 1.2000822542077263,
+        "standard_error": 0.11203891534938915,
+        "ci_low": 0.9634813581837932,
+        "ci_high": 1.4947849324029852,
+        "interval_method": "normal",
+        "ci_df": null,
+        "hartung_knapp_scale": null,
+        "weights": [
+          0.4343501229296742,
+          0.21792914153936782,
+          0.347720735530958
+        ],
+        "q": 14.539954755195527,
+        "q_df": 2,
+        "q_p": 0.0006961277416635542,
+        "i_squared": 86.24479901297255,
+        "tau_squared": 0.0,
+        "prediction_low": null,
+        "prediction_high": null,
+        "prediction_df": null,
+        "prediction_reason": "fixed_effect_model"
+      },
+      "random": {
+        "model": "random",
+        "tau_method": "REML",
+        "n_databases": 3,
+        "confidence": 0.95,
+        "estimate": 1.2578419006175756,
+        "standard_error": 0.2889766760919491,
+        "ci_low": 0.7139185474750923,
+        "ci_high": 2.216171932421233,
+        "interval_method": "normal",
+        "ci_df": null,
+        "hartung_knapp_scale": null,
+        "weights": [
+          0.34920893558889693,
+          0.311789044970149,
+          0.33900201944095415
+        ],
+        "q": 14.539954755195527,
+        "q_df": 2,
+        "q_p": 0.0006961277416635542,
+        "i_squared": 86.24479901297255,
+        "tau_squared": 0.21023339784483563,
+        "prediction_low": 0.0012848736157149033,
+        "prediction_high": 1231.3788901867345,
+        "prediction_df": 1,
+        "prediction_reason": null
+      },
+      "dl_sensitivity": {
+        "model": "random",
+        "tau_method": "DerSimonian-Laird (sensitivity)",
+        "n_databases": 3,
+        "confidence": 0.95,
+        "estimate": 1.2589825519013944,
+        "standard_error": 0.30832232073288024,
+        "ci_low": 0.6879791491360482,
+        "ci_high": 2.303902767958314,
+        "interval_method": "normal",
+        "ci_df": null,
+        "hartung_knapp_scale": null,
+        "weights": [
+          0.3472857724393438,
+          0.31432908699547035,
+          0.33838514056518604
+        ],
+        "q": 14.539954755195527,
+        "q_df": 2,
+        "q_p": 0.0006961277416635542,
+        "i_squared": 86.24479901297255,
+        "tau_squared": 0.2448303425774878,
+        "prediction_low": 0.0007636072202079113,
+        "prediction_high": 2075.722994814771,
+        "prediction_df": 1,
+        "prediction_reason": null
+      },
+      "unit": "odds_ratio",
+      "analysis_scale": "log",
+      "reference_estimand": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "assumptions": "Independent databases; same exposure, outcome definition, population, adjustment set and effect measure. Observational association; pooling does not remove confounding."
+    }
+  },
+  "difference": {
+    "params": {
+      "reference_estimand": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "unit": "mean_difference",
+      "rows": [
+        {
+          "database": "south-icu",
+          "n": 84,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "source_sha256": "4444444444444444444444444444444444444444444444444444444444444444",
+          "estimate": -0.28,
+          "ci_low": -0.6132,
+          "ci_high": 0.05319999999999997,
+          "standard_error": 0.17
+        },
+        {
+          "database": "north-icu",
+          "n": 84,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "estimate": -0.28,
+          "ci_low": -0.6132,
+          "ci_high": 0.05319999999999997,
+          "standard_error": 0.17
+        },
+        {
+          "database": "central cohort",
+          "n": 129,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "estimate": 0.31,
+          "ci_low": -0.1604,
+          "ci_high": 0.7804,
+          "standard_error": 0.24
+        },
+        {
+          "database": "east-icu",
+          "n": 96,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "estimate": 0.68,
+          "ci_low": 0.30760000000000004,
+          "ci_high": 1.0524,
+          "standard_error": 0.19
+        }
+      ],
+      "hartung_knapp": true
+    },
+    "output": {
+      "status": "pooled",
+      "claim_ceiling": "pooled_observational_estimate",
+      "scope": "analysis_level",
+      "included": [
+        {
+          "database": "north-icu",
+          "n": 84,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+          "estimate": -0.28,
+          "ci_low": -0.6132,
+          "ci_high": 0.05319999999999997,
+          "standard_error": 0.17
+        },
+        {
+          "database": "central cohort",
+          "n": 129,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+          "estimate": 0.31,
+          "ci_low": -0.1604,
+          "ci_high": 0.7804,
+          "standard_error": 0.24
+        },
+        {
+          "database": "east-icu",
+          "n": 96,
+          "gate_passed": true,
+          "unit": "mean_difference",
+          "estimand_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "source_sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+          "estimate": 0.68,
+          "ci_low": 0.30760000000000004,
+          "ci_high": 1.0524,
+          "standard_error": 0.19
+        }
+      ],
+      "excluded": [
+        {
+          "database": "south-icu",
+          "reason_code": "changed_estimand"
+        }
+      ],
+      "leave_one_out": [
+        {
+          "omitted_database": "north-icu",
+          "random": {
+            "model": "random",
+            "tau_method": "REML",
+            "n_databases": 2,
+            "confidence": 0.95,
+            "estimate": 0.5240540540484684,
+            "standard_error": 0.18270430192896034,
+            "ci_low": -1.7974242124407787,
+            "ci_high": 2.8455323205377154,
+            "interval_method": "Hartung-Knapp",
+            "ci_df": 1,
+            "hartung_knapp_scale": 0.9999999998077475,
+            "weights": [
+              0.4214755295987343,
+              0.5785244704012658
+            ],
+            "q": 1.4610458911419426,
+            "q_df": 1,
+            "q_p": 0.22676378184091875,
+            "i_squared": 31.55588020452886,
+            "tau_squared": 0.021600000013159707,
+            "prediction_low": null,
+            "prediction_high": null,
+            "prediction_df": null,
+            "prediction_reason": "at_least_three_databases_required"
+          }
+        },
+        {
+          "omitted_database": "central cohort",
+          "random": {
+            "model": "random",
+            "tau_method": "REML",
+            "n_databases": 2,
+            "confidence": 0.95,
+            "estimate": 0.19625000000079057,
+            "standard_error": 0.47998535133898196,
+            "ci_low": -5.9025421444770565,
+            "ci_high": 6.2950421444786375,
+            "interval_method": "Hartung-Knapp",
+            "ci_df": 1,
+            "hartung_knapp_scale": 0.9999999997891834,
+            "weights": [
+              0.5039062499991764,
+              0.4960937500008235
+            ],
+            "q": 14.178461538461539,
+            "q_df": 1,
+            "q_p": 0.00016626283669004895,
+            "i_squared": 92.94704861111111,
+            "tau_squared": 0.4283000000971443,
+            "prediction_low": null,
+            "prediction_high": null,
+            "prediction_df": null,
+            "prediction_reason": "at_least_three_databases_required"
+          }
+        },
+        {
+          "omitted_database": "east-icu",
+          "random": {
+            "model": "random",
+            "tau_method": "REML",
+            "n_databases": 2,
+            "confidence": 0.95,
+            "estimate": -0.009322034029900061,
+            "standard_error": 0.2939956439484238,
+            "ci_low": -3.744890877582092,
+            "ci_high": 3.7262468095222916,
+            "interval_method": "Hartung-Knapp",
+            "ci_df": 1,
+            "hartung_knapp_scale": 1.000000005410527,
+            "weights": [
+              0.5412237864913562,
+              0.45877621350864395
+            ],
+            "q": 4.0242774566473996,
+            "q_df": 1,
+            "q_p": 0.044849827373133574,
+            "i_squared": 75.15081873024994,
+            "tau_squared": 0.13079999905829784,
+            "prediction_low": null,
+            "prediction_high": null,
+            "prediction_df": null,
+            "prediction_reason": "at_least_three_databases_required"
+          }
+        }
+      ],
+      "fixed": {
+        "model": "fixed",
+        "tau_method": "none",
+        "n_databases": 3,
+        "confidence": 0.95,
+        "estimate": 0.18239009961794678,
+        "standard_error": 0.30208935748424687,
+        "ci_low": -1.117395498989909,
+        "ci_high": 1.4821756982258028,
+        "interval_method": "Hartung-Knapp",
+        "ci_df": 2,
+        "hartung_knapp_scale": 7.269977377597764,
+        "weights": [
+          0.4343501229296742,
+          0.21792914153936782,
+          0.347720735530958
+        ],
+        "q": 14.539954755195527,
+        "q_df": 2,
+        "q_p": 0.0006961277416635542,
+        "i_squared": 86.24479901297255,
+        "tau_squared": 0.0,
+        "prediction_low": null,
+        "prediction_high": null,
+        "prediction_df": null,
+        "prediction_reason": "fixed_effect_model"
+      },
+      "random": {
+        "model": "random",
+        "tau_method": "REML",
+        "n_databases": 3,
+        "confidence": 0.95,
+        "estimate": 0.22939747519570397,
+        "standard_error": 0.28414102126860746,
+        "ci_low": -0.9931626655994699,
+        "ci_high": 1.4519576159908778,
+        "interval_method": "Hartung-Knapp",
+        "ci_df": 2,
+        "hartung_knapp_scale": 0.9668125771190367,
+        "weights": [
+          0.34920893558889693,
+          0.311789044970149,
+          0.33900201944095415
+        ],
+        "q": 14.539954755195527,
+        "q_df": 2,
+        "q_p": 0.0006961277416635542,
+        "i_squared": 86.24479901297255,
+        "tau_squared": 0.21023339784483563,
+        "prediction_low": -6.624531442796168,
+        "prediction_high": 7.083326393187575,
+        "prediction_df": 1,
+        "prediction_reason": null
+      },
+      "dl_sensitivity": {
+        "model": "random",
+        "tau_method": "DerSimonian-Laird (sensitivity)",
+        "n_databases": 3,
+        "confidence": 0.95,
+        "estimate": 0.2303038962699061,
+        "standard_error": 0.28360503713769936,
+        "ci_low": -0.9899500909413136,
+        "ci_high": 1.450557883481126,
+        "interval_method": "Hartung-Knapp",
+        "ci_df": 2,
+        "hartung_knapp_scale": 0.8460926995051226,
+        "weights": [
+          0.3472857724393438,
+          0.31432908699547035,
+          0.33838514056518604
+        ],
+        "q": 14.539954755195527,
+        "q_df": 2,
+        "q_p": 0.0006961277416635542,
+        "i_squared": 86.24479901297255,
+        "tau_squared": 0.2448303425774878,
+        "prediction_low": -7.016268236021332,
+        "prediction_high": 7.476876028561145,
+        "prediction_df": 1,
+        "prediction_reason": null
+      },
+      "unit": "mean_difference",
+      "analysis_scale": "identity",
+      "reference_estimand": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "assumptions": "Independent databases; same exposure, outcome definition, population, adjustment set and effect measure. Observational association; pooling does not remove confounding."
+    }
+  }
+}
