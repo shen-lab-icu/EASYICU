@@ -97,7 +97,7 @@ def test_release_is_tag_push_only_draft_and_uses_the_smoked_installers():
     assert "secrets." not in json.dumps(release)
     assert "pages" not in json.dumps(build).lower()
     for job in ("installer", "macos"):
-        signing = next(s for s in build["jobs"][job]["steps"] if "signing" in s.get("name", "").lower())
+        signing = next(s for s in build["jobs"][job]["steps"] if "hook (disabled until" in s.get("name", "").lower())
         assert signing["if"] == "${{ false }}"
 
 
