@@ -88,6 +88,17 @@ test("Codex --respond enforces the output bound with provider retries disabled",
   for (const [model, status] of [[{ maxTokens: 512 }, 0], [{ maxTokens: 513 }, 2], [{}, 2], [{ maxTokens: null }, 2]]) {
     const result = spawnSync(process.execPath, ["--import", "data:text/javascript," + encodeURIComponent(hook), bridge, "--respond", "synthetic"], { env: { ...env, BRIDGE_MODEL: JSON.stringify(model) }, input: '{"max_output_tokens":512}', encoding: "utf8" });
     assert.equal(result.status, status, result.stderr);
-    if (status === 0) assert.match(result.stdout, /"input_tokens":517,"output_tokens":0/);
+    if (status === 0) {
+      const completed = result.stdout.split("\n")
+        .filter(line => line.startsWith("data: "))
+        .map(line => JSON.parse(line.slice(6)))
+        .find(event => event.type === "response.completed");
+      assert.deepEqual(completed.response.usage, {
+        input_tokens: 517,
+        input_tokens_details: { uncached_tokens: 512, cached_tokens: 3, cache_write_tokens: 2 },
+        output_tokens: 0,
+        output_tokens_details: { reasoning_tokens: 0 },
+      });
+    }
   }
 });
