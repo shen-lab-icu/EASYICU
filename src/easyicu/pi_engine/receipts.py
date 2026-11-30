@@ -6,7 +6,7 @@ from collections.abc import Collection, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
@@ -460,8 +460,10 @@ def dispatch_recorded(
     if ctx.private_dir is None and ctx.session_id == ctx.run_id == "replay":
         authority = vars(ctx).get("_replay_authority")
         if authority is None and name == "pe_spec_freeze":
-            authority = TemporaryDirectory(prefix="easyicu-plan-lock-")
-            vars(ctx)["_replay_authority"] = authority
+            scratch = Path(gettempdir()).resolve()
+            if not scratch.is_relative_to(ctx.workspace.resolve()):
+                authority = TemporaryDirectory(prefix="easyicu-plan-lock-", dir=scratch)
+                vars(ctx)["_replay_authority"] = authority
         if authority is not None:
             ctx = replace(ctx, private_dir=Path(authority.name))
     return transact(ctx, name, arguments)

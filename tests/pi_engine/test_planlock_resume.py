@@ -34,8 +34,8 @@ PROPOSAL = {
 }
 
 
-def freeze(ctx):
-    return dispatch_recorded(FREEZE, PROPOSAL, replace(ctx, review_mode="off"))
+def freeze(ctx, proposal=PROPOSAL):
+    return dispatch_recorded(FREEZE, proposal, replace(ctx, review_mode="off"))
 
 
 def bind_fixture(ctx):
@@ -48,18 +48,24 @@ def bind_fixture(ctx):
 
 def test_native_freeze_fit_export(context):
     source = Path(context.source["path"]) / "patient.parquet"
-    pd.DataFrame({"patientunitstayid": range(40), "age": [40, 60] * 20}).to_parquet(source, index=False)
+    pd.DataFrame({"patientunitstayid": range(40), "age": [40, 60] * 20,
+                  "gender": ["Female"] * 20 + ["Male"] * 20}).to_parquet(source, index=False)
     ctx = replace(bind_fixture(context), review_mode="off")
-    result = freeze(ctx)
+    args = PROPOSAL["method"]["arguments"] | {"model": {
+        "group_by": "sex", "group_levels": ["Female", "Male"], "variables": [{"column": "age"}],
+    }}
+    proposal = PROPOSAL | {"exposure": {"key": "sex"}, "method": {"tool": METHOD, "arguments": args}}
+    result = freeze(ctx, proposal)
     assert result["status"] == "ok" and result["guard"] == "passed"
     live = (ctx.workspace / LOCK).read_bytes()
     private = ctx.private_dir / "plan_locks"
     assert (private / "review.json").read_bytes() == live
     digest = result["data"]["sha256"]
     assert json.loads((private / "index.json").read_bytes()) == {"review": digest}
-    assert dispatch_recorded(BUILD, ARGS, ctx)["status"] == "ok"
-    args = PROPOSAL["method"]["arguments"] | {"idea_id": "review", "spec_hash": digest}
-    assert dispatch_recorded(METHOD, args, ctx)["status"] == "ok"
+    build = dispatch_recorded(BUILD, ARGS | {"concepts": [*ARGS["concepts"], {"key": "sex"}]}, ctx)
+    assert build["status"] == "ok", build.get("error_code")
+    fit = dispatch_recorded(METHOD, args | {"idea_id": "review", "spec_hash": digest}, ctx)
+    assert fit["status"] == "ok", fit.get("error_code")
     args = {"question": "Synthetic cohort", "database": "eicu"}
     assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
     (manuscript := ctx.workspace / "manuscript").mkdir()
