@@ -65,8 +65,14 @@ def subgroup_performance(rows, axes, spec, metrics, ctx):
         partitions = {"intersection": grid, **partitions}
     output = {}
     overall_safe = True
-    for name, shown, suppressed in disclosure_masks(rows, partitions, spec, ctx, _supported):
-        overall_safe &= suppressed != 1
+    for name, shown, suppressed in disclosure_masks(
+        rows, partitions, spec, ctx, _supported
+    ):
+        hidden = [np.asarray(m) for m, show in zip(partitions[name], shown) if not show]
+        if any(m.any() for m in hidden):
+            # Overall minus the shown cells is the union of the hidden ones.
+            union = rows.loc[np.logical_or.reduce(hidden)]
+            overall_safe &= suppressed != 1 and _supported(union, spec, ctx)
         if suppressed and not any(shown) and not output:
             output["status"] = "withheld"
         if "status" in output:
@@ -87,7 +93,9 @@ def extend_prediction(data, rows, options, ctx):
     rows, metrics = rows.loc[split.eq(spec.evaluation_split)], data["performance"]
     overall_safe = True
     if axes := options.subgroups:
-        data["subgroups"], overall_safe = subgroup_performance(rows, axes, spec, metrics, ctx)
+        data["subgroups"], overall_safe = subgroup_performance(
+            rows, axes, spec, metrics, ctx
+        )
     if method := options.recalibration:
         if not _supported(rows, spec, ctx):
             raise ValueError("insufficient recalibration support")
@@ -100,6 +108,13 @@ def extend_prediction(data, rows, options, ctx):
             result["metrics"] = {key: updated[key] for key in metrics}
         data["recalibration"] = result
     if not overall_safe:
-        for key in ("n", "events", "subject_n", "bins", "operating_points", "recalibration"):
+        for key in (
+            "n",
+            "events",
+            "subject_n",
+            "bins",
+            "operating_points",
+            "recalibration",
+        ):
             data.pop(key, None)
         data["performance"] = {"status": "withheld"}
