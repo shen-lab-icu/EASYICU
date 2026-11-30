@@ -1873,7 +1873,7 @@
     },
     afterRender(root) {
       const c = root.querySelector('.content') || root;
-      window.EasyICU?.guidedPi?.optional('firstRun')?.bindDemoData(root);
+      window.EasyICU?.guidedPi?.optional('firstRun')?.bindDemoData(root, backgroundRepaint);
       // real-data connect / scan / convert
       const pathInput = root.querySelector('#exPathInput');
       if (pathInput) pathInput.addEventListener('input', () => { exPath = pathInput.value; });

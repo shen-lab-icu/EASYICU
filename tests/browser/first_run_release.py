@@ -34,7 +34,7 @@ def exercise(browser, base, language, out, token=""):
             checked_responses.append(TEST_KEY not in body)
 
     context.on("requestfinished", inspect_response)
-    state = {"api": False, "account": False, "registered": False, "polls": 0, "jobs": [], "calls": []}
+    state = {"api": False, "account": False, "registered": [], "polls": 0, "jobs": [], "calls": []}
 
     def runtime():
         ready = state["api"] or state["account"]
@@ -70,7 +70,10 @@ def exercise(browser, base, language, out, token=""):
         r.fulfill(json={"runtime": runtime()})
 
     route("copilot/pi/provider-config", configure)
-    route("workspaces/registry", lambda r: r.fulfill(json={"sources": [{"ok": True}] if state["registered"] else []}))
+    route("workspaces/registry", lambda r: r.fulfill(json={"sources": [
+        {"ok": True, "path": f"/synthetic/{source}", "label": label}
+        for source, label in ((MIMIC, "MIMIC-IV demo"), (EICU, "eICU demo")) if source in state["registered"]
+    ]}))
     route("demo-sources", lambda r: r.fulfill(json={"sources": [
         {"id": source, "status": {"data_dir_confirmed": True}} for source in (MIMIC, EICU)]}))
 
@@ -86,7 +89,7 @@ def exercise(browser, base, language, out, token=""):
         if state["polls"] == 1:
             r.fulfill(json={"status": "running", "events": [{"phase": "download"}]})
         else:
-            state["registered"] = True
+            state["registered"].append(state["jobs"][-1])
             r.fulfill(json={"status": "done", "result": {"registered_source": {"ok": True}}})
 
     route("jobs/demo-source-prepare", submit)
@@ -120,6 +123,12 @@ def exercise(browser, base, language, out, token=""):
     expect(step(1)).to_be_visible()
     button("skip-model").click()
     expect(step(2)).to_be_visible()
+    toggle = step(2).locator("[data-lang-toggle]")
+    title = step(2).locator("#gpi-first-run-title")
+    toggle.click()
+    expect(title).to_contain_text("Choose data" if language == "zh" else "选择数据")
+    toggle.click()
+    expect(title).to_contain_text("选择数据" if language == "zh" else "Choose data")
     expect(first).to_have_count(0)
     step(2).locator("summary").click()
     button(MIMIC).click()
@@ -138,11 +147,19 @@ def exercise(browser, base, language, out, token=""):
     page.locator("[data-gpi-connect-dismiss]").first.click()
     page.goto(base + "/#extraction")
     widget = page.locator("[data-official-demo-widget]")
+    registered = page.locator("[data-ex-registered]")
+    expect(registered.filter(has_text="MIMIC-IV demo")).to_be_visible()
+    eicu_row = registered.filter(has_text="eICU demo")
+    expect(eicu_row).to_have_count(0)
+    navigations = []
+    page.once("framenavigated", lambda frame: navigations.append(frame.url))
     widget.locator("summary").click()
     widget.locator(f'[data-official-demo="{EICU}"]').click()
     expect(widget.get_by_role("status")).to_contain_text("已验证并登记" if language == "zh" else "validated and registered")
+    expect(eicu_row).to_be_visible()
+    assert not navigations
     assert state["jobs"] == [MIMIC, EICU]
-    state["registered"] = False
+    state["registered"].clear()
     page.goto(base + "/#guided")
     page.reload()
     expect(step(1)).to_be_visible()
@@ -194,7 +211,8 @@ def exercise(browser, base, language, out, token=""):
     assert not failures, failures
     assert checked_responses and all(checked_responses)
     context.close()
-    print(f"PASS {language} {'desktop-token' if token else 'web'} setup, cards, demo, settings, help, key masking")
+    print(f"PASS {language} {'desktop-token' if token else 'web'} setup, step 2 language toggle, cards, "
+          "Data demo registry refresh without reload, settings, help, key masking")
 
 
 if __name__ == "__main__":

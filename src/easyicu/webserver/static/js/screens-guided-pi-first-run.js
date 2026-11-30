@@ -35,25 +35,31 @@
     return true;
   }
 
-  let dataBusy = false;
+  let dataBusy = false, dataNotice = '';
   const demoChoices = (attribute, disabled) => `<details ${disabled ? 'open' : ''}><summary class="btn">${t('demo')}</summary>
     ${DEMOS.map(([id, label]) => `<button type="button" class="btn" ${attribute}="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}</details>`;
 
-  function bindDemoData(root) {
+  function bindDemoData(root, repaint) {
     const widget = root.querySelector('[data-official-demo-widget]');
     widget?.addEventListener('click', async event => {
       const choice = event.target.closest('[data-official-demo]');
       if (!choice || choice.disabled || dataBusy) return;
       dataBusy = true;
-      const status = widget.querySelector('[role="status"]');
+      const show = label => {
+        dataNotice = label;
+        const status = root.querySelector('[data-official-demo-widget] [role="status"]');
+        if (status) status.textContent = label ? t(label) : '';
+      };
       const buttons = widget.querySelectorAll('[data-official-demo]');
       buttons.forEach(button => { button.disabled = true; });
-      status.textContent = t('working');
+      show('working');
       try {
-        const result = await prepareDemo(window.EU_API, choice.dataset.officialDemo, phase => { status.textContent = t(phase); });
-        status.textContent = result ? t('dataReady') : '';
-      } catch (_) { status.textContent = t('dataError'); }
-      finally { dataBusy = false; buttons.forEach(button => { button.disabled = false; }); }
+        const api = window.EU_API;
+        if (!await prepareDemo(api, choice.dataset.officialDemo, show)) { show(''); return; }
+        await api.hydrateWorkspaceRegistry();
+        show('dataReady');
+      } catch (_) { show('dataError'); }
+      finally { dataBusy = false; repaint(); }
     });
   }
 
@@ -68,9 +74,11 @@
       const registry = await api().hydrateWorkspaceRegistry().catch(() => null);
       if (state.host !== host || busy || window.EU_SETTINGS?.first_run_completed === true) return;
       valid = registered(registry);
-      step = ready() ? (valid ? 0 : 2) : 1;
-      notice = ''; raw = '';
-      if (!step && waitingForExport) {
+      if (step === 0) {
+        step = ready() ? (valid ? 0 : 2) : 1;
+        notice = ''; raw = '';
+      }
+      if (waitingForExport && valid && ready()) {
         step = 2;
         waitingForExport = false;
         void act('done-data');
@@ -187,6 +195,6 @@
   }
 
   modules.declare('firstRun', { create, bindDemoData,
-    demoDataHtml: () => `<div data-official-demo-widget>${demoChoices('data-official-demo', false)}<p role="status"></p></div>`,
+    demoDataHtml: () => `<div data-official-demo-widget>${demoChoices('data-official-demo', dataBusy)}<p role="status">${dataNotice ? esc(t(dataNotice)) : ''}</p></div>`,
   });
 })();
