@@ -584,22 +584,18 @@ def _differences(expected, observed, prefix):
         yield prefix
 
 
-def _outcome_read(outcome: ConceptColumn, columns: object) -> bool:
-    w = outcome.window
-    want = (w.start_hours, w.end_hours) if w else None
-    names = (_output_names([outcome, outcome])[0], outcome.key) if w else (outcome.key,)
-    for name in names if isinstance(columns, Mapping) else ():
-        if name not in columns:
-            continue
-        entry = columns[name]
-        if not isinstance(entry, Mapping) or "window" not in entry:
-            return True
-        ew = entry.get("window")
-        if want is None and ew is None:
-            return True
-        if want and isinstance(ew, Mapping):
-            s, e = ew.get("start_hours"), ew.get("end_hours")
-            if bool not in (type(s), type(e)) and (s, e) == want:
+def _outcome_read(outcome: ConceptColumn, columns: Mapping) -> bool:
+    window = outcome.window
+    if window is None:
+        row = columns.get(outcome.key)
+        return isinstance(row, Mapping) and row.get("window") is None
+    expected = window.start_hours, window.end_hours
+    for name in (_output_names([outcome, outcome])[0], outcome.key):
+        row = columns.get(name)
+        observed = row.get("window") if isinstance(row, Mapping) else None
+        if isinstance(observed, Mapping):
+            bounds = observed.get("start_hours"), observed.get("end_hours")
+            if bool not in map(type, bounds) and bounds == expected:
                 return True
     return False
 

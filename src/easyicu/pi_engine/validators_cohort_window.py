@@ -1,97 +1,96 @@
-"""Validate cohort-predicate windows and event-time units."""
+"""Check recorded cohort-predicate windows and event-time units."""
 
-from collections import Counter
 from collections.abc import Mapping
-import math
+from math import inf
 import re
 
-from .discovery_safeguards import latest_protocol
 from .validators import _finding
 
-_WHOLE = {"stay_level", "whole_stay", "whole_stay_any_truthy", "entire_stay"}
-_WCOL = re.compile(r"(?:^|_)(?:whole_stay|stay_level|entire_stay)(?:$|_)")
-_HOUR = {"h", "hr", "hrs", "hour", "hours"}
-_BASIS = re.compile(r"^hours(?:_from_[a-z0-9_]+)?$")
-_TK, _WK = ("event_time_unit", "time_unit"), ("unit", "units", "event_time_unit")
-_WKS = ("representation_transform", "summary_scope", "scope", "basis")
+_STAY = re.compile(r"(?:^|_)(?:whole_stay|stay_level|entire_stay)(?:$|_)")
+_BASIS = re.compile(r"hours(?:_from_[a-z0-9_]+)?")
+_HOURS = {"h", "hr", "hrs", "hour", "hours"}
+_SCOPE = ("representation_transform", "summary_scope", "scope", "basis")
+_TIME = ("time_unit", "event_time_unit")
 
 
-def _tok(v):
-    return re.sub(r"[\s\-]+", "_", v.strip().casefold()) if isinstance(v, str) else ""
+def _mapping(value):
+    return value if isinstance(value, Mapping) else {}
 
 
-def _get(o, k):
-    if isinstance(o, Mapping):
-        return o.get(k)
-    return getattr(o, k, None) if isinstance(k, str) else None
+def _token(value):
+    text = value if isinstance(value, str) else ""
+    return re.sub(r"[\s-]+", "_", text.strip().casefold())
 
 
-def _bounds(w):
-    s, e = _get(w, "start_hours"), _get(w, "end_hours")
-    nums = type(s) in (int, float) and type(e) in (int, float)
-    return (float(s), float(e)) if nums and math.isfinite(e - s) and s < e else None
+def _bounds(window):
+    window = _mapping(window)
+    start, end = window.get("start_hours"), window.get("end_hours")
+    if {type(start), type(end)} <= {int, float} and -inf < start < end < inf:
+        return start, end
+    return None
 
 
-def _bad_unit(m, uk):
-    if not isinstance(m, Mapping):
-        return False
-    b = m.get("basis")
-    bad_b = b is not None and not _BASIS.fullmatch(_tok(b))
-    return bad_b or any(m.get(k) is not None and _tok(m[k]) not in _HOUR for k in uk)
+def _signature(row):
+    return row.get("key"), row.get("action"), _bounds(row.get("window"))
 
 
-def _err(code, cid=""):
-    loc = "receipts/analysis_calls.json#/criteria" + (f"/{cid}" if cid != "" else "")
-    return _finding(code, code.replace("_", " "), "Use bounded hours.", loc)
+def _issue(reason, index=""):
+    code = f"cohort_{reason}"
+    pointer = f"receipts/analysis_calls.json#/criteria{index}"
+    return _finding(code, code.replace("_", " "), "Use bounded hours.", pointer)
 
 
-def cohort_window_issues(build, rules=None, ctx=None, *, protocol=None):
-    if not isinstance(build, Mapping):
+def _predicate_issues(row, source, column, time_cols, bounds):
+    window = row.get("window")
+    sources = (row.get("source_window"), row.get("column_window"), source.get("window"))
+    applied = [item for item in sources if item is not None]
+    windows = (window, *applied, source.get("timing"))
+    metadata = [_mapping(item) for item in windows]
+    labels = [meta.get(k) for meta in (row, source, *metadata) for k in _SCOPE]
+    whole_stay = window is None or row.get("whole_stay") is True
+    if whole_stay or any(_STAY.search(_token(v)) for v in (column, *labels, *windows)):
+        yield "whole_stay_substitution"
+    elif bounds is None or any(_bounds(w) != bounds for w in applied):
+        yield "predicate_window_mismatch"
+    units = [meta.get(k) for meta in (row, source) for k in _TIME]
+    event = row.get("event_time_column") or column
+    if isinstance(event, str):
+        units.append(time_cols.get(event))
+    for meta in metadata:
+        basis = meta.get("basis")
+        if basis is not None and not _BASIS.fullmatch(_token(basis)):
+            units.append(basis)
+        units.extend(meta.get(k) for k in (*_TIME, "unit", "units"))
+    if any(unit is not None and _token(unit) not in _HOURS for unit in units):
+        yield "predicate_non_hour_unit"
+
+
+def cohort_window_issues(build, rules, protocol):
+    context = _mapping(build.get("population_context"))
+    raw = rules.get("criteria", _mapping(context.get("population")).get("criteria"))
+    criteria = list(raw.values()) if isinstance(raw, Mapping) else raw
+    mismatch = "predicate_window_mismatch"
+    if criteria is not None and not isinstance(criteria, list):
+        yield _issue(mismatch)
         return
-    defs = [d for d in (build.get("definitions") or ()) if isinstance(d, Mapping)]
-    if not isinstance(rules, Mapping):
-        rs = (d.get("population_rules") for d in (build, *defs))
-        rules = next((r for r in rs if isinstance(r, Mapping)), {})
-    if protocol is None and ctx is not None:
-        p = build.get("path")
-        protocol = latest_protocol(ctx, path=p if isinstance(p, str) else None)
-    by_key = {d["key"]: d for d in defs if isinstance(d.get("key"), str)}
-    tcols, raw = _get(rules.get("landmark"), "time_columns"), rules.get("criteria")
-    if raw is not None and not isinstance(raw, (Mapping, list)):
-        yield _err("cohort_predicate_window_mismatch")
-        return
-    bsig, wslots = Counter(), Counter()
-    for cid, c in raw.items() if isinstance(raw, Mapping) else enumerate(raw or (), 1):
-        if not isinstance(c, Mapping):
-            yield _err("cohort_predicate_window_mismatch", cid)
+    defs = {}
+    for definition in build.get("definitions") or ():
+        if isinstance(key := _mapping(definition).get("key"), str):
+            defs[key] = definition
+    time_cols = _mapping(_mapping(rules.get("landmark")).get("time_columns"))
+    actual = []
+    for i, criterion in enumerate(criteria or (), 1):
+        row = _mapping(criterion)
+        key, action, bounds = _signature(row)
+        if not _token(key) or action not in ("include", "exclude"):
+            yield _issue(mismatch, f"/{i}")
             continue
-        win, col = c.get("window"), c.get("source_column") or c.get("column")
-        row = by_key.get(col) if isinstance(col, str) else None
-        sw, rw = c.get("source_window") or c.get("column_window"), _get(row, "window")
-        ws = (win, c, sw, rw)
-        vals = {_tok(x) for x in ws} | {_tok(_get(x, k)) for x in ws for k in _WKS}
-        hit = c.get("whole_stay") is True or win is None or _WCOL.search(_tok(col))
-        if hit or (_WHOLE & vals):
-            wslots[(c.get("key"), c.get("action"))] += 1
-            yield _err("cohort_whole_stay_substitution", cid)
-        elif (req := _bounds(win)) is None:
-            yield _err("cohort_predicate_window_mismatch", cid)
-        else:
-            bsig[(c.get("key"), c.get("action"), req)] += 1
-            if any(_bounds(x) != req for x in (sw, rw) if x is not None):
-                yield _err("cohort_predicate_window_mismatch", cid)
-        ck = c.get("event_time_column") or col
-        ps = [(c, _TK), (win, _WK), (row, _TK), (_get(row, "timing"), _WK), (rw, _WK)]
-        if isinstance(ck, str):
-            ps.append((tcols, (ck,)))
-        if any(_bad_unit(m, k) for m, k in ps):
-            yield _err("cohort_predicate_non_hour_unit", cid)
-    pc, psig = _get(_get(protocol, "population"), "criteria"), Counter()
-    for c in pc if protocol is not None and isinstance(pc, (list, tuple)) else ():
-        slot = (_get(c, "key"), _get(c, "action"))
-        if wslots[slot] > 0:
-            wslots[slot] -= 1
-        elif (b := _bounds(_get(c, "window"))) is not None:
-            psig[(*slot, b)] += 1
-    if protocol is not None and psig != bsig:
-        yield _err("cohort_predicate_window_mismatch")
+        actual.append((key, action, bounds))
+        column = row.get("source_column") or row.get("column")
+        source = defs.get(column, {}) if isinstance(column, str) else {}
+        for reason in _predicate_issues(row, source, column, time_cols, bounds):
+            yield _issue(reason, f"/{i}")
+    if protocol and actual != [
+        _signature(c.model_dump()) for c in protocol.population.criteria
+    ]:
+        yield _issue(mismatch)

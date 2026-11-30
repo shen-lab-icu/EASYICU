@@ -8,11 +8,13 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from easyicu.pi_engine import builder_definitions as bdef, tools_data
+from test_g4bb1_population_context import build as build_population
+from test_g4bb1_population_context import criterion
+
+from easyicu.pi_engine import tools_data
 from easyicu.pi_engine import discovery_safeguards as discovery
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded, read_builder_definitions
-from easyicu.pi_engine.validators_cohort_window import cohort_window_issues
 from easyicu.research_agent.trajectory import contract, panel
 from easyicu.table import ICUTable
 
@@ -26,6 +28,7 @@ _C_W = "cohort_whole_stay_substitution"
 _C_M = "cohort_predicate_window_mismatch"
 _C_U = "cohort_predicate_non_hour_unit"
 _LM_DAYS = {"hours": 24, "time_columns": {"los_icu": "days"}}
+pytest_plugins = ["test_g4bb1_population_context"]
 
 
 @pytest.fixture
@@ -71,7 +74,7 @@ def _crit(win=_W0_24, **extra):
     return {"key": "sep3", "action": "include", "window": win, **extra}
 
 
-def _record_and_write(ctx, build):
+def _record(ctx):
     est = dict(id="p", label="HR", measure="HR", method="cox", estimate=1.1)
     est |= dict(ci_low=0.9, ci_high=1.3, n=40, events=20)
     defs = [{"role": "exposure", "key": "hr"}, {"role": "outcome", "key": "icu_death"}]
@@ -79,6 +82,9 @@ def _record_and_write(ctx, build):
         question="Syn study.", database="miiv", definitions=defs, estimates=[est]
     )
     assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
+
+
+def _write(ctx, build):
     path = ctx.workspace / "receipts" / "analysis_calls.json"
     path.parent.mkdir(exist_ok=True)
     path.write_text(json.dumps({"builder_definitions": [build], "analyses": []}))
@@ -122,6 +128,9 @@ _BAD_CASES = [
     (_crit({**_W0_24, "basis": "minutes_from_icu_admission"}), None, None, _C_U),
     (_crit({**_W0_24, "unit": ""}), None, None, _C_U),
     (_crit(event_time_column="los_icu"), None, _LM_DAYS, _C_U),
+    (_crit({**_W0_24, "start_hours": True}), None, None, _C_M),
+    (_crit({"start_hours": 0}), None, None, _C_M),
+    (_crit() | {"key": " "}, None, None, _C_M),
 ]
 
 
@@ -133,66 +142,70 @@ def test_x168_rejects_bad_predicates(ctx, monkeypatch, crit, extra_def, lm, expe
     defs = [{"key": "population", "population_rules": rules}, _col("hr", 0, 24)]
     if extra_def:
         defs.append(extra_def)
-    _record_and_write(ctx, {"path": _TABLE, "definitions": defs})
+    _record(ctx)
+    _write(ctx, {"path": _TABLE, "definitions": defs})
     assert _timing_codes(ctx).get(expected) == "error"
 
 
-def test_x168_accepts_valid_and_handles_corrupt(ctx, monkeypatch):
+def test_x168_accepts_valid_legacy_metadata(ctx, monkeypatch):
     pop = {"criteria": [{**_crit(), "missing_policy": "exclude"}]}
     _freeze(ctx, monkeypatch, "xwin_ok", pop=pop)
-    win = {**_W0_24, "basis": "hours_from_icu_admission", "unit": "hours"}
+    win = {**_W0_24, "basis": "hours from ICU admission", "unit": " Hours "}
     defs = [
-        {"key": "population", "population_rules": {"criteria": {"c1": _crit(win)}}},
+        {
+            "key": "population",
+            "population_rules": {"criteria": {"c1": _crit(win, source_column="hr")}},
+        },
         {"key": "hr", "units": "bpm", "window": _W0_24},
     ]
-    _record_and_write(ctx, {"path": _TABLE, "definitions": defs})
+    _record(ctx)
+    _write(ctx, {"path": _TABLE, "definitions": defs})
     assert not (_timing_codes(ctx).keys() & {_C_W, _C_M, _C_U})
-    assert list(cohort_window_issues(None)) == []
-    bad = {
-        "definitions": [{"key": "population", "population_rules": {"criteria": "bad"}}]
-    }
-    assert [f["code"] for f in cohort_window_issues(bad)] == [_C_M]
-    bw = {"start_hours": True, "end_hours": 24}
-    b_build = {
-        "definitions": [
-            {"key": "population", "population_rules": {"criteria": [_crit(bw)]}}
-        ]
-    }
-    assert [f["code"] for f in cohort_window_issues(b_build)] == [_C_M]
 
 
-def _classify(ctx, idea, digest):
-    receipts = discovery._events(ctx, discovery._BINDINGS)
-    spec, saved, frozen = discovery._registered_spec(ctx, idea, receipts)
-    tool, args = spec.method.tool, spec.method.arguments
-    return discovery._classify(ctx, tool, args, digest, spec, saved, frozen, receipts)
+def test_x168_checks_the_native_population_receipt(synthetic, monkeypatch):
+    ctx = synthetic
+    load = tools_data._load_column
+
+    def load_balanced(column, *args, **kwargs):
+        frame, metadata = load(column, *args, **kwargs)
+        if column.key == "age":
+            frame["age"] = frame.index % 2 == 0
+        return frame, metadata
+
+    monkeypatch.setattr(tools_data, "_load_column", load_balanced)
+    criteria = [criterion("sep3", "include", 6), criterion("rrt", "exclude", 6)]
+    _freeze(ctx, monkeypatch, "native", pop={"criteria": criteria})
+    _record(ctx)
+    for end in (6, 3):
+        assert build_population(ctx, name="panel", end=end)["status"] == "ok"
+        assert _C_M not in _timing_codes(ctx)
+        model = {"strategy": "prevalence", "variables": [{"column": "age"}]}
+        args = {"table_path": _TABLE, "model": model}
+        result = dispatch_recorded("pe_methods_describe", args, ctx)
+        assert result["status"] == "ok", result.get("error_code")
+        assert (_timing_codes(ctx).get(_C_M) == "error") is (end == 3)
 
 
-def test_x171_classify_repeated_hr_outcome(ctx, monkeypatch):
+@pytest.mark.parametrize("peek", [None, "outcome", "covariate"])
+def test_x171_classifies_outcome_reads_by_window(ctx, monkeypatch, peek):
     out, cov = _col("hr", 24, 48), _col("hr", 0, 24)
-    full = {"name": "panel", "concepts": [_col("sex"), out, cov]}
-    digest = _freeze(ctx, monkeypatch, "hr_post", outcome=out, covs=[cov])
-    discovery.observe("pe_data_build_table", full, ctx, lambda *_: {"status": "ok"})
-    assert _classify(ctx, "hr_post", digest) == ("frozen", [], "after_freeze")
-    peek = {"name": "peek", "concepts": [_col("sex"), out]}
-    discovery.observe("pe_data_build_table", peek, ctx, lambda *_: {"status": "ok"})
-    d2 = _freeze(ctx, monkeypatch, "hr_peek", outcome=out, covs=[cov])
-    discovery.observe("pe_data_build_table", full, ctx, lambda *_: {"status": "ok"})
-    assert _classify(ctx, "hr_peek", d2) == (
-        "deviation",
-        ["outcome_read_order"],
-        "before_freeze",
-    )
-
-
-def test_x171_classify_ignores_pre_freeze_covariate_window(ctx, monkeypatch):
-    out, cov = _col("hr", 24, 48), _col("hr", 0, 24)
-    base = {"name": "base", "concepts": [_col("sex"), cov]}
-    discovery.observe("pe_data_build_table", base, ctx, lambda *_: {"status": "ok"})
-    digest = _freeze(ctx, monkeypatch, "hr_cov", outcome=out, covs=[cov])
-    full = {"name": "panel", "concepts": [_col("sex"), out, cov]}
-    discovery.observe("pe_data_build_table", full, ctx, lambda *_: {"status": "ok"})
-    assert _classify(ctx, "hr_cov", digest) == ("frozen", [], "after_freeze")
+    monkeypatch.setattr(discovery, "_registered_keys", lambda: {"sex", "hr"})
+    if peek:
+        early = out if peek == "outcome" else cov
+        args = {"name": "peek", "concepts": [_col("sex"), early]}
+        assert dispatch_recorded("pe_data_build_table", args, ctx)["status"] == "ok"
+    digest = _freeze(ctx, monkeypatch, "hr_protocol", outcome=out, covs=[cov])
+    args = {"name": "panel", "concepts": [_col("sex"), out, cov]}
+    assert dispatch_recorded("pe_data_build_table", args, ctx)["status"] == "ok"
+    model = _MODEL | {"variables": [{"column": "hr"}]}
+    args = dict(table_path=_TABLE, model=model, idea_id="hr_protocol", spec_hash=digest)
+    dispatch_recorded("pe_methods_describe", args, ctx)
+    (attempt,) = discovery._ledger(ctx).values()
+    early = peek == "outcome"
+    assert attempt.status == ("deviation" if early else "frozen")
+    assert attempt.changed_fields == (["outcome_read_order"] if early else [])
+    assert attempt.outcome_read_order == ("before_freeze" if early else "after_freeze")
 
 
 def test_x171_rule_elements_preserves_window_concept_key(ctx):
@@ -203,8 +216,6 @@ def test_x171_rule_elements_preserves_window_concept_key(ctx):
         assert entry["key"] == name and entry["window"]["concept_key"] == "hr"
         copied = entry["rule_elements"]["window"]["value"]
         assert copied["concept_key"] == "hr" and copied is not entry["window"]
-    direct = bdef._rule_elements(recs[0], {}, None, {}, ())
-    assert direct["window"]["value"]["concept_key"] == "hr"
     one_args = {"name": "one", "concepts": [_col("hr", 0, 24)]}
     single = dispatch_recorded("pe_data_build_table", one_args, ctx)
     assert single["status"] == "ok"

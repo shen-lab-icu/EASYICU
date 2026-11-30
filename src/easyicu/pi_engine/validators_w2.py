@@ -275,25 +275,25 @@ def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_F
 def _timing_records(ctx: ToolContext):
     from .discovery_safeguards import latest_protocol
 
-    protocol = latest_protocol(ctx)
     calls = read_analysis(ctx).get("analyses", ())
     args = [c.get("effective_arguments") or c.get("arguments", {}) for c in calls]
-    paths = (a.get("table_path") for a in reversed(args))
-    target = protocol.method.arguments.get("table_path") if protocol else None
-    path = next(filter(None, paths), target)
-    builds = read_builder_definitions(ctx)
+    pairs = list(zip(calls, args))
+    with_table = ((c, a) for c, a in reversed(pairs) if a.get("table_path"))
+    call, active = next(with_table, ({}, {}))
+    path = active.get("table_path")
+    protocol = latest_protocol(ctx, path=path, call=call)
+    path = protocol.method.arguments["table_path"] if protocol else path
+    builds = read_builder_definitions(ctx)[:call.get("builder_definition_count")]
     build = next((b for b in reversed(builds) if path in (None, b.get("path"))), {})
-    build = build or (builds[-1] if builds else {})
     rows = [build, *build.get("definitions", ())]
     rules = next(filter(None, (d.get("population_rules") for d in rows)), {})
-    index = protocol.index_time if protocol else None
-    planned_hours = index.landmark_hours if index else None
-    hours = (rules.get("landmark") or {}).get("hours") if build else planned_hours
-    return index, build, rules, zip(calls, args), hours
+    hours = (rules.get("landmark") or {}).get("hours")
+    return protocol, build, rules, pairs, hours
 
 
 def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolContext):
-    index, build, rules, args, hours = _timing_records(ctx)
+    protocol, build, rules, args, hours = _timing_records(ctx)
+    index = protocol.index_time if protocol else None
     risk_set = "landmark" if hours is not None else "admission"
     loc = "receipts/analysis_calls.json"
     issue = partial(_finding, fix_hint="Align T0.", location=loc, severity="warning")
@@ -316,7 +316,7 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
             break
     from .validators_cohort_window import cohort_window_issues
 
-    yield from cohort_window_issues(build, rules, ctx)
+    yield from cohort_window_issues(build, rules, protocol)
     cutoff = hours or 0
     criteria = (rules.get("criteria") or {}).values()
     ends = [(c.get("window") or {}).get("end_hours", 0) for c in criteria]
