@@ -9,8 +9,9 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.guard import guard_output
+from easyicu.pi_engine.guard import guard_figure_file, guard_output
 from easyicu.pi_engine.methods_ext.m_q_association import METHODS
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 
 METHOD = {method["key"]: method for method in METHODS}
 SCOPE = [
@@ -133,7 +134,8 @@ def ctx(tmp_path, frame):
 
 def run(case, ctx, **overrides):
     key, spec = PARITY[case]
-    return METHOD[key]["run"](ctx, {**COMMON, **spec, **overrides})
+    result = METHOD[key]["run"](ctx, {**COMMON, **spec, **overrides})
+    return result.model_dump(mode="json", exclude_none=True)
 
 
 def guarded(case, ctx, **overrides):
@@ -184,18 +186,17 @@ def test_legacy_parity_and_linked_case_counts(ctx):
             ]
         if case in {"ordinal", "free", "interaction"}:
             assert len(payload["files"]) == 1
-            assert (
-                (ctx.workspace / payload["files"][0])
-                .read_bytes()
-                .startswith(b"\x89PNG\r\n\x1a\n")
-            )
+            figure = ctx.workspace / payload["files"][0]
+            assert figure.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+            assert guard_figure_file(figure)[1] == "passed"
     assert len(links) == 1
 
 
 @pytest.mark.parametrize("method", METHODS, ids=lambda method: method["key"])
 @pytest.mark.parametrize("params", [None, {}, {"table_path": " "}])
 def test_malformed_params_are_guard_safe(ctx, method, params):
-    result, verdict = guard_output(method["run"](ctx, params), ctx)
+    payload = method["run"](ctx, params).model_dump(mode="json", exclude_none=True)
+    result, verdict = guard_output(payload, ctx)
     assert (result["status"], result["error_code"], verdict) == (
         "error",
         "pe_invalid_arguments",
@@ -223,7 +224,8 @@ def test_sparse_data_is_suppressed_before_model_or_artifact(
     else:
         frame.loc[frame.index[4:], column] = replacement
     frame.to_parquet(ctx.workspace / COMMON["table_path"], index=False)
-    result = guarded(case, ctx)
+    free_score = {"death_score": 0} if case == "free" else {}
+    result = guarded(case, ctx, **free_score)
     assert result["error_code"] == "small_cell"
     assert result["data"] == {} and result["files"] == []
     assert not (ctx.workspace / "figures").exists()
@@ -322,3 +324,19 @@ def test_storage_errors_do_not_expose_rows(ctx, frame, kind):
         os.mkfifo(path)
     code = "small_cell" if kind == "empty" else "association_not_estimable"
     assert guarded("ladder", ctx)["error_code"] == code
+
+
+def test_recorded_extension_dispatch_uses_the_linked_cohort(ctx):
+    case = "interaction"
+    key, spec = PARITY[case]
+    (ctx.workspace / "receipts").mkdir()
+    arguments = {"method": key, "params": {**COMMON, **spec}}
+    result = dispatch_recorded("pe_methods_ext", arguments, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    direct = guarded(case, ctx)["data"]
+    assert result["data"]["cohort"] == direct["cohort"]
+    assert effects(result["data"]) == effects(direct)
+    journal = read_analysis(ctx)
+    (receipt,) = journal["analyses"]
+    assert receipt["arguments"] == arguments
+    assert len(receipt["estimates"]) == len(direct["estimates"])

@@ -391,7 +391,7 @@ def _run(ctx, params, *, schema, execute):
             "association_not_estimable",
             "The declared association could not be estimated.",
         )
-    return result.model_dump(mode="json", exclude_none=True)
+    return result
 
 
 def _error(code, summary):
@@ -401,7 +401,7 @@ def _error(code, summary):
 def _method(key, schema, execute, summary):
     return dict(
         key=key,
-        hub_keys=(key,),
+        hub_keys=[key],
         params_model=schema,
         run=partial(_run, schema=schema, execute=execute),
         summary=summary,
