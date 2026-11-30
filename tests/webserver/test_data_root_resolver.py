@@ -18,7 +18,7 @@ from easyicu.runtime.data_root import (
     resolve_data_root,
 )
 from easyicu.runtime import data_root
-from easyicu.webserver import dataio, hosted, sources
+from easyicu.webserver import dataio, hosted, settings, sources
 from easyicu.webserver.app import app
 
 
@@ -89,6 +89,88 @@ def test_precedence_admitted_env_explicit_and_confirmed_settings(tmp_path):
     with pytest.raises(DataRootError) as bad_env:
         resolve_data_root(admitted=admitted, env={"EASYICU_DATA_PATH": str(tmp_path / "missing")})
     assert bad_env.value.code == "env_data_path_invalid"
+
+
+@pytest.mark.parametrize("route", ["/api/data/scan", "/api/jobs/convert", "/api/jobs/extract"])
+@pytest.mark.parametrize("invalid", [None, 4, True, [], {}, "", "   ", "valid\n", "\u0085valid"])
+def test_invalid_root_requests_are_rejected_before_work(route, invalid, tmp_path, monkeypatch):
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.chdir(tmp_path)
+    _make_synthetic_db(tmp_path / "None")
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid input reached data or job work")
+
+    for name in ("scan_path", "make_convert_runner", "make_export_runner"):
+        monkeypatch.setattr(dataio, name, unexpected)
+    monkeypatch.setattr(settings, "load_settings", unexpected)
+    client = TestClient(app)
+    fields = ("path",) if route == "/api/data/scan" else ("path", "database")
+    for field in fields:
+        response = client.post(route, json={"path": "valid", "database": "miiv", field: invalid})
+        assert response.status_code == 400
+        assert response.json()["detail"] == {"error": "invalid_data_root_request", "field": field}
+    assert client.post(route, content="null", headers={"Content-Type": "application/json"}).status_code == 400
+
+
+def test_live_scan_uses_configured_precedence(tmp_path, monkeypatch):
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    explicit, env, admitted, confirmed = [
+        _make_synthetic_db(tmp_path / name) for name in ("explicit", "environment", "saved", "settings")
+    ]
+    registry = tmp_path / "sources.json"
+    monkeypatch.setattr(sources, "_CONFIG_PATH", registry)
+    monkeypatch.setattr(settings, "_CONFIG_PATH", tmp_path / "settings.json")
+    settings.update_settings({"data_dir": str(confirmed), "data_dir_confirmed": True})
+    row = {"path": str(admitted), "database": "miiv"}
+    registry.write_text(json.dumps({"sources": [row, row]}))
+    monkeypatch.setenv("EASYICU_DATA_PATH", str(env))
+    client = TestClient(app)
+
+    def expect(path, body):
+        response = client.post("/api/data/scan", json=body)
+        assert response.status_code == 200
+        assert response.json()["ok"] is True
+        assert response.json()["path"] == str(path.resolve())
+
+    expect(explicit, {"path": f" {explicit} ", "source": None})
+    expect(env, {})
+    monkeypatch.delenv("EASYICU_DATA_PATH")
+    expect(admitted, {})
+    registry.write_text(json.dumps({"sources": [row], "removed_paths": [str(admitted)]}))
+    expect(confirmed, {})
+    registry.write_text('{"sources":')
+    expect(confirmed, {})
+    settings.update_settings({"data_dir_confirmed": False})
+    assert client.post("/api/data/scan", json={}).json()["error"] == "data_root_not_configured"
+
+
+@pytest.mark.parametrize("kind", ["convert", "extract"])
+def test_live_workers_use_resolved_database_directory(kind, tmp_path, monkeypatch):
+    from easyicu import synthetic_sources
+    from easyicu.io import data_converter
+
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.setattr(sources, "_CONFIG_PATH", tmp_path / "sources.json")
+    monkeypatch.setattr(settings, "_CONFIG_PATH", tmp_path / "settings.json")
+    root = tmp_path / "root"
+    selected = _make_synthetic_db(root / "mimiciv" / "3.1")
+    monkeypatch.setenv("EASYICU_DATA_PATH", str(root))
+    seen = []
+
+    class DestinationReached(Exception):
+        pass
+
+    def record(path=None, *, data_path=None, **kwargs):
+        seen.append(Path(data_path or path))
+        raise DestinationReached
+
+    monkeypatch.setattr(data_converter, "DataConverter", record)
+    monkeypatch.setattr(synthetic_sources, "verify_source", record)
+    factory = dataio.make_convert_runner if kind == "convert" else dataio.make_export_runner
+    with pytest.raises(DestinationReached):
+        factory("", "miiv")(None)
+    assert seen == [selected.resolve()]
 
 
 def test_historical_os_roots_for_macos_windows_and_xdg(tmp_path):

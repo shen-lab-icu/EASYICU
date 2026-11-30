@@ -11,7 +11,7 @@ import sys
 import threading
 from typing import Any, Dict, Optional
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 from fastapi.responses import StreamingResponse
 
 from easyicu.concept.minute_resolution import SubhourSelectionError
@@ -175,29 +175,25 @@ def submit_job(kind: str, runner: Any):
 
 
 @submission_router.post("/api/jobs/convert")
-def jobs_convert(body: Dict[str, Any]) -> dict:
+def jobs_convert(body: Any = Body(None)) -> dict:
     """Start a raw->Parquet conversion as a background job. Returns ``{job_id}``;
     progress streams from ``/api/jobs/{id}/events``."""
-    path = str(body.get("path", ""))
-    database = str(body.get("database") or "")
-    if not path or not database:
-        raise HTTPException(status_code=400, detail="path and database are required")
+    path = dataio.root_request_text(body, "path")
+    database = dataio.root_request_text(body, "database")
     job = submit_job("convert", dataio.make_convert_runner(path, database))
     return {"job_id": job.id, "kind": job.kind, "status": job.status}
 
 
 @submission_router.post("/api/jobs/extract")
-def jobs_extract(body: Dict[str, Any]) -> dict:
+def jobs_extract(body: Any = Body(None)) -> dict:
     return submit_extraction(body)
 
 
 def submit_extraction(body: Dict[str, Any], *, submit=None) -> dict:
     """Start a feature-module extraction/export as a background job. Returns
     ``{job_id}``; progress streams from ``/api/jobs/{id}/events``."""
-    path = str(body.get("path", ""))
-    database = str(body.get("database") or "")
-    if not path or not database:
-        raise HTTPException(status_code=400, detail="path and database are required")
+    path = dataio.root_request_text(body, "path")
+    database = dataio.root_request_text(body, "database")
     settings = settings_store.load_settings()
     out_dir = body.get("out_dir") or (None if hosted.is_hosted() else settings.get("export_dir"))
     try:
