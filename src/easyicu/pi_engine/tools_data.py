@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 import json
 import logging
 from functools import cache
@@ -95,6 +95,7 @@ from easyicu.utils.time_units import (
     ICU_TIME_POST_DISCHARGE_HOURS,
     ICU_TIME_PRE_ADMISSION_HOURS,
 )
+from easyicu.webserver import hosted
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay, group_raw_stays
 
@@ -112,7 +113,7 @@ from . import review_checkpoint as review
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
-from .guard import NO_PATIENT_COUNT, _count, safe_text
+from .guard import NO_PATIENT_COUNT, _count, _reject_constant, _unique_pairs, safe_text
 from .receipts import read_analysis, update_failed_builds, write_cohort_flow
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
@@ -1762,6 +1763,56 @@ def _observation_audit(table, columns, semantics, pairs):
     return dict(observation_semantics_audit=audits, temporal_validity_audit=temporal)
 
 
+_LOCAL_BINDING = "confirmed_local_source.json"
+_SEALED = re.compile(
+    r"baseline_s2432|build[_-]?ref|eval_design_s2432|eval_registry|sealed[_-]?ref", re.I
+)
+
+
+def safe_local_source_path(source, excluded=()) -> Path | None:
+    raw = Path(source) if isinstance(source, (str, Path)) and source else Path()
+    if "\x00" in str(raw) or not raw.is_absolute() or ".." in raw.parts:
+        return None
+    norm = Path(os.path.normpath("/" + raw.as_posix().lstrip("/")))
+    fallback = Path.home() / "easyicu_dev9/baseline_s2432"
+    base = Path(os.environ.get("PI_ENGINE_BASELINE_ROOT") or fallback).expanduser()
+    if norm == norm.parent or not base.is_absolute() or _SEALED.search(str(norm)):
+        return None
+    with suppress(OSError, ValueError, RuntimeError):
+        roots = [base, Path(os.path.realpath(base.parent)) / base.name]
+        roots += [Path(d).resolve(strict=False) for d in excluded if d]
+        if not any(norm.is_relative_to(r) or r.is_relative_to(norm) for r in roots):
+            SecureDirectory(norm).close()
+            return norm
+    return None
+
+
+def local_source_binding(ctx: ToolContext, *, write: bool = False) -> bool:
+    from .tools_results import _open_artifact
+
+    if not ctx.private_dir or hosted.is_hosted() or ctx.source.get("binding"):
+        return False
+    with suppress(KeyError, TypeError, ValueError, OSError, RuntimeError):
+        excl = (ctx.workspace, ctx.private_dir)
+        if not (safe := safe_local_source_path(ctx.source["path"], excl)):
+            return False
+        roots = (ctx.workspace.resolve(), ctx.private_dir.resolve(), safe)
+        scope = [ctx.session_id, ctx.run_id, _profile(ctx).schema_database, *roots]
+        expected = {"scope": canonical_sha256([str(item) for item in scope])}
+        if write:
+            with AnchoredDirectory.open(ctx.private_dir) as d:
+                d.replace_bytes(_LOCAL_BINDING, json.dumps(expected).encode())
+            return True
+        with _open_artifact(ctx.private_dir, _LOCAL_BINDING) as h:
+            st, mode = os.fstat(h.fileno()), stat.S_IFREG | 0o600
+            if os.name == "posix" and (st.st_mode != mode or st.st_uid != os.getuid()):
+                return False
+            raw = h.read(257)
+        opts = {"object_pairs_hook": _unique_pairs, "parse_constant": _reject_constant}
+        return len(raw) <= 256 and json.loads(raw, **opts) == expected
+    return False
+
+
 def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
@@ -1881,9 +1932,10 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                 "registry_entry_sha256"
             ] != canonical_sha256(entry.model_dump()):
                 raise ValueError
-        elif (
-            demo := verified_public_demo_raw(source)
-        ) is None or demo.database != database:
+        elif (demo := verified_public_demo_raw(source)) is not None:
+            if demo.database != database:
+                raise ValueError
+        elif not local_source_binding(ctx):
             raise ValueError
     except (KeyError, TypeError, ValueError, OSError):
         return _error("A verified, bound analysis source is required.")

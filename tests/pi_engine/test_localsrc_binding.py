@@ -1,0 +1,147 @@
+"""X191: confirmed local source binding vs hosted, unconfirmed, and sealed refusals."""
+
+import json
+import os
+import tomllib
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+
+from easyicu.pi_engine import tools_data
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.webserver import study_contexts
+from easyicu.webserver.pi_copilot import contracts as pc, service as pc_svc, tools as pc_tools
+from tests.pi_engine.test_c204_snapshot_registry import _observe_io
+from tests.pi_engine.test_reproducible_project import _source
+
+BUILD = {"name": "j6", "population": {"adult": True}, "concepts": [{"key": "age"}, {"key": "sex"}]}
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    repo = Path(__file__).resolve().parents[2]
+    ver = tomllib.loads((repo / "pyproject.toml").read_text())["project"]["version"]
+    (info := tmp_path / "ed" / f"easyicu-{ver}.dist-info").mkdir(parents=True)
+    (info / "METADATA").write_text(f"Name: easyicu\nVersion: {ver}\n")
+    (info / "direct_url.json").write_text(json.dumps({"url": repo.as_uri(), "dir_info": {"editable": True}}))
+    monkeypatch.syspath_prepend(str(tmp_path / "ed"))
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
+    _source(src := tmp_path / "local_miiv")
+    svc = pc_svc.PiCopilotService(store_path=tmp_path / "home/copilot.json")
+    try:
+        yield tmp_path, src, svc
+    finally:
+        svc.close()
+
+
+def _run(svc, src, *, db="miiv", auth="confirmed", rid="r1", override=None):
+    if override is not None:
+        svc = SimpleNamespace(workspace_root=svc.workspace_root, _bound_study_context=lambda _: {"data_source": override})
+        cid, rev = "ctx", 1
+    else:
+        doc = study_contexts.upsert_context({"title": rid, "data_source": {"path": str(src), "database": db}})
+        svc.project_store.bind(rid, doc["id"])
+        cid, rev = doc["id"], doc["revision"]
+    rec = pc.PiSessionRecord(
+        session_id=f"s_{rid}", project_id=rid, agent_mode="research",
+        binding=pc.AuthorityBinding(study_context_id=cid, study_revision=rev),
+        data_source_authorization=pc.PiSessionDataSourceAuthorization(status=auth),
+    )
+    receipt = pc_svc.PiCopilotService._start_engine_run(svc, rec, rid, EngineConfig(engine="pi"), {})
+    tctx = pc.ToolExecutionContext(session=rec, data_handling="user_accepted_external")
+    tctx.pi_engine_receipt = receipt
+    return receipt, tctx
+
+
+def test_j6_confirmed_local_mimic_build_analyze_export_zip(env):
+    tmp_path, src, svc = env
+    receipt, tctx = _run(svc, src, db="MIMIC-IV", rid="j6")
+    built = pc_tools.execute_tool("pe_data_build_table", BUILD, tctx)
+    assert built["status"] == "ok" and built["data"]["n_rows"] == 40 and "135792468" not in json.dumps(built)
+    model = {"group_by": "sex", "group_levels": ["Female", "Male"], "variables": [{"column": "age"}]}
+    desc = pc_tools.execute_tool("pe_methods_describe", {"table_path": "tables/j6.parquet", "model": model}, tctx)
+    assert desc["status"] == "ok" and "<10" in json.dumps(desc)
+    tables = [t for t in desc["data"]["tables"] if t["id"] == "table_one"]
+    assert pc_tools.execute_tool("pe_results_record", {"question": "J6", "database": "miiv", "tables": tables}, tctx)["status"] == "ok"
+    for name, body in (("manuscript.md", "Synthetic."), ("manuscript.pdf", "%PDF-1.4\n%%EOF\n"), ("references.bib", "")):
+        (receipt.run.workspace / "manuscript" / name).write_text(body)
+    exp = pc_tools.execute_tool("pe_export_package", {}, tctx)
+    assert exp["status"] == "ok" and "results/reproducible_project.zip" in exp["files"]
+    with ZipFile(receipt.run.workspace / "results/reproducible_project.zip") as zf:
+        assert {"receipt.json", "analysis/recipe.json"} <= set(zf.namelist())
+    (exp_dir := tmp_path / "export").mkdir()
+    (exp_dir / "_manifest.json").write_text(json.dumps({"database": "miiv", "data_path": str(src)}))
+    assert pc_tools.execute_tool("pe_data_build_table", BUILD, _run(svc, exp_dir, rid="j6_exp")[1])["status"] == "ok"
+
+
+def test_hosted_mode_refuses_confirmed_local_source(env, monkeypatch):
+    tmp_path, src, svc = env
+    monkeypatch.setenv("EASYICU_HOSTED", "1")
+    monkeypatch.setenv("EASYICU_DATA_ROOTS", str(tmp_path))
+    r1, t1 = _run(svc, src, rid="hosted1")
+    assert not (r1.run.private_dir / tools_data._LOCAL_BINDING).exists()
+    assert pc_tools.execute_tool("pe_data_build_table", BUILD, t1)["status"] == "error"
+    monkeypatch.delenv("EASYICU_HOSTED")
+    _, t2 = _run(svc, src, rid="hosted2")
+    monkeypatch.setenv("EASYICU_HOSTED", "1")
+    assert pc_tools.execute_tool("pe_data_build_table", BUILD, t2)["status"] == "error"
+
+
+@pytest.mark.parametrize("case", ["unconfirmed", "direct", "mode", "symlink", "hardlink", "fifo", "dup", "nan", "wrong_run", "demo_mismatch"])
+def test_unconfirmed_and_tampered_local_sources_refused(env, monkeypatch, case):
+    tmp_path, src, svc = env
+    if case == "unconfirmed":
+        assert pc_tools.execute_tool("pe_data_build_table", BUILD, _run(svc, src, auth="pending", rid="unconf")[1])["error_code"] == "pi_session_data_source_confirmation_required"
+        return
+    if case == "direct":
+        ctx = ToolContext("s", "r", tmp_path / "w", {"path": str(src), "database": "miiv", "format": "auto"}, EngineConfig(engine="pi"), tmp_path / "g")
+        assert dispatch_recorded("pe_data_build_table", BUILD, ctx)["status"] == "error"
+        return
+    receipt, tctx = _run(svc, src, rid=f"t_{case}")
+    bf = receipt.run.private_dir / tools_data._LOCAL_BINDING
+    if case == "mode":
+        bf.chmod(0o644)
+    elif case == "symlink":
+        (tgt := tmp_path / "sym.json").write_bytes(bf.read_bytes())
+        bf.unlink()
+        bf.symlink_to(tgt)
+    elif case == "hardlink":
+        os.link(bf, tmp_path / "hl.json")
+    elif case == "fifo":
+        bf.unlink()
+        os.mkfifo(bf)
+    elif case in {"dup", "nan"}:
+        bf.write_text('{"scope":"a","scope":"b"}' if case == "dup" else '{"scope":NaN}')
+    elif case == "wrong_run":
+        bf.write_bytes((_run(svc, src, rid="other")[0].run.private_dir / tools_data._LOCAL_BINDING).read_bytes())
+    elif case == "demo_mismatch":
+        monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _p: SimpleNamespace(database="eicu_demo"))
+    res = pc_tools.execute_tool("pe_data_build_table", BUILD, tctx)
+    assert res["status"] == "error" and res["files"] == []
+
+
+@pytest.mark.parametrize("case", ["evaluator", "sealed_ref", "build_ref", "baseline", "baseline_parent", "sealed_symlink", "manifest_sealed", "overlap", "relative", "dotdot", "nul"])
+def test_sealed_and_unsafe_paths_refused_without_touching_baseline(env, monkeypatch, case):
+    tmp_path, src, svc = env
+    (sealed := (base := tmp_path / "baseline") / "sealed_ref_x").mkdir(parents=True)
+    if case == "evaluator":
+        with pytest.raises(pc.PiCopilotError, match="unavailable"):
+            _run(svc, src, rid="ev", override={"binding": "evaluator_snapshot", "path": str(src), "database": "miiv"})
+        return
+    if case == "sealed_symlink":
+        (target := tmp_path / "link").symlink_to(sealed, target_is_directory=True)
+    elif case == "manifest_sealed":
+        (target := tmp_path / "evil").mkdir()
+        (target / "_manifest.json").write_text(json.dumps({"database": "miiv", "data_path": str(sealed)}))
+    else:
+        target = {"sealed_ref": sealed, "build_ref": base / "build_ref_y", "baseline": base, "baseline_parent": base.parent, "overlap": svc.workspace_root, "relative": "local_miiv", "dotdot": str(src / ".." / src.name), "nul": str(src) + "\x00"}[case]
+    with monkeypatch.context() as patch:
+        accessed = _observe_io(patch)
+        receipt, _ = _run(svc, src, rid=f"s_{case}", override={"path": str(target), "database": "miiv"})
+        res = dispatch_recorded("pe_data_build_table", BUILD, receipt.run)
+        assert res["status"] == "error" and res["files"] == [] and not any(p.is_relative_to(base) for p in accessed)

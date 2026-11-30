@@ -35,6 +35,7 @@ from easyicu.pi_engine.receipts import (
     read_receipt,
 )
 from easyicu.pi_engine.sandbox import _scan_text
+from easyicu.pi_engine.tools_data import local_source_binding, safe_local_source_path
 from easyicu.pi_engine.tools_results import _open_artifact
 from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
 
@@ -1799,9 +1800,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "This data source is unavailable in Copilot.",
                 status_code=403,
             )
+        raw_path = bound.get("path") if isinstance(bound, Mapping) else ""
+        if safe := safe_local_source_path(raw_path):
+            for name in ("_manifest.json", "easyicu_export_manifest.json"):
+                with suppress(OSError, ValueError, AttributeError):
+                    with _open_artifact(safe, name) as handle:
+                        dp = json.loads(handle.read(4_194_304)).get("data_path")
+                    if isinstance(dp, str) and dp.strip():
+                        raw_path = dp.strip()
+                        break
         source = (
             {
-                "path": bound["path"],
+                "path": raw_path,
                 "database": bound["database"],
                 "format": bound.get("format") or "auto",
             }
@@ -1814,6 +1824,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             workspace.create_run(record.session_id, run_id, source, config, review_mode=review_mode, reopen=reopen),
             pi_engine_registry.all_tools(config),
         )
+        if source:
+            local_source_binding(run, write=True)
         return RunReceipt(
             run,
             model,
