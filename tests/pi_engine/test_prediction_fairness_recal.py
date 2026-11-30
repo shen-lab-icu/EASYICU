@@ -1,6 +1,7 @@
 """Synthetic public-dispatch coverage for prediction subgroup and recalibration options."""
 
 import json
+from itertools import permutations
 
 import numpy as np
 import pandas as pd
@@ -96,6 +97,42 @@ def test_single_small_cell_hides_one_complement(case):
     axes = [{"column": "group", "levels": [1, 2, 3]}]
     result = published(case, run((case[0], frame), subgroups=axes))["subgroups"]["axis_1"]
     assert [r["n"] for r in result.values()] == [None, 40, None]
+
+
+@pytest.fixture
+def singleton(case):
+    ctx, frame = case
+    labels = ("Alpha", "Bravo", "Synthetic singleton identifier")
+    frame = frame.iloc[:61].assign(
+        group=np.repeat(labels, [30, 30, 1]),
+        flag=np.repeat([1, 0, 1, 0, 1], [13, 17, 17, 13, 1]),
+    )
+    return ctx, frame, labels
+
+
+@pytest.mark.parametrize("unequal", [False, True])
+def test_same_complement_in_every_roster_order(singleton, unequal):
+    ctx, frame, labels = singleton
+    if unequal:
+        frame.loc[0, "group"] = labels[1]
+    visible = labels[0] if unequal else labels[1]
+    baseline = None
+    for roster in [*permutations(labels), (*labels, "Unused")]:
+        axis = {"column": "group", "levels": roster}
+        data = published((ctx, frame), run((ctx, frame), subgroups=[axis]))
+        cells = dict(zip(roster, data["subgroups"]["axis_1"].values(), strict=True))
+        assert {label for label, cell in cells.items() if cell["event_rate"] is not None} == {
+            visible
+        }
+        assert all(
+            all(value is None for value in cell.values())
+            for label, cell in cells.items()
+            if label != visible
+        )
+        disclosed = (data["performance"], cells[visible])
+        if baseline is None:
+            baseline = disclosed
+        assert disclosed == baseline
 
 
 def test_labels_use_declared_positions_without_egress(case):

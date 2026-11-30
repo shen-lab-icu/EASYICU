@@ -51,7 +51,7 @@ def _supported(rows, spec, ctx):
 
 
 def subgroup_performance(rows, axes, spec, metrics, ctx):
-    partitions = {}
+    partitions, labels = {}, {}
     for i, axis in enumerate(axes, 1):
         roster = {_key(v): j for j, v in enumerate(axis.levels, 1)}
         column = rows[axis.column]
@@ -59,15 +59,30 @@ def subgroup_performance(rows, axes, spec, metrics, ctx):
             raise ValueError("subgroup column must contain categories")
         codes = column.astype(object).map(lambda value: roster[_key(value)])
         partitions[f"axis_{i}"] = [codes.eq(j) for j in roster.values()]
+        labels[f"axis_{i}"] = [
+            (v is not None, isinstance(v, str), isinstance(v, bool), v)
+            for v in axis.levels
+        ]
     if len(axes) > 1:
         grid = [np.logical_and.reduce(masks) for masks in product(*partitions.values())]
         partitions = {"intersection": grid, **partitions}
+        axis_order = sorted(range(len(axes)), key=lambda i: axes[i].column)
+        labels["intersection"] = [
+            tuple(levels[i] for i in axis_order) for levels in product(*labels.values())
+        ]
     output, hide_margins = {}, False
     for name, masks in partitions.items():
         cells = [rows.loc[mask] for mask in masks]
         shown = [not hide_margins and _supported(cell, spec, ctx) for cell in cells]
-        if shown.count(False) == 1 and any(shown):
-            shown[shown.index(True)] = False
+        unsupported = [cell for cell, show in zip(cells, shown, strict=True) if not show]
+        if any(shown) and (
+            len(unsupported) == 1 or sum(not cell.empty for cell in unsupported) == 1
+        ):
+            complement = min(
+                (i for i, show in enumerate(shown) if show),
+                key=lambda i: (len(cells[i]), labels[name][i]),
+            )
+            shown[complement] = False
         partition = output[name] = {}
         for i, (cell, show) in enumerate(zip(cells, shown), 1):
             fit = pv.evaluate_binary_predictions(cell, spec).summary if show else None
