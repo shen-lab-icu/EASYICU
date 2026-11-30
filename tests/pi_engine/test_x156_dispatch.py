@@ -15,6 +15,7 @@ import test_x156r_sensitivity as sensitivity
 
 from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.guard import guard_output
+from easyicu.pi_engine.methods_ext._survival_table_binding import resolve_build_table
 from easyicu.pi_engine.receipts import (
     RunReceipt,
     dispatch_recorded,
@@ -176,6 +177,15 @@ def test_dispatch(method, fixture_name, options, request):
         "study_" + "z" * 43,
         "",
         None,
+        # Reviewer probe rvlb_x156hkfx4 (logs/name_probe.log): guard identifier vocabulary.
+        "caseid123",
+        "admissionid42",
+        "patientunitstayid7",
+        "uniquepid3",
+        "encounterid9",
+        "record_key5",
+        "ssn_5",
+        "batch_10023456",
     ],
 )
 def test_native_builder_refuses_unsafe_names(synthetic, name, monkeypatch):
@@ -219,7 +229,14 @@ def test_native_builder_refuses_unsafe_names(synthetic, name, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "name", ["x", "outpatient_staying_valid2", "study_" + "z" * 42]
+    "name",
+    [
+        "x",
+        "outpatient_staying_valid2",
+        "study_" + "z" * 42,
+        "case_mix2",
+        "admission_cohort",
+    ],
 )
 def test_native_builder_safe_names_resolve_by_key(reconciliation_inputs, name):
     ctx, params = reconciliation_inputs
@@ -232,3 +249,19 @@ def test_native_builder_safe_names_resolve_by_key(reconciliation_inputs, name):
     assert (result["status"], result["guard"]) == ("ok", "passed")
     assert result["data"]["time_to_event_reconciliation"]["table_path"] == key
     assert path not in json.dumps([result, read_analysis(ctx)["analyses"]])
+
+
+def test_prefix_journal_identifier_name_refuses_by_key(
+    reconciliation_inputs, monkeypatch
+):
+    ctx, params = reconciliation_inputs
+    monkeypatch.setattr(tools_data, "identifier_table_name", lambda name: False)
+    args = read_analysis(ctx)["tables"][survival.TABLE] | {"name": "caseid123"}
+    assert dispatch_recorded("pe_data_build_table", args, ctx)["status"] == "ok"
+    key = survival.build_table_key(
+        read_analysis(ctx)["tables"]["tables/caseid123.parquet"]
+    )
+    assert resolve_build_table(ctx, key) == ""
+    result = call(ctx, "event_time_reconciliation", params | {"table_path": key})
+    assert (result["status"], result["error_code"]) == ("error", "pe_invalid_arguments")
+    assert "caseid123" not in json.dumps(result)

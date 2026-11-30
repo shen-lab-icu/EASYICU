@@ -2,7 +2,6 @@
 
 import json
 import os
-import re
 import stat
 from pathlib import Path
 
@@ -15,7 +14,6 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from ..guard import (
     _identifier,
-    _normalize,
     _time_val,
     guard_output,
     safe_file_part,
@@ -24,12 +22,8 @@ from ..guard import (
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_methods import _check_risk_set, _minimum
 from ..tools_w6_common import Column, Level, Spec, TableParams, rounded
+from ..table_names import identifier_table_name
 from ._survival_table_binding import resolve_build_table
-
-_TABLE_ENTITY = re.compile(
-    r"(?:^|_)(?:patient|subject|(?:icu_?)?stay|hadm|person)(?:_|$)"
-)
-_LETTER_DIGIT_BOUNDARY = re.compile(r"(?<=[a-z])(?=[0-9])")
 
 
 class Reconciliation(Spec):
@@ -102,11 +96,6 @@ def execute(ctx, params, schema, handler):
     return result
 
 
-def _identifier_table_part(part):
-    normalized = _LETTER_DIGIT_BOUNDARY.sub("_", _normalize(part))
-    return _identifier(normalized) or _TABLE_ENTITY.search(normalized) is not None
-
-
 def read_survival_table(ctx, params, columns, *, risk_set=None):
     path = Path(resolve_build_table(ctx, params.table_path))
     if (
@@ -114,7 +103,7 @@ def read_survival_table(ctx, params, columns, *, risk_set=None):
         or path.parts[0] != "tables"
         or path.suffix != ".parquet"
         or not all(
-            safe_file_part(part) and not _identifier_table_part(part)
+            safe_file_part(part) and not identifier_table_name(part)
             for part in path.parts
         )
         or not safe_text(path.as_posix())

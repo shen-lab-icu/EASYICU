@@ -3,6 +3,7 @@
 from easyicu.research_agent.canonical_json import canonical_sha256
 
 from ..receipts import read_analysis
+from ..table_names import identifier_table_name
 from ..tools_data import BuildTableParams
 
 
@@ -19,7 +20,9 @@ def resolve_build_table(ctx, key):
             for path, build in read_analysis(ctx)["tables"].items()
             if build_table_key(build) == key
         ]
-        expected = f"tables/{BuildTableParams.model_validate(build).name}.parquet"
-        return path if path == expected else ""
+        name = BuildTableParams.model_validate(build).name
+        if identifier_table_name(name):
+            return ""
+        return path if path == f"tables/{name}.parquet" else ""
     except (AttributeError, KeyError, OSError, TypeError, ValueError):
         return ""

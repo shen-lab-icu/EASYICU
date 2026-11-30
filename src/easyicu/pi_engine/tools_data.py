@@ -114,6 +114,7 @@ from .errors import masked_cause as _masked_cause
 from .definition_variants import record_pinned_definitions, stated_definitions
 from .guard import NO_PATIENT_COUNT, _count
 from .guard import safe_text
+from .table_names import identifier_table_name
 from .receipts import write_cohort_flow
 from .receipts import read_analysis
 from .receipts import update_failed_builds
@@ -1766,10 +1767,7 @@ def _observation_audit(table, columns, semantics, pairs):
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
-    if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or re.search(
-        r"(?<![a-z])(?:(?:patient|subject|(?:icu_?)?stay|hadm|person|mrn)(?:_?id)?|id)(?![a-z])",
-        params.name,
-    ):
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or identifier_table_name(params.name):
         return ToolResult(
             status="error",
             error_code="pe_invalid_arguments",
