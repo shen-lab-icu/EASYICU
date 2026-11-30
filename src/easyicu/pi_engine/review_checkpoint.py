@@ -79,6 +79,7 @@ def transact(ctx, dispatch, tool=None, args=None, *, decision=None):
     if ctx.private_dir is None and decision is None:
         return dispatch(tool, args, ctx)
     try:
+        ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
         with (
             _workspace_lock(ctx.private_dir),
             AnchoredDirectory.open(ctx.private_dir) as directory,
@@ -147,6 +148,7 @@ def transact(ctx, dispatch, tool=None, args=None, *, decision=None):
         ValueError,
         KeyError,
         TypeError,
+        AttributeError,
         RecursionError,
     ):
         return dict(refusal().model_dump(), guard="blocked")

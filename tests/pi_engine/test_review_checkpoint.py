@@ -141,6 +141,13 @@ def test_expired_and_other_workspace_approval_refused(context, monkeypatch):
     assert not (context.workspace / "tables/review.parquet").exists()
 
 
+def test_first_dispatch_provisions_private_review_storage(context):
+    context.private_dir.rmdir()
+    invalid = dispatch_recorded("pe_concepts_get", {}, context)
+    assert invalid["error_code"] == "pe_invalid_arguments"
+    assert pause(context)["kind"] == "cohort"
+
+
 def test_explicit_protocol_freeze_uses_eligibility_preview(context):
     proposal = {
         "idea_id": "review",
