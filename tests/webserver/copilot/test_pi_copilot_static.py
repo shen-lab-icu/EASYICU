@@ -463,7 +463,7 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "state.projectLoading = false" in shell
     assert "function setProjectDiscoveryLoading(active)" in shell
     assert "return window.EU_API.loadGuidedDrafts" in guided
-    assert "await openGuidedProjectMemory" in guided
+    assert "await restoreGuidedProject" in guided
     assert "const draftsReady = loadGuidedDrafts()" in guided
     assert "Promise.allSettled([Promise.resolve(draftsReady), piReady]).then(() => openHostedLandingProject(piOwner)).finally" in guided
     assert guided.index("piOwner.mount(root.querySelector('#gdPiShell'))") < guided.index(
@@ -2208,49 +2208,76 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     assert "window.EU_GUIDED_PROJECT_CONTINUITY" in continuity
     assert "localStorage.setItem(STORAGE_KEY, id)" in continuity
     assert "EU_GUIDED_PROJECT_CONTINUITY.remember" in guided
-    assert "continuity.remembered()" in guided
-    assert "openGuidedProjectMemory(rememberedRow, null, 'draft')" in guided
+    assert "continuity?.remembered()" in guided and "await restoreGuidedProject(rememberedId)" in guided
 
 
 def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is required for the project continuity contract")
-    run_node(node, r"""
+    result = run_node(node, r"""
       const assert = require('node:assert/strict');
-      global.window = global;
+      const fs = require('node:fs');
+      const vm = require('node:vm');
       const key = 'easyicu_guided_active_project:v1';
-      const storage = new Map();
-      global.localStorage = { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) };
-      global.EU_SETTINGS = { first_run_completed: true, project_dir: ' /synthetic/workspace/ ' };
-      const id = 'synthetic-project';
-      let drafts;
-      let result = { ok: true };
-      global.EU_API = { loadGuidedDrafts: async () => ({ drafts }), openGuidedProject: async () => result };
-      require(process.argv[1]);
-      const owner = EU_GUIDED_PROJECT_CONTINUITY;
+      const noop = () => {};
+      const owner = { init: noop, restoreSlot: noop };
+      async function startup(query, pointer, checked, opened, hosted = false) {
+        const drafts = [{ id: 'foreign' }, { id: 'inside' }];
+        const storage = new Map(pointer ? [[key, pointer]] : []);
+        const requests = [], binds = [];
+        let finish;
+        const ready = new Promise(resolve => { finish = resolve; });
+        const location = { href: 'https://example.invalid/?ui=idea' + query + '#guided' };
+        const context = vm.createContext({
+          URL, location, t: value => value, icon: noop,
+          history: { replaceState: (_, __, url) => { location.href = new URL(url, location.href).href; } },
+          localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
+          EU_HTML: {}, EU_GUIDED_CONTRACTS: {}, EU_GUIDED_IDEA: owner, EU_GUIDED_REVIEW: owner,
+          EU_GUIDED_EXTRACT: owner, EU_GUIDED_PIPELINE: owner, EU_GUIDED_STARTUP: { finish },
+          EU_AGENT_STUDY_CONTEXT: { createRunChannel: () => ({}) },
+          document: { addEventListener: noop, getElementById: () => null },
+          setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
+          EU_API: {
+            loadGuidedDrafts: async () => ({ drafts }), createGuidedDraft: noop,
+            openGuidedProject: async body => {
+              requests.push(body);
+              const session = { draft_id: 'inside', project_dir: '/synthetic/workspace/nested/project' };
+              return body.draft_id === 'inside' ? { ok: true, session } : { ok: false, blocked: true };
+            },
+          },
+        });
+        context.window = context;
+        const load = name => vm.runInContext(fs.readFileSync(process.argv[1] + '/screens-guided' + name + '.js', 'utf8'), context);
+        for (const name of ['-pi-modules', '-pi-project', '-project-continuity', '-pi-hosted', '']) load(name);
+        const modules = context.EasyICU.guidedPi, project = modules.require('project');
+        modules.declare('shell', { mount: noop, isActive: () => true, bindProject: ({ id }) => {
+          binds.push(id);
+          project.syncLocation(id, project.requestedSessionId(id));
+        } });
+        context.SCREENS.guided.afterRender({ querySelector: () => ({ addEventListener: noop }) });
+        assert.deepEqual(binds, []);
+        await ready;
+        const params = new URL(location.href).searchParams;
+        assert.equal(params.get('pi_project'), opened || null);
+        assert.equal(params.get('pi_session'), query === '&pi_project=inside&pi_session=last' ? 'last' : null);
+        assert.deepEqual(requests.map(body => body.draft_id), checked);
+        assert.ok(requests.every(body => body.automatic_restore === true && !('project_dir' in body)));
+        assert.deepEqual([...new Set(binds)], opened ? [opened] : []);
+        assert.deepEqual([...storage.values()], opened ? [opened] : []);
+      }
       (async () => {
-        for (const path of ['/synthetic/workspace-other/project', '/synthetic/workspace/../foreign', null]) {
-          owner.remember(id);
-          drafts = path === null ? [] : [{ id, project_dir: path }];
-          await EU_API.loadGuidedDrafts();
-          assert.equal(owner.remembered(), '');
-          assert.equal(storage.has(key), false);
-        }
-        owner.remember(id);
-        drafts = [{ id, project_dir: '/synthetic/workspace/nested/project' }];
-        await EU_API.loadGuidedDrafts();
-        assert.equal(owner.remembered(), id);
-        assert.deepEqual([...storage.values()], [id]);
-        result = { blocked: true, error: 'guided_project_folder_not_found' };
-        await EU_API.openGuidedProject({ draft_id: id });
-        assert.equal(owner.remembered(), '');
-        owner.remember(id);
-        EU_SETTINGS.first_run_completed = false;
-        await EU_API.loadGuidedDrafts();
-        assert.equal(owner.remembered(), '');
-      })().catch(error => { console.error(error); process.exitCode = 1; });
-    """, str(STATIC / "js" / "screens-guided-project-continuity.js"), check=True)
+        await startup('&pi_project=foreign&pi_session=last', 'foreign', ['foreign'], null);
+        await startup('&pi_project=inside&pi_session=last', null, ['inside'], 'inside');
+        await startup('&pi_project=foreign', 'inside', ['foreign', 'inside'], 'inside');
+        await startup('&pi_project=', 'inside', ['inside'], 'inside');
+        await startup('&pi_project=inside&pi_project=foreign', null, [], null);
+        await startup('', 'foreign', ['foreign'], null);
+        await startup('', null, ['foreign'], null, true);
+      })().then(() => console.log('startup cases completed')).catch(error => { console.error(error); process.exitCode = 1; });
+    """, str(STATIC / "js"), timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "startup cases completed"
 
 
 def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:

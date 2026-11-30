@@ -1907,6 +1907,25 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     const data = guidedDrafts && guidedDrafts.data;
     return data && Array.isArray(data.drafts) ? data.drafts : [];
   }
+  async function restoreGuidedProject(id) {
+    if (selectedGuidedDraft || !window.EU_API?.openGuidedProject) return null;
+    const row = localDraftRows().find(row => row?.id === id);
+    if (!row) return false;
+    const expectedGen = gen;
+    const result = await window.EU_API.openGuidedProject({
+      automatic_restore: true,
+      draft_id: id,
+      context: guidedBackendContext(),
+    }).catch(() => null);
+    if (!result || selectedGuidedDraft || expectedGen !== gen) return null;
+    if (!result.ok || result.session?.draft_id !== id) return false;
+    selectedGuidedDraft = { ...row, project_dir: result.session.project_dir };
+    gen++;
+    busy = false;
+    if (piProjectShellActive()) await bindProjectToPi(result, selectedGuidedDraft);
+    else restoreGuidedProjectThread(result, selectedGuidedDraft, 'draft');
+    return true;
+  }
   function loadGuidedDrafts(force) {
     if (!window.EU_API || !window.EU_API.loadGuidedDrafts) return Promise.resolve(null);
     if (!force && (guidedDrafts.loading || guidedDrafts.data || guidedDrafts.error)) {
@@ -1918,25 +1937,19 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       guidedDrafts = { loading: false, error: null, data: data };
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
+      if (selectedGuidedDraft || !Array.isArray(data?.drafts)) return;
       const continuity = window.EU_GUIDED_PROJECT_CONTINUITY;
       const piProjectOwner = window.EasyICU.guidedPi.require('project');
-      const requestedId = !selectedGuidedDraft
-        && typeof piProjectOwner.requestedProjectId === 'function'
-        ? piProjectOwner.requestedProjectId()
-        : '';
-      const rememberedId = requestedId || (
-        !selectedGuidedDraft && continuity && continuity.remembered
-          ? continuity.remembered()
-          : ''
-      );
-      if (rememberedId) {
-        const rememberedRow = localDraftRows().find(row => row && row.id === rememberedId);
-        if (rememberedRow) {
-          selectedGuidedDraft = rememberedRow;
-          await openGuidedProjectMemory(rememberedRow, null, 'draft');
-        } else if (continuity.forget) {
-          continuity.forget(rememberedId);
+      const requestedId = piProjectOwner.requestedProjectId();
+      if (requestedId === null || (requestedId && await restoreGuidedProject(requestedId) === false)) {
+        if (requestedId) continuity?.forget(requestedId);
+        if (!selectedGuidedDraft && piProjectOwner.requestedProjectId() === requestedId) {
+          piProjectOwner.syncLocation('', '');
         }
+      }
+      const rememberedId = continuity?.remembered();
+      if (rememberedId && rememberedId !== requestedId && await restoreGuidedProject(rememberedId) === false) {
+        continuity.forget(rememberedId);
       }
     }).catch(err => {
       guidedDrafts = { loading: false, error: err.message || String(err), data: null };
@@ -2500,6 +2513,9 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       if (myGen !== gen) return null;
       if (!usePiSession) thread = thread.filter(item => !item.typing);
       if (!result || !result.ok) {
+        if (row.id && result?.blocked && ['guided_project_folder_not_found', 'invalid_guided_project_dir'].includes(result.error)) {
+          window.EU_GUIDED_PROJECT_CONTINUITY?.forget(row.id);
+        }
         const reason = result && (result.reason || result.error) ? (result.reason || result.error) : 'unknown error';
         pushBot(`Could not open project memory: <span class="mono">${esc(reason)}</span>`, `无法打开项目记忆：<span class="mono">${esc(reason)}</span>`);
         renderThread();
@@ -2990,8 +3006,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     try {
       const row = hosted.landingProject(localDraftRows());
       if (row) {
-        selectedGuidedDraft = row;
-        await openGuidedProjectMemory(row, null, 'draft');
+        await restoreGuidedProject(row.id);
         return;
       }
       const result = await window.EU_API.createGuidedDraft(blankGuidedDraftPayload(hosted.DEFAULT_PROJECT_TITLE));
@@ -3366,15 +3381,6 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       if (piOwner && piOwner.mount) {
         if (piOwner.setProjectDiscoveryLoading) piOwner.setProjectDiscoveryLoading(true);
         piReady = Promise.resolve(piOwner.mount(root.querySelector('#gdPiShell')));
-        // The URL is already a project identity. Start its conversation while
-        // the left-rail catalog and legacy folder memory load independently.
-        // The catalog will supply the display title and folder binding later.
-        const projectOwner = window.EasyICU.guidedPi.require('project');
-        const requestedId = !selectedGuidedDraft && projectOwner.requestedProjectId
-          ? projectOwner.requestedProjectId() : '';
-        if (requestedId && piOwner.bindProject) {
-          piOwner.bindProject({ id: requestedId, title: requestedId });
-        }
       }
       const draftsReady = loadGuidedDrafts();
       Promise.allSettled([Promise.resolve(draftsReady), piReady]).then(() => openHostedLandingProject(piOwner)).finally(() => {
