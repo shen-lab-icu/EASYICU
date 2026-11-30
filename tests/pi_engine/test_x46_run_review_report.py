@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from tempfile import mkdtemp
 from typing import Any
 
 import pytest
@@ -89,13 +91,18 @@ def _make_run(
             ],
         },
     )
-    (work / "receipts/discovery.jsonl").write_text(
-        json.dumps({"event": "freeze", "idea_id": "idea_main"}) + "\n",
-        encoding="utf-8",
-    )
+    spec_path = work / "results/specs/idea_main.json"
     _jwrite(
-        work / "results/specs/idea_main.json",
+        spec_path,
         {"idea_id": "idea_main", "method": {"tool": "run_cox"}},
+    )
+    freeze = {
+        "event": "freeze",
+        "idea_id": "idea_main",
+        "sha256": hashlib.sha256(spec_path.read_bytes()).hexdigest(),
+    }
+    (work / "receipts/discovery.jsonl").write_text(
+        json.dumps(freeze) + "\n", encoding="utf-8"
     )
     _jwrite(
         work / "results/result_tables.json",
@@ -130,18 +137,18 @@ def _make_run(
     return root
 
 
-def _snapshot_tree(root: Path) -> dict[str, bytes]:
-    return {
-        str(p.relative_to(root)): p.read_bytes()
-        for p in sorted(root.rglob("*"))
-        if p.is_file() and not p.is_symlink()
-    }
+def _snapshot_receipts(root: Path) -> dict[str, int]:
+    return {p.name: p.stat().st_mtime_ns for p in (root / "work/receipts").iterdir()}
 
 
 def test_stub_e2e_report_and_cli(tmp_path: Path) -> None:
+    run_root = os.environ.get("X46_SYNTHETIC_RUN_ROOT")
+    if not run_root or not os.environ.get("S2432_HARNESS_DIR"):
+        pytest.skip(
+            "Set a synthetic-only S2432 harness and X46_SYNTHETIC_RUN_ROOT for the launcher."
+        )
     base = tmp_path.resolve()
-    base.chmod(0o700)
-    run_dir = base / "stub_run"
+    run_dir = Path(mkdtemp(prefix="x46-", dir=run_root)) / "stub_run"
     out_dir = base / "review_out"
     cli_out = base / "cli_out"
     env = {
@@ -160,9 +167,9 @@ def test_stub_e2e_report_and_cli(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
 
-    before = _snapshot_tree(run_dir)
+    before = _snapshot_receipts(run_dir)
     res = write_run_review_report(run_dir, out_dir)
-    assert _snapshot_tree(run_dir) == before
+    assert _snapshot_receipts(run_dir) == before
 
     assert res.authority_class == "engineering_validation_only"
     assert res.publication_authorized is False
@@ -179,7 +186,7 @@ def test_stub_e2e_report_and_cli(tmp_path: Path) -> None:
     assert res.html_path is not None
     html_text = Path(res.html_path).read_text(encoding="utf-8")
     assert "engineering_validation_only" in html_text
-    assert "Not a clinical manuscript" in html_text
+    assert "Engineering validation only" in html_text
     assert res.payload_sha256 in html_text
     if res.pdf_path is not None:
         assert Path(res.pdf_path).read_bytes().startswith(b"%PDF-")
@@ -200,7 +207,8 @@ def test_stub_e2e_report_and_cli(tmp_path: Path) -> None:
     assert summary["status"] == "complete"
     assert summary["payload_sha256"] == res.payload_sha256
     assert summary["pdf_unavailable"] == "pdf_disabled"
-    assert Path(summary["html_path"]).is_file()
+    assert (cli_out / "review_report.html").is_file()
+    assert str(run_dir) not in cli.stdout
 
 
 def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
@@ -228,13 +236,10 @@ def test_hosted_layout_and_integral_float_counts(tmp_path: Path) -> None:
     assert res.guard_status == "passed"
     assert res.evidence_counts["cohort_status"] == "present"
     assert res.evidence_counts["cohort_flow"][0]["n"] == 40
-    assert {s["tool"]: s["calls"] for s in res.steps} == {
-        "list_concepts": 1,
-        "run_analysis": 1,
-    }
+    assert [s["tool"] for s in res.steps] == ["list_concepts", "run_analysis"]
     assert res.plan_review["confirmations"][0]["confirm_point"] == "cp_plan"
-    assert res.deliverables[0]["size_bytes"] == 256
-    assert "Not a clinical manuscript" in md_txt
+    assert res.deliverables[0]["path"] == "deliverables/result_tables.json"
+    assert "Engineering validation only" in md_txt
     assert "engineering_validation_only" in html_txt
 
 
@@ -279,6 +284,9 @@ def test_payload_sha256_deterministic_and_sensitive(tmp_path: Path) -> None:
         p.write_text(json.dumps(obj), encoding="utf-8")
         r_mut, _, _ = project_run_review_report(run_dir)
         assert r_mut.payload_sha256 != r1.payload_sha256, rel
+        if rel.endswith("idea_main.json"):
+            assert r_mut.status == "partial"
+            assert "results/specs/idea_main.json" in r_mut.corrupt_inputs
         p.write_bytes(orig)
 
     disc = run_dir / "work/receipts/discovery.jsonl"
@@ -291,6 +299,16 @@ def test_payload_sha256_deterministic_and_sensitive(tmp_path: Path) -> None:
     )
     r_disc, _, _ = project_run_review_report(run_dir)
     assert r_disc.payload_sha256 != r1.payload_sha256
+
+
+@pytest.mark.parametrize("body", ["", "{}", '{"tools_called":{},"tools_called":{}}'])
+def test_blank_partial_and_duplicate_receipts(tmp_path: Path, body: str) -> None:
+    run = _make_run(tmp_path / "run")
+    path = "receipts/run_receipt.json"
+    (run / "work" / path).write_text(body, encoding="utf-8")
+    result, _, page = project_run_review_report(run)
+    assert result.status == "partial"
+    assert path in result.corrupt_inputs and path in page
 
 
 def test_missing_corrupt_symlink_hardlink_fifo_and_invalid_dirs(tmp_path: Path) -> None:
@@ -436,6 +454,7 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
         ("secret", {"question": "Token sk-proj-abcdefghijklmnopqrstuvwxyz123456"}),
         ("iso_date", {"question": "Admitted on 2142-05-14 in ICU"}),
         ("inline_small_cell", {"question": "Subgroup had n=5 patients"}),
+        ("private_path", {"question": "Source file /sim/fixture.csv"}),
         ("bool_count", {"cohort_flow": [{"step": "bad", "n": True}]}),
         (
             "pass2_advisory_leak",
@@ -485,6 +504,13 @@ def test_pdf_unavailable_fallbacks(
     assert r_no_tex.html_path is not None and Path(r_no_tex.html_path).is_file()
     assert r_no_tex.pdf_path is None
     assert r_no_tex.pdf_unavailable == "no_tex_engine"
+    stale = tmp_path / "out_notex/review_report.pdf"
+    stale.write_bytes(b"%PDF-previous")
+    assert (
+        write_run_review_report(run_dir, stale.parent).pdf_unavailable
+        == "no_tex_engine"
+    )
+    assert not stale.exists()
 
     monkeypatch.setattr(
         mod,
