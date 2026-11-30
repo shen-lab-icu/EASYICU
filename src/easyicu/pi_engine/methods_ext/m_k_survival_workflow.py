@@ -146,6 +146,18 @@ def _cells_supported(ctx, event, groups, codes):
     return bool((cells.to_numpy() >= _minimum(ctx)).all())
 
 
+def _grouped_cif(duration, coded, times):
+    """Evaluate the right-continuous Aalen–Johansen CIF for event code one."""
+    counts = pd.crosstab(duration, coded).reindex(columns=[0, 1, 2], fill_value=0)
+    counts = counts.sort_index()
+    removed = counts.sum(axis=1)
+    at_risk = removed.iloc[::-1].cumsum().iloc[::-1]
+    all_events = counts[1] + counts[2]
+    survival_before = (1 - all_events / at_risk).cumprod().shift(fill_value=1.0)
+    incidence = (survival_before * counts[1] / at_risk).cumsum()
+    return incidence.reindex(times, method="ffill", fill_value=0.0)
+
+
 def _comparisons(ctx, rows, spec, groups, coded, terms):
     duration = rows[spec.duration]
     codes = [0, 1, 2] if spec.competing_level is not None else [0, 1]
@@ -179,15 +191,13 @@ def _comparisons(ctx, rows, spec, groups, coded, terms):
     cif = {}
     for label, mask in zip(GROUPS, (first, ~first), strict=True):
         if times:
-            estimates = competing_risks.estimate_cif(
-                duration[mask], coded[mask], 1, times
-            )
+            estimates = _grouped_cif(duration[mask], coded[mask], times)
             cif[label] = _CifGrid(
                 spec.time_unit,
                 {
                     f"point_{i}": {"time": time, "estimate": value}
                     for i, (time, value) in enumerate(
-                        zip(times, estimates.cif, strict=True), 1
+                        zip(times, estimates, strict=True), 1
                     )
                 },
             )

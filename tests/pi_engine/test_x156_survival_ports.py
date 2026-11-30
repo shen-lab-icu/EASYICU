@@ -191,6 +191,32 @@ def test_workflow_legacy_parity(ctx, competing):
     assert data["subgroups"]["column"] == SUBGROUP
 
 
+def test_cif_includes_tied_events_at_the_reporting_time(ctx):
+    if not r_survival_available():
+        pytest.skip("Run the tied competing-risk fixture with local R survival.")
+    frame = survival_fixture(True)
+    complete = frame[ADJUST].notna()
+    first = frame[EXPOSURE].eq(0)
+    for cause, size in ((1, 12), (2, 1), (0, 1)):
+        tied = frame.index[complete & first & frame[EVENT].eq(cause)][:size]
+        frame.loc[tied, [WHEN, FOLLOWUP]] = 12
+    write_table(ctx, frame)
+    result = guarded_run(k, ctx, k_model(True))
+    assert result["status"] == "ok"
+    points = result["data"]["group_comparison"]["cif"]["group_1"].values()
+    reported = {point["time"]: point["estimate"] for point in points}
+
+    cohort = frame.loc[complete & first]
+    duration, event = cohort[FOLLOWUP], cohort[EVENT]
+    estimate, survival = 0.0, 1.0
+    for time in sorted(duration[event.ne(0) & duration.le(12)].unique()):
+        risk = duration.ge(time).sum()
+        at_time = event[duration.eq(time)]
+        estimate += survival * at_time.eq(1).sum() / risk
+        survival *= 1 - at_time.ne(0).sum() / risk
+    assert reported[12] == pytest.approx(estimate, rel=1e-6, abs=1e-10)
+
+
 @pytest.mark.parametrize(
     "invalid", [None, {}, [], {"table_path": TABLE, "model": None}]
 )
