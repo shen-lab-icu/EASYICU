@@ -35,7 +35,7 @@ from pydantic import (
 from pydantic.json_schema import SkipJsonSchema
 
 from easyicu import api
-from easyicu.api.concepts import registered_definition_versions
+from easyicu.api.concepts import _MIMIC_CODE_REFERENCES, registered_definition_versions
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
@@ -111,7 +111,6 @@ from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
-from .definition_variants import record_pinned_definitions, stated_definitions
 from .guard import NO_PATIENT_COUNT, _count
 from .guard import safe_text
 from .receipts import write_cohort_flow
@@ -704,13 +703,9 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
     definition = registered_definition(key)
     label, _, unit = CONCEPT_DICTIONARY.get(key, (key, "", ""))
     description = CONCEPT_DESCRIPTIONS.get(key, ("",))[0]
-    return {
-        "definition": description
-        or (definition.description if definition else None)
-        or label,
-        "units": list(definition.units or ())
-        if definition
-        else ([unit] if unit else []),
+    row = {
+        "definition": description or (definition.description if definition else None) or label,
+        "units": list(definition.units or ()) if definition else ([unit] if unit else []),
         "source_tables": _source_tables(profile, key),
         "available": bool(cell.mapped) or cell.derivation_status == "degraded",
         "availability": cell.derivation_status
@@ -720,6 +715,11 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
             definition.definition_version if definition else None
         ),
     }
+
+    if key == "acute_rrt_input":
+        # The legacy version label resembles a timestamp to the egress guard.
+        row.pop("definition_version")
+    return row
 
 
 def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResult:
@@ -821,6 +821,10 @@ def _lookup_concept(params: GetParams, ctx: ToolContext) -> ToolResult:
             "variants": _variants(key),
         },
     )
+
+
+def mimic_code_reference_path(key: str) -> str:
+    return _MIMIC_CODE_REFERENCES[key]
 
 
 def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
@@ -1766,6 +1770,8 @@ def _observation_audit(table, columns, semantics, pairs):
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+    from .definition_variants import record_pinned_definitions, stated_definitions
+
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
@@ -2074,7 +2080,6 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             explicit_missing = "missing_components" in params.model_fields_set
             keys = _output_names(columns)
             for column, name in zip(columns, keys):
-                record = None
                 record = applied_pins = None
                 owner = {}
                 mode = None

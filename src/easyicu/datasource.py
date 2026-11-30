@@ -3500,6 +3500,11 @@ def load_bucketed_table_aggregated(
     raw_columns = data_source._get_parquet_columns_for_files(target_files)
     if not raw_columns:
         try:
+            import pyarrow.parquet as pq
+
+            if all(pq.read_metadata(path).num_columns == 0 for path in target_files):
+                storage_layout.record_table_unavailable(data_source, table_name)
+                return pd.DataFrame()
             raw_columns = {
                 col[0]
                 for col in conn.execute(

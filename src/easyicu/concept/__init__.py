@@ -2601,11 +2601,30 @@ class ConceptResolver:
                     )
                 effective_workers = 1
 
+        sofa_reference = {}
+        pins = kwargs.get("_definition_version_pins")
+        if pins:
+            from ..scores.sofa_mimic import PIN, SOFA_ROOTS, load_sofa_reference
+
+            by_name = dict(pins)
+            pinned = [
+                name
+                for name in names
+                if name in SOFA_ROOTS and by_name.get(name) == f"{name}@{PIN}"
+            ]
+            if pinned:
+                sofa_reference = load_sofa_reference(
+                    data_source, pinned, patient_ids, align_to_admission, kwargs.get("keep_components", False)
+                )
+
         def _resolve(
             name: str,
             position: int,
         ) -> tuple[str, Optional[ICUTable]]:
             # 🚀 如果已经通过批量加载获取了数据，直接返回
+            if name in sofa_reference:
+                return name, sofa_reference[name]
+
             if name in wide_table_batch_results:
                 concept_table = wide_table_batch_results[name]
                 if verbose and logger.isEnabledFor(logging.INFO):
@@ -2620,6 +2639,13 @@ class ConceptResolver:
             if verbose and logger.isEnabledFor(logging.INFO):
                 logger.info("➡️  [%d/%d] Loading concept '%s'", position, total, name)
 
+            resolve_kwargs = kwargs
+            if (
+                availability_sink is not None
+                and name == "kdigo_aki"
+                and kwargs.get("rrt_definition") == "crrt_only"
+            ):
+                resolve_kwargs = dict(kwargs, availability_sink=availability_sink)
             concept_table = self._ensure_concept_loaded(
                 name,
                 data_source,
@@ -2628,7 +2654,7 @@ class ConceptResolver:
                 verbose,
                 interval,
                 align_to_admission,
-                kwargs,
+                resolve_kwargs,
                 _skip_concept_cache=_skip_concept_cache,
                 availability_context=availability_context,
             )
@@ -3015,6 +3041,14 @@ class ConceptResolver:
             return load_interval_nee(data_source, patient_ids, option)
         # END NEE OPTION
         definition = source_definition(self.dictionary[concept_name], data_source.config.name)
+        crrt_only = concept_name == "acute_rrt_input" and kwargs.get("rrt_definition") == "crrt_only"
+        if crrt_only:
+            mode = self.dictionary["crrt_mode_input"]
+            (source,) = mode.sources["miiv"]
+            source = replace(
+                source, ids=[227290, 224146], value_var="value", callback="crrt_state"
+            )
+            definition = replace(mode, name=concept_name, sources={"miiv": [source]})
 
         _icu_window_memo: list = []
 
@@ -3527,8 +3561,15 @@ class ConceptResolver:
             cached_required = source.params.get("extra_vars", [])
             cached_required = [cached_required] if isinstance(cached_required, str) else list(cached_required)
             cached_required = {column for column in [source.value_var, source.dur_var, *cached_required] if column}
+            scoped_chart = source.table == "chartevents" and (
+                crrt_only or kwargs.get("_scoped_kdigo_charts")
+            )
+            if scoped_chart:
+                cached_required |= {"stay_id", "itemid", "charttime"}
             if sicdb_minute_rows_apply(getattr(getattr(data_source, 'config', None), 'name', ''), source.table, kwargs, interval):
                 cached_required |= set(SICDB_MINUTE_COLUMNS)
+            if kwargs.get("rrt_definition") == "crrt_only":
+                cached_required.update(f.column for f in other_filters_list)
             if cached_table is not None and not cached_required.issubset(cached_table.data.columns):
                 cached_table = None
             if cached_table is not None:
@@ -3670,9 +3711,16 @@ class ConceptResolver:
                     # Absence is an empty tuple; a layout error (for example
                     # an incomplete bucket) must fail, never switch the path.
                     _resolve_files = getattr(storage, 'resolve_target_files', None)
-                    _has_bucket_dir = bool(
-                        _resolve_files(source.table) if _resolve_files else ()
-                    )
+                    files = _resolve_files(source.table) if _resolve_files else ()
+                    _has_bucket_dir = bool(files)
+                    if scoped_chart and files:
+                        raw_cols = data_source._get_parquet_columns_for_files(files)
+                        if not cached_required.issubset(raw_cols):
+                            if availability_context is not None:
+                                availability_context.record_source_unavailable(
+                                    concept_name, source.table
+                                )
+                            continue
                     
                     # 🚀 DuckDB 可内联回调检测
                     _is_percent_as_numeric = False
@@ -4394,6 +4442,9 @@ class ConceptResolver:
                         
                         frame = table.data.copy()
                     
+                    if scoped_chart and not use_duckdb_aggregation:
+                        if not cached_required.issubset(frame.columns):
+                            raise KeyError("CRRT chart source lacks required columns")
                     if _sicdb_minutes and 'rawdata' in frame.columns:
                         frame = expand_sicdb_minute_rows(
                             frame,
@@ -8670,6 +8721,8 @@ class ConceptResolver:
                 # Ventilation windows use admission-relative hours.
                 admission_clock = concept_name in {"supp_o2", "vent_ind"}
                 sub_kwargs["_recursive_source_clock"] = "admission" if admission_clock else True
+        if concept_name == "kdigo_aki" and kwargs.get("rrt_definition") == "crrt_only":
+            sub_kwargs["_scoped_kdigo_charts"] = True
         if definition.callback == "sofa_score":
             # Unknown respiratory assessments bound the full score's domain,
             # without contributing a respiratory score or truncating other organs.
@@ -8735,6 +8788,9 @@ class ConceptResolver:
         # 🔧 FIX 2026-03-10: Also handle WinTbl/TsTbl which don't inherit from ICUTable
         if isinstance(sub_tables, ICUTable) or (hasattr(sub_tables, 'data') and not isinstance(sub_tables, dict)):
             sub_tables = {sub_names[0]: sub_tables}
+        rrt = sub_tables.get("acute_rrt_input")
+        if rrt is not None and kwargs.get("rrt_definition") == "crrt_only":
+            rrt.data.attrs["crrt_only"] = True
 
         if native_pressure:
             # Reduce coincident readings before the callback joins the operands.

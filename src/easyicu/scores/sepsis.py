@@ -456,6 +456,9 @@ def sep3(
     si_upr: pd.Timedelta = pd.Timedelta(hours=24),
     keep_components: bool = False,
     onset_bounds: Optional[pd.DataFrame] = None,
+    *,
+    event_order: str | list[str] = "_sofa_time",
+    event_columns: dict[str, str] | None = None,
 ) -> pd.DataFrame:
     """Detect Sepsis-3 (R ricu sep3) - 向量化优化版本.
     
@@ -556,7 +559,7 @@ def sep3(
 
     # Compute delta_sofa per (patient, SI window). For si_window in {"first","last"} there's one SI per
     # patient, so id_cols suffices. For si_window="any", group by (id, _si_time).
-    if si_window == 'any':
+    if si_window == "any":
         delta_group_cols = id_cols + ['_si_time']
     else:
         delta_group_cols = id_cols
@@ -585,13 +588,15 @@ def sep3(
         return pd.DataFrame(columns=id_cols + [index_col, 'sep3'])
     
     # Take first occurrence per patient (earliest SOFA time meeting criteria)
-    sep3_events = sep3_events.sort_values('_sofa_time')
+    sep3_events = sep3_events.sort_values(event_order)
     first_sep3 = sep3_events.groupby(id_cols, as_index=False).first()
     
     # Build result
     result = first_sep3[id_cols].copy()
     result[index_col] = first_sep3['_sofa_time']
     result['sep3'] = True
+    for output_col, event_col in (event_columns or {}).items():
+        result[output_col] = first_sep3[event_col]
     
     if keep_components:
         result['delta_sofa'] = first_sep3['_delta_sofa']

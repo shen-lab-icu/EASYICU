@@ -46,7 +46,8 @@ from ..concept.data_source_contract import ConceptDataSourceStorage
 from ..concept.definition_identity import resolve_definition_id
 from ..concept.interval_nee import KEY as INTERVAL_NEE_KEY
 from ..concept.mimic_ventilation import CHART_VENT_DEFINITION
-from ..concept.stay_tables import selected_stay_ids
+from ..scores.sofa_mimic import SOFA_ROOTS
+from ..concept.stay_tables import mimic_scope_key, selected_stay_ids
 from ..databases.detection import detect_database_identity
 from ..storage_layout import StorageIntegrityError
 from ..value_failures import TYPED_VALUE_FAILURES
@@ -1118,7 +1119,89 @@ _DEFINITION_ALTERNATIVES = {
         CHART_VENT_DEFINITION,
         ("miiv",),
     ),
+    ("acute_rrt_input", "crrt_only"): ("rrt_definition", "crrt_only", ("miiv",)),
+    ("kdigo_aki", "crrt_only"): ("rrt_definition", "crrt_only", ("miiv",)),
 }
+
+
+_MIMIC_CODE_PIN = "mimic_code_v3_0_1"
+_MIMIC_CODE_SOURCES = {"miiv", "miiv_demo"}
+_MIMIC_CODE_ROUTES = {
+    **{(key, _MIMIC_CODE_PIN): {} for key in SOFA_ROOTS},
+    ("sep3", _MIMIC_CODE_PIN): {
+        **dict.fromkeys(("abx_min_days", "abx_max_gap", "delta_fun", "delta_function")),
+        **dict.fromkeys(("positive_cultures", "full_window"), False),
+        **dict.fromkeys(("sofa_thresh", "delta_sofa"), 2),
+        **dict.fromkeys(("si_upr", "abx_win"), "24h"),
+        "baseline_sofa": "zero",
+        "onset_scope": "all",
+        "si_window": "mimic_code",
+        "si_mode": "and",
+        "si_lwr": "48h",
+        "samp_win": "72h",
+        "abx_min_count": 1,
+        "worst_val_fun": "max",
+    },
+    ("kdigo_aki", _MIMIC_CODE_PIN + "_crrt"): dict.fromkeys(("history_definition", "uo_definition"), _MIMIC_CODE_PIN)
+    | {"rrt_definition": "crrt_only"},
+}
+_MIMIC_CODE_REFERENCES = {
+    **dict.fromkeys(SOFA_ROOTS, "score/sofa.sql"),
+    "sep3": "sepsis/sepsis3.sql",
+    "kdigo_aki": "organfailure/kdigo_stages.sql",
+    "age": "demographics/age.sql (anchor_age column)",
+}
+
+
+def _check_mimic_pin(
+    kwargs, database, data_path, concepts, interval, win_length
+):
+    pins = kwargs.get("_definition_version_pins", ())
+    selected = {key for key, pin in pins if (key, pin.split("@")[-1]) in _MIMIC_CODE_ROUTES}
+    if database == "miiv_demo":
+        if kwargs.get("rrt_definition") == "crrt_only" and "kdigo_aki" not in selected:
+            raise ValueError("crrt_only requires full MIMIC-IV")
+        if selected or ("age", "age@raw_anchor_age") in pins:
+            database = "miiv"
+    if not selected:
+        return database, selected
+    source = detect_database_identity(
+        data_path, database=database, use_environment=True
+    )
+    if source not in _MIMIC_CODE_SOURCES:
+        raise ValueError(
+            "mimic_code_v3_0_1 is available only on MIMIC-IV and MIMIC-IV Demo"
+        )
+    if selected.intersection(SOFA_ROOTS):
+        if source != "miiv":
+            raise ValueError("The pinned SOFA definition requires MIMIC-IV.")
+        if pd.Timedelta(interval) != pd.Timedelta("1h") or (
+            win_length is not None and pd.Timedelta(win_length) != pd.Timedelta("24h")
+        ):
+            raise ValueError("The pinned SOFA definition requires a 1h grid and a 24h window.")
+    if "sep3" in selected:
+        _check_sep3_baseline_mix(concepts)
+        if pd.Timedelta(interval) != pd.Timedelta("1h"):
+            raise ValueError("sep3 mimic-code pin requires a one-hour SOFA grid")
+        if win_length is not None and pd.Timedelta(win_length) != pd.Timedelta("24h"):
+            raise ValueError("sep3 mimic-code pin requires a 24-hour SOFA window")
+    return database, selected
+
+
+def _check_crrt_scope(kwargs, database, data_path):
+    if kwargs.get("rrt_definition") != "crrt_only":
+        return
+    source = detect_database_identity(
+        data_path, database=database, use_environment=True
+    )
+    composite = ("kdigo_aki", "kdigo_aki@mimic_code_v3_0_1_crrt") in kwargs.get("_definition_version_pins", ())
+    if source != "miiv":
+        raise ValueError("crrt_only requires full MIMIC-IV")
+    for key in ("rrt_source_complete", "history_definition", "uo_definition"):
+        if kwargs.get(key) in (True, _MIMIC_CODE_PIN) and (
+            not composite or key == "rrt_source_complete"
+        ):
+            raise ValueError(f"crrt_only conflicts with explicit {key}")
 
 
 def registered_definition_versions(key, source):
@@ -1127,6 +1210,8 @@ def registered_definition_versions(key, source):
         for (concept, variant), (_, _, sources) in _DEFINITION_ALTERNATIVES.items()
         if concept == key and (not sources or source in sources)
     ]
+    if source in _MIMIC_CODE_SOURCES:
+        versions.extend(pin for owner, pin in _MIMIC_CODE_ROUTES if key == owner)
     if key in _KDIGO_DEFINITION_OPTIONS and source == "miiv":
         versions.append("mimic_code_v3_0_1")
     if key == "norepi_equiv" and source in ("miiv", "miiv_demo"):
@@ -1137,6 +1222,9 @@ def registered_definition_versions(key, source):
     }
     if age := result.get("raw_anchor_age"):
         age["description"] = "Column only. Cohort age_min and age_max are unchanged."
+    cited_pin = next((pin for owner, pin in _MIMIC_CODE_ROUTES if key == owner), "raw_anchor_age")
+    if (reference := _MIMIC_CODE_REFERENCES.get(key)) and (variant := result.get(cited_pin)):
+        variant["reference"] = f"mimic-code v3.0.1 (c7e07560), {reference}"
     return result
 
 
@@ -1175,6 +1263,15 @@ def resolve_definition_versions(definition_versions, kwargs=None):
         if version is None or version == option_default:
             continue
         value = version
+        if (
+            isinstance(version, str)
+            and (route := _MIMIC_CODE_ROUTES.get((key, version))) is not None
+        ):
+            for option, expected in route.items():
+                if options_kwargs.setdefault(option, expected) != expected:
+                    raise ValueError(f"definition pin conflicts with explicit {option}")
+            pins.append((key, f"{key}@{version}"))
+            continue
         if key == "norepi_equiv" and version == INTERVAL_NEE_KEY:
             options = ("norepi_equiv_definition",)
         elif (route := _DEFINITION_ALTERNATIVES.get((key, version)) if isinstance(version, str) else None):
@@ -1469,11 +1566,20 @@ def load_concepts(
                     f"请使用关键字参数: load_concepts(concepts, database='{patient_ids}')"
                 )
 
+    _check_ventilation_pin_source(definition_versions, database, data_path)
+    database, selected = _check_mimic_pin(
+        kwargs, database, data_path, requested_concepts, interval, win_length
+    )
     _check_raw_age(kwargs, database=database, data_path=data_path, use_environment=True)
+    if "sep3" in selected:
+        win_length = "24h"
+    _check_crrt_scope(kwargs, database, data_path)
     if ("sep3", "sep3@zero_baseline") in (kwargs.get("_definition_version_pins") or ()):
         _check_sep3_baseline_mix(requested_concepts)
-    _check_ventilation_pin_source(definition_versions, database, data_path)
 
+    scoped_variants = (selected & _requested) | stock_requested
+    if _need_kdigo and kwargs.get("rrt_definition") == "crrt_only":
+        scoped_variants |= _need_kdigo
     if patient_ids is None:
         id_kwargs = [
             "patientunitstayid",
@@ -1482,6 +1588,8 @@ def load_concepts(
             "subject_id",
             "patientid",
         ]
+        if scoped_variants:
+            id_kwargs.append("hadm_id")
         for id_key in id_kwargs:
             if id_key in kwargs:
                 patient_ids = {id_key: kwargs.pop(id_key)}
@@ -1489,6 +1597,9 @@ def load_concepts(
 
     if isinstance(patient_ids, Mapping) and not isinstance(patient_ids, dict):
         patient_ids = dict(patient_ids)
+    scope_key = (
+        mimic_scope_key(patient_ids, min(scoped_variants)) if scoped_variants else "stay_id"
+    )
     empty_scope = patient_ids is not None and not _patient_filter_values(patient_ids)
     if empty_scope:
         empty_result = pd.DataFrame() if merge else {name: pd.DataFrame() for name in requested_concepts}
@@ -1518,6 +1629,22 @@ def load_concepts(
             _typed_absence_sink=kwargs.get("_typed_absence_sink"),
         )
         return empty_result
+
+    if scope_key != "stay_id" and scoped_variants.difference(SOFA_ROOTS):
+        from ..datasource import FilterOp, FilterSpec
+
+        stays = loader.datasource.load_table(
+            "icustays",
+            columns=["stay_id", scope_key],
+            filters=[FilterSpec(scope_key, FilterOp.IN, patient_ids[scope_key])],
+        ).data
+        if stays.empty:
+            return (
+                pd.DataFrame()
+                if merge
+                else {name: pd.DataFrame() for name in requested_concepts}
+            )
+        patient_ids = {"stay_id": stays["stay_id"].drop_duplicates().tolist()}
 
     # 🚀 从 kwargs 中提取患者 ID（支持通过 patientunitstayid=, admissionid=, stay_id= 等传入）
     from ..concept.provenance import record_resolver_inputs
@@ -2109,22 +2236,30 @@ def load_concepts(
                 if legacy_requested:
                     from ..scores.kdigo_aki import load_kdigo_aki
 
-                    legacy_aki = load_kdigo_aki(
+                    from ..scores.kdigo_mimic import load_mimic_kdigo_aki
+
+                    load_aki = load_mimic_kdigo_aki if "kdigo_aki" in selected else load_kdigo_aki
+                    legacy_aki = load_aki(
                         database=loader.database,
                         data_path=str(loader.data_path),
                         patient_ids=special_patient_ids,
                         max_patients=effective_max_patients,
                         verbose=verbose,
                         preloaded_data=_pre or None,
-                                     **{
-                                         k: kwargs[k]
-                                         for k in ("history_definition", "uo_definition")
-                                         if k in kwargs
-                                     },
+                        **{
+                            k: kwargs[k]
+                            for k in (
+                                "history_definition",
+                                "uo_definition",
+                                "rrt_definition",
+                            )
+                            if k in kwargs
+                        },
                     )
                     if isinstance(legacy_aki, pd.DataFrame) and not legacy_aki.empty:
                         for key in stock_requested:
-                            legacy_aki[key] = legacy_aki[stock_concepts[key]]
+                            field = stock_concepts[key]
+                            legacy_aki[key] = legacy_aki.get(f"{field}_mimic", legacy_aki[field])
                         aki_frames.append((legacy_aki, legacy_requested))
                 for aki_df, requested_outputs in aki_frames:
                     from ..scores.kdigo_aki import detect_time_col
@@ -2152,6 +2287,8 @@ def load_concepts(
                     # current/legacy renal bundle in lexical order for both the
                     # wide merge and independent dictionary projections.
                     columns = sorted(c for c in requested_outputs if c in aki_df.columns)
+                    if "kdigo_aki" in columns and "aki_stage_smoothed" in aki_df:
+                        columns.append("aki_stage_smoothed")
                     if merge and columns:
                         # The bundle already has one shared key spine. Keep it
                         # wide: copying the keys for every output and repeatedly
@@ -2160,8 +2297,11 @@ def load_concepts(
                         # historical independent per-concept projections.
                         special_dict[tuple(columns)] = aki_df[id_time + columns]
                     else:
-                        for c in columns:
-                            special_dict[c] = aki_df[id_time + [c]].copy()
+                        for c in sorted(requested_outputs.intersection(columns)):
+                            output = [c]
+                            if c == "kdigo_aki" and "aki_stage_smoothed" in columns:
+                                output.append("aki_stage_smoothed")
+                            special_dict[c] = aki_df[id_time + output].copy()
             except TYPED_VALUE_FAILURES:
                 # A storage refusal or exact-value failure keeps its type (D10D).
                 raise

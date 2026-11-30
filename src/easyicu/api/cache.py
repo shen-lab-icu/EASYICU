@@ -13,7 +13,12 @@ from typing import Callable, Dict, List, Optional, Union
 
 import pandas as pd
 
-from easyicu.api.concepts import _check_raw_age, resolve_definition_versions
+from easyicu.api.concepts import (
+    _check_mimic_pin,
+    _check_crrt_scope,
+    _check_raw_age,
+    resolve_definition_versions,
+)
 from easyicu.concept.definition_identity import (
     concept_computation_identity,
     optional_dictionary_files_fingerprint,
@@ -120,6 +125,15 @@ def load_concept_cached_impl(
     if (versions := kwargs.pop("definition_versions", None)) is not None:
         if pins := resolve_definition_versions(versions, kwargs):
             kwargs["_definition_version_pins"] = pins
+    source, _ = _check_mimic_pin(
+        kwargs,
+        source,
+        data_path,
+        concept_list,
+        kwargs.get("interval", "1h"),
+        kwargs.get("win_length"),
+    )
+    _check_crrt_scope(kwargs, source, data_path)
     _check_raw_age(kwargs, database=source)
 
     cache_params = {
@@ -146,12 +160,17 @@ def load_concept_cached_impl(
 
         cache_params["norepi_option_digest"] = norepi_option_digest()
     # END NEE OPTION
+    cache_params.pop("availability_sink", None)
     cache_key = get_cache_key_fn(concept_list, source, **cache_params)
     cache_file = resolved_cache_dir / (
         f"{cache_key}.trusted.pkl" if use_pickle else f"{cache_key}.parquet"
     )
 
-    if not force_reload and cache_file.exists():
+    if (
+        not force_reload
+        and kwargs.get("availability_sink") is None
+        and cache_file.exists()
+    ):
         if verbose:
             print(f"📦 从缓存加载: {cache_file.name}")
         try:

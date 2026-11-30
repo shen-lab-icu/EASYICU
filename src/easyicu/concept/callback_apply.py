@@ -1087,6 +1087,13 @@ def _apply_callback_body(
     if expr in GAP_CALLBACKS:
         return prepare_gap(frame, expr)
 
+    if expr == "crrt_state":
+        values = frame.get(source.value_var, frame.get(concept_name))
+        mode = frame[source.sub_var].eq(227290) & values.notna()
+        off = frame[source.sub_var].eq(224146) & values.isin(
+            ["Discontinued", "Recirculating"]
+        )
+        return frame.loc[mode | off].assign(**{concept_name: mode})
     if expr == "family_c_eicu_calcium":
         from .lab_family_c import normalize_eicu_calcium
 

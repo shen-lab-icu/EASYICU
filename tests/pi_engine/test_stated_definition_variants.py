@@ -10,8 +10,10 @@ from easyicu.pi_engine import definition_variants, discovery_safeguards, tools_d
 from easyicu.pi_engine.receipts import RunReceipt, read_receipt
 
 SEP3 = {"sep3": "zero_baseline"}
+MIMIC_SEP3 = {"sep3": "mimic_code_v3_0_1"}
 KDIGO = {"kdigo_aki": "mimic_code_v3_0_1"}
 NEE = {"norepi_equiv": "norepi_equiv_interval_v1"}
+AGE = {"age": "raw_anchor_age"}
 
 
 @pytest.mark.parametrize(
@@ -27,6 +29,8 @@ NEE = {"norepi_equiv": "norepi_equiv_interval_v1"}
         ("Use mimic-code v3.1.0 for KDIGO.", None),
         ("Describe sepsis and AKI.", None),
         ("Use EasyICU Sepsis-3 for sepsis prevalence.", None),
+        ("Use mimic-code v3.0.1 for Sepsis-3 prevalence.", MIMIC_SEP3),
+        ("Use anchor_age for age at admission.", AGE),
         ("Summarize norepinephrine equivalent using interval NEE.", NEE),
         ("Estimate KDIGO AKI using mimic-code 3.0.1.", KDIGO),
         ("Apply mimic-code v3.0.1 for KDIGO AKI.", KDIGO),
@@ -66,6 +70,18 @@ def test_freeze_advises_only_stated_definitions(synthetic, monkeypatch, question
     pins = [row["stated_versions"] for row in advice.values()]
     expected = pin if isinstance(pin, list) else [pin] if pin else []
     assert pins == expected
+    assert {row["definition_id"] for row in advice.values()} == {
+        f"{key}@{version}"
+        for expected_pin in expected
+        for key, version in expected_pin.items()
+    }
+    assert all("definition_versions" not in row for row in advice.values())
+    for identity, reference in (
+        ("kdigo_aki@mimic_code_v3_0_1", "mimic-code v3.0.1"),
+        ("age@raw_anchor_age", "anchor_age"),
+    ):
+        if identity in advice:
+            assert advice[identity]["reference"] == reference
 
 
 def test_item_set_descriptor_is_order_independent(monkeypatch):
@@ -121,3 +137,28 @@ def test_build_omits_unapplied_pin(synthetic, key, empty):
     record = _definition(result, key)
     assert "definition_references" not in record
     assert record.get("definition_id") != "sep3@zero_baseline"
+
+
+@pytest.mark.parametrize(
+    ("key", "version", "reference"),
+    [
+        ("sep3", "mimic_code_v3_0_1", "sepsis/sepsis3.sql"),
+        ("kdigo_aki", "mimic_code_v3_0_1", "organfailure/kdigo_stages.sql"),
+        ("kdigo_aki", "mimic_code_v3_0_1_crrt", "organfailure/kdigo_stages.sql"),
+        ("lactate", "mimic_code_v3_0_1", "measurement/bg.sql"),
+        ("age", "raw_anchor_age", "demographics/age.sql (anchor_age column)"),
+    ],
+)
+def test_reference_descriptor_contract(key, version, reference):
+    descriptor = definition_variants._DESCRIPTORS[key, version]
+    assert isinstance(descriptor, tuple) and len(descriptor) == 3
+    assert all(
+        isinstance(part, tuple) and all(isinstance(s, str) for s in part)
+        for part in descriptor
+    )
+    assert descriptor[0][0].endswith(reference)
+    if key == "lactate":
+        for concept in ("lactate", "lact"):
+            assert version not in tools_data.registered_definition_versions(
+                concept, "miiv"
+            )
