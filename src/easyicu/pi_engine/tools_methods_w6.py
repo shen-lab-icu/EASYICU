@@ -19,6 +19,7 @@ from easyicu.research_agent.methods.prediction_validation import evaluate_binary
 
 from .contracts import ToolResult
 from .guard import _CifGrid
+from . import methods_fairness as _fair
 from .tools_w6_common import (
     Column,
     Covariates,
@@ -241,12 +242,14 @@ def _decision_curve(params, ctx):
 
 class Optimism(BootstrapSpec):
     covariates: Covariates
-    development_split: Column = Field(description="Prespecified development split")
+    development_split: Column
 
 
 class Prediction(Spec):
-    validation: PredictionValidationSpec
+    validation: Annotated[PredictionValidationSpec, _fair.NO_DESC]
     optimism: Optimism | None = None
+    subgroups: Annotated[tuple[_fair.SubgroupAxis, ...] | None, _fair.ARR] = None
+    recalibration: Annotated[_fair.RecalibrationSpec | None, _fair.OBJ] = None
 
     @model_validator(mode="after")
     def distinct_splits(self):
@@ -257,6 +260,7 @@ class Prediction(Spec):
             roles = {s.outcome_column, s.probability_column, s.split_column, s.unit_id_column, s.subject_id_column}
             if roles.intersection(self.optimism.covariates) or len(set(self.optimism.covariates)) != len(self.optimism.covariates):
                 raise ValueError("optimism covariates must be distinct from all evaluation columns")
+        _fair.check_prediction(self)
         return self
 
 
@@ -265,6 +269,8 @@ def _prediction(params, ctx):
     options = params.model
     s = options.validation
     covariates = options.optimism.covariates if options.optimism else []
+    if options.subgroups:
+        covariates = [*covariates, *(a.column for a in options.subgroups)]
     rows = read(params, ctx, list(dict.fromkeys([s.outcome_column, s.probability_column, s.split_column, *covariates])),
                 private=(s.unit_id_column, s.subject_id_column))
     result = evaluate_binary_predictions(rows, s)
@@ -308,6 +314,7 @@ def _prediction(params, ctx):
             "metrics": diagnostic["metrics"], **rounded(ctx, successful_n=diagnostic["successful_replicates"],
                                                         failed_n=diagnostic["failed_replicates"]),
         }
+    _fair.extend_prediction(data, rows, options, summary, _minimum(ctx), ctx, evaluate_binary_predictions)
     return "Evaluated discrimination and calibration in the declared split.", data
 
 
@@ -392,7 +399,7 @@ TOOLS = (
     tool("multiple_testing", "Apply BH and Bonferroni to declared aggregate hypothesis families.", Multiplicity, _multiplicity),
     tool("delong_auc", "Compute a DeLong AUROC interval and optional paired test.", TableParams[Delong], _delong),
     tool("decision_curve", "Compute clinical net benefit at declared thresholds.", TableParams[DecisionCurve], _decision_curve),
-    tool("prediction_validation", "Evaluate a binary risk model and optional development bootstrap optimism.",
+    tool("prediction_validation", "Evaluate binary risk model (optimism, subgroups, recalibration).",
          TableParams[Prediction], _prediction),
     tool("doubly_robust", "Estimate AIPTW with positivity diagnostics.", TableParams[Treatment], _aiptw),
     tool("gformula", "Standardize a point treatment contrast using the parametric g-formula.", TableParams[GFormula], _gformula),
