@@ -15,10 +15,10 @@ from easyicu.pi_engine.contracts import (
 from easyicu.pi_engine.receipts import read_analysis, record_analysis
 from easyicu.pi_engine.registry import catalog, dispatch
 
-
 METHOD = "pe_methods_logistic"
 MODEL = {"outcome": "response", "covariates": ["intervention"]}
 ARGS = {"table_path": "tables/synthetic.parquet", "model": MODEL}
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 
 @pytest.fixture
@@ -27,6 +27,7 @@ def ctx(tmp_path):
         (tmp_path / directory).mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
         (tmp_path / "manuscript" / name).write_text("% Synthetic artifact\n" if name.endswith(".bib") else "Synthetic artifact")
+    (tmp_path / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
     return ToolContext(
         "session",
         "run",
@@ -97,7 +98,7 @@ def record(ctx, *estimates):
 def export(ctx):
     result = dispatch("pe_export_package", {}, ctx)
     assert result["status"] == "ok"
-    return result["data"]
+    return {k: v for k, v in result["data"].items() if k != "disclosure_findings"}
 
 
 def analysis(ctx, row, *, model=MODEL):

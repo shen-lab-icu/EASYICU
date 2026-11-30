@@ -265,9 +265,9 @@ def test_pointer_added_only_after_guard_for_ok_results(workspace, monkeypatch):
     original = registry._guard_result
     seen = []
 
-    def inspect_guard(public, ctx, *, advisory):
+    def inspect_guard(public, ctx, *, advisory, tool_name):
         seen.append(public.copy())
-        return original(public, ctx, advisory=advisory)
+        return original(public, ctx, advisory=advisory, tool_name=tool_name)
 
     monkeypatch.setattr(registry, "_guard_result", inspect_guard)
     result = registry.dispatch(SOURCES, {}, ctx)

@@ -29,6 +29,10 @@ ESTIMATE = {
     "id": "contrast", "label": "Synthetic contrast", "measure": "mean_difference",
     "method": "sample mean difference", "estimate": 0.5, "ci_low": 0.2, "ci_high": 0.8, "n": 40,
 }
+_PROSE = "We checked the synthetic results against aggregate estimates. " * 3
+COMPLETE_MANUSCRIPT = "## Abstract\n\n" + "".join(
+    f"**{label}:** {_PROSE}\n\n" for label in ("Background", "Methods", "Results", "Conclusions")
+) + "".join(f"## {section}\n\n{_PROSE}\n\n" for section in ("Methods", "Results", "Discussion", "Conclusion"))
 
 
 @pytest.fixture
@@ -146,6 +150,7 @@ def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx)
         definitions=[{"role": "exposure", "key": "custom:synthetic_marker"}],
     ).status == "ok"
     stub_deliverables(ctx)
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
     result = call(
         ctx, "pe_export_package",
         exposure_summaries={"marker": {"denominator": 40, "numerator": 23, "units": "observations"}},
@@ -153,14 +158,14 @@ def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx)
         interval_metadata={"contrast": {"level": 0.95, "method": "Wald"}},
     )
     assert result.status == "ok", result.summary
-    assert result.data == {
+    assert {k: v for k, v in result.data.items() if k != "disclosure_findings"} == {
         "analysis_status": "not_completed",
         "protocol": "missing",
         "reason": "protocol_missing",
         "protocol_nudged": True,
     }
     receipt = json.loads((ctx.workspace / RECEIPT).read_text())
-    assert receipt == {
+    assert {k: v for k, v in receipt.items() if k != "disclosure_findings"} == {
         "files": receipt["files"],
         "analysis_status": "not_completed",
         "protocol": "missing",
@@ -205,9 +210,10 @@ UNSUPPORTED = {"id": "contrast", "label": "Synthetic contrast", "measure": "risk
 def test_export_marks_a_package_without_supported_estimates_not_completed(ctx):
     assert record(ctx, estimates=[UNSUPPORTED]).status == "ok"
     stub_deliverables(ctx)
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
     result = call(ctx, "pe_export_package")
     assert result.status == "ok", result.summary
-    assert result.data == {
+    assert {k: v for k, v in result.data.items() if k != "disclosure_findings"} == {
         "analysis_status": "not_completed",
         "protocol": "missing",
         "reason": "protocol_missing",

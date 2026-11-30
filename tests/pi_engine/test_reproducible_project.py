@@ -16,11 +16,13 @@ import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.reproducible_project import Refusal, _db, _preflight
 from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.research_agent.acquisition import first_icu_stay
 from easyicu.research_agent.canonical_json import canonical_sha256
 from tests.pi_engine.test_w6_tools import ARGS
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 ARCHIVE = "results/reproducible_project.zip"
 CONFIG = 'path = "../original"\nformat = "parquet"\n'
@@ -238,8 +240,18 @@ def native(tmp_path, monkeypatch, request):
     )
     assert dispatch_recorded("pe_results_record", delivery, ctx)["status"] == "ok"
     (work / "manuscript").mkdir()
-    for name in MANUSCRIPT:
-        (work / "manuscript" / name).write_text("Synthetic artifact\n")
+    # S2805/LB-13: export tests exercise delivery with a complete synthetic manuscript.
+    (work / "manuscript" / "manuscript.md").write_text(
+        COMPLETE_MANUSCRIPT, encoding="utf-8"
+    )
+    (work / "manuscript" / "manuscript.pdf").write_text(
+        "Synthetic artifact.", encoding="utf-8"
+    )
+    (work / "manuscript" / "references.bib").write_text(
+        "@misc{synthetic,title={Synthetic example}}\n", encoding="utf-8"
+    )
+    # S2805/LB-13: acknowledge the one-time nudge triggered by the complete bibliography.
+    assert dispatch("pe_export_package", {}, ctx)["status"] == "ok"
     return ctx, path
 
 

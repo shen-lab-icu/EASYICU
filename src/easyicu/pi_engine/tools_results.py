@@ -52,6 +52,7 @@ from easyicu.research_agent.reporting.manuscript_sections import (
     _ensure_section_heading,
     manuscript_section_specs,
 )
+from easyicu.research_agent.reporting.manuscript_text_primitives import _sections
 from easyicu.research_agent.reporting.reporting_checklist import (
     build_record_checklist,
     build_strobe_checklist,
@@ -76,7 +77,7 @@ from .contracts import (
     ToolSpec,
 )
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _unsafe_text, safe_file_part
 from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -825,18 +826,34 @@ def _figure_path(value: str) -> PurePosixPath:
     return path
 
 
+def _workspace_figures(ctx: ToolContext, declared: list[str]):
+    root = ctx.workspace / "figures"
+    found = []
+    if not root.is_symlink():
+        for path in sorted(root.rglob("*.png")):
+            relative = path.relative_to(ctx.workspace)
+            if all(map(safe_file_part, relative.parts)):
+                with suppress(OSError):
+                    info = path.lstat()
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        found.append(relative)
+    return tuple(dict.fromkeys((*map(_figure_path, declared), *found)))
+
+
 def _table_exhibits(document: ResultsDocument) -> tuple[ManuscriptTable, ...]:
-    return tuple(
-        ManuscriptTable(
-            caption=table.title,
-            columns=tuple(table.columns),
-            rows=tuple(
-                tuple("" if cell is None else str(cell) for cell in row)
-                for row in table.rows
-            ),
-        )
-        for table in document.tables
-    )
+    from itertools import zip_longest
+
+    exhibits = []
+    for table in document.tables:
+        labels, cells = [], []
+        for label, column in zip(table.columns, zip_longest(*table.rows)):
+            if any(str(value).strip() for value in column if value is not None):
+                labels.append(label)
+                cells.append(tuple("—" if v is None else str(v) for v in column))
+        if labels:
+            rows = tuple(zip(*cells))
+            exhibits.append(ManuscriptTable(table.title, tuple(labels), rows))
+    return tuple(exhibits)
 
 
 def _markdown_exhibits(
@@ -1034,7 +1051,8 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             **(call.get("effective_arguments") or {}),
         }
         table = arguments.pop("table_path", None)
-        for key in ("matching", "weighting", "balance_summary", "tte_methods"):
+        keys = ("assessable_subset", "ci_method")
+        for key in ("matching", "weighting", "balance_summary", "tte_methods", *keys):
             if key in call:
                 arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
@@ -1268,9 +1286,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             )
             markdown = markdown if completed else _NOT_COMPLETED_NOTE + markdown
             tables = _table_exhibits(_with_table_one(document, ctx))
-            figure_paths = [
-                _figure_path(path) for path in dict.fromkeys(document.figures)
-            ]
+            figure_paths = _workspace_figures(ctx, document.figures)
             exhibits = _markdown_exhibits(tables, figure_paths)
             unresolved: list[str] = []
             bibliography, bibtex = _literature_bundle(
@@ -1543,11 +1559,14 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from .validators import _finding
+    from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
+
     with _workspace_lock(ctx.workspace):
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
-            figures = [_figure_path(path).as_posix() for path in document.figures]
+            figures = map(str, _workspace_figures(ctx, document.figures))
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
             replication = [
                 path.relative_to(ctx.workspace).as_posix()
@@ -1566,13 +1585,57 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
-            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+            with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
+                markdown = handle.read().decode("utf-8")
             feedback = _analysis_status(document, ctx)
             if feedback.get("protocol") == "missing":
                 with suppress(OSError, ValueError, AttributeError):
                     with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:
                         if json.load(handle).get("protocol_nudged"):
                             feedback["protocol_nudged"] = True
+            sections = _sections(markdown)
+            draft_export = (
+                not missing_bibliography
+                and feedback
+                == {"protocol": "missing", "analysis_status": "not_completed"}
+                and all(
+                    sections.get(key)
+                    for key in "Abstract Introduction Methods Results Discussion Limitations".split()
+                )
+            )
+            audit_markdown = markdown
+            labels = ("Background", "Methods", "Results", "Conclusions")
+            for zh, en in zip(("背景", "方法", "结果", "结论"), labels, strict=True):
+                audit_markdown = re.sub(
+                    rf"(?m)^\*\*{zh}[:：]\*\*", f"**{en}:**", audit_markdown
+                )
+            findings = [
+                item
+                for item in _completeness(audit_markdown, _Completeness(), ctx)
+                if not draft_export or item["code"] != "manuscript_section_incomplete"
+                if item["location"] != f"{_MARKDOWN}#Conclusion"
+                or "Conclusion" in sections
+            ]
+            checklist = _Checklist(database=document.database)
+            findings.extend(_checklist(markdown, checklist, ctx))
+            legacy = (
+                r"(?:^[ \t]*|^[ \t]*-[^\n]*?[:=][ \t]+)"
+                r"(?:\w+_undisclosed|No producer declaration)\.?(?=[ \t\r]*(?:$|\[|\|))"
+            )
+            if re.search(legacy, markdown, re.IGNORECASE | re.MULTILINE):
+                finding = _finding(
+                    "definition_disclosure_incomplete",
+                    "The manuscript contains an unresolved definition placeholder.",
+                    "Disclose the available definition metadata.",
+                    _MARKDOWN,
+                )
+                findings.append(finding)
+            if any(item["severity"] == "error" for item in findings):
+                result = _error("disclosure_incomplete", "Disclosure is incomplete.")
+                result.data["findings"] = findings
+                return result
+            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+            if feedback.get("protocol") == "missing":
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
                     feedback.update(
                         analysis_status="not_completed",
@@ -1585,11 +1648,19 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 feedback.update(
                     analysis_status="not_completed", reason="empty_bibliography"
                 )
+            if findings:
+                feedback["disclosure_findings"] = {
+                    item["location"].partition("#")[2]: item
+                    | {"message": "Checklist item is open."}
+                    for item in findings
+                }
             _write_artifact(
                 ctx.workspace,
                 _EXPORT_RECEIPT,
                 _json_bytes({**feedback, "files": entries}),
             )
+            if draft_export:
+                feedback.pop("disclosure_findings", None)
         except (*_IO_ERRORS, ValueError):
             return _error(
                 "export_package_failed",
