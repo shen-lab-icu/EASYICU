@@ -104,7 +104,9 @@ out.firstVisit = {
   deepseekFirstAndSelected: /<select data-gpi-provider-preset><optgroup label="[^"]+"><option value="deepseek" selected>/.test(markup),
   address: current.form.fields.base_url.value,
   provider: current.form.fields.provider.value,
-  addressUnderAdvanced: !beforeAdvanced().includes('name="base_url"'),
+  addressVisible: beforeAdvanced().includes('name="base_url"'),
+  model: current.form.fields.model.value,
+  verifyButton: markup.includes('验证并保存'),
 };
 // Services on this computer and institutional clouds show their address.
 pick('ollama');
@@ -196,7 +198,7 @@ def test_connecting_lists_models_then_the_choice_is_verified_and_saved() -> None
 
     assert out["firstVisit"] == {
         "deepseekFirstAndSelected": True, "address": "https://api.deepseek.com/v1",
-        "provider": "deepseek", "addressUnderAdvanced": True,
+        "provider": "deepseek", "addressVisible": True, "model": "deepseek-chat", "verifyButton": True,
     }
     assert out["local"] == {"address": "http://127.0.0.1:11434/v1", "visible": True, "hint": True}
     assert out["azure"] == {"address": "", "visible": True, "hint": True}

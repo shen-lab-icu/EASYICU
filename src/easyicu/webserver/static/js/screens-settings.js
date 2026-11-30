@@ -660,7 +660,7 @@
         <div class="set-nav col gap-6" style="font-size:12.5px;">
           ${[
             [dual('Capabilities', '能力'), 'layers', 'set-capabilities'],
-            [window.EU_FIRST_RUN_TEXT('modelSection'), 'agent', 'set-model'],
+            [T('Model', '模型'), 'agent', 'set-model'],
             [T('Workspace', '工作区'), 'folder', 'set-workspace'],
             [T('Storage locations', '存储位置'), 'folder', 'set-storage'],
             [T('Privacy', '隐私'), 'shield', 'set-privacy'],

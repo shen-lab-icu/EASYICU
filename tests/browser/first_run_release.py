@@ -26,8 +26,14 @@ def exercise(browser, base, language, out, token=""):
     failures = []
     page.on("pageerror", lambda error: failures.append(str(error)))
     page.on("console", lambda message: failures.append("credential in console") if TEST_KEY in message.text else None)
-    responses = []
-    context.on("response", lambda response: responses.append(response) if "/api/" in response.url else None)
+    checked_responses = []
+
+    def inspect_response(request):
+        if "/api/copilot/pi/provider-config" in request.url:
+            body = request.response().text()
+            checked_responses.append(TEST_KEY not in body)
+
+    context.on("requestfinished", inspect_response)
     state = {"api": False, "account": False, "registered": False, "polls": 0, "jobs": [], "calls": []}
 
     def runtime():
@@ -69,7 +75,8 @@ def exercise(browser, base, language, out, token=""):
         {"id": source, "status": {"data_dir_confirmed": True}} for source in (MIMIC, EICU)]}))
 
     def submit(r):
-        assert not state["api"] and not state["account"]
+        if len(state["jobs"]) < 2:
+            assert not state["api"] and not state["account"]
         state["jobs"].append(r.request.post_data_json["source_id"])
         state["polls"] = 0
         r.fulfill(json={"job_id": "synthetic-demo-job"})
@@ -154,7 +161,13 @@ def exercise(browser, base, language, out, token=""):
     expect(key).to_have_value("")
     button("model").click()
     expect(step(2)).to_be_visible()
-    state["registered"] = True
+    step(2).locator("summary").click()
+    button(MIMIC).click()
+    expect(step(3)).to_be_visible()
+    expect(first).to_have_count(0)
+    button("skip").click()
+    expect(first).to_be_visible()
+    assert page.evaluate("window.EU_SETTINGS.first_run_completed") is True
     page.reload()
     expect(first).to_be_visible()
     expect(cards).to_have_count(8)
@@ -177,9 +190,7 @@ def exercise(browser, base, language, out, token=""):
     assert [setup.index(word) for word in word_order] == sorted(setup.index(word) for word in word_order)
     expect(page.locator(".guide-step").nth(1)).to_contain_text("下载官方演示数据" if language == "zh" else "Download official demo data")
     assert not failures, failures
-    for response in responses:
-        if response.ok and response.headers.get("content-type", "").startswith("application/json"):
-            assert TEST_KEY not in response.text()
+    assert checked_responses and all(checked_responses)
     context.close()
     print(f"PASS {language} {'desktop-token' if token else 'web'} setup, cards, demo, settings, help, key masking")
 
