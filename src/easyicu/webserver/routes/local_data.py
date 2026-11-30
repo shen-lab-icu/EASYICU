@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
 from easyicu.runtime import data_root
 from easyicu.webserver import dataio, hosted, sources
@@ -51,9 +51,10 @@ def data_candidates(database: str | None = None) -> dict:
 
 
 @router.post("/api/data/scan")
-def data_scan(body: Dict[str, Any]) -> dict:
+def data_scan(body: Any = Body(None)) -> dict:
     """Inspect a folder: detect database, layout, and extraction readiness."""
-    return dataio.scan_path(str(body.get("path", "")), body.get("source"))
+    path = dataio.root_request_text(body, "path", optional=True)
+    return dataio.scan_path(path or "", body.get("source"))
 
 
 @router.post("/api/workspace/summary")

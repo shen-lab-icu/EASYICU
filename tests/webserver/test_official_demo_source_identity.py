@@ -104,10 +104,11 @@ def test_legacy_profiled_demo_keeps_its_kind_without_a_release_receipt(registry,
     assert row["source_kind"] == "public_demo"
 
 
-def test_renaming_a_discovered_synthetic_export_saves_its_provenance(registry, monkeypatch):
+def test_confirming_and_renaming_a_discovered_synthetic_export_saves_its_provenance(registry, monkeypatch):
     path, descriptor = registry
     descriptor.update(source_kind="synthetic", provenance={})
     monkeypatch.setattr(sources, "_autodiscovered_paths", lambda: [str(path)])
+    assert sources.register_source(str(path))["ok"]
     sources.rename_source(str(path), "Discovered fixture")
     record, = sources.stored_registration_metadata()
     assert record["source_kind"] == "synthetic"
