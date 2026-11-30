@@ -651,7 +651,7 @@ def test_cohort_attrition_protects_subtraction(
     )
     receipt = run / "work/receipts/run_receipt.json"
     obj = json.loads(receipt.read_text())
-    obj["engine_config"]["round_to"] = 1
+    obj["engine_config"]["round_to"] = 10
     _jwrite(receipt, obj)
     tables = run / "work/results/result_tables.json"
     data = json.loads(tables.read_text())
@@ -674,7 +674,7 @@ def test_cohort_attrition_protects_subtraction(
     assert res.status == "complete"
     assert res.guard_status == "redacted"
     first, second, unchanged, third = res.evidence_counts["cohort_flow"]
-    assert first["n"] == (50 if denominator == 50 else 45)
+    assert first["n"] == 50  # 45 rounds to 50 at the publication round_to=10
     assert second["n"] == unchanged["n"] == third["excluded"] == "suppressed"
     assert second["excluded"] == ("suppressed" if denominator == 50 else "<10")
     assert "size | 40" not in plain + page
@@ -685,6 +685,84 @@ def test_cohort_attrition_protects_subtraction(
         written = write_run_review_report(run, tmp_path / "report")
         with pymupdf.open(written.pdf_path) as pdf:
             assert "size | 40" not in "".join(p.get_text() for p in pdf)
+
+
+def _policy_run(tmp_path, flow, estimates, subgroups=(), round_to=10):
+    run = _make_run(tmp_path / f"r{round_to}", cohort_flow=flow, estimates=estimates)
+    receipt = run / "work/receipts/run_receipt.json"
+    obj = json.loads(receipt.read_text())
+    obj["engine_config"]["round_to"] = round_to
+    _jwrite(receipt, obj)
+    tables = run / "work/results/result_tables.json"
+    _jwrite(tables, {**json.loads(tables.read_text()), "subgroups": list(subgroups)})
+    return project_run_review_report(run)
+
+
+@pytest.mark.parametrize(
+    ("initial", "eligible", "events", "parts", "part_events"),
+    [(45, 40, 12, (22, 18), 6), (145, 140, 30, (70, 70), 15)],
+)
+@pytest.mark.parametrize("round_to", [1, 5, 10])
+def test_partition_cannot_reveal_suppressed_count(
+    tmp_path, initial, eligible, events, parts, part_events, round_to
+):
+    # Reviewer probes_partition.log P1/P2: visible subgroups summed to hidden n.
+    flow = [{"step": "initial", "n": initial}]
+    flow.append({"step": "eligible", "n": eligible, "excluded": initial - eligible})
+    estimates = [{"label": "eligible cohort", "n": eligible, "events": events}]
+    subgroups = [
+        {"label": f"g{i}", "n": n, "events": part_events} for i, n in enumerate(parts)
+    ]
+    res, plain, page = _policy_run(tmp_path, flow, estimates, subgroups, round_to)
+    if round_to < 10:
+        assert (res.status, res.guard_status, plain, page) == (
+            "guard_blocked",
+            "blocked",
+            "",
+            "",
+        )
+        return
+    ev = res.evidence_counts
+    assert ev["cohort_flow"][1]["n"] == "suppressed"
+    shown = [r["n"] for r in ev["subgroups"] if type(r["n"]) is int]
+    assert len(shown) == 1 and shown[0] != eligible
+    assert f"size | {eligible}" not in plain + page
+
+
+def test_parent_minus_visible_child_cannot_reveal_hidden_count(tmp_path):
+    flow = [
+        {"step": "initial", "n": 200},
+        {"step": "eligible", "n": 140, "excluded": 60},
+        {"step": "analysed", "n": 135, "excluded": 5},
+    ]
+    res, plain, _ = _policy_run(tmp_path, flow, [])
+    first, second, third = res.evidence_counts["cohort_flow"]
+    assert (first["n"], second["n"], third["n"]) == (200, "suppressed", "suppressed")
+    assert second["excluded"] == "suppressed"  # 200 - 60 would give 140
+    assert "removed | 60" not in plain
+
+
+def test_complementary_suppression_all_cells_hidden_and_wide_tables(tmp_path):
+    res, _, _ = _policy_run(tmp_path / "a", [{"step": "only", "n": 5}], [])
+    assert res.evidence_counts["cohort_flow"] == [{"n": "<10", "excluded": None}]
+    wide = [{"label": f"g{i}", "n": 10**6 + 1000 * i, "events": 50} for i in range(40)]
+    res, _, _ = _policy_run(tmp_path / "b", [], [], wide)
+    assert res.guard_status == "passed" and len(res.evidence_counts["subgroups"]) == 40
+
+
+def test_complementary_suppression_keeps_unsuppressed_report(tmp_path):
+    flow = [
+        {"step": "initial", "n": 120},
+        {"step": "eligible", "n": 80, "excluded": 40},
+    ]
+    estimates = [{"label": "primary", "n": 80, "events": 20}]
+    parts = [
+        {"label": "a", "n": 50, "events": 10},
+        {"label": "b", "n": 30, "events": 10},
+    ]
+    res, _, _ = _policy_run(tmp_path, flow, estimates, parts)
+    assert res.guard_status == "passed"
+    assert [r["n"] for r in res.evidence_counts["subgroups"]] == [50, 30]
 
 
 @pytest.mark.parametrize(

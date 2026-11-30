@@ -260,8 +260,8 @@ def project_run_review_report(
         return _blocked()
     min_cell = "min_cell"
     policy = config.get(min_cell, 10), rd.get(min_cell, 10), config.get("round_to", 10)
-    if not all(type(v) is int and 0 < v < 10**9 for v in policy):
-        return _blocked()
+    if not all(type(v) is int and 0 < v < 10**9 for v in policy) or policy[2] < 10:
+        return _blocked()  # Publication requires round_to >= 10.
     floor, step = max(10, *policy[:2]), policy[2]
     cfg = EngineConfig(engine="pi", min_cell=floor, round_to=step)
     ctx = ToolContext("review", "review", work, {}, cfg, work / "guard_log.jsonl")
@@ -317,6 +317,32 @@ def project_run_review_report(
     hidden_rounded = {guard._count(n, floor, step) for n in hidden_values}
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
+            row[key], status = "suppressed", "redacted"
+    for keys in ({"n", "excluded"}, {"events"}):  # Complementary suppression.
+        group = [(v, row, k) for v, row, k in cells if k in keys]
+        hid = {v for v, row, k in group if isinstance(row[k], str) and type(v) is int}
+        rounded = (x for v in hid for x in (v, guard._count(v, floor, step)))
+        hid = sorted({x for x in rounded if type(x) is int and x > 0})
+        while hid:
+            vis = [(row[k], row, k) for _, row, k in group if type(row[k]) is int]
+            limit = max([hid[-1], *(c[0] for c in vis)])
+            sums: dict[int, list[int]] = {0: []}
+            for i, (v, _, _) in enumerate(vis):
+                for total, idx in list(sums.items()):
+                    if total + v <= limit:
+                        sums.setdefault(total + v, [*idx, i])
+                if len(sums) > 2**16:
+                    return _blocked()
+            match = [sums[h] for h in hid if sums.get(h)]
+            match += [
+                [*sums[p - h], j]
+                for j, (p, *_) in enumerate(vis)
+                for h in hid
+                if p - h in sums
+            ]
+            if not match:
+                break
+            _, row, key = min((vis[i] for i in match[0]), key=lambda c: c[0])
             row[key], status = "suppressed", "redacted"
     if any(isinstance(r.get("n"), str) for r in evidence["cohort_flow"]):
         evidence["cohort_status"] = "suppressed"
