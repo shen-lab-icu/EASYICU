@@ -107,6 +107,25 @@ jobs:
           architecture: arm64
       - name: Select macOS Rust target
         run: rustup default stable-aarch64-apple-darwin
+      # X36 one-off on a fix branch, dispatch only (not the release path): add the updater crates to
+      # Cargo.lock without moving any existing pin, then upload both locks for review.
+      - name: Add the updater crates to Cargo.lock (dispatch only)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        working-directory: desktop/src-tauri
+        run: |
+          mkdir -p "$RUNNER_TEMP/cargo-lock"
+          cp Cargo.lock "$RUNNER_TEMP/cargo-lock/Cargo.lock.before"
+          cargo --version
+          cargo update --workspace
+          git diff --stat -- Cargo.lock
+          cp Cargo.lock "$RUNNER_TEMP/cargo-lock/Cargo.lock"
+      - name: Upload the refreshed Cargo.lock
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: x36-cargo-lock
+          path: ${{ runner.temp }}/cargo-lock/
+          retention-days: 7
       - name: Build app, DMG and receipt
         run: python desktop/scripts/build_macos.py
       - name: Apple Developer ID signing and notarization hook (disabled until credentials are available)
