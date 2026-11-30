@@ -28,10 +28,8 @@ PYTHON_LOCK = DESKTOP_ROOT / "requirements-macos-arm64-py311.lock"
 MIN_NODE = (22, 19, 0)
 
 
-def _run(command: list[str], *, cwd: Path = REPO_ROOT, capture_output: bool = False) -> None:
-    env = dict(os.environ)
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
+def _run(command: list[str], *, cwd: Path = REPO_ROOT, capture_output: bool = False, extra_env=None) -> None:
+    env = common.clean_build_env(os.environ, extra_env)
     subprocess.run(command, cwd=cwd, check=True, capture_output=capture_output, env=env)
 
 
@@ -91,7 +89,8 @@ def _build_backend(python: Path) -> Path:
 
 def _build_tauri() -> Path:
     _run(["npm", "ci"], cwd=DESKTOP_ROOT)
-    _run(["npm", "run", "tauri", "--", "build", "--bundles", "app", "--", "--locked"], cwd=DESKTOP_ROOT)
+    rust_env = common.build_rust_env(os.environ, repo_root=REPO_ROOT, build_root=BUILD_ROOT)
+    _run(["npm", "run", "tauri", "--", "build", "--bundles", "app", "--", "--locked"], cwd=DESKTOP_ROOT, extra_env=rust_env)
     target_root = Path(
         os.environ.get("CARGO_TARGET_DIR") or DESKTOP_ROOT / "src-tauri" / "target"
     ).expanduser().resolve()
@@ -112,6 +111,7 @@ def _build_tauri() -> Path:
         staging = Path(raw)
         staged_app = staging / "EasyICU.app"
         shutil.copytree(app, staged_app, symlinks=True)
+        common.scan_bundle_dev_paths([staged_app], forbidden_paths=(REPO_ROOT, BUILD_ROOT, Path.home()))
         # Act on symlinks themselves so cleanup stays within this artifact.
         _run(["xattr", "-crs", str(staged_app)])
         _run(["codesign", "--force", "--deep", "--sign", identity, str(staged_app)])

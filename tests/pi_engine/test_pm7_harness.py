@@ -443,6 +443,7 @@ def test_headless_run_engine_pi_stub_e2e(qid: str, private_scratch: Path):
     cpus = ",".join(str(c) for c in sorted(os.sched_getaffinity(0))[:4])
     script = REPO_ROOT / "tools/pi_engine/run_engine_pi.sh"
     env = dict(os.environ)
+    env.setdefault("PI_ENGINE_PYTHON", sys.executable)
     if importlib.util.find_spec("easyicu.pi_engine.registry") is None:
         env["PI_ENGINE_PYTHON"] = str(_make_subprocess_fake_registry_python(private_scratch))
     proc = subprocess.run(

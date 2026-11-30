@@ -2,7 +2,12 @@
 set -euo pipefail
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$HERE/../.." && pwd -P)"
-PY="${PI_ENGINE_PYTHON:-$HOME/easyicu_dev9/venv311/bin/python}"
+PY="${PI_ENGINE_PYTHON:-}"
+[[ -z "$PY" && -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]] && PY="$VIRTUAL_ENV/bin/python"
+[[ -z "$PY" ]] && PY="$(command -v python3 || command -v python || true)"
+if [[ -z "$PY" ]] || ! command -v "$PY" >/dev/null 2>&1; then
+  echo "missing_python_interpreter: set PI_ENGINE_PYTHON or activate Python" >&2; exit 2
+fi
 MODEL="${1:-${PI_ENGINE_MODEL:-gpt-6-luna}}"
 EFFORT="${2:-${PI_ENGINE_EFFORT:-medium}}"
 NODE_BIN="$(PYTHONPATH="$REPO_ROOT/src:$HERE" "$PY" -B -c 'import sandbox_pi; print(sandbox_pi.node_binary())')"

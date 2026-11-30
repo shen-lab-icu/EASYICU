@@ -663,9 +663,10 @@ def prepare_bundle(*, desktop_root, build_root, run, windows=False) -> dict:
     run([str(bundled_node), "--check", "src/main.mjs"], cwd=short)
     check_staged_pi(short, bundled_node, run=run)
     seal_packaged_pi(short)
+    dev_scan = scan_bundle_dev_paths([resources, short], forbidden_paths=(build_root, desktop_root.parent, Path.home()))
     return {"node_modules_pruned": pruned, "node_modules_root_staged": rooted,
             "node_modules_hoisted": hoisted, "node_bin_launchers": launchers, "bundle_paths": report,
-            **codex}
+            "dev_path_scan": dev_scan, **codex}
 
 
 def select_python(target: str) -> str:
@@ -714,6 +715,12 @@ def select_node() -> Path:
     node = Path(raw).expanduser().resolve()
     if node_version(node) < MIN_NODE:
         raise RuntimeError("Node 22.19+ is required to build the Copilot runtime")
+    if (raw_sha := os.environ.get("EASYICU_DESKTOP_NODE_SHA256")) not in (None, ""):
+        expected = raw_sha.strip().lower()
+        if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+            raise RuntimeError("desktop_node_digest_invalid")
+        if _sha256_file(node) != expected:
+            raise RuntimeError("desktop_node_digest_mismatch")
     if sys.platform == "darwin":
         check_macos_node_portability(node)
     return node
@@ -780,6 +787,10 @@ def prepare_node_runtime(node, python, *, build_root, desktop_root, run, windows
     if not windows:
         target.chmod(target.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     shutil.copy2(node_license(node), resources / "NODE_LICENSE")
+    scan_bundle_dev_paths(
+        [target, resources / "NODE_LICENSE"],
+        forbidden_paths=(build_root, desktop_root.parent, Path.home()),
+    )
 
 
 def copy_python_sources(installed: Path, frozen: Path) -> None:
@@ -846,6 +857,11 @@ def build_backend(python, *, build_root, desktop_root, run, windows=False):
         shutil.rmtree(packaged_root)
     shutil.copytree(backend_root, packaged_root, symlinks=not windows)
     copy_python_sources(installed_package(python, build_root), packaged_root / "_internal/easyicu")
+    strip_local_install_metadata(packaged_root / "_internal")
+    scan_bundle_dev_paths(
+        packaged_root,
+        forbidden_paths=(build_root, desktop_root.parent, Path.home()),
+    )
     packaged = packaged_root / name
     if not windows:
         packaged.chmod(packaged.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -889,3 +905,98 @@ def build_inputs(*, repo_root, desktop_root, python, node, lock) -> dict:
             )
         },
     }
+
+
+_DEV_PATH_MARKERS = (b"easyicu_dev9", b"claude-ws")
+
+
+class BuildPathLeakError(RuntimeError):
+    code = "desktop_build_path_leak"
+
+    def __init__(self, report: dict[str, int]):
+        self.report = report
+        super().__init__(
+            f"{self.code}: {report['match_count']} hits in "
+            f"{report['matched_files']}/{report['files_scanned']} files"
+        )
+
+
+def clean_build_env(base_env, extra_env=None) -> dict[str, str]:
+    env = {k: v for k, v in base_env.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    for key, value in (extra_env or {}).items():
+        env.pop(key, None) if value is None else env.__setitem__(key, value)
+    return env
+
+
+def strip_local_install_metadata(root: Path) -> int:
+    removed = 0
+    for meta in sorted(root.glob("*.dist-info/direct_url.json")) if root.is_dir() else ():
+        if meta.is_symlink() or not meta.is_file():
+            continue
+        raw = meta.read_bytes()
+        try:
+            data = json.loads(raw.decode("utf-8"))
+            local = isinstance(data, dict) and str(data.get("url") or "").strip().lower().startswith("file:")
+        except (UnicodeDecodeError, ValueError):
+            local = b"file:" in raw.lower()
+        if not local:
+            continue
+        meta.unlink()
+        removed += 1
+        rec = meta.parent / "RECORD"
+        if rec.is_file() and not rec.is_symlink():
+            prefix = meta.relative_to(root).as_posix() + ","
+            kept = [ln for ln in rec.read_text(encoding="utf-8", errors="replace").splitlines() if not ln.startswith(prefix)]
+            rec.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    return removed
+
+
+def _path_needles(forbidden_paths) -> set[bytes]:
+    needles: set[bytes] = set(_DEV_PATH_MARKERS)
+    for raw in forbidden_paths:
+        if not raw:
+            continue
+        p = Path(raw)
+        forms = {str(p), p.as_posix()}
+        res = p.resolve()
+        forms |= {str(res), res.as_posix()}
+        if res.is_absolute():
+            forms.add(res.as_uri())
+        needles.update(c.encode("utf-8") for s in forms if len(c := s.rstrip("/\\")) >= 4)
+    return needles
+
+
+def scan_bundle_dev_paths(roots, *, forbidden_paths=()) -> dict[str, int]:
+    targets = [roots] if isinstance(roots, Path) else list(roots)
+    if not targets:
+        raise RuntimeError(f"{BuildPathLeakError.code}: empty scan target list")
+    needles = _path_needles(forbidden_paths)
+    scanned = matched = hits_total = 0
+    for root in targets:
+        if root.is_symlink() or not root.exists():
+            raise RuntimeError(f"{BuildPathLeakError.code}: invalid scan target")
+        items = [root] if root.is_file() else [p for p in sorted(root.rglob("*")) if p.is_file() and not p.is_symlink()]
+        for path in items:
+            scanned += 1
+            data = path.read_bytes()
+            hits = sum(data.count(n) for n in needles)
+            if path.name == "direct_url.json" and path.parent.name.endswith(".dist-info") and b"file:" in data.lower():
+                hits += 1
+            if hits:
+                matched += 1
+                hits_total += hits
+    report = {"files_scanned": scanned, "matched_files": matched, "match_count": hits_total}
+    if hits_total:
+        raise BuildPathLeakError(report)
+    return report
+
+
+def build_rust_env(env, *, repo_root: Path, build_root: Path) -> dict[str, str | None]:
+    existing = env.get("CARGO_ENCODED_RUSTFLAGS")
+    flags = [f for f in (existing.split("\x1f") if existing is not None else env.get("RUSTFLAGS", "").split()) if f]
+    for src, dst in ((repo_root, "/easyicu-src"), (build_root, "/easyicu-build"), (Path.home(), "/easyicu-home")):
+        res = str(src.resolve())
+        flag = f"--remap-path-prefix={res}={dst}"
+        if "\x1f" not in res and flag not in flags:
+            flags.append(flag)
+    return {"CARGO_ENCODED_RUSTFLAGS": "\x1f".join(flags), "RUSTFLAGS": None}

@@ -31,11 +31,9 @@ LOCK_COMMAND = (
 )
 
 
-def _run(command: list[str], *, cwd: Path = REPO_ROOT, capture_output: bool = False) -> None:
+def _run(command: list[str], *, cwd: Path = REPO_ROOT, capture_output: bool = False, extra_env=None) -> None:
     # A caller's source PYTHONPATH must not override the installed wheel.
-    environment = dict(os.environ)
-    environment.pop("PYTHONPATH", None)
-    environment.pop("PYTHONHOME", None)
+    environment = common.clean_build_env(os.environ, extra_env)
     subprocess.run(command, cwd=cwd, env=environment, check=True, capture_output=capture_output)
 
 
@@ -85,11 +83,13 @@ def _build_tauri(node: Path) -> Path:
     # Do not let a stale installer masquerade as this build's output.
     for old in bundle.glob("*.exe"):
         old.unlink()
+    rust_env = common.build_rust_env(os.environ, repo_root=REPO_ROOT, build_root=BUILD_ROOT)
     _run([*npm, "run", "tauri", "--", "build", "--target", TARGET,
-          "--bundles", "nsis", "--", "--locked"], cwd=DESKTOP_ROOT)
+          "--bundles", "nsis", "--", "--locked"], cwd=DESKTOP_ROOT, extra_env=rust_env)
     installers = sorted(bundle.glob("*.exe"))
     if len(installers) != 1:
         raise RuntimeError(f"Expected exactly one NSIS installer in {bundle}, got {len(installers)}")
+    common.scan_bundle_dev_paths([installers[0]], forbidden_paths=(REPO_ROOT, BUILD_ROOT, Path.home()))
     return installers[0]
 
 
