@@ -840,7 +840,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "workspace_scope": "isolated_project_artifacts",
                 "credential_values_exposed": False,
                 "configuration": dict(install.get("provider_configuration") or {}),
+                "engine_catalog": self._engine_catalog_status(),
             },
+        }
+
+    @staticmethod
+    def _engine_catalog_status() -> Dict[str, Any]:
+        """Whether the research engine's tool catalog loads (a packaged-app check)."""
+        try:
+            tools = pi_engine_registry.all_tools(EngineConfig())
+        except Exception as exc:  # reported by class only
+            return {"loaded": False, "error": type(exc).__name__}
+        return {
+            "loaded": True,
+            "tool_count": len(tools),
+            "disabled_tool_modules": sorted(pi_engine_registry.DISABLED_TOOL_MODULES),
         }
 
     def configure_provider(

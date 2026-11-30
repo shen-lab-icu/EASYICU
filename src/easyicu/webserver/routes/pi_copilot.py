@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from html import escape as html_escape
+import logging
 import json
 from mimetypes import guess_type
 from typing import Annotated, Literal
@@ -1003,6 +1004,23 @@ def post_pi_copilot_session(body: PiSessionCreateRequest, request: Request) -> d
         )
     except PiCopilotError as exc:
         _raise_http(exc)
+    except ImportError as exc:
+        # A packaged app missing a module the research engine needs: say what to do
+        # instead of a bare 500 (the server log keeps only the class and module).
+        logging.getLogger(__name__).warning(
+            "research session unavailable: %s %s", type(exc).__name__, getattr(exc, "name", "")
+        )
+        _raise_http(
+            PiCopilotError(
+                "pi_engine_dependency_missing",
+                "研究引擎缺少一个组件，暂时无法开始研究对话。请从 GitHub 下载最新版 EasyICU 覆盖安装；"
+                "如果仍然出现，请把「帮助」页中的诊断信息发给我们。"
+                " The research engine is missing a component, so a research conversation "
+                "cannot start. Install the latest EasyICU from GitHub over this version; if it "
+                "still happens, send us the diagnostics from Help.",
+                status_code=503,
+            )
+        )
 
 
 @router.get("/api/copilot/pi/research-provider/codex/status")
