@@ -1,0 +1,164 @@
+"""Synthetic public-dispatch coverage for prediction subgroup and recalibration options."""
+
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.methods.prediction_validation import (
+    _recalibration,
+    evaluate_prediction_subgroups,
+)
+
+TOOL = "pe_methods_prediction_validation"
+TABLE = "tables/synthetic.parquet"
+VALIDATION = {
+    "unit_id_column": "unit_key", "subject_id_column": "subject_key", "split_column": "split",
+    "outcome_column": "flag", "probability_column": "score", "evaluation_split": "check",
+    "analysis_unit": "subject", "thresholds": [0.4], "calibration_bins": 3,
+}
+AXIS = {"column": "group", "levels": [1, 2, None]}
+
+
+@pytest.fixture
+def case(tmp_path):
+    index = np.arange(69)
+    frame = pd.DataFrame({
+        "unit_key": index, "subject_key": index, "split": "check",
+        "flag": index % 2, "score": 0.15 + (index % 7) / 14,
+        "group": np.repeat([1.0, 2.0, np.nan], 23),
+    })
+    (tmp_path / "tables").mkdir()
+    ctx = ToolContext("synthetic", "test", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
+    return ctx, frame
+
+
+def run(case, **options):
+    ctx, frame = case
+    frame.to_parquet(ctx.workspace / TABLE, index=False)
+    return dispatch(TOOL, {"table_path": TABLE, "model": {"validation": VALIDATION} | options}, ctx)
+
+
+def published(case, result):
+    assert result["status"] == "ok", result.get("error_code")
+    assert result["guard"] == "passed"
+    (artifact,) = result["files"]
+    payload = json.loads((case[0].workspace / artifact).read_text())
+    assert payload == {k: v for k, v in result["data"].items() if k != "advisories"}
+    return payload
+
+
+def test_closed_fairness_matches_legacy(case):
+    actual = published(case, run(case, subgroups=[AXIS]))["subgroups"]["axis_1"]
+    expected = evaluate_prediction_subgroups(case[1], {
+        "axes": [AXIS | {"levels": [1.0, 2.0, None]}], "subgroup_input_key": "table:categories", "subgroup_unit_id_column": "link",
+        **{k: v for k, v in VALIDATION.items() if k != "thresholds"},
+    }).rows[1:]
+    assert list(actual) == ["level_1", "level_2", "level_3"]
+    for cell, reference in zip(actual.values(), expected):
+        assert cell["n"] == 20
+        for key in ("auroc", "brier_score", "calibration_intercept", "calibration_slope"):
+            assert cell[key] == pytest.approx(getattr(reference, key))
+
+
+@pytest.mark.parametrize("method", ["intercept_only", "logistic"])
+def test_recalibration_matches_legacy_apparent(case, method):
+    got = published(case, run(case, recalibration=method))["recalibration"]
+    frame = case[1]
+    ref = _recalibration(frame.flag.to_numpy(), frame.score.to_numpy(), method)
+    assert got["evaluation_scope"] == "apparent_on_recalibration_cohort"
+    assert got["method"] == method
+    for key in ("intercept", "slope"):
+        assert got[key] == pytest.approx(ref[key])
+    assert got["metrics"]["brier_score"] == pytest.approx(ref["metrics"]["brier_score"])
+    assert set(got["metrics"]) == set(published(case, run(case))["performance"])
+
+
+def test_small_intersection_and_complements_are_suppressed(case):
+    frame = case[1].assign(
+        group=np.repeat(["General care", "Step-down"], [46, 23]),
+        member=np.repeat([True, False, True, False], [23, 23, 19, 4]),
+    )
+    axes = [{"column": "group", "levels": ["General care", "Step-down"]},
+            {"column": "member", "levels": [True, False]}]
+    result = published(case, run((case[0], frame), subgroups=axes))["subgroups"]
+    assert [cell["n"] for cell in result["intersection"].values()] == [20, 20, None, None]
+    for partition in ("axis_1", "axis_2"):
+        for cell in result[partition].values():
+            assert cell["n"] is None and cell["auroc"] is None
+
+
+def test_single_small_cell_hides_one_complement(case):
+    frame = case[1].assign(group=np.repeat([1, 2, 3], [23, 42, 4]))
+    axes = [{"column": "group", "levels": [1, 2, 3]}]
+    result = published(case, run((case[0], frame), subgroups=axes))["subgroups"]["axis_1"]
+    assert [r["n"] for r in result.values()] == [None, 40, None]
+
+
+def test_labels_use_declared_positions_without_egress(case):
+    labels = ["2000-01-01", "1000000000", "synthetic identifier"]
+    frame = case[1].assign(group=pd.Categorical(np.repeat(labels, 23), categories=[*labels, "unused"]))
+    got = published(case, run((case[0], frame), subgroups=[{"column": "group", "levels": labels}]))
+    assert set(got["subgroups"]["axis_1"]) == {"level_1", "level_2", "level_3"}
+    assert all(label not in json.dumps(got) for label in labels)
+
+
+@pytest.mark.parametrize("options", [
+    {"subgroups": []},
+    {"subgroups": [{"column": "group"}]},
+    {"subgroups": [{"column": "group", "levels": [1, 1.0]}]},
+    {"subgroups": [{"column": "group", "levels": [" "]}]},
+    {"subgroups": [{"column": "flag", "levels": [0, 1]}]},
+    {"subgroups": [AXIS, AXIS]},
+    {"subgroups": [{"column": c, "levels": list(range(20))} for c in ("group", "other")]},
+    {"recalibration": " "},
+    {"recalibration": {"method": "logistic"}},
+], ids=["empty", "partial", "duplicate", "blank", "role", "axis", "grid-cap", "bad-method", "wrong-type"])
+def test_invalid_declaration_has_no_artifact(case, options):
+    result = run(case, **options)
+    assert (result["error_code"], result["files"]) == ("pe_invalid_arguments", [])
+    assert "declared columns must exist" not in str(result["data"])
+    assert not list((case[0].workspace / "results").glob("*.json"))
+
+
+@pytest.mark.parametrize("problem", ["undeclared", "timestamp", "empty", "split", "corrupt"])
+def test_invalid_input_has_no_artifact(case, problem):
+    ctx, frame = case
+    if problem == "undeclared":
+        frame = frame.assign(group=True)
+    elif problem == "timestamp":
+        frame = frame.assign(group=pd.Timestamp("2000-01-01"))
+    elif problem == "empty":
+        frame = frame.iloc[:0]
+    elif problem == "split":
+        frame = frame.assign(split="other")
+    if problem == "corrupt":
+        (ctx.workspace / TABLE).write_bytes(b"PAR1")
+        result = dispatch(TOOL, {"table_path": TABLE, "model": {"validation": VALIDATION, "subgroups": [AXIS]}}, ctx)
+    else:
+        result = run((ctx, frame), subgroups=[AXIS])
+    assert result["status"] == "error" and result["files"] == []
+    assert not list((ctx.workspace / "results").glob("*.json"))
+
+
+def test_encounter_cells_require_distinct_subject_support(case):
+    ctx, frame = case
+    repeated = frame.index < 23
+    frame.loc[repeated, "subject_key"] = 0
+    frame = frame.assign(group=np.repeat([1, 2, 3], 23))
+    frame.to_parquet(ctx.workspace / TABLE, index=False)
+    model = {"validation": VALIDATION | {"analysis_unit": "encounter"},
+             "subgroups": [{"column": "group", "levels": [1, 2, 3]}]}
+    result = dispatch(TOOL, {"table_path": TABLE, "model": model}, ctx)
+    cells = published(case, result)["subgroups"]["axis_1"]
+    assert [cell["n"] for cell in cells.values()] == [None, None, 20]
+
+
+def test_logistic_separation_returns_typed_unavailability(case):
+    frame = case[1].assign(score=np.where(case[1].flag == 1, 0.9, 0.1))
+    result = published(case, run((case[0], frame), recalibration="logistic"))["recalibration"]
+    assert result["status"] == "not_estimable_perfect_separation"
+    assert set(result) == {"method", "status", "evaluation_scope"}

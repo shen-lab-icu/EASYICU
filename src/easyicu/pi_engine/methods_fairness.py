@@ -1,121 +1,96 @@
-"""Prediction subgroup fairness and internal recalibration for pi_engine."""
+"""Prespecified subgroup performance and internal prediction recalibration."""
 
 from itertools import product
-import math
-from typing import Literal
 
 import numpy as np
-from pandas import NA
-from pydantic import Field, GetPydanticSchema, WithJsonSchema
-from scipy.optimize import brentq
-from scipy.special import expit, logit
+import pandas as pd
+from pydantic import GetPydanticSchema, WithJsonSchema
 
-from .tools_w6_common import Column, Level, Spec, require, rounded
+from easyicu.research_agent.contracts.prediction_subgroup import PredictionSubgroupAxis
+from easyicu.research_agent.methods import prediction_validation as pv
 
-OBJ = WithJsonSchema({"type": ["object", "null"]})
-ARR = WithJsonSchema({"type": ["array", "null"]})
-NO_DESC = GetPydanticSchema(
-    get_pydantic_json_schema=lambda s, h: {
-        k: v for k, v in h.resolve_ref_schema(h(s)).items() if k != "description"
+from .tools_w6_common import rounded
+
+
+def _compact(core, handler):
+    schema = handler.resolve_ref_schema(handler(core))
+    for field in schema["properties"].values():
+        if "const" in field:
+            del field["default"], field["type"]
+    return schema
+
+
+Axis = PredictionSubgroupAxis
+VALIDATION = GetPydanticSchema(get_pydantic_json_schema=_compact)
+SUBGROUPS = WithJsonSchema(
+    {
+        "type": ["array", "null"],
+        "items": {"type": "object", "required": ["column", "levels"]},
     }
 )
 
 
-def subgroup_level_key(v):
-    v = v.item() if isinstance(v, np.generic) else v
-    if v is None or v is NA or (isinstance(v, float) and math.isnan(v)):
-        return ("missing", "")
-    if isinstance(v, str):
-        return ("missing", "") if not v.strip() else ("str", repr(v))
-    if isinstance(v, float) and math.isfinite(v):
-        return ("int", repr(int(v))) if v.is_integer() else ("float", repr(v))
-    if type(v) in (bool, int):
-        return (type(v).__name__, repr(v))
-    raise ValueError("unsupported subgroup level")
+def _key(value):
+    return isinstance(value, (bool, np.bool_)), None if pd.isna(value) else value
 
 
-class SubgroupAxis(Spec):
-    column: Column
-    levels: tuple[Level | None, ...] = Field(min_length=1, max_length=20)
+def check_prediction(axes, spec):
+    roles = {v for k, v in spec.model_dump().items() if k.endswith("_column")}
+    columns = {axis.column for axis in axes}
+    if not 1 <= len(axes) <= 4 or len(columns) != len(axes) or columns & roles:
+        raise ValueError("invalid subgroup axes")
+    if np.prod([len(axis.levels) for axis in axes]) > 200:
+        raise ValueError("too many subgroup intersections")
+    if any(len(set(map(_key, a.levels))) != len(a.levels) for a in axes):
+        raise ValueError("duplicate subgroup level")
 
 
-class RecalibrationSpec(Spec):
-    method: Literal["intercept_only", "logistic"] = "logistic"
-    development_split: Column | None = None
+def _supported(rows, spec, ctx):
+    counts = rows.groupby(spec.outcome_column)[spec.subject_id_column].nunique()
+    return len(counts) == 2 and counts.min() >= ctx.config.min_cell
 
 
-def check_prediction(opts):
-    s, sg, rec = opts.validation, opts.subgroups, opts.recalibration
-    roles = {v for k, v in s.model_dump().items() if k.endswith("_column")}
-    if sg is not None:
-        cols = [a.column for a in sg]
-        bad = not 1 <= len(sg) <= 4 or len(set(cols)) != len(cols) or roles & set(cols)
-        if bad or math.prod(len(a.levels) for a in sg) > 200:
-            raise ValueError("invalid subgroup axes")
-        for a in sg:
-            blank = any(isinstance(v, str) and not v.strip() for v in a.levels)
-            if blank or len({subgroup_level_key(v) for v in a.levels}) != len(a.levels):
-                raise ValueError("invalid subgroup levels")
-    if rec and rec.development_split == s.evaluation_split:
-        raise ValueError("recalibration split must differ from evaluation split")
+def subgroup_performance(rows, axes, spec, metrics, ctx):
+    partitions = {}
+    for i, axis in enumerate(axes, 1):
+        roster = {_key(v): j for j, v in enumerate(axis.levels, 1)}
+        column = rows[axis.column]
+        if column.dtype.kind in "Mm":
+            raise ValueError("subgroup column must contain categories")
+        codes = column.astype(object).map(lambda value: roster[_key(value)])
+        partitions[f"axis_{i}"] = [codes.eq(j) for j in roster.values()]
+    if len(axes) > 1:
+        grid = [np.logical_and.reduce(masks) for masks in product(*partitions.values())]
+        partitions = {"intersection": grid, **partitions}
+    output, hide_margins = {}, False
+    for name, masks in partitions.items():
+        cells = [rows.loc[mask] for mask in masks]
+        shown = [not hide_margins and _supported(cell, spec, ctx) for cell in cells]
+        if shown.count(False) == 1 and any(shown):
+            shown[shown.index(True)] = False
+        partition = output[name] = {}
+        for i, (cell, show) in enumerate(zip(cells, shown), 1):
+            fit = pv.evaluate_binary_predictions(cell, spec).summary if show else None
+            row = {key: getattr(fit, key, None) for key in metrics}
+            row.update(rounded(ctx, n=len(cell) if show else 0))
+            partition[f"level_{i}"] = row
+        hide_margins |= name == "intersection" and not all(shown)
+    return output
 
 
-def extend_prediction(data, rows, opts, eval_s, floor, ctx, evaluate):
-    if opts.subgroups is None and opts.recalibration is None:
-        return
-    s, pkeys = opts.validation, tuple(data["performance"])
-    sp = rows[s.split_column].map(lambda v: str(v).strip())
-    ev = rows.loc[sp.eq(s.evaluation_split)]
-    if sg := opts.subgroups:
-        lk = subgroup_level_key
-        keys, slices = {}, [("overall", (), np.ones(len(ev), bool))]
-        for a in sg:
-            if a.column not in ev or ev[a.column].dtype.kind in "Mm":
-                raise ValueError("subgroup_axis_invalid")
-            ck = ev[a.column].map(lk)
-            if not ck.isin({lk(v) for v in a.levels}).all():
-                raise ValueError("undeclared_subgroup_level")
-            keys[a.column] = ck
-            slices += [("marginal", ((a.column, v),), ck.eq(lk(v))) for v in a.levels]
-        if len(keys) > 1:
-            cols = list(keys)
-            for c in product(*(a.levels for a in sg)):
-                m = np.all([keys[k].eq(lk(v)) for k, v in zip(cols, c)], axis=0)
-                slices.append(("intersection", tuple(zip(cols, c)), m))
-        sup, out = dict.fromkeys(pkeys) | {"calibration_status": "suppressed"}, {}
-        for i, (sc, grp, mask) in enumerate(slices):
-            sub = ev.loc[mask]
-            n, ev_n = len(sub), int(sub[s.outcome_column].sum())
-            ok = n >= floor and min(ev_n, n - ev_n) >= floor
-            sm = evaluate(sub, s).summary if ok else None
-            m = {k: getattr(sm, k) for k in pkeys} if ok else sup
-            it = enumerate(grp, 1)
-            g = {f"axis_{j}": {"column": k, "level": v} for j, (k, v) in it}
-            row = {"scope": sc, "group": g, "supported": ok, "suppressed": not ok}
-            row.update(rounded(ctx, n=n, events=ev_n if ok else 0), **m)
-            out["overall" if not i else f"cell_{i}"] = row
-        data["subgroups"] = out
-    if spec := opts.recalibration:
-        pcol, dev = s.probability_column, spec.development_split
-        eps, u = s.calibration_logit_epsilon, {"evaluation_split": dev}
-        f = evaluate(rows, s.model_copy(update=u)).summary if dev else eval_s
-        fdf = rows.loc[sp.eq(dev)] if dev else ev
-        if dev:
-            require(ctx, f.event_n, f.non_event_n, f.evaluation_subject_n)
-        st, ic, sl = f.calibration_status, f.calibration_intercept, f.calibration_slope
-        if spec.method == "intercept_only":
-            x_f = logit(np.clip(fdf[pcol].to_numpy(float), eps, 1 - eps))
-            m_y = float(fdf[s.outcome_column].mean())
-            try:
-                ic = float(brentq(lambda a: expit(a + x_f).mean() - m_y, -50, 50))
-                st, sl = "estimated", 1.0
-            except ValueError:
-                ic, st, sl = None, "not_estimable_nonconvergence", None
-        sc = "held_out_development" if dev else "apparent_evaluation"
-        out = dict(method=spec.method, status=st, scope=sc, intercept=ic, slope=sl)
-        out.update(rounded(ctx, fit_n=f.evaluation_n), metrics=None)
-        if st == "estimated" and ic is not None and sl is not None:
-            x_e = logit(np.clip(ev[pcol].to_numpy(float), eps, 1 - eps))
-            ms = evaluate(ev.assign(**{pcol: expit(ic + sl * x_e)}), s).summary
-            out["metrics"] = {k: getattr(ms, k) for k in pkeys}
-        data["recalibration"] = out
+def extend_prediction(data, rows, options, ctx):
+    spec = options.validation
+    split = rows[spec.split_column].map(lambda v: str(v).strip())
+    rows, metrics = rows.loc[split.eq(spec.evaluation_split)], data["performance"]
+    if axes := options.subgroups:
+        data["subgroups"] = subgroup_performance(rows, axes, spec, metrics, ctx)
+    if method := options.recalibration:
+        if not _supported(rows, spec, ctx):
+            raise ValueError("insufficient recalibration support")
+        outcomes = rows[spec.outcome_column].to_numpy(int)
+        probabilities = rows[spec.probability_column].to_numpy(float)
+        result = pv._recalibration(outcomes, probabilities, method)
+        if updated := result.get("metrics"):
+            updated["calibration_intercept"] = updated["calibration_joint_intercept"]
+            result["metrics"] = {key: updated[key] for key in metrics}
+        data["recalibration"] = result
