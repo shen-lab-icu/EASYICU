@@ -9,9 +9,9 @@
 [![Version](https://img.shields.io/badge/version-0.1.5-green.svg)](https://github.com/shen-lab-icu/easyicu)
 [![Clinical mappings](https://img.shields.io/badge/clinical%20mappings-mapping--only-yellow.svg)](src/easyicu/data/clinical-contracts.json)
 
-[![Watch the 3-minute overview](docs/images/video_overview_thumbnail.jpg)](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.4/easyicu-0.1.4-overview-en.mp4)
+[![Watch the 3-minute overview](docs/images/video_overview_thumbnail.jpg)](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.6/easyicu-0.1.4-overview-en.mp4)
 
-▶ [Watch the overview (English, 3:20)](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.4/easyicu-0.1.4-overview-en.mp4) · [中文版](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.4/easyicu-0.1.4-overview-zh.mp4). The values on screen in the video are schematic.
+▶ [Watch the overview (English, 3:20)](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.6/easyicu-0.1.4-overview-en.mp4) · [中文版](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.6/easyicu-0.1.4-overview-zh.mp4). The values on screen in the video are schematic.
 
 ## What EasyICU does
 

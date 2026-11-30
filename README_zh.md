@@ -9,9 +9,9 @@
 [![Version](https://img.shields.io/badge/version-0.1.5-green.svg)](https://github.com/shen-lab-icu/easyicu)
 [![临床映射状态](https://img.shields.io/badge/clinical%20mappings-mapping--only-yellow.svg)](src/easyicu/data/clinical-contracts.json)
 
-[![观看 3 分钟介绍视频](docs/images/video_overview_thumbnail.jpg)](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.4/easyicu-0.1.4-overview-zh.mp4)
+[![观看 3 分钟介绍视频](docs/images/video_overview_thumbnail.jpg)](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.6/easyicu-0.1.4-overview-zh.mp4)
 
-▶ [观看介绍视频（中文，3:21）](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.4/easyicu-0.1.4-overview-zh.mp4) · [English](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.4/easyicu-0.1.4-overview-en.mp4)。视频画面中的数值仅为示意。
+▶ [观看介绍视频（中文，3:21）](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.6/easyicu-0.1.4-overview-zh.mp4) · [English](https://github.com/shen-lab-icu/easyicu/releases/download/v0.1.6/easyicu-0.1.4-overview-en.mp4)。视频画面中的数值仅为示意。
 
 ## EasyICU 能做什么
 
