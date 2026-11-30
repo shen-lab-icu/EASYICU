@@ -264,6 +264,19 @@ def _workflow(ctx, params):
         raise SurvivalMethodError(
             "invalid_followup", "Declare finite positive follow up for every row."
         )
+    observed = frame[spec.event_column].ne(spec.censored_level)
+    if (
+        spec.time_column != spec.duration
+        and not duration[observed]
+        .eq(numeric(frame.loc[observed, spec.time_column]))
+        .all()
+    ):
+        audit["status"] = "unreconciled"
+        raise SurvivalMethodError(
+            "event_time_unreconciled",
+            "Observed event times must match follow up on the declared clock.",
+            {"time_to_event_reconciliation": audit},
+        )
     # Validate the closed domains before complete-case or horizon filtering.
     exposure_groups = (
         _group_labels(frame[spec.exposure], spec.exposure_levels)

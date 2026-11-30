@@ -287,6 +287,21 @@ def test_workflow_audits_before_horizon_and_complete_cases(ctx):
     assert guarded_run(k, ctx, k_model())["error_code"] == "event_time_unreconciled"
 
 
+@pytest.mark.parametrize(
+    ("competing", "cause"), [(False, 1), (True, 2)], ids=["target", "competing"]
+)
+def test_conflicting_event_clock_is_unreconciled(ctx, competing, cause):
+    frame = survival_fixture(competing)
+    frame.loc[frame[EVENT].eq(cause), WHEN] = 48
+    write_table(ctx, frame)
+    result = guarded_run(k, ctx, k_model(competing))
+    assert result["error_code"] == "event_time_unreconciled"
+    assert set(result["data"]) == {"time_to_event_reconciliation"}
+    audit = result["data"]["time_to_event_reconciliation"]
+    assert audit["status"] == "unreconciled"
+    assert {value for key, value in audit.items() if key.endswith("_n")} == {None}
+
+
 def test_sparse_subgroups_and_group_comparisons_withheld(ctx):
     frame = survival_fixture(False)
     frame[SUBGROUP] = 0
