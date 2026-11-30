@@ -12,6 +12,7 @@ from easyicu.pi_engine.receipts import RunReceipt, read_receipt
 SEP3 = {"sep3": "zero_baseline"}
 MIMIC_SEP3 = {"sep3": "mimic_code_v3_0_1"}
 KDIGO = {"kdigo_aki": "mimic_code_v3_0_1"}
+KDIGO_CRRT = {"kdigo_aki": "mimic_code_v3_0_1_crrt"}
 NEE = {"norepi_equiv": "norepi_equiv_interval_v1"}
 AGE = {"age": "raw_anchor_age"}
 
@@ -33,6 +34,9 @@ AGE = {"age": "raw_anchor_age"}
         ("Use anchor_age for age at admission.", AGE),
         ("Summarize norepinephrine equivalent using interval NEE.", NEE),
         ("Estimate KDIGO AKI using mimic-code 3.0.1.", KDIGO),
+        # rvldsofavar4: the exact composite pin must not fall back to its partial prefix.
+        ("Use kdigo_aki@mimic_code_v3_0_1_crrt for AKI.", KDIGO_CRRT),
+        ("Do not use kdigo_aki@mimic_code_v3_0_1_crrt for AKI.", None),
         ("Apply mimic-code v3.0.1 for KDIGO AKI.", KDIGO),
         ("Define AKI using the official mimic-code v3.0.1 criteria.", KDIGO),
         (

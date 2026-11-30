@@ -52,6 +52,7 @@ _NEGATED = r"\b(?:not|never|no|[a-z]+n['’]t|without|avoid|exclud(?:e|ing)|igno
 _CONTRAST = r"\b(?:rather than|instead of)\b"
 _VERSION_SUFFIX = r"(?!(?:s )?(?:version )?v?\s*\d)"
 _REQUEST = r"\b(?:use|using|apply|follow|per|with|based on|according to|following|as in) (?:[a-z]+ ){0,2}"
+_COMPOSITE_KDIGO_PINS = ("kdigo_aki@mimic_code_v3_0_1_crrt", "mimic_code_v3_0_1_crrt")
 
 
 def _words(text: str) -> str:
@@ -71,9 +72,20 @@ def stated_definitions(question: str, source: str) -> dict[str, dict]:
     for clause in re.split(_CLAUSES, question.lower()):
         positive = re.sub(rf"(?:^|,)[^,]*{_NEGATED}[^,]*|{_CONTRAST}[^,]*", ",", clause)
         text = f" {_words(positive)} "
+        # An exact composite pin wins over its partial prefix; otherwise keep the
+        # train39 KDIGO advisory and cite the composite only when applied.
+        composite = any(
+            re.search(rf"{_REQUEST}{_words(ref)} {_VERSION_SUFFIX}", text)
+            for ref in _COMPOSITE_KDIGO_PINS
+        )
         for (key, version), (refs, terms, phrases) in _DESCRIPTORS.items():
-            if (key, version) == ("kdigo_aki", "mimic_code_v3_0_1_crrt"):
-                continue  # Keep the train39 KDIGO advisory and cite the composite when applied.
+            if (key, version) == (
+                "kdigo_aki",
+                "mimic_code_v3_0_1_crrt",
+            ) and not composite:
+                continue
+            if (key, version) == ("kdigo_aki", "mimic_code_v3_0_1") and composite:
+                continue
             direct = any(f" {_words(phrase)} " in text for phrase in phrases)
             named = any(f" {_words(term)} " in text for term in (key, *terms))
             requested = any(
