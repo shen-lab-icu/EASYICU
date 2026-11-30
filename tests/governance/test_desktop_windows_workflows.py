@@ -1,6 +1,7 @@
 """Offline event, artifact provenance and draft-only Windows delivery contracts."""
 
 import json
+import re
 
 import yaml
 
@@ -92,7 +93,8 @@ def test_release_is_tag_push_only_draft_and_uses_the_smoked_installers():
     assert "if ($env:RELEASE_TAG -like 'v0.*') { $stage = @('--prerelease') }" in create["run"]
     assert "build_windows.py" not in json.dumps(release)
     assert "build_macos.py" not in json.dumps(release)
-    assert "secrets." not in json.dumps(build)
+    assert set(re.findall(r"secrets\.(\w+)", json.dumps(build))) == {"TAURI_SIGNING_PRIVATE_KEY"}
+    assert "secrets." not in json.dumps(release)
     assert "pages" not in json.dumps(build).lower()
     for job in ("installer", "macos"):
         signing = next(s for s in build["jobs"][job]["steps"] if "signing" in s.get("name", "").lower())

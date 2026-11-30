@@ -37,7 +37,7 @@ def test_macos_and_windows_smokes_read_the_backend_log_alike():
 
 def test_the_backend_is_launched_with_the_shells_arguments():
     shell = (DESKTOP / "src-tauri/src/lib.rs").read_text()
-    start = shell.split("fn start_backend", 1)[1].split(".env(DESKTOP_TOKEN_ENV", 1)[0]
+    start = shell.split("fn spawn_backend", 1)[1].split(".env(DESKTOP_TOKEN_ENV", 1)[0]
     shell_flags = re.findall(r'"(--[a-z-]+)"\.to_string\(\)', start)
     app = Path("/Applications/EasyICU.app")
     command = load_script("smoke_macos").backend_command(
