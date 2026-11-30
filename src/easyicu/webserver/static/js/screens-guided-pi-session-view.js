@@ -125,6 +125,7 @@
             <button class="btn primary" type="button" data-project-from-question aria-label="${tr('Send', '发送')}" title="${tr('Send', '发送')}">${iconHtml('arrow', 15)}</button>
           </div></div>
         </div></div>
+        ${STARTERS?.homeGallery?.(tr) || ''}
         <div class="gpi-secondary-actions"><button class="gpi-link" type="button" data-gpi-demo>${iconHtml('play', 14)} ${tr('Demo: from question to result', '演示：从提问到结果')}</button></div>
       </section>`;
     }

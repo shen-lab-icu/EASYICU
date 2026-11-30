@@ -129,7 +129,7 @@
     if (catalog.manual) {
       return `
         <div class="gpi-setup-grid gpi-api-model-step">
-          <label class="wide"><span>${tr('Model', '模型')}</span><input name="model" maxlength="256" value="${esc(values.model)}" spellcheck="false" autocomplete="off" required><small class="gpi-field-hint">${tr('This service does not list its models. Enter the model name; saving asks it for one short reply.', '该服务不提供模型列表。请填写模型名，保存时会让它试答一句。')}</small></label>
+          <label class="wide"><span>${tr('Model', '模型')}</span><input name="model" maxlength="256" value="${esc(values.model)}" spellcheck="false" autocomplete="off" required>${catalog.preset ? '' : '<small class="gpi-field-hint">' + tr('Enter the model name. Saving asks it for one short reply.', '请填写模型名。保存时会让它试答一句。') + '</small>'}</label>
         </div>`;
     }
     if (!catalog.models.length) {
@@ -170,7 +170,7 @@
         ${options.staticPreview ? `<div class="gpi-preview-note"><span aria-hidden="true">i</span><span>${tr('Open EasyICU from the local service to configure this connection.', '请从 EasyICU 本地服务打开后配置连接。')}</span></div>` : ''}
         <div class="gpi-setup-grid">
           <label class="wide"><span>${tr('Service', '服务')}</span><select data-gpi-provider-preset>${PRESET_GROUPS.map(([group, en, zh]) => `<optgroup label="${esc(tr(en, zh))}">${Object.keys(PRESETS).filter(key => PRESETS[key].group === group).map(key => option(key, values.preset, PRESETS[key].zh ? tr(PRESETS[key].label, PRESETS[key].zh) : PRESETS[key].label)).join('')}</optgroup>`).join('')}</select></label>
-          ${preset.hint ? addressField : ''}
+          ${preset.hint || direct ? addressField : ''}
           ${signedIn ? `<div class="wide gpi-config-note ok"><span class="gpi-dot"></span>${tr('Signed in with OpenRouter. The key stays on this computer.', '已用 OpenRouter 账户登录，密钥只保存在本机。')}</div>` : `
           ${preset.login ? `<div class="wide gpi-provider-login"><button class="btn" type="button" data-gpi-openrouter-login ${busy || options.staticPreview ? 'disabled' : ''}>${tr('Sign in with OpenRouter', '用 OpenRouter 账户登录')}</button></div>` : ''}
           <label class="wide"><span>${tr('API credential', 'API 凭据')}</span><input name="api_key" type="password" maxlength="8192" autocomplete="new-password" placeholder="${savedCredential ? tr('Leave blank to use the saved credential', '留空则沿用已保存的凭据') : tr('Paste once; it will not be shown again', '仅粘贴一次，之后不再显示')}"></label>`}
@@ -181,13 +181,13 @@
           <div class="gpi-setup-grid">
             <label><span>${tr('Provider ID', '提供方标识')}</span><input name="provider" maxlength="80" value="${esc(values.provider)}" required></label>
             <label><span>${tr('Compatibility protocol', '兼容协议')}</span><select name="api_transport">${option('openai-completions', values.api_transport, 'OpenAI Chat Completions')}${option('openai-responses', values.api_transport, 'OpenAI Responses')}${option('anthropic-messages', values.api_transport, 'Anthropic Messages')}${option('google-generative-ai', values.api_transport, 'Google Generative AI')}</select></label>
-            ${preset.hint ? '' : addressField}
+            ${preset.hint || direct ? '' : addressField}
           </div>
         </details>
-        ${catalog ? modelStep(options, values, catalog) : savedModel}
+        ${catalog || direct ? modelStep(options, values, catalog || { manual: true, preset: true }) : savedModel}
         <div class="gpi-connection-notice">${tr('Connecting uses this credential to read the service’s model list. After saving, conversation text and files you choose may be sent to this service.', '连接时会用这个凭据读取该服务的模型列表。保存后，对话内容和你选择的文件可能发送至该服务。')}</div>
         <button class="btn ${options.connectionConfigured ? '' : 'primary'} gpi-provider-submit" type="submit" ${busy || options.staticPreview ? 'disabled' : ''}>${submitLabel}</button>
-        ${catalog && !busy ? `<button class="gpi-link gpi-provider-rediscover" type="button" data-gpi-provider-rediscover>${tr('List models again', '重新读取模型')}</button>` : ''}
+        ${(catalog || direct) && !busy ? `<button class="gpi-link gpi-provider-rediscover" type="button" data-gpi-provider-rediscover>${catalog ? tr('List models again', '重新读取模型') : tr('List models', '读取模型列表')}</button>` : ''}
         ${!options.neutral && !options.staticPreview && config.connection_verified === true && values.api_transport !== 'openai-completions' ? `<div class="gpi-config-note warn"><span class="gpi-dot"></span>${tr('Use the OpenAI Chat Completions protocol for full research assistance.', '完整研究协助需要 OpenAI Chat Completions 兼容协议。')}</div>` : ''}
       </form>`;
   }

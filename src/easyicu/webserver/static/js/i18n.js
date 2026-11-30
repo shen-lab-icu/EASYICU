@@ -248,6 +248,8 @@
     extract: ['Open Data Extraction', '打开数据提取'],
     examples: ['Try an example question', '试用示例问题'],
     exampleHint: ['Choose a question to fill the composer.', '选择一个问题填入输入框。'],
+    draft: ['Your question', '你的问题'],
+    skipModel: ['Choose data first', '先选择数据'],
     skip: ['Skip setup', '跳过设置'],
     finish: ['Finish', '完成'],
     status: ['Model connection', '模型连接'],

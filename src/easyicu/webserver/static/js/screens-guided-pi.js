@@ -210,7 +210,7 @@
   const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
   const FIRST_RUN = MODULES.optional('firstRun')?.create({
     state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
-    projectId, createSession, isStaticPreview,
+    projectId, isStaticPreview, ask: () => CONNECT.ask('manual'),
   });
   const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
     wizard: FIRST_RUN, body: connectionBody });
@@ -607,9 +607,10 @@
     const previousConnectionTop = previousConnection ? previousConnection.scrollTop : null;
     if (!state.demoMode) RUN_FILES.sync();
     const restoring = !state.session && (state.loading || state.projectLoading || state.projectDiscoveryLoading);
+    const wizard = state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
-      && (CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
+      && (wizard || CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
     // The first screen before any project is the same composer-first page.
     const emptySessionFocused = !restoring && !setupFocused && state.shell !== 'legacy'
       && !state.demoMode && (!projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
@@ -631,14 +632,13 @@
       });
     }
     state.host.hidden = false;
-    const wizard = !restoring && state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
-    const markup = (restoring
+    const markup = wizard || ((restoring
       ? restoringPanel()
       : state.shell === 'legacy'
       ? statusBanner()
       : (state.demoMode ? demoPanel() : (state.projectIssue === 'pi_project_study_context_missing'
         ? activatePanel()
-        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel()))))))) + (setupFocused ? '' : CONNECT.dialogHtml()) + wizard;
+        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel()))))))) + (setupFocused ? '' : CONNECT.dialogHtml()));
     // A menu the researcher has open (layout, more, composer) survives the
     // repaint that every progress event of a running job triggers.
     const menus = window.EU_POPOVER_MENUS;
@@ -715,6 +715,7 @@
       state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
       state.error = errorText(error);
     } finally {
+      if (state.host) await FIRST_RUN?.open(state.host);
       state.loading = false;
       state.projectLoading = false;
       render();
@@ -1765,8 +1766,6 @@
       : Promise.resolve(null);
     // Capabilities first: the status read needs to know a hosted instance.
     state.startupPromise = capabilitiesReady.then(() => loadStatus()).then(async () => {
-      await FIRST_RUN?.open(host);
-      if (state.host) render(true);
       // Get Started's workflow demo asks once for the read-only replay (screens-help.js).
       let helpDemo = false;
       try {
