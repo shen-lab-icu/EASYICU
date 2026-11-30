@@ -4,7 +4,7 @@ from collections.abc import Iterator
 
 from . import guard, validators
 from .contracts import ResultsDocument, ToolContext
-from .validators_w2 import _count_range, _PlausibilityParams, _plausibility
+from .validators_w2 import _count_range, _PlausibilityParams, _plausibility, _rate_scale
 
 _COUNT_CODES = {"negative_result_count", "events_exceed_n"}
 _SCALE_CODES = {
@@ -39,7 +39,10 @@ def aggregate_findings(doc: ResultsDocument, ctx: ToolContext) -> Iterator[str]:
             yield "cohort_flow_mismatch"
         if issue["code"] in _SCALE_CODES:
             yield "unit_scale_mismatch"
-    if next(validators._privacy_issues(doc, ctx), None):
+    if next(validators._privacy_issues(doc, ctx), None) or any(
+        "#/tables/" in issue["location"]
+        for issue in validators._small_cell_issues(doc, ctx)
+    ):
         yield "aggregate_disclosure"
 
 
@@ -62,13 +65,10 @@ def summary_findings(summaries) -> Iterator[str]:
         if n is not None and d is not None and n > d:
             yield "cohort_flow_mismatch"
         for label, value in summary.statistics.items():
-            unit = (summary.units or label).strip().casefold()
-            upper = {
-                "proportion": 1,
-                "fraction": 1,
-                "percent": 100,
-                "percentage": 100,
-                "%": 100,
-            }.get(unit)
-            if upper is not None and value is not None and not 0 <= value <= upper:
+            scale = _rate_scale(summary.units or label)
+            if (
+                scale
+                and value is not None
+                and not 0 <= value <= (100 if scale == "percent" else 1)
+            ):
                 yield "unit_scale_mismatch"

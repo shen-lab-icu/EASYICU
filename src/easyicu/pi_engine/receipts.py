@@ -396,6 +396,7 @@ def record_analysis(
                         "effective_arguments": typed,
                 **figure_fields,
                         "database": ctx.source.get("database"),
+                        "source_binding": ctx.source.get("registry_entry_sha256"),
                         "table": table,
                 "builder_definition_count": len(journal.get("builder_definitions", ())),
                 **protocol,
@@ -444,6 +445,7 @@ def dispatch_recorded(
             return finish_export(ctx, arguments, dispatch(name, arguments, ctx))
     if not (
         name in {"pe_data_build_table", "pe_sandbox_run_python"}
+        or name == "pe_results_write_manuscript"
         or name.startswith("pe_methods_")
     ):
         return dispatch(name, arguments, ctx)
