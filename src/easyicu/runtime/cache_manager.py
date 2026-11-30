@@ -3,16 +3,13 @@ easyicu 缓存管理工具
 提供统一的缓存清理和管理功能
 """
 
-import os
 import shutil
-import tempfile
 import weakref
-from pathlib import Path
 from typing import Dict, Any
 import logging
 
 from .. import state_paths
-from .project_config import AUTO_CLEAR_CACHE, CACHE_DIR
+from .project_config import AUTO_CLEAR_CACHE
 
 logger = logging.getLogger(__name__)
 
@@ -29,33 +26,15 @@ class CacheManager:
 
     def __init__(self):
         if not self._initialized:
-            self._cache_dirs = []
             self._memory_caches = weakref.WeakSet()
             self._strong_memory_caches = []
             self._initialized = True
-            self._setup_default_cache_dirs()
 
-    def _setup_default_cache_dirs(self):
-        """设置默认的缓存目录"""
-        # 项目缓存目录
-        if CACHE_DIR.exists():
-            self._cache_dirs.append(CACHE_DIR)
-
-        # 用户主目录下的easyicu缓存；隔离的 $EASYICU_HOME 只清它自己的，不碰真实主目录
-        home_cache = state_paths.user_home() / ".easyicu_cache"
-        if home_cache.exists():
-            self._cache_dirs.append(home_cache)
-
-        # 临时目录中的easyicu缓存
-        temp_cache = Path(tempfile.gettempdir()) / "easyicu_cache"
-        if temp_cache.exists():
-            self._cache_dirs.append(temp_cache)
-
-        # 系统缓存目录
-        if os.name == 'posix':  # Unix/Linux/macOS
-            system_cache = Path("/tmp") / "easyicu_cache"
-            if system_cache.exists():
-                self._cache_dirs.append(system_cache)
+    @property
+    def _cache_dirs(self):
+        """Resolve the current profile before inventory or cleanup."""
+        cache = state_paths.user_home() / ".easyicu_cache"
+        return [cache] if not cache.is_symlink() and cache.is_dir() else []
 
     def register_memory_cache(self, cache_obj: Any):
         """注册内存缓存对象，需要实现clear()方法。
@@ -161,7 +140,9 @@ class CacheManager:
 
         for cache_dir in self._cache_dirs:
             if cache_dir.exists():
-                size = sum(f.stat().st_size for f in cache_dir.rglob('*') if f.is_file())
+                size = sum(
+                    f.stat().st_size for f in cache_dir.rglob('*') if not f.is_symlink() and f.is_file()
+                )
                 file_count = len(list(cache_dir.rglob('*')))
                 info['disk_cache_dirs'].append({
                     'path': str(cache_dir),
