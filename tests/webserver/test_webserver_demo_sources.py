@@ -1065,6 +1065,57 @@ def test_demo_source_routes_enforce_allowlist_and_submit_standard_job(
     assert job.result == {"source_id": "mimic_iv_demo_v2_2", "ok": True}
 
 
+def test_official_download_route_starts_without_a_model(tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYICU_DEMO_CACHE_DIR", str(tmp_path / "cache"))
+    manager = JobManager(max_completed=10)
+    monkeypatch.setattr(job_store, "MANAGER", manager)
+    payload = _zip_bytes()
+    canonical = demo_sources.get_source("mimic_iv_demo_v2_2")
+    source = replace(
+        canonical,
+        size_bytes=len(payload),
+        archive_sha256=hashlib.sha256(payload).hexdigest(),
+    )
+    requests = []
+
+    def transport(spec, **_kwargs):
+        requests.append(spec.id)
+        return _DownloadResponse(
+            payload,
+            status=200,
+            headers={"Content-Length": str(len(payload)), "Content-Type": "application/zip"},
+            final_url="https://physionet.org/content/mimic-iv-demo/get-zip/2.2/",
+        )
+
+    def prepare(source_id):
+        assert source_id == source.id
+
+        def run(job):
+            digest, reused = demo_source_storage.download_archive(
+                source, demo_source_storage.source_paths(source), job
+            )
+            return {"verified": digest == source.archive_sha256, "reused": reused}
+
+        return run
+
+    monkeypatch.setattr(demo_source_storage, "official_response", transport)
+    monkeypatch.setattr(demo_sources, "make_prepare_runner", prepare)
+    client = TestClient(app)
+    assert client.get("/api/settings").json()["ai_enabled"] is False
+    for value in (None, [], " ", "wrong-demo"):
+        assert client.post("/api/jobs/demo-source-prepare", json={"source_id": value}).status_code == 400
+    assert requests == []
+    accepted = client.post("/api/jobs/demo-source-prepare", json={"source_id": source.id})
+    assert accepted.status_code == 200
+    job = manager.get(accepted.json()["job_id"])
+    deadline = time.monotonic() + 3
+    while job.status == "running" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert job.status == "done"
+    assert job.result == {"verified": True, "reused": False}
+    assert requests == [source.id]
+
+
 def test_demo_source_submission_preserves_job_capacity_contract(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

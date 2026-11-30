@@ -87,9 +87,14 @@ def exercise(browser, base, language, out, token=""):
     page.on("dialog", lambda dialog: dialog.dismiss())
     page.goto(base + ("/?desktop_token=" + token if token else "/"))
     first = page.locator("[data-gpi-first-question]")
-    step = lambda n: page.locator(f'[data-first-run-step="{n}"]')
     cards = page.locator("[data-gpi-starter-example]")
-    button = lambda action: page.locator(f'[data-first-run="{action}"]')
+
+    def step(n):
+        return page.locator(f'[data-first-run-step="{n}"]')
+
+    def button(action):
+        return page.locator(f'[data-first-run="{action}"]')
+
     expect(step(1)).to_be_visible()
     expect(first).to_have_count(0)
     assert not page.evaluate("window.projectBeforeConnect")
