@@ -9,6 +9,7 @@ from pydantic import GetPydanticSchema, WithJsonSchema
 from easyicu.research_agent.contracts.prediction_subgroup import PredictionSubgroupAxis
 from easyicu.research_agent.methods import prediction_validation as pv
 
+from .fairness_suppression import disclosure_masks
 from .tools_w6_common import rounded
 
 
@@ -51,7 +52,7 @@ def _supported(rows, spec, ctx):
 
 
 def subgroup_performance(rows, axes, spec, metrics, ctx):
-    partitions, labels = {}, {}
+    partitions = {}
     for i, axis in enumerate(axes, 1):
         roster = {_key(v): j for j, v in enumerate(axis.levels, 1)}
         column = rows[axis.column]
@@ -59,36 +60,18 @@ def subgroup_performance(rows, axes, spec, metrics, ctx):
             raise ValueError("subgroup column must contain categories")
         codes = column.astype(object).map(lambda value: roster[_key(value)])
         partitions[f"axis_{i}"] = [codes.eq(j) for j in roster.values()]
-        labels[f"axis_{i}"] = [
-            (v is not None, isinstance(v, str), isinstance(v, bool), v)
-            for v in axis.levels
-        ]
     if len(axes) > 1:
         grid = [np.logical_and.reduce(masks) for masks in product(*partitions.values())]
         partitions = {"intersection": grid, **partitions}
-        axis_order = sorted(range(len(axes)), key=lambda i: axes[i].column)
-        labels["intersection"] = [
-            tuple(levels[i] for i in axis_order) for levels in product(*labels.values())
-        ]
-    output, hide_margins = {}, False
-    for name, masks in partitions.items():
-        cells = [rows.loc[mask] for mask in masks]
-        shown = [not hide_margins and _supported(cell, spec, ctx) for cell in cells]
-        hidden_n = shown.count(False)
-        populated_n = sum(not cell.empty for cell in cells)
-        if any(shown) and (hidden_n == 1 or populated_n - sum(shown) == 1):
-            complement = min(
-                (i for i, show in enumerate(shown) if show),
-                key=lambda i: (len(cells[i]), labels[name][i]),
-            )
-            shown[complement] = False
+    output = {}
+    for name, shown in disclosure_masks(rows, partitions, spec, ctx, _supported):
+        cells = [rows.loc[mask] for mask in partitions[name]]
         partition = output[name] = {}
         for i, (cell, show) in enumerate(zip(cells, shown), 1):
             fit = pv.evaluate_binary_predictions(cell, spec).summary if show else None
             row = {key: getattr(fit, key, None) for key in metrics}
             row.update(rounded(ctx, n=len(cell) if show else 0))
             partition[f"level_{i}"] = row
-        hide_margins |= name == "intersection" and not all(shown)
     return output
 
 

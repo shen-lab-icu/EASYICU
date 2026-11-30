@@ -1,7 +1,7 @@
 """Synthetic public-dispatch coverage for prediction subgroup and recalibration options."""
 
 import json
-from itertools import permutations
+from itertools import permutations, product
 
 import numpy as np
 import pandas as pd
@@ -135,6 +135,62 @@ def test_same_complement_in_every_roster_order(singleton, unequal):
         if baseline is None:
             baseline = disclosed
         assert disclosed == baseline
+
+
+@pytest.mark.parametrize("small_cell", [True, False], ids=["singleton", "empty"])
+def test_equivalent_populated_partitions_share_disclosure(singleton, small_cell):
+    ctx, frame, labels = singleton
+    if not small_cell:
+        frame = frame.iloc[:-1]
+    names = {
+        "group": labels,
+        "a_alias": ("Zulu", "Yankee", "Xray"),
+        "z_alias": ("Red", "Blue", "Green"),
+    }
+    frame = frame.assign(**{
+        column: frame.group.map(dict(zip(labels, values, strict=True)))
+        for column, values in names.items()
+    })
+    axes = {
+        column: {"column": column, "levels": [*(values if small_cell else values[:2]), "Unused"]}
+        for column, values in names.items()
+    }
+    axes["a_alias"]["levels"].reverse()
+    baseline = published((ctx, frame), run((ctx, frame), subgroups=[axes["group"]]))
+    expected = {
+        i: cell["event_rate"]
+        for i, cell in enumerate(baseline["subgroups"]["axis_1"].values())
+        if cell["event_rate"] is not None
+    }
+    assert expected.keys() <= {0, 1}
+    assert len(expected) == (1 if small_cell else 2)
+    group_orders = [("a_alias",), ("z_alias",), ("group", "a_alias")]
+    group_orders.extend(permutations(axes))
+    for columns in group_orders:
+        roster = [axes[column] for column in columns]
+        # Reversing the rows also changes the first encountered cell.
+        reordered = (ctx, frame.iloc[::-1])
+        data = published(reordered, run(reordered, subgroups=roster))
+        assert data["performance"]["event_rate"] == baseline["performance"]["event_rate"]
+        partitions = {f"axis_{i}": (column,) for i, column in enumerate(columns, 1)}
+        if len(columns) > 1:
+            partitions["intersection"] = columns
+        for name, members in partitions.items():
+            actual = {}
+            levels = product(*(axes[column]["levels"] for column in members))
+            for combination, cell in zip(
+                levels, data["subgroups"][name].values(), strict=True
+            ):
+                if cell["event_rate"] is None:
+                    assert all(value is None for value in cell.values())
+                    continue
+                groups = {
+                    names[column].index(level)
+                    for column, level in zip(members, combination, strict=True)
+                }
+                assert len(groups) == 1
+                actual[groups.pop()] = cell["event_rate"]
+            assert actual == expected
 
 
 def test_recorded_subgroup_values_are_omitted_from_both_argument_copies(singleton):
