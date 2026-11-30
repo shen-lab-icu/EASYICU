@@ -6,7 +6,7 @@
   const t = window.EU_FIRST_RUN_TEXT;
 
   function create({ state, api, render, configured, ready, verify, connectionBody, fillQuestion }) {
-    let step = 0, skipped = false, busy = false, valid = false, notice = '', path = '', raw = '';
+    let step = 0, skipped = false, busy = false, valid = false, notice = '', path = '', raw = '', waitingForExport = false;
     const registered = registry => (registry?.sources || []).some(source => source?.ok === true);
     const button = (action, label, disabled = false, style = '') =>
       `<button type="button" class="btn ${style}" data-first-run="${esc(action)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
@@ -17,6 +17,11 @@
       valid = registered(registry);
       step = ready() ? (valid ? 0 : 2) : 1;
       notice = ''; raw = '';
+      if (!step && waitingForExport) {
+        step = 2;
+        waitingForExport = false;
+        void act('done-data');
+      }
     }
 
     async function complete() {
@@ -56,6 +61,11 @@
         do {
           await new Promise(resolve => window.setTimeout(resolve, 1200));
           snapshot = await api().loadJobSnapshot(job.job_id);
+          const phase = snapshot?.events?.at(-1)?.phase;
+          if (snapshot?.status === 'running' && phase) {
+            const progress = ['download', 'register'].includes(phase) ? phase : 'prepare';
+            if (notice !== progress) { notice = progress; render(); }
+          }
         } while (snapshot?.status === 'running');
         if (snapshot?.status !== 'done' || snapshot.result?.registered_source?.ok !== true) {
           throw new Error('first_run_demo_failed');
@@ -77,7 +87,7 @@
           ${valid ? button('done-data', t('verify'), busy, 'primary') : ''}`
         : examples.filter(row => ['MIMIC-IV', 'eICU'].includes(row.database)).slice(0, 4)
           .map(row => button(row.id, row.database + ' · ' + row.title)).join('')}
-        ${notice || busy ? `<p role="${notice === 'dataError' ? 'alert' : 'status'}">${t(busy ? 'working' : notice)}</p>` : ''}
+        ${notice || busy ? `<p role="${notice === 'dataError' ? 'alert' : 'status'}">${t(notice || 'working')}</p>` : ''}
         </div>`;
       return `<div class="gpi-connect-backdrop"><section class="gpi-provider-shell gpi-connect-dialog" data-gpi-connect-dialog data-first-run-step="${step}" role="dialog" aria-modal="true" aria-labelledby="gpi-first-run-title" tabindex="-1">
         <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title">${step} / 3 · ${t(['model', 'data', 'examples'][step - 1])}</h2>
@@ -103,7 +113,10 @@
         action = 'done-data';
       }
       if (action === 'extract') {
-        if (raw && window.EU_EXTRACTION_NATIVE_OWNER?.openLocalFolder(raw)) window.location.hash = '#extraction';
+        if (raw && window.EU_EXTRACTION_NATIVE_OWNER?.openLocalFolder(raw)) {
+          waitingForExport = true;
+          window.location.hash = '#extraction';
+        }
         return;
       }
       busy = true; notice = ''; raw = ''; render();

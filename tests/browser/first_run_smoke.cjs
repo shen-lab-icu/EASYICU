@@ -156,8 +156,22 @@ async function exercise(browser, lang) {
   await setup.waitFor();
   await page.locator('[data-gpi-connect-dismiss]').first().click();
   await page.reload();
-  await page.waitForFunction(() => !document.querySelector('.gpi-restoring'));
+  await first.waitFor();
   assert.equal(await page.locator('[data-first-run-step]').count(), 0);
+  if (lang === 'en') {
+    registered = false;
+    await page.request.post(api('settings'), { data: { first_run_completed: false } });
+    await page.reload();
+    await steps(2).waitFor();
+    await folder.fill('/raw');
+    await button('folder').click();
+    await button('extract').click();
+    await page.waitForURL('**/#extraction');
+    registered = true; // The extraction owner's completed export is now registered.
+    await page.goto(base + '/#guided');
+    await steps(3).waitFor();
+    assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
+  }
   await context.close();
   console.log(`PASS ${lang} wizard, deferred send, data validation, settings, reload, masking`);
 }

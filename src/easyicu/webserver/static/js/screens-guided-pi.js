@@ -639,19 +639,19 @@
       });
     }
     state.host.hidden = false;
-    const markup = restoring
+    const wizard = !restoring && state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
+    const markup = (restoring
       ? restoringPanel()
       : state.shell === 'legacy'
       ? statusBanner()
       : (state.demoMode ? demoPanel() : (state.projectIssue === 'pi_project_study_context_missing'
         ? activatePanel()
-        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel())))))) + (setupFocused ? '' : CONNECT.dialogHtml());
+        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel()))))))) + (setupFocused ? '' : CONNECT.dialogHtml()) + wizard;
     // A menu the researcher has open (layout, more, composer) survives the
     // repaint that every progress event of a running job triggers.
     const menus = window.EU_POPOVER_MENUS;
-    const wizard = !restoring && state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
-    if (menus && menus.keepOpen) menus.keepOpen(state.host, () => { state.host.innerHTML = markup + wizard; });
-    else state.host.innerHTML = markup + wizard;
+    if (menus && menus.keepOpen) menus.keepOpen(state.host, () => { state.host.innerHTML = markup; });
+    else state.host.innerHTML = markup;
     EVENTS.restoreComposer(); PROVIDER_CONTROL.restoreForm(state.host);
     const preview = MODULES.optional('preview');
     if (preview && preview.setWorkflowContext) {
