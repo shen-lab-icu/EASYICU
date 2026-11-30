@@ -14,12 +14,7 @@ if [[ $# -gt 0 && "$1" != -* ]]; then
 fi
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd -- "$HERE/../.." && pwd -P)"
-PY="${PI_ENGINE_PYTHON:-}"
-[[ -z "$PY" && -n "${VIRTUAL_ENV:-}" && -x "$VIRTUAL_ENV/bin/python" ]] && PY="$VIRTUAL_ENV/bin/python"
-[[ -z "$PY" ]] && PY="$(command -v python3 || command -v python || true)"
-if [[ -z "$PY" ]] || ! command -v "$PY" >/dev/null 2>&1; then
-  echo "missing_python_interpreter: set PI_ENGINE_PYTHON or activate Python" >&2; exit 2
-fi
+PY="${PI_ENGINE_PYTHON:-$HOME/easyicu_dev9/venv311/bin/python}"
 export PYTHONPATH="$REPO_ROOT/src:$REPO_ROOT:$HERE${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONNOUSERSITE=1

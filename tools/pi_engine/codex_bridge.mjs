@@ -6,8 +6,6 @@ import { createHash } from "node:crypto";
 const [mode, modelId = "gpt-6-luna", effort = "medium"] = process.argv.slice(2);
 const modDir = process.env.PI_ENGINE_NODE_MODULES;
 if (!modDir) { process.stderr.write("missing_node_modules\n"); process.exit(2); }
-const authPath = (process.env.PI_ENGINE_AUTH_PATH || "").trim();
-if (!authPath) { process.stderr.write("missing_auth_path\n"); process.exit(2); }
 if (["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((k) => process.env[k])) {
   // Node fetch ignores *_PROXY env; route pi-ai calls through the host proxy the gateway passes in.
   const { createRequire } = await import("node:module");
@@ -15,7 +13,7 @@ if (["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"].some((k) => proce
   setGlobalDispatcher(new EnvHttpProxyAgent());
 }
 const { ModelRuntime } = await import(pathToFileURL(path.join(modDir, "@earendil-works/pi-coding-agent/dist/index.js")).href);
-const rtOpts = { allowModelNetwork: mode !== "--check-offline", authPath };
+const rtOpts = { allowModelNetwork: mode !== "--check-offline", ...(process.env.PI_ENGINE_AUTH_PATH ? { authPath: process.env.PI_ENGINE_AUTH_PATH } : {}) };
 const rt = await ModelRuntime.create(rtOpts);
 const avail = await rt.getAvailable("openai-codex"), ids = avail.map((m) => m.id), model = avail.find((m) => m.id === modelId);
 if (mode === "--check" || mode === "--check-offline") { process.stdout.write(JSON.stringify({ ok: Boolean(model), available: ids }) + "\n"); process.exit(model ? 0 : 2); }
