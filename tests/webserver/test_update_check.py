@@ -3,9 +3,11 @@
 from datetime import datetime, timedelta, timezone
 import json
 import socket
+from types import SimpleNamespace
 import urllib.error
 
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 import pytest
 
 from easyicu.webserver import update_check
@@ -322,3 +324,58 @@ def test_the_dialog_summary_comes_from_the_release_body():
     assert summary[0] == "one" and len(summary[1]) == update_check.SUMMARY_CHARS and summary[1].endswith("…")
     update_check.reset_cache()
     assert update_check.update_status(current="0.1.0", fetch=feed([release("v0.2.0")]))["summary"] == []
+
+
+def test_refresh_query_bypasses_the_launch_cache(monkeypatch):
+    calls = []
+    releases = iter(("v0.2.0", "v0.3.0"))
+
+    def fetch(url):
+        calls.append(url)
+        return [release(next(releases))]
+
+    monkeypatch.setattr(update_check, "fetch_releases", fetch)
+    app = FastAPI()
+    app.include_router(trust_help.router)
+    client = TestClient(app)
+    path = "/api/help/update-check"
+
+    first = client.get(path).json()
+    assert first["latest_version"] == "0.2.0"
+    assert client.get(path).json() == first
+    refreshed = client.get(path, params={"refresh": "1"}).json()
+    assert refreshed["latest_version"] == "0.3.0"
+    assert refreshed["refreshed"] is True
+    assert client.get(path).json()["latest_version"] == "0.3.0"
+    assert len(calls) == 2
+
+
+def test_manual_refresh_is_throttled_for_thirty_seconds(monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(update_check, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    calls = []
+    kwargs = {"current": "0.1.9", "fetch": feed([release("v0.2.0")], calls), "refresh": True}
+    first = update_check.update_status(**kwargs)
+    assert first["refreshed"] is True
+
+    clock[0] += 29.9
+    assert update_check.update_status(**kwargs) == dict(first, refreshed=False)
+    assert len(calls) == 1
+
+    clock[0] = 30.0
+    assert update_check.update_status(**kwargs)["refreshed"] is True
+    assert len(calls) == 2
+
+
+def test_manual_check_shows_a_snoozed_update_and_keeps_the_record():
+    version = "0.2.0"
+    update_check.snooze(version, now=NOW)
+    record = update_check._snooze_path()
+    before = record.read_bytes()
+    kwargs = {"current": "0.1.9", "fetch": feed([release("v" + version)]), "now": NOW}
+
+    assert update_check.update_status(**kwargs)["status"] == "snoozed"
+    for _ in range(2):
+        assert update_check.update_status(**kwargs, refresh=True)["status"] == "update_available"
+    assert update_check.update_status(**kwargs)["status"] == "snoozed"
+    assert record.read_bytes() == before

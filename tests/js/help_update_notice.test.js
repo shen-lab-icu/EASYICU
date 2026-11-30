@@ -119,13 +119,13 @@ test('a browser that will not open leaves the address in the menu', async () => 
 
 // The launch dialog (S3075): once per launch, centred, never over another open
 // dialog; Remind me later snoozes the version, Download opens the release page.
-function dialogHarness(load, { opened = true, modalOpen = () => false } = {}) {
+function dialogHarness(load, { opened = true, modalOpen = () => false, lang = 'zh', slots = [] } = {}) {
   const calls = [];
   const appended = [];
   const window = {
-    EU_LANG: 'zh',
+    EU_LANG: lang,
     EU_API: {
-      loadUpdateCheck: async () => { calls.push('load'); return load(); },
+      loadUpdateCheck: async (refresh) => { calls.push(refresh ? 'refresh' : 'load'); return load(); },
       snoozeUpdate: async version => { calls.push(`snooze:${version}`); return { status: 'snoozed' }; },
       openUpdatePage: async () => { calls.push('open'); return { opened }; },
     },
@@ -151,7 +151,7 @@ function dialogHarness(load, { opened = true, modalOpen = () => false } = {}) {
       if (selector.startsWith('dialog[open]')) return modalOpen() ? {} : null;
       return null;
     },
-    querySelectorAll() { return []; },
+    querySelectorAll() { return slots; },
   };
   const timers = [];
   const context = vm.createContext({ window, document, setTimeout: (fn) => { timers.push(fn); return timers.length; } });
@@ -224,4 +224,71 @@ test('the dialog waits while another dialog is open, then appears', async () => 
   modal = false;
   timers.shift()();
   assert.equal(appended.length, 1);
+});
+
+
+function manualButton(notice) {
+  let click;
+  const button = {
+    disabled: false,
+    addEventListener(event, listener) {
+      assert.equal(event, 'click');
+      click = listener;
+    },
+  };
+  const status = { textContent: '' };
+  const selectors = { '[data-update-check]': button, '[data-update-status]': status };
+  notice.bind({ querySelector: selector => selectors[selector] });
+  return { button, status, press: () => click() };
+}
+
+test('manual update button shows pending and current states', async () => {
+  let complete;
+  const { notice, calls, appended } = dialogHarness(() => new Promise(resolve => { complete = resolve; }));
+  assert.match(notice.buttonHtml(), /检查更新/);
+  const { button, status, press } = manualButton(notice);
+
+  const pending = press();
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, '正在检查…');
+  await press();
+  assert.deepEqual(calls, ['refresh']);
+
+  complete({ status: 'current', current_version: '0.1.9' });
+  await pending;
+  assert.equal(button.disabled, false);
+  assert.equal(button.textContent, '检查更新');
+  assert.equal(status.textContent, '已是最新版本 0.1.9');
+  assert.equal(appended.length, 0);
+});
+
+test('manual update button reopens the launch dialog and populates the rail', async () => {
+  const slot = element();
+  const { notice, appended } = dialogHarness(async () => UPDATE, { slots: [slot] });
+  await notice.check();
+  assert.equal(appended.length, 1);
+  await appended[0].press('later');
+  assert.equal(appended.length, 0);
+
+  const { button, status, press } = manualButton(notice);
+  await press();
+  assert.equal(button.disabled, false);
+  assert.equal(status.textContent, '');
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0].className, 'eu-update-dialog');
+  assert.match(slot.innerHTML, /eu-update-panel/);
+});
+
+test('manual update button recovers from an unavailable result or a rejected request', async () => {
+  const responses = [async () => ({ status: 'unavailable' }), async () => { throw new Error('offline'); }];
+  for (const load of responses) {
+    const { notice, appended } = dialogHarness(load, { lang: 'en' });
+    assert.match(notice.buttonHtml(), /Check for updates/);
+    const { button, status, press } = manualButton(notice);
+    await press();
+    assert.equal(button.disabled, false);
+    assert.equal(button.textContent, 'Check for updates');
+    assert.equal(status.textContent, "Couldn't check for updates. Check your connection and try again.");
+    assert.equal(appended.length, 0);
+  }
 });
