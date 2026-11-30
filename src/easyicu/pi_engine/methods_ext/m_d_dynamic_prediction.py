@@ -20,7 +20,6 @@ from pydantic import (
 from sklearn.exceptions import ConvergenceWarning
 from sklearn.impute import SimpleImputer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import brier_score_loss, roc_auc_score
 from sklearn.model_selection import GroupShuffleSplit
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
@@ -35,6 +34,7 @@ from ..receipts import _ANALYSIS_FILE
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_results import _open_artifact
 from ..tools_w6_common import Column, Spec, rounded
+from ._dynamic_prediction_metrics import projected_metrics
 
 UNIT = "stay_id"
 SUBJECT = "patient_key"
@@ -42,6 +42,8 @@ HOUR = "charttime"
 CONCEPT = "concept"
 VALUE = "value_num"
 _HOUR_LIMIT = 10**6
+# At least 2,500 positive-negative pairs before releasing three-digit AUROC.
+_AUROC_MIN_CLASS_SUPPORT = 50
 
 TablePath = Annotated[
     str, StringConstraints(pattern=r"^tables/[A-Za-z][A-Za-z0-9_-]{0,63}\.parquet\z")
@@ -249,29 +251,29 @@ def _supported(labels, patients, minimum):
     return all(patients[labels == level].nunique() >= minimum for level in (0, 1))
 
 
-def _rate_summary(counts, probabilities):
-    return {
-        "observed_event_rate": counts["events"] / counts["n"],
-        "mean_predicted_probability": float(probabilities.mean()),
-    }
-
-
 def _calibration(ctx, labels, probabilities, patients, bins, minimum):
     # Match sklearn calibration_curve's quantile assignment, including tied edges.
     quantiles = np.linspace(0, 1, min(bins, len(labels)) + 1)
     edges = np.percentile(probabilities, quantiles * 100)
     membership = np.searchsorted(edges[1:-1], probabilities)
     reported = {}
+    supports = []
     for i, cell in enumerate(np.unique(membership), start=1):
         selected = membership == cell
         if not _supported(labels[selected], patients.iloc[selected], minimum):
-            return {}
+            return {}, []
         y = labels[selected]
         counts = rounded(ctx, n=len(y), events=int(y.sum()))
         if None in counts.values():
-            return {}
-        reported[f"bin_{i}"] = _rate_summary(counts, probabilities[selected])
-    return reported
+            return {}, []
+        n, events = counts["n"], counts["events"]
+        score = round(float(probabilities[selected].mean()), 12)
+        reported[f"bin_{i}"] = {
+            "observed_event_rate": events / n,
+            "mean_predicted_probability": score,
+        }
+        supports.append((n, events, score))
+    return reported, supports
 
 
 def _evaluate(ctx, features, labels, patients, held_out, bins, released):
@@ -307,15 +309,18 @@ def _evaluate(ctx, features, labels, patients, held_out, bins, released):
     if np.ptp(probabilities) < 1e-12:
         return {"supported": False}
     released.append(current)
+    calibration, supports = _calibration(
+        ctx, test, probabilities, patients[evaluation], bins, minimum
+    )
+    rank_supported = _supported(
+        test, patients[evaluation], max(minimum, _AUROC_MIN_CLASS_SUPPORT)
+    )
     return {
         "supported": True,
         **counts,
-        **_rate_summary(counts, probabilities),
-        "auroc": round(float(roc_auc_score(test, probabilities)), 3),
-        "brier_score": float(brier_score_loss(test, probabilities)),
-        "calibration": _calibration(
-            ctx, test, probabilities, patients[evaluation], bins, minimum
-        ),
+        "observed_event_rate": counts["events"] / counts["n"],
+        **projected_metrics(supports, rank_supported=rank_supported),
+        "calibration": calibration,
     }
 
 
@@ -354,7 +359,7 @@ def _run(ctx, spec):
         }
     return {
         "status": "ok",
-        "summary": "Evaluated held-out dynamic landmark predictions.",
+        "summary": "Evaluated held-out dynamic predictions with rounded calibration supports.",
         "data": {"landmarks": grid},
     }
 

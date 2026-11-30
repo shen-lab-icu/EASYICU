@@ -7,6 +7,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+from sklearn.metrics import brier_score_loss, roc_auc_score
 
 from easyicu.pi_engine.builder_context import builder_context_fields
 from easyicu.pi_engine.builder_definitions import definition_record
@@ -145,11 +146,26 @@ def _cells(result):
                 yield (hour, cell["target_horizon_hours"]), cell
 
 
-def test_legacy_parity(case):
+def test_legacy_parity(case, monkeypatch):
     """Compare deterministic legacy metrics at rel=1e-6 and abs=1e-10."""
     ctx, trajectory, _ = case
     reference = json.loads(REFERENCE.read_text(encoding="utf-8"))
+    fitted = []
+    calibrate = dynamic._calibration
+
+    def observe(ctx, labels, probabilities, patients, bins, minimum):
+        fitted.append(
+            dict(
+                auroc=roc_auc_score(labels, probabilities),
+                brier_score=brier_score_loss(labels, probabilities),
+                mean_predicted_probability=probabilities.mean(),
+            )
+        )
+        return calibrate(ctx, labels, probabilities, patients, bins, minimum)
+
+    monkeypatch.setattr(dynamic, "_calibration", observe)
     actual = dict(_cells(_public(ctx)))
+    legacy = dict(zip((key for key in actual if actual[key]["supported"]), fitted))
     model = dynamic.DynamicPrediction.model_validate(EXPLICIT)
     assert dict(_cells(_public(ctx, model))) == actual
     # Common workspace producers may serialize a complete integral identifier as a float.
@@ -161,11 +177,10 @@ def test_legacy_parity(case):
     isolated = ARGS | {"landmark_hours": [4], "horizon_hours": [8]}
     for expected in reference["metrics"]:
         key = expected["prediction_time_hours"], expected["target_horizon_hours"]
-        cell = (
-            dict(_cells(_public(ctx, isolated)))[key]
-            if key == WITHHELD_CELL
-            else actual[key]
-        )
+        cell = actual[key]
+        if key == WITHHELD_CELL:
+            cell = dict(_cells(_public(ctx, isolated)))[key]
+            legacy[key] = fitted[-1]
         assert cell["supported"] is True
         for name in ("n", "events"):
             assert cell[name] == ((expected[name] + 5) // 10) * 10
@@ -177,11 +192,14 @@ def test_legacy_parity(case):
             "prediction_time_hours",
             "target_horizon_hours",
         }:
-            assert cell[name] == pytest.approx(expected[name], rel=1e-6, abs=1e-10)
+            assert legacy[key][name] == pytest.approx(
+                expected[name], rel=1e-6, abs=1e-10
+            )
         assert cell["observed_event_rate"] == cell["events"] / cell["n"]
-        assert cell["auroc"] == pytest.approx(
+        assert round(legacy[key]["auroc"], 3) == pytest.approx(
             round(expected["auroc"], 3), rel=1e-6, abs=1e-10
         )
+        assert cell["auroc_status"] == "ok"
         bins = [
             row
             for row in reference["calibration"]
@@ -396,6 +414,77 @@ def test_guarded_rates_hide_exact_counts_and_single_horizon_increment(case):
     assert first["observed_event_rate"] == 100 / 590
     assert first["observed_event_rate"] != 103 / 585
     assert later == {"target_horizon_hours": 5, "supported": False}
+
+
+def _probe_inputs(case):
+    ctx, trajectory, roster = case
+    groups = roster["patient_key"]
+    split = dynamic.GroupShuffleSplit(n_splits=1, test_size=0.4, random_state=71)
+    train, held_out = next(split.split(roster, groups=groups))
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    roster[event], roster[end] = np.nan, 20.0
+    roster.loc[train[:180], event] = 6
+    roster.loc[held_out, end] = 4
+    return ctx, trajectory, roster, train, held_out
+
+
+def _single_cell(ctx):
+    return dict(
+        _cells(_public(ctx, EXPLICIT | {"landmark_hours": [4], "horizon_hours": [4]}))
+    )[(4, 4)]
+
+
+def test_joint_metric_vector_uses_rounded_supports(case):
+    ctx, trajectory, roster, train, held_out = _probe_inputs(case)
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    high = np.r_[train[:150], train[180:300], held_out[:61], held_out[103:334]]
+    trajectory["value_num"] = trajectory["stay_id"].isin(high).astype(float)
+    _write(ctx, "trajectory", trajectory)
+    roster.loc[held_out[:585], end] = 20
+    roster.loc[held_out[:103], event] = 6
+    _write(ctx, "followup", roster)
+    first = _single_cell(ctx)
+
+    # Two exact supports in the same rounding buckets must yield one joint release.
+    roster.loc[held_out[585], [end, event]] = [20, 6]
+    _write(ctx, "followup", roster)
+    assert _single_cell(ctx) == first
+    assert (first["n"], first["events"], first["auroc_status"]) == (590, 100, "ok")
+    low, high = first["calibration"].values()
+    p, q = low["mean_predicted_probability"], high["mean_predicted_probability"]
+    assert p < q and first["mean_predicted_probability"] == pytest.approx((p + q) / 2)
+    brier = (40 * (1 - p) ** 2 + 250 * p**2 + 60 * (1 - q) ** 2 + 230 * q**2) / 580
+    assert first["brier_score"] == pytest.approx(brier)
+    assert first["auroc"] == round((1 + 60 / 100 - 230 / 480) / 2, 3)
+
+
+@pytest.mark.parametrize("per_class", [10, 49, 50])
+def test_small_auroc_rank_lattice_is_withheld(case, per_class):
+    ctx, trajectory, roster, train, held_out = _probe_inputs(case)
+    event, end = EXPLICIT["event_column"], EXPLICIT["followup_column"]
+    unique = ~roster.iloc[held_out]["patient_key"].duplicated().to_numpy()
+    rank_probe = per_class == 10
+    evaluation = held_out[unique][: 2 * per_class + rank_probe]
+    roster.loc[evaluation, end] = 20
+    roster.loc[evaluation[: per_class + rank_probe], event] = 6
+    scores = np.zeros(len(roster))
+    scores[train[:180]] = 1
+    scores[evaluation] = np.arange(len(evaluation)) % 2
+    if rank_probe:
+        scores[evaluation] = np.r_[9, np.arange(11, 21), np.arange(9), 10] / 20
+        # One misordered pair produces 0.991, attainable only at n=21 in this bucket.
+        assert round(roc_auc_score(np.arange(21) < 11, scores[evaluation]), 3) == 0.991
+    trajectory["value_num"] = scores[trajectory["stay_id"]]
+    _write(ctx, "trajectory", trajectory)
+    _write(ctx, "followup", roster)
+    cell = _single_cell(ctx)
+    assert cell["supported"] and cell["n"] == (20 if rank_probe else 100)
+    if per_class < 50:
+        assert (
+            cell["auroc"] is None and cell["auroc_status"] == "withheld_small_support"
+        )
+    else:
+        assert cell["auroc"] == 0.5 and cell["auroc_status"] == "ok"
 
 
 @pytest.mark.parametrize(
