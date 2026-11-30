@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from easyicu.pi_engine import receipts
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 
 def test_replay_discloses_headline_suppression(tmp_path, monkeypatch):
@@ -45,7 +46,7 @@ def test_replay_discloses_headline_suppression(tmp_path, monkeypatch):
         manuscript = tmp_path / "manuscript"
         manuscript.mkdir()
         for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-            (manuscript / name).write_text("Synthetic fixture", encoding="utf-8")
+            (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic fixture", encoding="utf-8")
         monkeypatch.setattr(receipts, "dispatch_recorded", capture_export)
         recipe = tmp_path / "code/replay.py"
         PiGateway.write_replay(SimpleNamespace(call_log=calls, source={}), recipe)

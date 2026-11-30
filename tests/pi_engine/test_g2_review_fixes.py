@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 from easyicu.pi_engine import discovery_safeguards, registry
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
@@ -17,6 +18,7 @@ def ctx(tmp_path):
         (tmp_path / directory).mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
         (tmp_path / "manuscript" / name).write_text("% synthetic\n" if name.endswith(".bib") else "synthetic")
+    (tmp_path / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
     return ToolContext(
         "session",
         "run",
@@ -185,7 +187,7 @@ def test_bibliography_recovery_preserves_feedback_and_pending_nudge(ctx):
     assert record(ctx, estimate())["status"] == "ok"
     bibliography = ctx.workspace / "manuscript/references.bib"
     bibliography.write_text(EMPTY_BIBTEX)
-    (ctx.workspace / "manuscript/manuscript.md").write_text("## Introduction\nSynthetic.")
+    (ctx.workspace / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT + "## Introduction\nSynthetic.")
     receipt = ctx.workspace / "receipts/deliverables.json"
     assert export(ctx) == {k: v for k, v in json.loads(receipt.read_text()).items() if k != "files"}
     bibliography.write_text("@article{synthetic, title={Synthetic}}")

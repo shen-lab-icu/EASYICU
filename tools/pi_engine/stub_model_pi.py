@@ -38,7 +38,29 @@ def build_rounds(available_tools: set[str]) -> list[tuple[str, dict[str, Any]]]:
             rounds.append(("pe_sandbox_run_python", {"code": "import json\nprint(json.dumps({'aggregates': {'cohort': {'n': 30}}}))\n"}))
         rounds.append(("pe_results_record", {"mode": "replace", "question": "Synthetic offline dry-run question placeholder.", "database": "miiv", "cohort_flow": [{"step": "eligible", "n": 40}, {"step": "analysis", "n": 30, "excluded": 10, "reason": "synthetic_exclusion"}], "definitions": [{"role": "population", "key": "age"}, {"role": "exposure", "key": "lact"}, {"role": "outcome", "key": "death"}], "estimates": [{"id": "primary", "label": "Synthetic RR", "measure": "RR", "estimate": 1.2, "ci_low": 0.95, "ci_high": 1.5, "p_value": 0.12, "n": 30, "events": 10, "method": "synthetic_stub"}], "limitations": ["Offline stub dry run; no clinical data analyzed."]}))
         if "pe_results_write_manuscript" in available_tools:
-            rounds.append(("pe_results_write_manuscript", {"sections": {"title": "Synthetic Aggregate Dry Run", "abstract": "Synthetic offline dry run with n = 30.", "introduction": "Offline preflight check.", "methods": "Synthetic aggregate stub run.", "results": "Primary RR 1.20 (95% CI 0.95 to 1.50, n = 30, events = 10).", "discussion": "No clinical data analyzed.", "limitations": "Offline stub fixture."}, "citation_keys": ["johnson_mimiciv_2023"]}))
+            rounds.append(
+                (
+                    "pe_results_write_manuscript",
+                    {
+                        "sections": {
+                            "title": "Synthetic Aggregate Dry Run",
+                            "abstract": (
+                                "**Background:** The offline preflight checks aggregate reporting.\n\n"
+                                "**Methods:** We submitted a synthetic cohort summary with a fixture estimate.\n\n"
+                                "**Results:** The synthetic fixture reports a risk ratio with an interval.\n\n"
+                                "**Conclusions:** The preflight exercises report delivery with generated aggregate values."
+                            ),
+                            "introduction": "Offline preflight check.",
+                            "methods": "We recorded generated cohort counts and a fixture risk ratio with an interval. The offline runner then rendered these predefined aggregate inputs into a report.",
+                            "results": "Primary RR 1.20 (95% CI 0.95 to 1.50, n = 30, events = 10). These predefined values exercise reporting of the effect estimate, uncertainty, cohort size, and event counts in the offline report.",
+                            "discussion": "These generated aggregates exercise the reporting and delivery steps without analyzing clinical data.",
+                            "limitations": "Offline stub fixture.",
+                            "conclusion": "The synthetic report exercises the path from aggregate recording through package export.",
+                        },
+                        "citation_keys": ["johnson_mimiciv_2023"],
+                    },
+                )
+            )
     if "pe_validators_check" in available_tools:
         rounds.append(("pe_validators_check", {}))
     elif "pe_validators_flow" in available_tools:

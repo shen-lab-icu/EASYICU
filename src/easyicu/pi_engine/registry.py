@@ -207,7 +207,8 @@ def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> lis
             continue
         expected = []
         for option in _schema_at(schema, schema.get("$defs", {}), loc):
-            expected.append(option.get("type", "any value"))
+            types = option.get("type", "any value")
+            expected.extend(types if isinstance(types, list) else [types])
         # Expectations come from the model schema, never from the rejected value.
         hint = " or ".join(dict.fromkeys(expected))[:130]
         if hint:
@@ -215,25 +216,40 @@ def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> lis
         fields.append(f"{path[:160] or 'arguments'}: {message}"[:300])
     return fields
 
+
 def _guard_result(
-    public: dict[str, Any], ctx: ToolContext, *, advisory: bool, **options
+    public: dict[str, Any],
+    ctx: ToolContext,
+    *,
+    advisory: bool,
+    tool_name: str | None = None,
+    **options: Any,
 ) -> tuple[dict[str, Any], str]:
-    findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
+    data = public.get("data", {})
+    status, key = public.get("status"), "findings"
+    findings = data.get(key) if advisory and status == "ok" else None
+    if not advisory and tool_name == "pe_export_package" and isinstance(data, dict):
+        if status == "error" and public.get("error_code") == "disclosure_incomplete":
+            findings = data.get(key) or None
+        elif status == "ok" and "analysis_status" in data:
+            key = "disclosure_findings"
+            findings = data.get(key) or None
     keys = set("severity code message fix_hint location finding_class".split())
     if not isinstance(findings, list) or not all(
         isinstance(item, dict) and item.keys() == keys
+        and (advisory or isinstance(item["finding_class"], str))
         and item["finding_class"] in {"integrity", "editorial"}
         and all(isinstance(value, str) for value in item.values())
+        and (advisory or item["severity"] in ("error", "warning"))
         for item in findings
     ):
         return guard.guard_output(public, ctx, **options)
-    data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
-    public = public | {"data": data}
-    guarded, status = guard.guard_output(public, ctx, **options)
-    if status in {"passed", "redacted"}:
-        rows = list(guarded["data"]["findings"].values())
-        guarded["data"]["findings"] = rows
-        if rows:
+    data = public["data"] | {key: {f"item_{i}": item for i, item in enumerate(findings)}}
+    guarded, status = guard.guard_output(public | {"data": data}, ctx, **options)
+    if status in {"passed", "redacted"} and (advisory or key in guarded["data"]):
+        rows = list(guarded["data"][key].values())
+        guarded["data"][key] = rows
+        if advisory and rows:
             guarded["data"]["finding_summary"] = {k: sum(i["finding_class"] == k for i in rows) for k in ("integrity", "editorial")}
     return guarded, status
 
@@ -436,7 +452,9 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 raise ValueError("Invalid discovery spec digest.")
         public |= {b"pi": ":"} if re.match("pe_(concepts_|data_outcomes)", tool) else {}
         options = {"cif_grid": grid} if tool == "pe_methods_competing_risks" else {}
-        guarded, status = _guard_result(public, ctx, advisory=advisory, **options)
+        guarded, status = _guard_result(
+            public, ctx, advisory=advisory, tool_name=name, **options
+        )
         if status == "blocked":
             code = guarded.get("error_code")
             if code == "sandbox_output_rejected":

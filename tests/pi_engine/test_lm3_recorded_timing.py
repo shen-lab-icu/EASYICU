@@ -8,6 +8,7 @@ import pandas as pd
 from test_g7_methods_renderer import freeze
 
 from easyicu.pi_engine.receipts import dispatch_recorded
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 pytest_plugins = ["support_g7_fixtures"]
 _EXPOSURE = {"key": fx._EXPOSURE, "window": {"start_hours": 0, "end_hours": fx._HOURS}}
@@ -71,7 +72,7 @@ def test_package_exports_landmark_metadata_and_hashes_the_artifact(source, monke
     ctx, *_ = source
     ms = ctx.workspace / "manuscript"
     ms.mkdir()
-    (ms / "manuscript.md").write_text("# Synthetic study\n")
+    (ms / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
     (ms / "manuscript.pdf").write_bytes(b"%PDF-1.4\n")
     (ms / "references.bib").write_text("@article{k,title={Study},author={D},year={2025}}\n")
     artifact = ctx.workspace / "deliverables" / "result_tables.json"

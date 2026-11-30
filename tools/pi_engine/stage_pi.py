@@ -27,8 +27,8 @@ def stage_pi_skills(root: Path, skills_dir: Path | None = None) -> list[str]:
         (target / relative).parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(path, target / relative)
         staged.append(relative.as_posix())
-    if skills_dir is not None:
-        shutil.copytree(source / "rules", target / "rules")
+    rules = source.parent / "rules" if skills_dir is None else source / "rules"
+    shutil.copytree(rules, target / "rules")
     return staged
 
 

@@ -111,8 +111,12 @@ from .builder_definitions import RuleSlot, definition_record
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
-from .guard import NO_PATIENT_COUNT, _count, safe_text
-from .receipts import read_analysis, update_failed_builds, write_cohort_flow
+from .definition_variants import record_pinned_definitions, stated_definitions
+from .guard import NO_PATIENT_COUNT, _count
+from .guard import safe_text
+from .receipts import write_cohort_flow
+from .receipts import read_analysis
+from .receipts import update_failed_builds
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -2071,6 +2075,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             keys = _output_names(columns)
             for column, name in zip(columns, keys):
                 record = None
+                record = applied_pins = None
                 owner = {}
                 mode = None
                 executed = ["window", "tie_break"] if column.window else []
@@ -2130,6 +2135,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             values, record = _load_column(
                                 column, database, source, id_col, stays, **load_options
                             )
+                            applied_pins = column.definition_versions
                     except _ColumnError as exc:
                         if exc.detail.get("error_code") == "pe_pre_icu_no_data":
                             raise
@@ -2310,6 +2316,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ))
                 if name != column.key:
                     definitions[-1]["key"], window["concept_key"] = name, column.key
+                record_pinned_definitions(definitions[-1], applied_pins)
             if hours is not None:
                 try:
                     time_columns = _landmark_followup(
@@ -2413,7 +2420,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     for key in keys:
         absence_semantics.pop(key + "\0", None)
     from .advisories import study_advisories as advise
+    from .discovery_safeguards import latest_protocol
+
     advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
+    question = getattr(latest_protocol(ctx), "question", None)
+    if isinstance(question, str):
+        advisories.update(stated_definitions(question, database))
     patient_n = _public_count(n_patients, ctx) if n_patients is not None else None
     result = ToolResult(
         status="ok",
