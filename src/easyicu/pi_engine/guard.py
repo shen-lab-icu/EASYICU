@@ -986,7 +986,7 @@ def _nt(e, d):
     return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
 
 
-_MPL_ID = r"(?:[mp]|image|C\d+_\d+_)[0-9a-f]{10}"  # matplotlib random clip/marker/image/collection ids
+_MPL_ID = r"(?:[mph]|image|C[0-9a-f]{1,4}_[0-9a-f]{1,4}_)[0-9a-f]{10}"  # matplotlib clip/marker/hatch/image/collection ids
 _SVG_REFS = re.compile(rf"#(?:{_MPL_ID}|[0-9a-fA-F]{{3,8}})\b")  # ids and colours
 _SVG_DOCTYPE = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
 _SVG_NS = {"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://purl.org/dc/elements/1.1/",
@@ -1005,8 +1005,9 @@ def _png_lines(raw: bytes) -> list[str]:
 
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     decl = [" ".join(d.split()) for d in re.findall(r"<!(?!--|\[CDATA\[)[^>]*>", txt)]
-    ns = re.findall(r"\sxmlns(?::[\w.-]+)?\s*=\s*[\"']([^\"']*)", txt)
-    if svg and (decl not in ([], [_SVG_DOCTYPE]) or re.search(r"<\?(?!xml\s)", txt)):
+    ns = [u for _, (_, u) in ET.iterparse(BytesIO(txt.encode()), events=("start-ns",))]
+    xp = r"|xpacket (?:begin=[\"'][^\"'?]{0,3}[\"'] id=[\"']W5M0MpCehiHzreSzNTczkc9d[\"']|end=[\"'][rw][\"'])\?>"
+    if decl not in ([], [_SVG_DOCTYPE] * svg) or re.search(rf"<\?(?!xml\s{'' if svg else xp})", txt):
         raise ValueError  # declarations, instructions and namespace URIs are not scanned content
     if len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
         raise ValueError
@@ -1020,6 +1021,8 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        if svg and tg == "style" and not re.fullmatch(r"[\w\s*{}:;#.,%>-]*", "".join(el.itertext())):
+            raise ValueError  # url()/data:/@import/quoted content/CSS escapes would publish unscanned text
         if svg and el.tag in meta_tags and el not in metadata:
             metadata.update(el.iter())
         dc = (el.tag == _DC_D if svg else el.tag in _XMP_DT) and not el
@@ -1045,6 +1048,8 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
             elif al in ("id", "class", "title", "desc", "href") or al[:5] in ("data-", "aria-"):
                 if al in ("id", "href") and re.fullmatch(f"#?{_MPL_ID}", av):
                     continue
+                if al == "id" and re.fullmatch(r"[A-Z][A-Za-z]{2,40}_\d{1,5}", av):  # FillBetweenPolyCollection_1
+                    av = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", av)  # matplotlib group ids are words, not blobs
                 v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
             else:  # presentation attributes too: name=value, minus matplotlib's random clip/marker refs
                 v = f"{_normalize(an)}={_SVG_REFS.sub('#ref', av)}"
@@ -1056,7 +1061,7 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
 
 def _pdf_lines(doc: Any) -> list[str]:
     lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
-    lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
+    lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str] + [*doc.resolve_names()]
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
         for link in p.get_links() or ():
@@ -1103,7 +1108,7 @@ def scan_figure_file(
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
                 attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
-                acts = r"/(?:JavaScript|JS|OpenAction|AA|SubmitForm|ImportData)\b"
+                acts = r"/(?:JavaScript|JS|OpenAction|AA|SubmitForm|ImportData|XFA)\b"
                 scripted = any(re.search(acts, doc.xref_object(x)) for x in range(1, doc.xref_length()))
                 if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs() or scripted:
                     raise ValueError

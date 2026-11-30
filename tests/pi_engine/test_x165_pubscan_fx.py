@@ -12,11 +12,20 @@ from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _artifacts, _prepare_stage, _publish
 
 SVG = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">{}</svg>'
+XMP = (
+    "<?xpacket begin='' id='W5M0MpCehiHzreSzNTczkc9d'?><x:xmpmeta xmlns:x='adobe:ns:meta/'>{}<rdf:RDF xmlns:rdf="
+    "'http://www.w3.org/1999/02/22-rdf-syntax-ns#'/></x:xmpmeta><?xpacket end='w'?>"
+)
+FO = '<foreignObject width="9" height="9"><div xmlns="http://www.w3.org/1999/xhtml" class="a"/></foreignObject>'
 
 
-def _pdf(text: str, attach: bool = False, hidden: str = "", js: str = "", label: str = "") -> bytes:
+def _pdf(text: str, attach: bool = False, hidden: str = "", js: str = "", label: str = "", cat=(), xmp="") -> bytes:
     doc = pymupdf.open()
     page = doc.new_page()
+    for key, value in cat:
+        doc.xref_set_key(doc.pdf_catalog(), key, value.replace("PAGE", f"{page.xref} 0 R"))
+    if xmp:
+        doc.set_xml_metadata(xmp)
     if js:
         doc.xref_set_key(doc.pdf_catalog(), "OpenAction", f"<</S/JavaScript/JS({js})>>")
     if label:
@@ -42,6 +51,15 @@ def _imshow(kind: str = "imshow", fmt: str = "svg") -> bytes:
     fig, ax = plt.subplots()
     if kind == "imshow":
         fig.colorbar(ax.imshow([[1, 2], [3, 4]]))
+    elif kind in ("fill_between", "violin"):  # FillBetweenPolyCollection_<n> group ids
+        ax.fill_between([0, 1, 2], [0.1, 0.2, 0.3], [0.3, 0.4, 0.5])
+        if kind == "violin":
+            ax.violinplot([[1, 2, 3, 4], [2, 3, 4, 5]])
+    elif kind == "hatch":  # h<10hex> pattern ids, referenced from style="fill: url(#h...)"
+        ax.bar(["a", "b"], [20, 30], hatch="//", fill=False)
+    elif kind == "cmap12":  # the 11th collection id is Ca_0_<10hex>
+        for j in range(12):
+            ax.scatter([1, 2, 3], [j, j, j], c=[1, 2, 3])
     elif kind == "scatter":
         ax.scatter([1, 2, 3], [2, 1, 3], c=[1, 2, 3], label="arm")
         ax.legend()
@@ -124,6 +142,21 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
         ("results", "mix2.csv", b"time_hours_records_n,mean\n25,1.2\n", None),
         ("figures", "mk.svg", SVG.format('<use xlink:href="#m0123456789"/><text>Summary</text>').encode(), None),
         ("figures", "miss.svg", SVG.format('<g data-missing="0" data-n="20"/>').encode(), None),
+        ("figures", "nsq1.svg", SVG.format("<g xmlns:q=\"urn:a'b deaths n=3\"/>").encode(), "small_cell"),
+        ("figures", "nsq2.svg", SVG.format("<g xmlns:q='urn:a\"b deaths n=3'/>").encode(), "small_cell"),
+        ("figures", "nsq3.svg", SVG.format("<g xmlns=\"urn:it's n=3\"/>").encode(), "small_cell"),
+        ("figures", "nsdot.svg", SVG.format('<g xmlns:a\u00b7b="urn:n=3"/>').encode(), "small_cell"),
+        ("figures", "cref.svg", SVG.format('<g filter="url(#C1700000000_0_abcdefabcd)"/>').encode(), "identifier_key"),
+        ("figures", "cid.svg", SVG.format('<path id="C30001234_0_abcdefabcd" d="M0 0"/>').encode(), "identifier_key"),
+        ("figures", "chref.svg", SVG.format('<use xlink:href="#C0_30001234_abcdefabcd"/>').encode(), "identifier_key"),
+        ("figures", "sdata.svg", SVG.format("<style>g{fill:url(data:text/plain;base64,bj0z)}</style>").encode(), "unsafe_artifact"),
+        ("figures", "sesc.svg", SVG.format(FO + '<style>.a::before{content:"deaths n\\3d 3"}</style>').encode(), "unsafe_artifact"),
+        ("figures", "sok.svg", SVG.format("<style>*{stroke-linejoin: round; stroke-linecap: butt}</style>").encode(), None),
+        ("figures", "xmppi.pdf", _pdf("Summary n=20", xmp=XMP.format("<?foo deaths n=3?>")), "unsafe_artifact"),
+        ("figures", "xmpdt.pdf", _pdf("Summary n=20", xmp='<!DOCTYPE x PUBLIC "deaths n=3" "y">' + XMP.format("")), "unsafe_artifact"),
+        ("figures", "xmpok.pdf", _pdf("Summary n=20", xmp=XMP.format("")), None),
+        ("figures", "xfa.pdf", _pdf("Summary n=20", cat=[("AcroForm", "<</Fields[]/XFA(deaths n=3)>>")]), "unsafe_artifact"),
+        ("figures", "dests.pdf", _pdf("Summary n=20", cat=[("Names", "<</Dests<</Names[(deaths n=3)[PAGE/Fit]]>>>>")]), "small_cell"),
     ],
 )
 def test_publication_probe(tmp_path, area, name, body, rule):
@@ -143,10 +176,11 @@ def test_embedded_png_needs_the_file_checks(tmp_path):
     assert _scan(tmp_path, "figures", "sig.svg", svg.encode()) == "unsafe_artifact"
 
 
-@pytest.mark.parametrize("kind", ["imshow", "scatter"])
+@pytest.mark.parametrize("kind", ["imshow", "scatter", "bar", "hatch", "fill_between", "violin", "cmap12", "bar.pdf"])
 def test_matplotlib_random_ids_publish(tmp_path, kind):
+    kind, _, fmt = kind.partition(".")
     for i in range(20):
-        assert _scan(tmp_path / str(i), "figures", f"{kind}.svg", _imshow(kind)) is None
+        assert _scan(tmp_path / str(i), "figures", f"{kind}.{fmt or 'svg'}", _imshow(kind, fmt or "svg")) is None
 
 
 def test_structural_refusal_keeps_opaque_token(tmp_path):
@@ -170,6 +204,7 @@ def _ctx(tmp_path: Path) -> ToolContext:
         ("results/nested/mean_3.71.csv", "group,n\nalpha,3\n", "3.71"),
         ("results/report.subject_id.SYN12345.json", '{"subject_id":"SYN12345"}', "SYN12345"),
         ("code/sub/chart.svg.txt", "<svg><text>n=3</text></svg>", "chart"),
+        ("results/x3.svg", "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:q=\"urn:x'deaths n=3\"><text>A</text></svg>", "x3"),
     ],
 )
 def test_dispatch_refusal_never_echoes_filename(tmp_path, target, body, secret):
