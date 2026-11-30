@@ -140,10 +140,53 @@ def test_snapshot_explicit_paths_override_environment(fixture, monkeypatch):
         tools_data.bind_snapshot(*args, **config)
 
 
-@pytest.mark.parametrize("root", ["bad\x00root", "baseline/.."])
-def test_snapshot_malformed_exclusion_root_refused(fixture, root):
-    with pytest.raises(tools_data.Refused, match="^snapshot_path_refused$"):
-        tools_data.bind_snapshot("fixture-snapshot", "miiv", baseline_root=root)
+@pytest.mark.parametrize(
+    ("root", "sealed"),
+    [
+        pytest.param("baseline", True, id="relative"),
+        pytest.param("./baseline", True, id="dot-slash-relative"),
+        pytest.param(" {baseline}", True, id="leading-space"),
+        pytest.param("{baseline} ", True, id="trailing-space"),
+        pytest.param("{baseline}/../other", True, id="nonterminal-parent-other"),
+        pytest.param("{baseline}/../baseline", True, id="nonterminal-parent-self"),
+        pytest.param("baseline", False, id="relative-ordinary-snapshot"),
+        pytest.param("baseline/..", True, id="relative-terminal-parent"),
+        pytest.param("{baseline}/..", True, id="absolute-terminal-parent"),
+        pytest.param("bad\x00root", True, id="relative-nul"),
+        pytest.param("{baseline}\x00root", True, id="absolute-nul"),
+        pytest.param("{baseline}\nroot", True, id="internal-newline"),
+        pytest.param("{baseline}\x7froot", True, id="internal-del"),
+        pytest.param("{baseline}\x85root", True, id="internal-c1"),
+    ],
+)
+def test_snapshot_malformed_exclusion_root_refused(fixture, monkeypatch, root, sealed):
+    baseline = fixture.root / "baseline"
+    baseline.mkdir()
+    if sealed:
+        snapshot = Path(fixture.entry["path"]).rename(baseline / "sealed_ref_probe")
+        fixture.entry["path"] = str(snapshot)
+    registry_path = fixture.register()
+    elsewhere = fixture.root / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    with monkeypatch.context() as patch:
+        accessed = _observe_io(patch)
+        with pytest.raises(tools_data.Refused, match="^snapshot_exclusion_invalid$"):
+            tools_data.bind_snapshot(
+                "fixture-snapshot",
+                "miiv",
+                registry=registry_path,
+                baseline_root=root.format(baseline=baseline),
+            )
+        assert not accessed
+
+
+def test_snapshot_exclusion_root_allows_internal_spaces_and_dots(fixture):
+    entry = tools_data.bind_snapshot(
+        "fixture-snapshot", "miiv", baseline_root=fixture.root / "baseline .. archive"
+    )
+    assert entry.model_dump() == fixture.entry
 
 
 def test_unregistered_snapshot(fixture):

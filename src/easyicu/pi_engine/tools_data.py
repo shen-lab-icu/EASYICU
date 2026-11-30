@@ -242,11 +242,17 @@ def bind_snapshot(
         raise Refused("snapshot_registry_unconfigured")
     if baseline_root is None:
         baseline_root = os.environ.get("PI_ENGINE_BASELINE_ROOT")
-    if baseline_root is None or not str(baseline_root).strip():
+    raw_str = str(baseline_root) if baseline_root is not None else ""
+    if not raw_str.strip():
         raise Refused("snapshot_exclusion_unconfigured")
-    raw = Path(baseline_root)
-    if "\x00" in str(raw) or raw.name == "..":
-        raise Refused("snapshot_path_refused")
+    raw = Path(raw_str)
+    if (
+        raw_str != raw_str.strip()
+        or not raw.is_absolute()
+        or ".." in raw.parts
+        or re.search(r"[\x00-\x1f\x7f-\x9f]", raw_str)
+    ):
+        raise Refused("snapshot_exclusion_invalid")
     reg = Path(registry)
     try:
         if not reg.is_absolute() or ".." in reg.parts:
