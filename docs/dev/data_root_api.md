@@ -14,7 +14,7 @@ or historical OS app-data folders (`~/Library/Application Support/easyicu`,
   3. Already admitted source registrations (`origin="admitted_registration"`).
   4. Confirmed settings directory `cfg` (`origin="settings"`).
   Returns `{"path": Path, "origin": str, "database": str | None}` or `None`.
-- `require_data_root(path=None, **kw)` — raises `DataRootError("data_root_not_configured")` when unset.
+- `require_data_root(path=None, **kw)` raises `DataRootError` with code `data_root_not_configured` when unset.
 - `historical_os_data_roots(system=None, home=None, env=None)` — returns historical OS picker roots (read-only).
 - `discover_data_root_candidates(database=None, roots=None, admitted=(), allow=None)` — bounded depth-2 read-only scan.
 
@@ -25,5 +25,5 @@ or historical OS app-data folders (`~/Library/Application Support/easyicu`,
 - Response:
   `{"ok": true, "selected": null, "candidates": [{"path", "origin", "database", "database_label", "parquet_count", "csv_count", "admitted"}]}`
 - Privacy: returns recognised database labels and table counts only (no file lists, no row reads).
-- Hosted mode (`EASYICU_HOSTED=1`): probes only `EASYICU_DATA_ROOTS` with symlink boundary checks; host OS paths are never inspected.
+- Hosted mode (`EASYICU_HOSTED=1`) returns `candidates_unavailable_hosted` with empty candidates. Configured sources remain available through their existing entry points.
 - Existing users: admitted registrations in `webserver_sources.json` continue resolving without migration.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -16,6 +17,7 @@ from easyicu.runtime.data_root import (
     require_data_root,
     resolve_data_root,
 )
+from easyicu.runtime import data_root
 from easyicu.webserver import dataio, hosted, sources
 from easyicu.webserver.app import app
 
@@ -145,7 +147,7 @@ def test_candidates_api_lists_os_locations_counts_only_without_selecting(tmp_pat
 def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     home, allowed, outside = tmp_path / "home", tmp_path / "allowed", tmp_path / "outside"
     _make_synthetic_db(home / ".local/share/easyicu/mimic", "mimic")
-    allowed_eicu = _make_synthetic_db(allowed / "eicu", "eicu")
+    _make_synthetic_db(allowed / "eicu", "eicu")
     outside_miiv = _make_synthetic_db(outside / "miiv", "miiv")
     (allowed / "escape").symlink_to(outside_miiv, target_is_directory=True)
 
@@ -153,13 +155,20 @@ def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("EASYICU_HOSTED", "1")
     monkeypatch.setenv("EASYICU_DATA_ROOTS", str(allowed))
-    monkeypatch.setattr(sources, "_CONFIG_PATH", tmp_path / "state" / "webserver_sources.json")
+    cfg = tmp_path / "state" / "webserver_sources.json"
+    cfg.parent.mkdir()
+    os.mkfifo(outside_miiv / "_manifest.json")
+    cfg.write_text(json.dumps({"sources": [{"path": str(outside_miiv)}]}))
+    monkeypatch.setattr(sources, "_CONFIG_PATH", cfg)
+    with monkeypatch.context() as patch:
+        for module, method in [(hosted, "data_roots"), (sources, "_read_raw"),
+                               (sources, "load_registry"), (data_root, "_entries")]:
+            patch.setattr(module, method, lambda *a, **kw: pytest.fail("hosted filesystem probe"))
+        resp = TestClient(app).get("/api/data/candidates")
 
-    resp = TestClient(app).get("/api/data/candidates")
     assert resp.status_code == 200
-    body = resp.json()
-    assert body["selected"] is None
-    assert [c["path"] for c in body["candidates"]] == [str(allowed_eicu.resolve())]
+    assert resp.json() == {"ok": False, "error": "candidates_unavailable_hosted",
+                           "selected": None, "candidates": []}
 
     with pytest.raises(DataRootError) as bad_ctrl:
         resolve_data_root("bad\npath", env={})
@@ -187,6 +196,7 @@ def test_existing_admitted_registration_in_sources_json_works_without_migration(
     reg = sources.load_registry(planning_metadata_only=True, registered_only=True)
     res = resolve_data_root(db="miiv", admitted=reg["sources"], env={})
     assert res == {"path": saved.resolve(), "origin": "admitted_registration", "database": "miiv"}
+    monkeypatch.setattr(sources, "load_registry", lambda **kw: pytest.fail("revalidation"))
     body = TestClient(app).get("/api/data/candidates").json()
     assert body["selected"] is None
     assert any(c["path"] == str(saved.resolve()) and c["admitted"] is True for c in body["candidates"])
@@ -203,3 +213,93 @@ def test_candidates_skips_symlinks_and_fifos_without_hanging(tmp_path):
     os.mkfifo(fifo_dir / "icustays.csv")
     res = discover_data_root_candidates(roots=[(root, "xdg_data_home")])
     assert res == {"ok": True, "selected": None, "candidates": []}
+
+
+def test_picker_layout_ignores_linked_schema_and_offers_database_root(tmp_path):
+    root = tmp_path / "picker"
+    valid = _make_synthetic_db(root / "release")
+    for name in ("icu", "hosp"):
+        (valid / name).rename(valid / name.upper())
+    outside = _make_synthetic_db(tmp_path / "outside", "eicu")
+    nested = root / "nested"
+    nested.mkdir()
+    (nested / "other.csv").touch()
+    (nested / "patient.csv").symlink_to(outside / "patient.csv")
+    (nested / "apachepatientresult.csv").symlink_to(outside / "apachepatientresult.csv")
+    link = tmp_path / "historical"
+    link.symlink_to(outside, target_is_directory=True)
+    loop = tmp_path / "loop"
+    loop.symlink_to(loop)
+    rows = discover_data_root_candidates(roots=[(link, "local"), (loop, "local"), (root, "local")])
+    assert [(r["path"], r["csv_count"]) for r in rows["candidates"]] == [(str(valid), 2)]
+
+
+@pytest.mark.parametrize("database,table", [("miiv", False), ("test-file.csv", True), ("MIMIC-IV", True),
+                                             ("miiv", True)])
+def test_picker_requires_bounded_canonical_manifest_and_tables(tmp_path, database, table):
+    payload = {"database": database}
+    if database == "miiv" and table:
+        payload["padding"] = " " * 65_536
+    (tmp_path / "_manifest.json").write_text(json.dumps(payload))
+    if table:
+        (tmp_path / "demographics.parquet").touch()
+    assert discover_data_root_candidates(roots=[(tmp_path, "local")])["candidates"] == []
+
+
+def test_picker_streams_one_budget_across_roots(tmp_path, monkeypatch):
+    for name in ("first", "second"):
+        for index in range(76):
+            (tmp_path / name / str(index)).mkdir(parents=True)
+    scandir, observed = os.scandir, []
+
+    @contextmanager
+    def count_entries(directory):
+        with scandir(directory) as entries:
+            def stream():
+                for entry in entries:
+                    observed.append(None)
+                    yield entry
+            yield stream()
+
+    monkeypatch.setattr(os, "scandir", count_entries)
+    roots = [(tmp_path / name, "local") for name in ("first", "second")]
+    assert discover_data_root_candidates(roots=roots)["candidates"] == []
+    assert len(observed) == 64
+
+
+def test_resolver_checks_identity_controls_loops_and_alias_fence(tmp_path, monkeypatch):
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    outside = _make_synthetic_db(tmp_path / "outside" / "3.1", "miiv").parent
+    wrong = _make_synthetic_db(tmp_path / "mimiciv", "eicu")
+    (allowed / "miiv").symlink_to(outside, target_is_directory=True)
+    loop = allowed / "loop"
+    loop.symlink_to(loop)
+    iterdir, listdir = Path.iterdir, os.listdir
+
+    def check(path, read):
+        assert not Path(path).resolve().is_relative_to(outside)
+        return read(path)
+
+    monkeypatch.setattr(Path, "iterdir", lambda path: check(path, iterdir))
+    monkeypatch.setattr(os, "listdir", lambda path: check(path, listdir))
+    assert resolve_data_root(db="miiv", admitted=[wrong], env={}) is None
+    for kwargs, code in [
+        (dict(path=allowed, allow=lambda p: p.is_relative_to(allowed)), "data_root_disallowed"),
+        (dict(path=loop), "data_root_invalid"),
+        (dict(path=f"{wrong}\n"), "data_root_invalid"),
+        (dict(env={"EASYICU_DATA_PATH": str(wrong)}), "data_root_database_mismatch"),
+    ]:
+        with pytest.raises(DataRootError) as caught:
+            resolve_data_root(db="miiv", **({"env": {}} | kwargs))
+        assert caught.value.code == code
+
+
+def test_picker_reports_invalid_registry_shape(tmp_path, monkeypatch):
+    cfg = tmp_path / "webserver_sources.json"
+    cfg.write_text('{"sources":[],"removed_paths":17}')
+    monkeypatch.setattr(sources, "_CONFIG_PATH", cfg)
+    monkeypatch.setenv("EASYICU_HOSTED", "0")
+    response = TestClient(app).get("/api/data/candidates")
+    assert response.status_code == 200
+    assert response.json()["error"] == "data_root_registry_invalid"

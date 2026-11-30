@@ -1373,8 +1373,8 @@
     "fields": [
       "query:database"
     ],
-    "reaches": "routes.local_data.data_candidates -> dataio.data_root_candidates -> runtime.data_root.discover_data_root_candidates",
-    "protection": "hosted.guard_request + read-only bounded probe; hosted inspects only EASYICU_DATA_ROOTS with symlink path_allowed re-check; no client path input, no file lists, no row reads",
+    "reaches": "routes.local_data.data_candidates; local only: sources._read_raw and runtime.data_root.discover_data_root_candidates",
+    "protection": "hosted returns candidates_unavailable_hosted before registry or scan; local reads saved coordinates and a bounded layout probe without file lists or row reads",
     "guarded_fields": [],
     "writes": "none",
     "write_owner": "Read-only candidate probe; never creates folders, registers sources, or mutates settings."
