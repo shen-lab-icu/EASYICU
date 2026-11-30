@@ -129,6 +129,20 @@ def test_flow_finding_blocks_and_replacement_supersedes_it(ctx):
     assert matrix(ctx)["status"] == "analysis_only"
 
 
+def test_invalid_and_inconclusive_flow_retries_keep_the_confirmed_block(ctx):
+    aggregate(ctx, flow=False)
+    assert dispatch_recorded(SCIENTIFIC, {}, ctx)["status"] == "ok"
+    assert matrix(ctx)["blocking_gate"] == "scientific_block"
+    result = dispatch_recorded(SCIENTIFIC, {"unexpected": True}, ctx)
+    assert result["error_code"] == "pe_invalid_arguments"
+    assert matrix(ctx)["blocking_gate"] == "scientific_block"
+    observed(ctx, SCIENTIFIC, CLEAN | {"more_findings": True})
+    assert matrix(ctx)["blocking_gate"] == "scientific_block"
+    aggregate(ctx)
+    assert dispatch_recorded(SCIENTIFIC, {}, ctx)["status"] == "ok"
+    assert matrix(ctx)["gates"]["scientific_block"] == "passed"
+
+
 def test_definition_validator_blocks_publication_even_after_flow_passes(ctx):
     manuscript(ctx)
     observed(ctx, PRIVACY, CLEAN)

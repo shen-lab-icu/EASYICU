@@ -102,13 +102,19 @@ def _audit(data: dict, guard: str) -> str:
 
 
 def _observed(name: str, result: dict, ctx: ToolContext) -> str:
-    guard, data = result.get("guard"), result.get("data")
-    if result.get("error_code") in (
+    guard, data, code = (
+        result.get("guard"),
+        result.get("data"),
+        result.get("error_code"),
+    )
+    if code == "pe_invalid_arguments":
+        return "pending"
+    if code in (
         "scientific_review_blocked",
         "scientific_review_unavailable",
     ):
         return "refused"
-    if guard == "blocked" or result.get("error_code") in (
+    if guard == "blocked" or code in (
         "disclosure_incomplete",
         "pdf_render_failed",
         "manuscript_render_failed",
@@ -160,18 +166,16 @@ def record_readiness(
     ):
         prior = _load(ctx.workspace)
         reset = (
-            _EMPTY
-            if changes_analysis
-            else _AFTER_RENDER
-            if name == _MANUSCRIPT
-            else (gate,)
+            _EMPTY if changes_analysis else _AFTER_RENDER if name == _MANUSCRIPT else ()
         )
         gates = prior | dict.fromkeys(reset, "pending")
         if prior != gates:
             _save(ctx.workspace, gates)
         result = dispatch()
         if gate:
-            gates[gate] = _observed(name, result, ctx)
+            observed = _observed(name, result, ctx)
+            if observed != "pending" or gates[gate] != "blocked":
+                gates[gate] = observed
             _save(ctx.workspace, gates)
         if gate or prior != gates:
             result = result | {"files": [*result["files"], READINESS_FILE]}
@@ -179,8 +183,5 @@ def record_readiness(
 
 
 def _save(root: Path, gates: dict[str, str]) -> None:
-    tools._write_artifact(
-        root,
-        READINESS_FILE,
-        (json.dumps(_matrix(gates) | {"observations": gates}) + "\n").encode(),
-    )
+    matrix = _matrix(gates) | {"observations": gates}
+    tools._write_artifact(root, READINESS_FILE, (json.dumps(matrix) + "\n").encode())
