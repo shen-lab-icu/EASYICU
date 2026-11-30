@@ -117,11 +117,11 @@
   function localRender() {
     const setup = [
       [t('Connect a model', '连接模型'),
-        t('The research conversation uses the model you connect to read your question and draft the plan. The first time you open it, choose a service, such as DeepSeek, an OpenAI-compatible service or a model running on this computer, and paste its API key. Data extraction, patient review, cohort statistics and cross-database comparison need no model.',
-          '研究对话用你连接的模型来理解问题、拟定计划。第一次打开研究对话时，选择一个模型服务（如 DeepSeek、OpenAI 兼容服务，或在本机运行的模型），填入它的 API 凭据。数据抽取、患者审阅、队列统计和跨库对比不需要模型。')],
+        t('Sign in with ChatGPT / Codex, or choose API connection and paste your key. DeepSeek is selected for you. You can also choose another hosted service or a model on this computer. Data extraction, patient review, cohort statistics and cross-database comparison need no model.',
+          '先用 ChatGPT / Codex 账户登录，或选择「API 连接」并粘贴密钥。默认选中 DeepSeek，也可以选择其他在线服务或本机模型。数据抽取、患者审阅、队列统计和跨库对比不需要模型。')],
       [t('Try it on the public demo', '先用公开 Demo 试一遍'),
-        t('Name the “eICU demo” in your question. EasyICU offers to download the official eICU demo (130.6 MB) from PhysioNet, checks it and prepares it on this computer. The public demo needs no data use agreement. Click a question below to start a conversation with it.',
-          '在问题里写上「eICU demo」，EasyICU 会提出从 PhysioNet 下载官方 eICU Demo（130.6 MB），校验后在本机准备好。公开 Demo 不需要签数据使用协议。点下面的问题，会用它开始一次对话。')],
+        t('In Data or setup step 2, choose Download official demo data and select MIMIC-IV demo or eICU demo. EasyICU prepares it for you without a model. The public demo needs no data use agreement. Choose a question below to try the eICU demo.',
+          '在「数据」或设置第 2 步中，点击「下载官方演示数据」，再选 MIMIC-IV demo 或 eICU demo。无需连接模型即可准备数据。公开 Demo 不需要签数据使用协议。选择下方问题可试用 eICU demo。')],
       [t('Use your own database', '接入你自己的数据库'),
         t('If you have access to MIMIC-IV or eICU-CRD, choose that database in the conversation and select the folder you downloaded from PhysioNet; EasyICU prepares it on this computer. The first preparation of a full database takes a while; later studies reuse it. The PhysioNet data use agreement expects a model that runs on this computer or a service that keeps no data; choose your model connection with that in mind.',
           '已获得 MIMIC-IV 或 eICU-CRD 使用资格的，在研究对话里选择这个数据库，再选中你从 PhysioNet 下载的文件夹，EasyICU 会在本机准备好。完整数据库第一次准备要花较长时间，之后的研究会复用。PhysioNet 数据使用协议要求模型运行在本机，或其服务不保留数据；请按这一点选择模型连接。')],

@@ -6,7 +6,7 @@
   'use strict';
 
   function connectionChoice(options) {
-    const { state, tr, esc } = options;
+    const { state, tr, esc, neutral } = options;
     const auth = state.codexAuth || {};
     const login = state.codexLogin || {};
     const models = Array.isArray(state.codexModels) ? state.codexModels : [];
@@ -21,10 +21,10 @@
           <h3 id="gpi-model-connection-title">${tr('Choose a connection', '选择连接方式')}</h3>
         </div>
         <div class="gpi-provider-choices" role="radiogroup" aria-label="${tr('Model connection', '模型连接')}">
-          <button type="button" role="radio" data-gpi-research-provider="codex" aria-checked="${selected === 'codex'}">
+          <button type="button" role="radio" data-gpi-research-provider="codex" aria-checked="${selected === 'codex'}" ${state.setupSaving ? 'disabled' : ''}>
             <span class="gpi-provider-radio"></span><strong>${tr('ChatGPT / Codex account', 'ChatGPT / Codex 账户')}</strong>
           </button>
-          <button type="button" role="radio" data-gpi-research-provider="api" aria-checked="${selected === 'api'}">
+          <button type="button" role="radio" data-gpi-research-provider="api" aria-checked="${selected === 'api'}" ${state.setupSaving ? 'disabled' : ''}>
             <span class="gpi-provider-radio"></span><strong>${tr('API connection', 'API 连接')}</strong>
           </button>
         </div>
@@ -32,7 +32,7 @@
           <div class="gpi-account-box ${accountReady ? 'ready' : ''}">
             ${accountReady ? `
               <div class="gpi-account-row"><span class="gpi-dot"></span><div><strong>${tr('Codex account connected', 'Codex 账户已连接')}</strong>${[auth.account_label, auth.plan_type].filter(Boolean).length ? `<span class="gpi-account-meta">${esc([auth.account_label, auth.plan_type].filter(Boolean).join(' · '))}</span>` : ''}</div><button class="gpi-link" type="button" data-gpi-codex-logout ${state.codexBusy ? 'disabled' : ''}>${tr('Sign out', '退出')}</button></div>
-              <label class="gpi-model-field"><span>${tr('Account model', '账户模型')}</span><select data-gpi-codex-model ${state.codexBusy ? 'disabled' : ''}>${models.map(row => `<option value="${esc(row.id)}" ${row.id === model ? 'selected' : ''} ${row.conversation_supported === false ? 'disabled' : ''}>${esc(row.label || row.id)}${state.codexRecommended && row.id === state.codexRecommended ? tr(' · recommended', ' · 推荐') : (row.is_default && !state.codexRecommended ? tr(' · default', ' · 默认') : '')}${row.conversation_supported === false ? tr(' · not yet available in EasyICU', ' · EasyICU 暂不支持') : ''}</option>`).join('')}</select>${state.codexRecommendationReason === 'model_recommendation_no_callable_candidate' ? `<small class="gpi-field-hint">${tr('No callable model was found in the recommended tier. Choose a model manually.', '推荐档位里没有可调用的模型，请手动选择模型。')}</small>` : (state.codexRecommendationReason === 'model_recommendation_catalog_unavailable' ? `<small class="gpi-field-hint">${tr('Could not refresh models. Your current selection was kept.', '无法刷新模型列表，已保留当前选择。')}</small>` : '')}</label>
+              <label class="gpi-model-field"><span>${tr('Account model', '账户模型')}</span><select data-gpi-codex-model ${state.codexBusy || state.setupSaving ? 'disabled' : ''}>${(neutral ? usable.slice().sort((a, b) => a.id.localeCompare(b.id)) : models).map(row => `<option value="${esc(row.id)}" ${row.id === model ? 'selected' : ''} ${row.conversation_supported === false ? 'disabled' : ''}>${esc(row.label || row.id)}${!neutral && state.codexRecommended && row.id === state.codexRecommended ? tr(' · recommended', ' · 推荐') : ''}</option>`).join('')}</select></label>
               ${models.length ? '' : `<button class="btn sm" type="button" data-gpi-codex-models>${tr('Load available models', '读取可用模型')}</button>`}
             ` : `
               <div class="gpi-account-row"><span class="gpi-dot waiting"></span><strong>${pending ? tr('Complete sign-in in the OpenAI window', '请在 OpenAI 窗口完成登录') : tr('Connect your ChatGPT account', '连接你的 ChatGPT 账户')}</strong></div>
@@ -51,17 +51,17 @@
   }
 
   // Service presets. A proxy or gateway shows its address in the form; an
-  // official service keeps it under Advanced. Models are never preset: the
-  // service lists them after connecting, and the host recommends one.
+  // official service can keep it under Advanced. A preset model can be tested
+  // directly, or clinicians can list the models available to their account.
   const PRESETS = Object.freeze({
-    deepseek: { label: 'DeepSeek API', provider: 'deepseek', base_url: 'https://api.deepseek.com/v1', api_transport: 'openai-completions', group: 'cn' },
+    deepseek: { label: 'DeepSeek API', provider: 'deepseek', base_url: 'https://api.deepseek.com/v1', api_transport: 'openai-completions', group: 'cn', model: 'deepseek-chat' },
     qwen: { label: 'Qwen (Alibaba Cloud Model Studio)', zh: '通义千问（阿里云百炼）', provider: 'dashscope', base_url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', api_transport: 'openai-completions', group: 'cn' },
     zhipu: { label: 'Zhipu GLM', zh: '智谱 GLM', provider: 'zhipu', base_url: 'https://open.bigmodel.cn/api/paas/v4', api_transport: 'openai-completions', group: 'cn' },
     moonshot: { label: 'Kimi (Moonshot AI)', zh: 'Kimi（月之暗面）', provider: 'moonshot', base_url: 'https://api.moonshot.cn/v1', api_transport: 'openai-completions', group: 'cn' },
     doubao: { label: 'Doubao (Volcengine Ark)', zh: '豆包（火山方舟）', provider: 'volcengine-ark', base_url: 'https://ark.cn-beijing.volces.com/api/v3', api_transport: 'openai-completions', group: 'cn' },
     siliconflow: { label: 'SiliconFlow', zh: '硅基流动', provider: 'siliconflow', base_url: 'https://api.siliconflow.cn/v1', api_transport: 'openai-completions', group: 'cn' },
     minimax: { label: 'MiniMax', provider: 'minimax', base_url: 'https://api.minimaxi.com/v1', api_transport: 'openai-completions', group: 'cn' },
-    openai: { label: 'OpenAI API', provider: 'openai', base_url: 'https://api.openai.com/v1', api_transport: 'openai-responses', group: 'intl' },
+    openai: { label: 'OpenAI API', provider: 'openai', base_url: 'https://api.openai.com/v1', api_transport: 'openai-completions', group: 'intl' },
     anthropic: { label: 'Anthropic / Claude API', provider: 'anthropic', base_url: 'https://api.anthropic.com/v1', api_transport: 'anthropic-messages', group: 'intl' },
     google: { label: 'Google Gemini API', provider: 'google', base_url: 'https://generativelanguage.googleapis.com/v1beta', api_transport: 'google-generative-ai', group: 'intl' },
     // OpenRouter also signs in with its own account (OAuth PKCE); the key
@@ -78,7 +78,7 @@
       hint: ['Ollama listens on http://127.0.0.1:11434/v1 by default. It does not check the credential; enter any text, such as ollama.', 'Ollama 默认地址为 http://127.0.0.1:11434/v1。它不校验凭据，填任意文字即可，例如 ollama。'] },
     lmstudio: { label: 'LM Studio (this computer)', zh: 'LM Studio（本机）', provider: 'lmstudio', base_url: 'http://127.0.0.1:1234/v1', api_transport: 'openai-completions', group: 'local',
       hint: ['LM Studio’s local server listens on http://127.0.0.1:1234/v1 by default. It does not check the credential; enter any text, such as lmstudio.', 'LM Studio 本地服务默认地址为 http://127.0.0.1:1234/v1。它不校验凭据，填任意文字即可，例如 lmstudio。'] },
-    cliproxyapi: { label: 'CLIProxyAPI / Local proxy', provider: 'easyicu-local', base_url: 'http://127.0.0.1:8317/v1', api_transport: 'openai-completions', group: 'gateway',
+    cliproxyapi: { label: 'CLIProxyAPI / Local proxy', provider: 'easyicu-local', base_url: 'http://127.0.0.1:8317/v1', api_transport: 'openai-completions', group: 'local',
       hint: ['CLIProxyAPI listens on http://127.0.0.1:8317/v1 by default. Change the port if yours differs.', 'CLIProxyAPI 默认地址为 http://127.0.0.1:8317/v1，端口不同请修改。'] },
     // D-P2-4: the custom gateway ships an EMPTY address on purpose. The
     // example domain is placeholder text only and must never be a
@@ -92,8 +92,8 @@
     ['cn', 'Services in China', '国内服务'],
     ['intl', 'International services', '国际服务'],
     ['cloud', 'Institutional cloud', '机构云'],
+    ['gateway', 'Compatible services', '兼容服务'],
     ['local', 'This computer', '本机'],
-    ['gateway', 'Proxy and gateway', '代理与网关'],
   ]);
 
   // A first visit, with no saved connection, starts on the first service.
@@ -120,7 +120,7 @@
       provider: pick('provider', from('provider')),
       base_url: pick('base_url', from('base_url')),
       api_transport: pick('api_transport', from('api_transport')),
-      model: pick('model', config.model || ''),
+      model: pick('model', (saved && preset === providerPreset(config, runtime) ? config.model : '') || PRESETS[preset].model || ''),
     };
   }
 
@@ -129,7 +129,7 @@
     if (catalog.manual) {
       return `
         <div class="gpi-setup-grid gpi-api-model-step">
-          <label class="wide"><span>${tr('Model', '模型')}</span><input name="model" maxlength="256" value="${esc(values.model)}" spellcheck="false" autocomplete="off" required><small class="gpi-field-hint">${tr('This service does not list its models. Enter the model name; saving asks it for one short reply.', '该服务不提供模型列表。请填写模型名，保存时会让它试答一句。')}</small></label>
+          <label class="wide"><span>${tr('Model', '模型')}</span><input name="model" maxlength="256" value="${esc(values.model)}" spellcheck="false" autocomplete="off" required>${catalog.preset ? '' : '<small class="gpi-field-hint">' + tr('This service does not list its models. Enter the model name; saving asks it for one short reply.', '该服务不提供模型列表。请填写模型名，保存时会让它试答一句。') + '</small>'}</label>
         </div>`;
     }
     if (!catalog.models.length) {
@@ -138,7 +138,7 @@
     const selected = catalog.models.includes(values.model) ? values.model : catalog.recommended;
     return `
         <div class="gpi-setup-grid gpi-api-model-step">
-          <label class="wide"><span>${tr('Model', '模型')}</span><select name="model" required>${selected ? '' : `<option value="" selected disabled>${tr('Choose a model', '选择模型')}</option>`}${catalog.models.map(model => option(model, selected, model === catalog.recommended ? model + tr(' · recommended', ' · 推荐') : model)).join('')}</select><small class="gpi-field-hint">${tr(`${catalog.models.length} models reported by this service`, `该服务返回了 ${catalog.models.length} 个模型`)}</small></label>
+          <label class="wide"><span>${tr('Model', '模型')}</span><select name="model" required>${selected ? '' : `<option value="" selected disabled>${tr('Choose a model', '选择模型')}</option>`}${catalog.models.map(model => option(model, selected, !options.neutral && model === catalog.recommended ? model + tr(' · recommended', ' · 推荐') : model)).join('')}</select><small class="gpi-field-hint">${tr(`${catalog.models.length} models reported by this service`, `该服务返回了 ${catalog.models.length} 个模型`)}</small></label>
         </div>`;
   }
 
@@ -154,6 +154,7 @@
     const savedCredential = savedConnection;
     const preset = PRESETS[values.preset];
     const catalog = state.modelCatalog && state.modelCatalog.signature === connectionSignature(values) ? state.modelCatalog : null;
+    const direct = !catalog && preset.model && !savedConnection;
     const busy = state.setupSaving || state.modelDiscovering || state.openrouterStarting;
     // After an OpenRouter sign-in the host holds the key; the form asks for none.
     const signedIn = preset.login && state.openrouterLogin === 'signed_in';
@@ -162,14 +163,14 @@
       ? `<div class="gpi-config-note ok"><span class="gpi-dot"></span>${tr('Current model:', '当前模型：')} ${esc(config.model)}</div>` : '';
     const submitLabel = state.modelDiscovering ? tr('Connecting…', '正在连接…')
       : state.setupSaving ? tr('Verifying…', '正在验证…')
-      : catalog && (catalog.models.length || catalog.manual) ? tr('Verify and save', '验证并保存') : tr('Connect and list models', '连接并读取模型');
+      : direct || (catalog && (catalog.models.length || catalog.manual)) ? tr('Verify and save', '验证并保存') : tr('Connect and list models', '连接并读取模型');
     return `
       <form class="gpi-provider-section gpi-api-form" data-gpi-provider-form autocomplete="off">
         <div class="gpi-provider-heading"><h3>${tr('Connect an API service', '连接 API 服务')}</h3></div>
         ${options.staticPreview ? `<div class="gpi-preview-note"><span aria-hidden="true">i</span><span>${tr('Open EasyICU from the local service to configure this connection.', '请从 EasyICU 本地服务打开后配置连接。')}</span></div>` : ''}
         <div class="gpi-setup-grid">
           <label class="wide"><span>${tr('Service', '服务')}</span><select data-gpi-provider-preset>${PRESET_GROUPS.map(([group, en, zh]) => `<optgroup label="${esc(tr(en, zh))}">${Object.keys(PRESETS).filter(key => PRESETS[key].group === group).map(key => option(key, values.preset, PRESETS[key].zh ? tr(PRESETS[key].label, PRESETS[key].zh) : PRESETS[key].label)).join('')}</optgroup>`).join('')}</select></label>
-          ${preset.hint ? addressField : ''}
+          ${preset.hint || direct ? addressField : ''}
           ${signedIn ? `<div class="wide gpi-config-note ok"><span class="gpi-dot"></span>${tr('Signed in with OpenRouter. The key stays on this computer.', '已用 OpenRouter 账户登录，密钥只保存在本机。')}</div>` : `
           ${preset.login ? `<div class="wide gpi-provider-login"><button class="btn" type="button" data-gpi-openrouter-login ${busy || options.staticPreview ? 'disabled' : ''}>${tr('Sign in with OpenRouter', '用 OpenRouter 账户登录')}</button></div>` : ''}
           <label class="wide"><span>${tr('API credential', 'API 凭据')}</span><input name="api_key" type="password" maxlength="8192" autocomplete="new-password" placeholder="${savedCredential ? tr('Leave blank to use the saved credential', '留空则沿用已保存的凭据') : tr('Paste once; it will not be shown again', '仅粘贴一次，之后不再显示')}"></label>`}
@@ -180,14 +181,14 @@
           <div class="gpi-setup-grid">
             <label><span>${tr('Provider ID', '提供方标识')}</span><input name="provider" maxlength="80" value="${esc(values.provider)}" required></label>
             <label><span>${tr('Compatibility protocol', '兼容协议')}</span><select name="api_transport">${option('openai-completions', values.api_transport, 'OpenAI Chat Completions')}${option('openai-responses', values.api_transport, 'OpenAI Responses')}${option('anthropic-messages', values.api_transport, 'Anthropic Messages')}${option('google-generative-ai', values.api_transport, 'Google Generative AI')}</select></label>
-            ${preset.hint ? '' : addressField}
+            ${preset.hint || direct ? '' : addressField}
           </div>
         </details>
-        ${catalog ? modelStep(options, values, catalog) : savedModel}
-        <div class="gpi-connection-notice">${tr('Connecting uses this credential to read the service’s model list. After saving, conversation text and files you choose may be sent to this service.', '连接时会用这个凭据读取该服务的模型列表。保存后，对话内容和你选择的文件可能发送至该服务。')}</div>
+        ${catalog || direct ? modelStep(options, values, catalog || { manual: true, preset: true }) : savedModel}
+        <div class="gpi-connection-notice">${direct ? tr('EasyICU uses this key to check your connection. After saving, your messages and any files you choose may be sent to this service.', 'EasyICU 会用此密钥检查连接。保存后，你的消息和选中的文件可能会发送给此服务。') : tr('Connecting uses this credential to read the service’s model list. After saving, conversation text and files you choose may be sent to this service.', '连接时会用这个凭据读取该服务的模型列表。保存后，对话内容和你选择的文件可能发送至该服务。')}</div>
         <button class="btn ${options.connectionConfigured ? '' : 'primary'} gpi-provider-submit" type="submit" ${busy || options.staticPreview ? 'disabled' : ''}>${submitLabel}</button>
-        ${catalog && !busy ? `<button class="gpi-link gpi-provider-rediscover" type="button" data-gpi-provider-rediscover>${tr('List models again', '重新读取模型')}</button>` : ''}
-        ${!options.staticPreview && config.connection_verified === true && values.api_transport !== 'openai-completions' ? `<div class="gpi-config-note warn"><span class="gpi-dot"></span>${tr('Use the OpenAI Chat Completions protocol for full research assistance.', '完整研究协助需要 OpenAI Chat Completions 兼容协议。')}</div>` : ''}
+        ${(catalog || direct) && !busy ? `<button class="gpi-link gpi-provider-rediscover" type="button" data-gpi-provider-rediscover>${catalog ? tr('List models again', '重新读取模型') : tr('List models', '读取模型列表')}</button>` : ''}
+        ${!options.neutral && !options.staticPreview && config.connection_verified === true && values.api_transport !== 'openai-completions' ? `<div class="gpi-config-note warn"><span class="gpi-dot"></span>${tr('Use the OpenAI Chat Completions protocol for full research assistance.', '完整研究协助需要 OpenAI Chat Completions 兼容协议。')}</div>` : ''}
       </form>`;
   }
 
@@ -196,7 +197,7 @@
   function renderConnectionBody(options) {
     const { state, tr, esc } = options;
     return `
-      ${connectionChoice({ state, tr, esc })}
+      ${connectionChoice(options)}
       ${state.researchProvider === 'api' ? apiConnectionForm(options) : ''}
       ${state.error ? `<div class="gpi-error inline">${esc(state.error)}</div>` : ''}`;
   }

@@ -36,7 +36,7 @@ def test_boot_and_slash_composer_assets_resolve_through_the_static_route() -> No
     for asset, version in (
         ("js/app-boot-watchdog.js", "20261117-boot1"),
         ("js/app.js", "20261117-boot1"),
-        ("js/api.js", "20261119-reselect1"),
+        ("js/api.js", "20261130-s3056"),
         ("css/guided-startup.css", "20261117-boot1"),
         ("js/screens-guided-pi-slash-menu.js", "20261028-slash1"),
         ("css/guided-pi-composer-menus.css", "20261102-ui1"),
@@ -136,8 +136,8 @@ def test_native_shell_language_icon_is_stateful() -> None:
     assert "window.setLang(val);" in settings_js
     assert "window.EU_LANG = val;" not in settings_js
     assert "saveSetting('data_mode'" not in i18n_js
-    assert "js/i18n.js?v=20261027-nodemo1" in index_html
-    assert "js/api.js?v=20261119-reselect1" in index_html
+    assert "js/i18n.js?v=20261130-s3059c" in index_html
+    assert "js/api.js?v=20261130-s3056" in index_html
 
 
 def test_floating_copilot_launcher_is_removed_but_shell_hooks_survive() -> None:
@@ -199,10 +199,10 @@ def test_native_assistant_labels_expose_one_primary_copilot_conversation() -> (
     assert "js/app.js?v=20261117-boot1" in index_html
     assert "js/copilot-dock.js?v=20261027-old1" in index_html
     assert "js/screens-extraction-folder-picker.js?v=20261021-hosted1" in index_html
-    assert "js/screens-extraction.js?v=20261119-export-source1" in index_html
+    assert "js/screens-extraction.js?v=20261130-firstrun2b" in index_html
     assert "js/screens-agent.js?" not in index_html
     assert "js/screens-guided-pi-run-files.js?v=20261028-pend1" in index_html
-    assert "js/screens-help.js?v=20261027-help3" in index_html
+    assert "js/screens-help.js?v=20261130-s3059c" in index_html
 
 
 def test_native_tutorial_screen_uses_active_language_without_mixed_copy() -> None:
@@ -232,7 +232,7 @@ def test_native_tutorial_screen_uses_active_language_without_mixed_copy() -> Non
     assert "How a study moves through EasyICU</h2>" not in help_js
 
     assert "js/app.js?v=20261117-boot1" in index_html
-    assert "js/screens-help.js?v=20261027-help3" in index_html
+    assert "js/screens-help.js?v=20261130-s3059c" in index_html
 
 
 def test_native_guided_and_single_copilot_entry_are_bilingual() -> None:
@@ -256,7 +256,7 @@ def test_native_guided_and_single_copilot_entry_are_bilingual() -> None:
         "js/screens-guided-idea-provider.js?v=20260627-ideas-feasibility-plan"
         in index_html
     )
-    assert "js/screens-guided.js?v=20261117-startup1" in index_html
+    assert "js/screens-guided.js?v=20261130-s3056" in index_html
     assert "js/copilot-dock.js?v=20261027-old1" in index_html
 
 
@@ -294,7 +294,7 @@ def test_native_page_guide_backend_is_retired_from_the_shell_entry() -> None:
     assert "sendCopilotMessage" not in dock_js
     assert "runCopilotAction" not in dock_js
     assert "page-guide dock intentionally is not constructed" in dock_js
-    assert "js/api.js?v=20261119-reselect1" in index_html
+    assert "js/api.js?v=20261130-s3056" in index_html
     assert "js/copilot-dock.js?v=20261027-old1" in index_html
 
 
@@ -450,7 +450,7 @@ def test_native_guided_copilot_runs_extraction_inline_and_answers_catalog_questi
     assert "css/guided.css?v=20261027-old1" in index_html
     assert "css/guided-projects.css?v=20261027-proj1" in index_html
     assert "css/guided-idea-plan.css?v=20260827-type-scale1" in index_html
-    assert "js/api.js?v=20261119-reselect1" in index_html
+    assert "js/api.js?v=20261130-s3056" in index_html
     assert (
         "js/screens-guided-projects.js?v=20261111-s872" in index_html
     )
@@ -563,7 +563,7 @@ def test_native_guided_copilot_runs_extraction_inline_and_answers_catalog_questi
     assert ".gdi-plan-details" in guided_plan_css
     assert ".gdi-feature-row.one" in guided_plan_css
     assert ".gdi-plan-details" not in redesign_css
-    assert "js/screens-guided.js?v=20261117-startup1" in index_html
+    assert "js/screens-guided.js?v=20261130-s3056" in index_html
 
     assert "function startGuidedIdeaFlow" in idea_js
     assert "function renderGuidedIdeaApiSetupCard" in idea_js
@@ -792,7 +792,7 @@ def test_copilot_owns_provider_selection_and_agent_projects_do_not() -> None:
     assert provider_pos != -1 and control_pos != -1 and main_pos != -1
     assert provider_pos < control_pos < main_pos
     assert (
-        "js/screens-guided-pi-provider.js?v=20261119-convmodel1"
+        "js/screens-guided-pi-provider.js?v=20261130-s3059c"
         in index_html
     )
 
@@ -993,9 +993,9 @@ def test_native_settings_controls_are_backend_wired() -> None:
     assert "连接测试" in settings_js
     assert 'body[data-reduce-motion="true"]' in tweaks_css
     assert "css/tweaks.css?v=20260625-stage96" in index_html
-    assert "css/settings.css?v=20261029-journey1" in index_html
+    assert "css/settings.css?v=20261130-s3059c" in index_html
     assert "js/screens-settings-extensions.js?v=20261028-set1" in index_html
-    assert "js/screens-settings.js?v=20261125-pm6" in index_html
+    assert "js/screens-settings.js?v=20261130-s3059c" in index_html
     assert "js/screens-settings-personalization.js?v=20261026-personal1" in index_html
     assert index_html.index("js/screens-settings-personalization.js") < index_html.index("js/screens-settings.js")
     assert ".settings-cap-panel" in settings_css
@@ -2039,7 +2039,7 @@ def test_native_dictionary_distinguishes_mapping_audit_from_export_coverage(monk
     assert ".cov-badge.derived" in deepdive_css
     assert ".cov-badge.unaudited" in deepdive_css
     assert "data-catalog.js?v=20261028-readm1" in index_html
-    assert "api.js?v=20261119-reselect1" in index_html
+    assert "api.js?v=20261130-s3056" in index_html
     assert "screens-dict.js?v=20261119-counts1" in index_html
     # A listed concept without declared lineage (SOFA-2) reads as no raw-source mapping.
     assert "error.code === 'concept_not_found'" in _static_js("screens-dict.js")
@@ -2335,13 +2335,13 @@ def test_native_guided_local_rail_shows_only_real_local_context() -> None:
         assert foreign not in projects_css
     assert "!important" not in projects_css
     assert ":has(" not in projects_css
-    assert "api.js?v=20261119-reselect1" in index_html
+    assert "api.js?v=20261130-s3056" in index_html
     assert "screens-guided-projects.js?v=20261111-s872" in index_html
     assert (
         "screens-guided-idea-provider.js?v=20260627-ideas-feasibility-plan"
         in index_html
     )
-    assert "screens-guided.js?v=20261117-startup1" in index_html
+    assert "screens-guided.js?v=20261130-s3056" in index_html
     assert "guided.css?v=20261027-old1" in index_html
     assert "guided-projects.css?v=20261027-proj1" in index_html
     assert "gd-rail-heading" in projects_js

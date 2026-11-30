@@ -83,6 +83,7 @@
     if (active === 'settings') return `<nav class="euh-context-nav" aria-label="${tr('Settings sections', '设置分区')}">
       ${[
         // Everyday settings first; the capability manager is for advanced users.
+        ['set-model', 'agent', 'Model', '模型'],
         ['set-workspace', 'folder', 'Workspace', '工作区'], ['set-privacy', 'shield', 'Privacy', '隐私'],
         ['set-research-agent', 'agent', 'Research Agent', '研究代理'], ['set-language', 'globe', 'Language', '语言'],
         ['set-capabilities', 'layers', 'Capabilities', '能力'],

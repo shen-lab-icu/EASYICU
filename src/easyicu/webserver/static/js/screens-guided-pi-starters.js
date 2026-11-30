@@ -220,9 +220,28 @@
     ];
   }
 
+  function homeQuestions(tr) {
+    const examples = exampleQuestions(tr);
+    const byId = id => examples.find(row => row.id === 'example-' + id);
+    return [
+      { ...byId('quick-lactate'), id: 'example-mimic-demo', demo: true, database: 'MIMIC-IV demo',
+        prompt: tr('In the MIMIC-IV demo, what are the median and quartiles of the highest lactate on the first ICU day?', '在 MIMIC-IV demo 中，入 ICU 第一天最高乳酸的中位数和四分位数是多少？') },
+      { ...byId('lactate-death'), id: 'example-eicu-demo', demo: true, database: 'eICU demo',
+        prompt: byId('lactate-death').prompt.replace('eICU', 'eICU demo') },
+      ...['aki-survival', 'sofa-trend', 'quick-lactate', 'mortality-by-sex', 'lactate-dose-response', 'first-day-phenotypes'].map(id => ({ ...byId(id), demo: false })),
+    ];
+  }
+
+  function homeGallery(tr) {
+    return `<section aria-label="${esc(tr('Example questions', '示例问题'))}">
+      <div class="gpi-starter-actions gpi-starter-examples">${homeQuestions(tr).map(row => exampleCard(row, '', tr)).join('')}</div>
+      <button class="gpi-starter-browse" type="button" data-gpi-starter-browse>${esc(tr('Method Skills', '研究方法技能'))}</button>
+    </section>`;
+  }
+
   function exampleCard(row, disabled, tr) {
     return `<button type="button" class="gpi-starter-card gpi-starter-example" data-gpi-starter-card data-gpi-starter-method="" data-gpi-starter-example="${esc(row.id)}" data-gpi-starter-intent="implement_scientific_question" data-gpi-starter-compose="${esc(row.prompt)}" ${disabled}>
-      <span class="gpi-starter-category">${esc(row.database)} · ${esc(row.kind)}</span>
+      <span class="gpi-starter-category">${esc(row.database)} · ${esc(row.kind)}${row.demo === false ? ' · ' + esc(tr('Needs your own database', '需要自己的数据库')) : ''}</span>
       <strong>${esc(row.title)}</strong>
       <small>${esc(row.prompt)}</small>
       <span class="gpi-starter-gets"><b>${esc(tr('Possible outputs', '可能的产出'))}</b>${esc(row.gets)}</span>
@@ -335,5 +354,5 @@
   }
 
   function exampleQuestion(id, tr) { return exampleQuestions(tr).find(row => row.id === id) || null; }
-  window.EasyICU.guidedPi.declare('starters', { render, filter, actionFromEvent, actionFromDiscoveryChoice, exampleQuestion });
+  window.EasyICU.guidedPi.declare('starters', { render, homeGallery, filter, actionFromEvent, actionFromDiscoveryChoice, exampleQuestion, exampleQuestions });
 })();

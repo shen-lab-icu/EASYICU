@@ -2766,13 +2766,15 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
   }
   // The first-screen question names a new project and becomes its first
   // message once that project's conversation is ready (screens-guided-pi.js).
-  function startProjectFromQuestion(button) {
+  function startProjectFromQuestion(button, savedQuestion) {
     const panel = button.closest('.gpi-first-question');
     const input = panel && panel.querySelector('[data-gpi-first-question]');
-    const question = String((input && input.value) || '').trim();
+    const question = savedQuestion ?? String((input && input.value) || '').trim();
     if (!question) { if (input) input.focus(); return; }
     const copilot = window.EasyICU && window.EasyICU.guidedPi ? window.EasyICU.guidedPi.optional('shell') : null;
-    if (!copilot || !copilot.queueFirstQuestion || !copilot.queueFirstQuestion(question)) return;
+    if (!copilot?.queueFirstQuestion) return;
+    if (copilot.requireModel && !copilot.requireModel(() => startProjectFromQuestion(button, question))) return;
+    if (!copilot.queueFirstQuestion(question)) return;
     const title = question.replace(/\s+/g, ' ').slice(0, 40);
     if (hostedInstance()) { openGuidedFolderDialog('new', title); return; }
     button.disabled = true;

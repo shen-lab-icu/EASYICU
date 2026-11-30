@@ -50,7 +50,7 @@
     // chooses to explore first, and whenever they open connection settings.
     function pageRequired() {
       if (hosted()) return false;
-      return state.showSetup || (!connectionReady() && !state.connectionDeferred);
+      return state.showSetup || (!options.wizard && !connectionReady() && !state.connectionDeferred);
     }
 
     function deferConnection() {
@@ -63,8 +63,8 @@
 
     // Returns true when the model is ready; otherwise opens the dialog and
     // keeps `resume` to run after the researcher connects.
-    function ask(reason, resume) {
-      if (connectionReady()) return true;
+    function ask(reason, resume, force = false) {
+      if (connectionReady() && !force) return true;
       state.connectPrompt = {
         reason: REASONS[reason] ? reason : 'manual',
         resume: typeof resume === 'function' ? resume : null,
@@ -84,7 +84,7 @@
     async function proceed() {
       const pending = state.connectPrompt;
       if (!pending || !connectionConfigured()) return;
-      await finishProviderSetup();
+      if (await finishProviderSetup(Boolean(options.wizard)) === false) return;
       if (!connectionReady() || state.connectPrompt !== pending) return;
       state.connectPrompt = null;
       render();
@@ -105,7 +105,7 @@
           <section class="gpi-provider-shell gpi-connect-dialog" role="dialog" aria-modal="true" aria-labelledby="gpi-connect-title" data-gpi-connect-dialog tabindex="-1">
             <header class="gpi-connect-head">
               <div>
-                <h2 id="gpi-connect-title">${manual ? tr('Connect a model', '连接模型') : tr('Connect a model to continue', '连接模型后继续')}</h2>
+                <h2 id="gpi-connect-title">${options.wizard && !manual ? '1 / 3 · ' : ''}${manual ? tr('Connect a model', '连接模型') : tr('Connect a model to continue', '连接模型后继续')}</h2>
                 <p>${esc(tr(reasonEn, reasonZh))}</p>
               </div>
               <button class="gpi-connect-close" type="button" data-gpi-connect-dismiss aria-label="${tr('Close', '关闭')}" ${busy ? 'disabled' : ''}>×</button>
@@ -113,7 +113,7 @@
             ${body()}
             <div class="gpi-setup-actions">
               ${ready
-                ? `<button class="btn primary" type="button" data-gpi-connect-continue ${busy ? 'disabled' : ''}>${manual ? tr('Done', '完成') : tr('Continue', '继续')}</button>`
+                ? `<button class="btn primary" type="button" data-gpi-connect-continue ${busy ? 'disabled' : ''}>${options.wizard ? window.EU_FIRST_RUN_TEXT(state.setupSaving ? 'verifying' : 'verify') : manual ? tr('Done', '完成') : tr('Continue', '继续')}</button>`
                 : `<button class="gpi-link" type="button" data-gpi-connect-dismiss ${busy ? 'disabled' : ''}>${tr('Not now', '暂不连接')}</button>`}
             </div>
           </section>
