@@ -764,7 +764,8 @@ def test_empty_population_matches_base_zip(native, monkeypatch):
 
     class FixedZip(ZipFile):
         def writestr(self, name, data):
-            return super().writestr(ZipInfo(name), data)
+            info = name if isinstance(name, ZipInfo) else ZipInfo(name)
+            return super().writestr(info, data)
 
     # Golden hashes from 8b66f486b with the ZIP clock and runtime receipt fixed.
     monkeypatch.setattr(portable, "ZipFile", FixedZip)
