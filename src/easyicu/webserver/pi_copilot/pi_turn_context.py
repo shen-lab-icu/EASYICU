@@ -1,45 +1,57 @@
-"""Model-facing projection of the host's admitted turn references."""
+"""Model-facing projection of the host's admitted turn references.
 
+Only product-authored text and structured object metadata reach the provider.
+User or workspace prose (user Skills, file contents, file names) has no
+enforceable privacy guarantee, so it is replaced by a typed notice.
+"""
+
+import hashlib
 import json
-import re
 
 from easyicu.extensions.skill_attachments import attachment_payload
-from easyicu.pi_engine.guard import scan_text_lines
+from easyicu.extensions.skill_copy import _builtin_package
 
-from .contracts import PiCopilotError
-from .projections import reject_sensitive_message
+NOT_FORWARDED = "attachment not forwarded (no safe representation)"
+LIMIT = 12_000
 
 
 def _encode(context):
     return json.dumps(context, ensure_ascii=False, separators=(",", ":"))
 
 
-def project_pi_turn_context(refs, skills, mentions):
-    for skill in skills:
-        prose = skill["instructions"]
-        reject_sensitive_message(prose)
-        # Advisory prose carries no validated patient aggregates.
-        if re.search(r"(?<!\w)\d|[/\\|\t]", prose) or scan_text_lines(
-            prose.splitlines()
-        ):
-            raise PiCopilotError(
-                "skill_attachment_context_unsafe",
-                "The attached Skill must use advisory prose without data or paths.",
-            )
-    rows, definitions = [], {}
-    for item in mentions:
-        obj = item["object"]
-        ref = item["reference"]
-        row = {"reference": ref}
-        if obj["kind"] == "file":
-            row["content_status"] = "unvalidated_artifact"
-        elif obj["kind"] == "database":
-            row["database"] = obj["database"]
-        elif obj["kind"] == "concept":
-            definitions[ref["digest"]] = obj["definition"]
-        rows.append(row)
-    context = {"attachments": attachment_payload(refs), "mentions": rows}
-    full = _encode({**context, "advisories": skills, "definitions": definitions})
-    if len(full.encode()) <= 12_000:
+def _product_skill(ref):
+    # Packaged method Skill text; admission already verified the registry digest.
+    files = {f["path"]: f["content"] for f in _builtin_package(ref.id)["files"]}
+    text = files["SKILL.md"]
+    return dict(skill=ref.id, digest=ref.digest, authority="product_skill",
+                content_sha256=hashlib.sha256(text.encode()).hexdigest(), instructions=text)
+
+
+def _mention(item):
+    ref, obj = item["reference"], item["object"]
+    row = {"kind": ref["kind"], "reference": ref}
+    if obj["kind"] == "database":
+        row.update(database=obj["database"], label=obj["label"])
+    elif obj["kind"] == "concept":
+        row.update(concept_id=obj["concept_id"], definition=obj["definition"])
+    elif obj["kind"] == "file":
+        row.update(media_type=obj["media_type"], sha256=obj["sha256"], notice=NOT_FORWARDED)
+    else:
+        row["notice"] = NOT_FORWARDED
+    return row
+
+
+def project_pi_turn_context(refs, mentions):
+    skills = [
+        _product_skill(ref) if ref.source == "builtin"
+        else dict(skill=ref.id, digest=ref.digest, authority="user_advisory_only", notice=NOT_FORWARDED)
+        for ref in refs
+    ]
+    context = {"attachments": attachment_payload(refs), "mentions": [_mention(m) for m in mentions]}
+    full = _encode({**context, "skills": skills})
+    if len(full.encode()) <= LIMIT:
         return full
-    return _encode({**context, "notice": {"code": "turn_context_truncated"}})
+    slim = lambda rows, key: [{k: v for k, v in r.items() if k != key} for r in rows]
+    context["mentions"] = slim(context["mentions"], "definition")
+    notice = {"code": "turn_context_truncated"}
+    return _encode({**context, "skills": slim(skills, "instructions"), "notice": notice})

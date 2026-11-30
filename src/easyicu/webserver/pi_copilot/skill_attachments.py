@@ -57,7 +57,7 @@ def validate_attachments(value: object, *, activation, registry, research: bool 
         raise _error(getattr(exc, "code", "skill_attachment_stale")) from exc
 
 
-def load_attached_users(record, refs, registry, *, legacy_limit=True) -> list[dict]:
+def load_attached_users(record, refs, registry) -> list[dict]:
     """Use _load_skill's digest-checked registry owner with an explicit user source.
 
     The source disambiguates installed names from shell-only built-ins such
@@ -77,7 +77,7 @@ def load_attached_users(record, refs, registry, *, legacy_limit=True) -> list[di
                 "skill": ref.id, "digest": frozen.digest, "instructions": skill["instructions"],
                 "authority": "user_advisory_only",
             })
-    if legacy_limit and len(json.dumps(loaded, ensure_ascii=False).encode()) > 64_000:
+    if len(json.dumps(loaded, ensure_ascii=False).encode()) > 64_000:
         raise _error("skill_attachment_context_too_large")
     return loaded
 
@@ -155,10 +155,12 @@ class SkillAttachmentService(MentionService):
             research=record.agent_mode == "research",
         )
         self._preview_turn_mentions(record, rows)
-        loaded = load_attached_users(record, refs, self.extension_registry, legacy_limit=not for_pi)
+        # Both engines keep the bounded admission (digest, size, pinned bytes) before any state change.
+        loaded = load_attached_users(record, refs, self.extension_registry)
+        mention_context = self._load_mention_context(record, rows)
         if for_pi:
-            return refs, [], rows, project_pi_turn_context(refs, loaded, rows) if refs or rows else None
-        return refs, loaded, rows, self._load_mention_context(record, rows)
+            return refs, [], rows, project_pi_turn_context(refs, rows) if refs or rows else None
+        return refs, loaded, rows, mention_context
 
     def _apply_turn_skills(self, record: PiSessionRecord, refs: list, mentions=()) -> PiSessionRecord:
         # Built-in attachments are durable study setup. User instructions load

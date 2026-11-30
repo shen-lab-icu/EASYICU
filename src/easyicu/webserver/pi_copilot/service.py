@@ -3485,10 +3485,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "The regenerate request no longer matches the active transcript.",
                     status_code=409,
                 )
-            # Pi attachment turns replay the frozen advisory block without a study rewind.
+            # The context digest is checked in addition to the snapshot and rewind.
             regenerate_pi_context = engine_pi and regenerate_target.get("pi_turn_context_sha256")
-            if not regenerate_pi_context:
-                self._validated_regenerate_study_context_snapshot(record, regenerate_target)
+            self._validated_regenerate_study_context_snapshot(record, regenerate_target)
             unchanged_message = (
                 str(regenerate_target.get("message") or "").strip() == provider_text
             )
@@ -4012,7 +4011,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     message_intent = "advance_after_data_source_confirmation"
             if (
                 regenerate_target is not None
-                and not regenerate_pi_context
                 and regeneration_intent != "replace_plan_response_preserve_study"
             ):
                 record = self._restore_regenerate_study_context(
