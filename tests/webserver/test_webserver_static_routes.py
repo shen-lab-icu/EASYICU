@@ -202,7 +202,7 @@ def test_native_assistant_labels_expose_one_primary_copilot_conversation() -> (
     assert "js/screens-extraction.js?v=20261119-export-source1" in index_html
     assert "js/screens-agent.js?" not in index_html
     assert "js/screens-guided-pi-run-files.js?v=20261028-pend1" in index_html
-    assert "js/screens-help.js?v=20261027-help3" in index_html
+    assert "js/screens-help.js?v=20261130-s3059c" in index_html
 
 
 def test_native_tutorial_screen_uses_active_language_without_mixed_copy() -> None:
@@ -232,7 +232,7 @@ def test_native_tutorial_screen_uses_active_language_without_mixed_copy() -> Non
     assert "How a study moves through EasyICU</h2>" not in help_js
 
     assert "js/app.js?v=20261117-boot1" in index_html
-    assert "js/screens-help.js?v=20261027-help3" in index_html
+    assert "js/screens-help.js?v=20261130-s3059c" in index_html
 
 
 def test_native_guided_and_single_copilot_entry_are_bilingual() -> None:
@@ -993,7 +993,7 @@ def test_native_settings_controls_are_backend_wired() -> None:
     assert "连接测试" in settings_js
     assert 'body[data-reduce-motion="true"]' in tweaks_css
     assert "css/tweaks.css?v=20260625-stage96" in index_html
-    assert "css/settings.css?v=20261029-journey1" in index_html
+    assert "css/settings.css?v=20261130-s3059c" in index_html
     assert "js/screens-settings-extensions.js?v=20261028-set1" in index_html
     assert "js/screens-settings.js?v=20261125-pm6" in index_html
     assert "js/screens-settings-personalization.js?v=20261026-personal1" in index_html
