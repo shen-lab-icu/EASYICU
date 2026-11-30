@@ -10,6 +10,7 @@ import re
 from contextvars import ContextVar
 import selectors
 import signal
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,6 +25,9 @@ from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
 from . import guard
 from .guard import parse_sandbox_streams, safe_file_part
+from .repairs import receipts as repair_receipts
+from .repairs.records import Attempt
+from .repairs.registry import advisories, propose
 
 _TIMEOUT = 60
 _MEMORY_BYTES = 2 * 1024**3
@@ -31,7 +35,7 @@ _MAX_OUTPUT = 65_536
 _MAX_FILE_BYTES = 32 * 1024**2
 _MAX_ARTIFACTS = 128
 _WRITABLE = ("code", "results", "figures")
-_ACTIVE_WORKSPACE: ContextVar[Path | None] = ContextVar("_ACTIVE_WORKSPACE", default=None)
+_ACTIVE_RUN: ContextVar[tuple[Path, float] | None] = ContextVar("_ACTIVE_RUN", default=None)
 _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
 
 
@@ -139,10 +143,9 @@ def _capture(argv: list[str]) -> tuple[int, bytes, bytes]:
         start_new_session=True,
     ) as process:
         expected = _cmdline(process.pid)
-        active_ws = _ACTIVE_WORKSPACE.get()
+        active_ws, deadline = _ACTIVE_RUN.get() or (None, time.monotonic() + _TIMEOUT)
         if active_ws is not None and not record_process(active_ws, process.pid, process.pid, kind="sandbox"):
             raise InterruptedError("sandbox_cancelled")
-        deadline = time.monotonic() + _TIMEOUT
         streams = {"stdout": bytearray(), "stderr": bytearray()}
         size = 0
         try:
@@ -282,13 +285,30 @@ def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path
         yield destination.relative_to(workspace).as_posix()
 
 
-def _failure(code: str, files: list[str], **data: str) -> ToolResult:
+def _failure(code: str, files: list[str], **data) -> ToolResult:
     return ToolResult(status="error", summary="Sandbox computation failed.", error_code=code, files=files, data=data)
 
 
+def _prepare_stage(stage):
+    for name in _WRITABLE:
+        (stage / name).mkdir()
+    (stage / "code" / ".state").mkdir()
+    (stage / "code" / "analysis.py").touch()
+
+
 def _run(params: _Params, ctx: ToolContext) -> ToolResult:
+    if not params.code.strip():
+        return _failure("pe_invalid_arguments", [])
+    try:
+        return _compute(params, ctx)
+    except OSError:
+        return _failure("sandbox_unavailable", [])
+
+
+def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
     workspace = ctx.workspace.resolve()
     files: list[str] = []
+    advice, candidate, applied = (), None, False
     try:
         for name in _WRITABLE:
             _directory(workspace / name)
@@ -308,16 +328,27 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
 
         with tempfile.TemporaryDirectory(dir=code_dir, prefix=".stage-") as temporary:
             stage = Path(temporary)
-            for name in _WRITABLE:
-                (stage / name).mkdir()
-            (stage / "code" / ".state").mkdir()
-            (stage / "code" / script.name).touch()
+            _prepare_stage(stage)
             argv = _command(workspace, tables, raw, stage, script)
             if is_cancelled(workspace):
                 return _failure("sandbox_cancelled", files)
-            ws_token = _ACTIVE_WORKSPACE.set(workspace)
+            deadline = time.monotonic() + _TIMEOUT
+            ws_token = _ACTIVE_RUN.set((workspace, deadline))
             try:
                 returncode, stdout, stderr = _capture(argv)
+                mounted = workspace / "code" / script.name
+                advice = advisories(params.code, stderr if returncode == 1 else b"", mounted)
+                if returncode == 1 and not advice and time.monotonic() < deadline:
+                    candidate = propose(params.code, stderr, mounted)
+                if candidate:
+                    if is_cancelled(workspace):
+                        return _failure("sandbox_cancelled", files)
+                    _artifacts(stage)
+                    shutil.rmtree(stage)
+                    stage.mkdir(mode=0o700)
+                    _prepare_stage(stage)
+                    script.write_text(candidate[1], encoding="utf-8")
+                    returncode, stdout, stderr = _capture(argv)
             except InterruptedError:
                 return _failure("sandbox_cancelled", files)
             except TimeoutError:
@@ -325,13 +356,19 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             except ValueError:
                 return _failure("sandbox_output_blocked", files)
             finally:
-                _ACTIVE_WORKSPACE.reset(ws_token)
+                _ACTIVE_RUN.reset(ws_token)
+            notice = {"repair_advisories": [rule.rule_id for rule in advice]} if advice else {}
             if returncode:
-                return _failure("sandbox_failed", files, error_class="ScriptCrash")
+                return _failure("sandbox_failed", files, error_class="ScriptCrash", **notice)
             try:
                 data = parse_sandbox_streams(stdout, stderr)
             except ValueError as exc:
                 return _failure("sandbox_output_rejected", files, reason=str(exc))
+            data.update(notice)
+            if candidate:
+                data["repair"] = candidate[0].rule_id
+                if guard.guard_output({"status": "ok", "data": data}, ctx)[1] == "blocked":
+                    return _failure("sandbox_output_rejected", files)
             try:
                 artifacts = _artifacts(stage)
                 files += _publish(stage, workspace, run, artifacts, ctx.config.min_cell)
@@ -342,8 +379,27 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 return _failure(
                     "sandbox_artifact_blocked", files, reason="unsafe_artifact"
                 )
+        applied = candidate is not None
     except (OSError, ValueError, TypeError, KeyError):
         return _failure("sandbox_unavailable", files)
+    finally:
+        if advice or candidate:
+            attempts = [Attempt.record(rule, params.code, params.code, "ADVISORY") for rule in advice]
+            if candidate:
+                attempts.append(Attempt.record(
+                    candidate[0], params.code, candidate[1], "APPLIED" if applied else "ROLLED_BACK",
+                ))
+            try:
+                repair_receipts.write(code_dir, attempts)
+            except OSError:
+                applied = False
+                raise
+            finally:
+                if candidate and not applied:
+                    script.write_text(params.code, encoding="utf-8")
+                    for target in (workspace / "results" / run, workspace / "figures" / run, code_dir / "generated"):
+                        if target.exists():
+                            shutil.rmtree(target)
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
 
 

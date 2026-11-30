@@ -1,0 +1,289 @@
+"""Replay the legacy triggers with isolated synthetic Pi submissions."""
+
+import json
+from dataclasses import FrozenInstanceError
+
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.repairs.ast_edits import digest
+from easyicu.pi_engine.repairs.records import Attempt
+from easyicu.pi_engine.repairs.registry import propose
+
+TOOL = "pe_sandbox_run_python"
+PIPELINE = "tests/research_agent/integration/test_pipeline.py"
+PREFIX = "pythonimport os\n"
+ENV = 'from os import environ\nenviron["COHORT_PARQUET"] = "synthetic"\n'
+READ = 'value = os.environ["COHORT_PARQUET"]\nassert value == "synthetic"\n'
+NOBS = """\
+from statsmodels.stats.proportion import proportion_confint
+events, df = 3, list(range(20))
+ci_lower, ci_upper = proportion_confint(count=events, n=len(df), method="wilson")
+assert 0 < ci_lower < ci_upper < 1
+"""
+JSON = """\
+import json
+
+def json(value):
+    return value
+
+with open("results/step_summary.json", "w") as f:
+    json.dump({"ok": True}, f, indent=2)
+
+assert json("unchanged") == "unchanged"
+"""
+CASES = [
+    pytest.param(ENV + READ, "missing_os_import_v1", id=f"{PIPELINE}:2853"),
+    pytest.param(PREFIX + ENV + READ, "strip_python_prefix_v1", id=f"{PIPELINE}:2872"),
+    pytest.param(NOBS, "proportion_confint_nobs_keyword_v1", id=f"{PIPELINE}:2911"),
+    pytest.param(JSON, "restore_shadowed_json_module_v1", id=f"{PIPELINE}:3239"),
+]
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    workspace = tmp_path / "workspace"
+    (workspace / "tables").mkdir(parents=True)
+    (workspace / "tables" / "synthetic.csv").write_text(
+        "measure,band\n" + "3.71,beta\n" * 23
+    )
+    return ToolContext(
+        "session", "run", workspace, {}, EngineConfig(), workspace / "guard.jsonl"
+    )
+
+
+def run(ctx, source):
+    result = dispatch_recorded(TOOL, {"code": source}, ctx)
+    script = ctx.workspace / result["files"][0]
+    receipt = script.with_name("repair.jsonl")
+    records = (
+        [json.loads(line) for line in receipt.read_text().splitlines()]
+        if receipt.exists()
+        else []
+    )
+    return result, script.read_bytes(), records
+
+
+@pytest.mark.parametrize("source,rule_id", CASES)
+def test_original_case_replays_idempotently(ctx, source, rule_id):
+    result, effective, records = run(ctx, source)
+    assert result["status"] == "ok"
+    assert result["guard"] == "passed"
+    assert result["data"]["repair"] == rule_id
+    (record,) = records
+    assert record["rule_id"] == rule_id
+    assert record["outcome"] == "APPLIED"
+    assert record["before_ast_hash"] == digest(source)
+    assert record["after_ast_hash"] == digest(effective.decode())
+    assert record["before_ast_hash"] != record["after_ast_hash"]
+    assert set(record) == {
+        "rule_id",
+        "legacy_class",
+        "before_ast_hash",
+        "after_ast_hash",
+        "outcome",
+    }
+    assert run(ctx, source)[1:] == (effective, records)
+    again, unchanged, no_records = run(ctx, effective.decode())
+    assert again["status"] == "ok"
+    assert unchanged == effective
+    assert no_records == []
+    with pytest.raises(FrozenInstanceError):
+        Attempt(**record).outcome = "ROLLED_BACK"
+
+
+MUTANTS = [
+    (PREFIX.replace("pythonimport", "pythonfrom"), "", 1),
+    ("\n" + PREFIX, "", 2),
+    (
+        'os = None\nx = os.environ.get("HOME")\n',
+        "NameError: name 'os' is not defined",
+        2,
+    ),
+    ("x = os.unrelated()\n", "NameError: name 'os' is not defined", 1),
+    (
+        NOBS.replace("n=len", "nobs=len"),
+        "TypeError: proportion_confint() got an unexpected keyword argument 'n'",
+        3,
+    ),
+    (
+        NOBS.replace("statsmodels.stats.proportion", "other_package"),
+        "TypeError: proportion_confint() got an unexpected keyword argument 'n'",
+        3,
+    ),
+    (
+        JSON.replace("json.dump(", "json.load("),
+        "AttributeError: 'function' object has no attribute 'dump'",
+        7,
+    ),
+    (
+        JSON.replace("def json(value)", "def other(value)"),
+        "AttributeError: 'function' object has no attribute 'dump'",
+        7,
+    ),
+]
+
+
+def trace(path, line, diagnostic):
+    return f'Traceback (most recent call last):\n  File "{path}", line {line}, in <module>\n{diagnostic}\n'.encode()
+
+
+@pytest.mark.parametrize("source,diagnostic,line", MUTANTS)
+def test_trigger_near_misses(source, diagnostic, line):
+    path = "/synthetic/analysis.py"
+    assert propose(source, trace(path, line, diagnostic), path) is None
+
+
+@pytest.mark.parametrize(
+    "stderr",
+    [
+        b"",
+        b"\n",
+        trace("/wrong/analysis.py", 1, "NameError: name 'os' is not defined"),
+        trace("/synthetic/analysis.py", 2, "NameError: name 'os' is not defined"),
+        trace("/synthetic/analysis.py", 1, "NameError: name 'os' is not defined") * 2,
+        b"NameError: name 'os' is not defined",
+        b"\xff\n",
+    ],
+)
+def test_partial_duplicate_and_wrong_frame(stderr):
+    assert (
+        propose("value = os.environ.get('HOME')\n", stderr, "/synthetic/analysis.py")
+        is None
+    )
+
+
+VALID = [
+    'import json\nimport pandas as pd\nframe = pd.read_csv("tables/synthetic.csv")\n'
+    'print(json.dumps({"aggregates": {"beta": {"n": int(len(frame))}}}))\n',
+    'import os\nvalue = os.environ.get("HOME")\n',
+    'import json\nassert json.dumps({"available": False})\n',
+    'import pandas as pd\nassert pd.DataFrame({"range": [1.0, 2.0]}).shape == (2, 1)\n',
+    "import pandas as pd\nassert pd.Series([True]).any()\n",
+    'import pandas as pd\nassert pd.to_datetime("2001-01-01").year == 2001\n',
+    'labels = ["Acute kidney injury", "90-day outcome", "In-hospital mortality"]\n',
+    'print(\'{"aggregates":{"alpha":{"n":20},"beta":{"n":30}}}\')\n',
+    'print(\'{"aggregates":{"alpha":{"n":0}}}\')\n',
+    "print('{\"aggregates\":{}}')\n",
+    'import csv\nwith open("results/table.csv", "w") as f:\n'
+    '    csv.writer(f).writerows([["Outcomes of follow-up", "count"], ["Group alpha", 20]])\n',
+    '"""Unicode café."""\r\nfrom __future__ import annotations\r\nimport os\r\n',
+] + [f"value = {number}\nassert value > 0\n" for number in range(1, 10)]
+
+
+@pytest.mark.parametrize("source", VALID, ids=[f"valid-{n}" for n in range(len(VALID))])
+def test_correct_programs_stay_byte_identical(ctx, source):
+    result, effective, records = run(ctx, source)
+    assert result["status"] == "ok"
+    assert effective == source.encode()
+    assert records == []
+
+
+ADVISORY = [
+    (
+        "numeric",
+        "import pandas as pd\n"
+        'frame = pd.DataFrame({"measure": ["1", "unknown"]})\n'
+        'original = frame["measure"]\n'
+        'value = pd.to_numeric(original, errors="coerce")\n'
+        "loss_n = int((original.notna() & value.isna()).sum())\n",
+        "lossy_numeric_coercion_guard_v1",
+    ),
+    (
+        "bindings",
+        "import pandas as pd\n"
+        "series = pd.Series([1, 2])\nmask = pd.Series([True])\n"
+        "result = series.loc[mask]\n",
+        "pandas_boolean_index_alignment_v1",
+    ),
+    (
+        "presentation",
+        "import statsmodels.api as sm\n"
+        "model = sm.Logit(y, X)\nresult = model.fit(disp=False)\n"
+        'ci = result.conf_int()\ninterval_method = "profile_normal"\n',
+        "statsmodels_interval_method_label_v1",
+    ),
+    (
+        "method-substitution",
+        "import sys\nsys.path[:] = []\nimport seaborn\n",
+        "seaborn_matplotlib_fallback_v1",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    "family,source,rule_id", ADVISORY, ids=[case[0] for case in ADVISORY]
+)
+def test_excluded_family_is_advisory_only(ctx, family, source, rule_id):
+    result, retained, records = run(ctx, source)
+    assert retained == source.encode()
+    assert "repair" not in result["data"]
+    assert result["data"]["repair_advisories"] == [rule_id]
+    (record,) = records
+    assert record["rule_id"] == rule_id
+    assert record["outcome"] == "ADVISORY"
+    assert record["before_ast_hash"] == record["after_ast_hash"]
+
+
+@pytest.mark.parametrize(
+    "tail,code",
+    [
+        ('raise RuntimeError("synthetic failure")\n', "sandbox_failed"),
+        (
+            'print(\'{"aggregates":{"alpha":{"n":20,"n":2}}}\')\n',
+            "sandbox_output_rejected",
+        ),
+        ('print(\'{"aggregates":{"alpha":\')\n', "sandbox_output_rejected"),
+        (
+            'import os as sy\nsy.symlink("elsewhere", "results/block.csv")\n',
+            "sandbox_artifact_blocked",
+        ),
+        (
+            'import os as sy\nsy.mkfifo("results/block.csv")\n',
+            "sandbox_artifact_blocked",
+        ),
+        (
+            'import os as sy\nsy.link("results/publish.json", "results/block.json")\n',
+            "sandbox_artifact_blocked",
+        ),
+    ],
+)
+def test_failed_candidate_rolls_back(ctx, tail, code):
+    source = (
+        "value = os.environ.get('HOME')\n"
+        'from pathlib import Path\nPath("results/publish.json").write_text(\'{"count": 20}\')\n'
+        + tail
+    )
+    result, retained, records = run(ctx, source)
+    assert result["error_code"] == code
+    assert list((ctx.workspace / "results").iterdir()) == []
+    assert retained == source.encode()
+    assert [item["outcome"] for item in records] == ["ROLLED_BACK"]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        None,
+        {},
+        {"code": None},
+        {"code": ""},
+        {"code": "  \n"},
+        {"code": "x", "extra": "x"},
+    ],
+)
+def test_invalid_arguments_have_no_side_effects(ctx, arguments):
+    result = dispatch_recorded(TOOL, arguments, ctx)
+    assert result["status"] == "error"
+    assert not (ctx.workspace / "code").exists()
+
+
+def test_repaired_output_still_gets_small_cell_guard(ctx):
+    source = PREFIX + 'print(\'{"aggregates":{"alpha":{"n":3},"beta":{"n":23}}}\')\n'
+    result, _, records = run(ctx, source)
+    assert result["status"] == "ok"
+    assert result["guard"] == "redacted"
+    assert result["data"]["aggregates"]["alpha"]["n"] == "<10"
+    assert result["data"]["repair"] == "strip_python_prefix_v1"
+    assert records[0]["outcome"] == "APPLIED"
