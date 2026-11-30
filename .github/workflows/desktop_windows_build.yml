@@ -50,7 +50,15 @@ jobs:
         run: |
           rustup default stable-x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Enable updater artifacts when a signing key is configured
+        if: env.HAS_UPDATER_SIGNING_KEY == 'true'
+        env:
+          HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: '"EASYICU_TAURI_UPDATER=true" >> $env:GITHUB_ENV'
       - name: Build installer and receipt
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           python desktop/scripts/build_windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -70,6 +78,7 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig
             ${{ env.EASYICU_DESKTOP_BUILD_DIR }}/build-inputs.json
       - name: Retain synthetic smoke diagnostics
         if: always()
@@ -107,7 +116,15 @@ jobs:
           architecture: arm64
       - name: Select macOS Rust target
         run: rustup default stable-aarch64-apple-darwin
+      - name: Enable updater artifacts when a signing key is configured
+        if: env.HAS_UPDATER_SIGNING_KEY == 'true'
+        env:
+          HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: echo "EASYICU_TAURI_UPDATER=true" >> "$GITHUB_ENV"
       - name: Build app, DMG and receipt
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: python desktop/scripts/build_macos.py
       - name: Apple Developer ID signing and notarization hook (disabled until credentials are available)
         if: ${{ false }}
@@ -127,6 +144,8 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ env.CARGO_TARGET_DIR }}/release/bundle/dmg/*.dmg
+            ${{ env.CARGO_TARGET_DIR }}/release/bundle/macos/*.app.tar.gz
+            ${{ env.CARGO_TARGET_DIR }}/release/bundle/macos/*.app.tar.gz.sig
             ${{ env.EASYICU_DESKTOP_BUILD_DIR }}/build-inputs.json
       - name: Retain synthetic smoke diagnostics
         if: always()
@@ -192,7 +211,27 @@ jobs:
           $dmg = python -I desktop/scripts/verify_desktop_artifact.py macos "$env:RUNNER_TEMP\macos-dmg" --source-commit "$env:GITHUB_SHA" --release-dir "$releaseDir"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # A 0.x version is a preview: GitHub labels it Pre-release, never Latest.
+          $updaterAssets = @()
+          $winSig = @(Get-ChildItem "$env:RUNNER_TEMP/windows-installer" -Recurse -Filter "*.exe.sig")
+          $macTar = @(Get-ChildItem "$env:RUNNER_TEMP/macos-dmg" -Recurse -Filter "*.app.tar.gz")
+          $macSig = @(Get-ChildItem "$env:RUNNER_TEMP/macos-dmg" -Recurse -Filter "*.app.tar.gz.sig")
+          if ($winSig.Count -or $macTar.Count -or $macSig.Count) {
+            if ($winSig.Count -ne 1 -or $macTar.Count -ne 1 -or $macSig.Count -ne 1 -or
+                $macSig[0].FullName -ne "$($macTar[0].FullName).sig") {
+              throw "Expected matching updater artifacts from both platform builds"
+            }
+            $macArchive = Join-Path $releaseDir "$([IO.Path]::GetFileNameWithoutExtension($dmg)).app.tar.gz"
+            Copy-Item $winSig[0].FullName "$installer.sig"
+            Copy-Item $macTar[0].FullName $macArchive
+            Copy-Item $macSig[0].FullName "$macArchive.sig"
+            python desktop/scripts/make_update_manifest.py $releaseDir --tag $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python desktop/scripts/verify_desktop_artifact.py updates $releaseDir --tag $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $updaterAssets = @("$installer.sig", $macArchive, "$macArchive.sig", "$releaseDir/latest.json")
+          }
+
           $stage = @()
           if ($env:RELEASE_TAG -like 'v0.*') { $stage = @('--prerelease') }
-          gh release create "$env:RELEASE_TAG" "$installer" "$dmg" "$releaseDir\SHA256SUMS.txt" --draft @stage --verify-tag --generate-notes --target "$env:GITHUB_SHA"
+          gh release create "$env:RELEASE_TAG" "$installer" "$dmg" "$releaseDir\SHA256SUMS.txt" @updaterAssets --draft @stage --verify-tag --generate-notes --target "$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
