@@ -71,6 +71,10 @@ def _manuscript_state(ctx: ToolContext, pdf: bool) -> Literal["present", "no_man
 _SCHEMA_BUDGET = 6_000
 _SHALLOW_FIELD_HINT = "Engine checks; invalid_fields has error path."
 
+# Tool modules skipped because a third-party dependency is missing: name -> module.
+DISABLED_TOOL_MODULES: dict[str, str] = {}
+
+
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
     tools: dict[str, ToolSpec] = {}
@@ -82,8 +86,16 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
         try:
             module = import_module(qualified)
         except ModuleNotFoundError as exc:
-            if exc.name != qualified:
+            missing = exc.name or ""
+            if missing != qualified and (not missing or missing.split(".")[0] == "easyicu"):
                 raise
+            if missing != qualified:
+                # A third-party dependency of this tool module is absent: disable
+                # these tools instead of failing the whole engine catalog.
+                DISABLED_TOOL_MODULES[module_name] = missing
+                logging.getLogger(__name__).warning(
+                    "pi engine tools %s disabled: missing dependency %s", module_name, missing
+                )
             continue
         for spec in module.TOOLS:
             if not spec.name.startswith(ENGINE_TOOL_PREFIX) or spec.name in tools:
