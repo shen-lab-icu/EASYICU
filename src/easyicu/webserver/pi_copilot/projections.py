@@ -1160,6 +1160,26 @@ def project_run_outcome(
     )
 
 
+_LIVE_ACTIONS = frozenset("configure idea literature extract run provider_run report_revision cancel workspace_write mcp_read".split())
+_DELTA_UNSAFE = re.compile(
+    r"(?:file://\S+|(?<![A-Za-z0-9])/(?:Users|home|private|tmp|var|etc|opt|Volumes)/\S+"
+    r"|\b[A-Za-z]:\\[^\s\"'`<>]+|(?<![A-Za-z0-9])(?:\.\./|\.\.\\)[^\s\"'`<>]+|`?\b[a-fA-F0-9]{64}\b`?)",
+    re.I,
+)
+_JOB_ID_PAT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}"
+_LIT_URL_PAT = r"(?:https://pubmed\.ncbi\.nlm\.nih\.gov/[0-9]{1,12}/|https://doi\.org/10\.[0-9]{4,9}/[A-Za-z0-9._;()/:+\-]+)"
+_ARTIFACT_PAT = {
+    "research_artifact": r"[A-Za-z0-9][A-Za-z0-9_.-]{0,154}\.json",
+    "research_document": r"(?:manuscript_scaffold\.(?:pdf|tex|bib)|manuscript_audit_appendix\.md)",
+    "system_validation_document": r"system_validation_report\.(?:html|pdf)",
+}
+
+
+def _safe_token(value: Any, pat: Optional[str], limit: int = 160) -> Optional[str]:
+    text = _bounded_text(value, limit)
+    return text if pat and text and ".." not in text and re.fullmatch(pat, text) else None
+
+
 def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
     """Keep only reopenable, path-free references from a normalized Pi event."""
 
@@ -1167,12 +1187,8 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         return None
     kind = str(value.get("kind") or "").strip()
     if kind == "literature_source":
-        url = _bounded_text(value.get("url"), 500)
-        if not re.fullmatch(
-            r"(?:https://pubmed\.ncbi\.nlm\.nih\.gov/[0-9]{1,12}/|"
-            r"https://doi\.org/10\.[0-9]{4,9}/[A-Za-z0-9._;()/:+\-]+)",
-            url,
-        ):
+        url = _safe_token(value.get("url"), _LIT_URL_PAT, 500)
+        if not url:
             return None
         resource = {
             "kind": kind,
@@ -1204,14 +1220,9 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         "system_validation_document",
     }:
         run_id = stable_code(value.get("run_id"))
-        artifact = _bounded_text(value.get("artifact"), 160)
+        artifact = _safe_token(value.get("artifact"), _ARTIFACT_PAT.get(kind))
         digest = _bounded_text(value.get("sha256"), 64).lower()
-        if (
-            not run_id
-            or not artifact
-            or Path(artifact).name != artifact
-            or not re.fullmatch(r"[a-f0-9]{64}", digest)
-        ):
+        if not run_id or not artifact or not re.fullmatch(r"[a-f0-9]{64}", digest):
             return None
         return {
             "kind": kind,
@@ -1282,7 +1293,7 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         study_id = stable_code(value.get("study_context_id"))
         revision = value.get("study_revision")
         state = stable_code(value.get("state"))
-        job_id = stable_code(value.get("job_id"))
+        job_id = _safe_token(value.get("job_id"), _JOB_ID_PAT)
         source_id = stable_code(value.get("source_id"))
         expected_database = stable_code(value.get("expected_database"))
         entry_mode = stable_code(value.get("entry_mode"))
@@ -1325,6 +1336,7 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         if (
             not file_name
             or file_name.startswith("/")
+            or re.search(r"^(?:[A-Za-z]:|[a-z][a-z0-9+.-]*://)|[\x00-\x1f\x7f]", file_name, re.I)
             or any(part in {"", ".", ".."} for part in parts)
         ):
             return None
@@ -1410,6 +1422,8 @@ def project_transcript(
 def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
     """Return one bounded UX replay event without text deltas or tool arguments."""
 
+    if not isinstance(event, Mapping):
+        return None
     event_type = stable_code(event.get("type"))
     if event_type == "model_changed":
         return {"type": "model_changed", "role": "system",
@@ -1449,7 +1463,6 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
         "owner",
         "stop_reason",
         "error_code",
-        "job_id",
     ):
         value = event.get(key)
         if value is None or isinstance(value, (dict, list)):
@@ -1461,6 +1474,9 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
                 continue
         else:
             payload[key] = _bounded_text(value, 240)
+    if event_type == "tool_end":
+        if job_id := _safe_token(event.get("job_id"), _JOB_ID_PAT):
+            payload["job_id"] = job_id
     if event.get("reason") is not None:
         payload["reason_code"] = stable_code(event.get("reason"))
     if event.get("is_error") is not None:
@@ -1472,7 +1488,7 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
     if event_type == "tool_end":
         payload.update({key: value for key, value in project_tool_receipt(event).items() if key == "receipt"})
     resource = _project_replay_resource(event.get("resource"))
-    if resource is not None:
+    if resource is not None and event_type in {"tool_start", "tool_end"}:
         payload["resource"] = resource
     resources = [
         projected
@@ -1481,9 +1497,9 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
         )[:80]
         if (projected := _project_replay_resource(raw)) is not None
     ]
-    if resources:
+    if resources and event_type == "tool_end":
         payload["resources"] = resources
-    idea_mining = event.get("idea_mining")
+    idea_mining = event.get("idea_mining") if event_type == "tool_end" else None
     if isinstance(idea_mining, Mapping):
         idea = idea_mining.get("idea")
         feasibility = idea_mining.get("feasibility")
@@ -1569,7 +1585,48 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
                     else {}
                 ),
             }
+            _clean_design_support(payload["idea_mining"]["idea"]["design_support"])
     return ensure_safe_projection(payload)
+
+
+def _clean_design_support(ds: Dict[str, Any]) -> None:
+    digest = _bounded_text(ds.pop("file_sha256", None), 64).lower()
+    if re.fullmatch(r"[a-f0-9]{64}", digest):
+        ds["file_sha256"] = digest
+    if isinstance(ds.get("citations"), list):
+        cites = [dict(r) for r in ds["citations"][:4] if isinstance(r, Mapping)]
+        for item in cites:
+            if url := _safe_token(item.pop("url", None), _LIT_URL_PAT, 500):
+                item["url"] = url
+        ds["citations"] = cites
+
+
+def project_browser_pi_event(event: Any) -> Optional[Dict[str, Any]]:
+    """Single fail-closed sanitiser for every Pi event delivered to the browser."""
+    et = stable_code(event.get("type")) if isinstance(event, Mapping) else None
+    if not et or et == "model_changed":
+        return None
+    try:
+        if et == "text_delta":
+            if not isinstance(event.get("delta"), str):
+                return None
+            clean = sanitize_user_visible_text(event["delta"], fragment=True)
+            delta = _DELTA_UNSAFE.sub("", clean)[:8000]
+            out = {"type": et, "at": _bounded_text(event.get("at"), 64), "delta": delta}
+            _check_projection_privacy(out)
+            return out
+        out = project_pi_replay_event(event)
+        if out and et == "tool_end":
+            req = stable_code(event.get("required_action"))
+            if req in _LIVE_ACTIONS:
+                out["required_action"] = req
+            if isinstance(event.get("grantable_by_turn"), bool):
+                out["grantable_by_turn"] = event["grantable_by_turn"]
+            if event.get("host_rebind_after_turn") is True:
+                out["host_rebind_after_turn"] = True
+        return out
+    except PiCopilotError:
+        return None
 
 
 def project_capabilities(payload: Mapping[str, Any]) -> Dict[str, Any]:
@@ -1861,6 +1918,7 @@ __all__ = [
     "path_digest",
     "project_archived_job_stop",
     "project_artifacts",
+    "project_browser_pi_event",
     "project_capabilities",
     "project_job",
     "project_job_for_replay",

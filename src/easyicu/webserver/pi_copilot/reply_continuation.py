@@ -8,8 +8,7 @@ from easyicu.webserver import jobs
 
 from .contracts import PiCopilotError, ToolExecutionContext, utc_now
 from .gateway import DEFAULT_REQUEST_TIMEOUT_SECONDS
-from .projections import project_pi_replay_event, project_transcript, reject_sensitive_message
-from .user_visible_text import sanitize_user_visible_text
+from .projections import project_browser_pi_event, project_pi_replay_event, project_transcript, reject_sensitive_message
 
 
 def public_state(value: Any) -> dict[str, Any]:
@@ -206,12 +205,11 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
                 **({"recovery_kind": "retry_unstarted"} if recovery_kind == "retry_unstarted" else {}))
 
             def emit(event: dict[str, Any]) -> None:
-                if event.get("type") == "thinking_delta":
+                browser_event = project_browser_pi_event(event)
+                if browser_event is None:
                     return
-                if event.get("type") == "text_delta":
-                    event = {**event, "delta": sanitize_user_visible_text(str(event.get("delta") or ""), fragment=True)}
-                job.emit({"type": "pi_event", "event": event})
-                projected = project_pi_replay_event(event)
+                job.emit({"type": "pi_event", "event": browser_event})
+                projected = project_pi_replay_event(browser_event)
                 if projected is not None:
                     service.replay_store.append_event(session_id=session_id, project_id=project_id, job_id=job.id, event=projected)
 

@@ -81,6 +81,14 @@ export class HotSessionLifecycle {
     this.now = now;
     this.rssBytes = rssBytes;
     this.suspendedSessions = 0;
+    this._idleTimer = null;
+  }
+
+  startIdleSweep({ intervalMs } = {}) {
+    if (this._idleTimer) clearInterval(this._idleTimer);
+    const n = Number(intervalMs), ms = Number.isFinite(n) && n > 0 ? Math.max(10, Math.floor(n)) : Math.min(60_000, Math.max(1_000, Math.floor(this.config.idleMs / 2)));
+    (this._idleTimer = setInterval(() => this.suspendIdle(), ms)).unref?.();
+    return this._idleTimer;
   }
 
   touch(sessionId) {
@@ -134,12 +142,13 @@ export class HotSessionLifecycle {
     return suspended;
   }
 
-  relieveMemoryPressure({ excludeSessionId = "" } = {}) {
+  relieveMemoryPressure({ excludeSessionId = "", pressure = "" } = {}) {
     let suspended = 0;
-    if (this.rssBytes() < this.config.softRssBytes) return suspended;
+    const sig = pressure === "soft" || pressure === "emergency" ? pressure : "";
+    if (!sig && this.rssBytes() < this.config.softRssBytes) return suspended;
     for (const record of this._candidates(excludeSessionId)) {
       if (this.dispose(record.externalId)) suspended += 1;
-      if (this.rssBytes() < this.config.softRssBytes) break;
+      if (sig !== "emergency" && this.rssBytes() < this.config.softRssBytes) break;
     }
     return suspended;
   }
@@ -177,6 +186,7 @@ export class HotSessionLifecycle {
   }
 
   shutdown() {
+    if (this._idleTimer) { clearInterval(this._idleTimer); this._idleTimer = null; }
     for (const sessionId of [...this.sessions.keys()]) {
       this.dispose(sessionId, { force: true, suspension: false });
     }

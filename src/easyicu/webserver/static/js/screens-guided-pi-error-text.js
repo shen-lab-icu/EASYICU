@@ -292,6 +292,12 @@
       if (error.code === 'pi_web_memory_pressure') {
         return tr('EasyICU is busy finishing other work and did not send this message. Wait a minute, then send it again.', 'EasyICU 正忙于处理其他任务，这条消息没有发送。请稍等一分钟再发送。');
       }
+      if (error.code === 'pi_shell_session_capacity') {
+        return tr('All Copilot session slots are currently active. Wait for a running turn to finish, then try again.', '当前所有研究助手会话槽位都在运行中。请等待一轮回复完成后再试。');
+      }
+      if (error.code === 'pi_shell_memory_pressure') {
+        return tr('EasyICU is under memory pressure and could not open or run this session. Wait for current work to finish, then try again.', 'EasyICU 当前内存压力较高，暂无法打开或运行该会话。请等待当前任务完成后再试。');
+      }
       if (error.code === 'study_job_running') {
         return tr('Another task of this study is running or starting. Wait for it to finish, then choose again.', '本研究的另一个任务正在运行或准备中，请等它结束后再选择。');
       }

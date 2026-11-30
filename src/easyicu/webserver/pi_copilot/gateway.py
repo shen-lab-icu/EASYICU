@@ -922,15 +922,12 @@ class PiGatewayClient:
                     status_code=502,
                 )
             else:
-                pending.error = PiCopilotError(
+                from .resource_lifecycle import capacity_copilot_error
+
+                pending.error = capacity_copilot_error(
                     str(error.get("code") or "pi_gateway_error"),
                     str(error.get("message") or "The Pi gateway request failed."),
-                    status_code=502,
-                    details=(
-                        dict(error.get("details"))
-                        if isinstance(error.get("details"), dict)
-                        else {}
-                    ),
+                    error.get("details"),
                 )
         pending.done.set()
 
@@ -1142,19 +1139,20 @@ class PiGatewayClient:
             status["startup_readiness"] = dict(self._startup_diagnostic)
         return status
 
-    def maintain_sessions(self, *, exclude_session_id: str = "") -> Dict[str, Any]:
+    def maintain_sessions(
+        self, *, exclude_session_id: str = "", memory_pressure: str = ""
+    ) -> Dict[str, Any]:
         """Ask an already-running sidecar to unload safe idle sessions."""
 
         with self._state_lock:
             process = self._process
         if process is None or process.poll() is not None:
             return {"running": False, "maintained": False}
+        params = {"exclude_session_id": str(exclude_session_id or "")}
+        if memory_pressure in {"soft", "emergency"}:
+            params["memory_pressure"] = memory_pressure
         try:
-            status = self.request(
-                "runtime.maintain",
-                {"exclude_session_id": str(exclude_session_id or "")},
-                timeout=5,
-            )
+            status = self.request("runtime.maintain", params, timeout=5)
         except (OSError, PiCopilotError) as exc:
             return {
                 "running": process.poll() is None,

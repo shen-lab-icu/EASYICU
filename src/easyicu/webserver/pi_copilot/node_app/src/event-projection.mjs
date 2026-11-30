@@ -70,7 +70,7 @@ function eventTimestamp(event, { useMessageTimestamp = false } = {}) {
 
 function safeRelativeFile(value) {
   const file = boundedText(value, 240).trim().replaceAll("\\", "/");
-  if (!file || file.startsWith("/") || file.includes("\0")) return "";
+  if (!file || /^(?:\/|[A-Za-z]:|[a-z][a-z0-9+.-]*:\/\/)|[\x00-\x1f\x7f]/i.test(file)) return "";
   const parts = file.split("/");
   if (parts.some((part) => !part || part === "." || part === "..")) return "";
   return file;
@@ -83,13 +83,14 @@ function safeStableId(value, limit = 160) {
 
 function safeJobId(value) {
   const text = boundedText(value, 160).trim();
+  if (!text || text.includes("..")) return "";
   return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(text) ? text : "";
 }
 
 function safeArtifactName(value) {
   const name = boundedText(value, 160).trim();
-  if (!name || name.includes("/") || name.includes("\\") || !name.endsWith(".json")) return "";
-  return /^[A-Za-z0-9_.-]+$/.test(name) ? name : "";
+  if (!name || name.includes("/") || name.includes("\\") || name.includes("..") || !name.endsWith(".json")) return "";
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/.test(name) ? name : "";
 }
 
 function safeResearchDocumentName(value) {
@@ -109,6 +110,7 @@ function safeSha256(value) {
 
 function safeLiteratureUrl(value) {
   const text = boundedText(value, 500).trim();
+  if (text.includes("..")) return "";
   return /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/[0-9]{1,12}\/$/.test(text)
     || /^https:\/\/doi\.org\/10\.[0-9]{4,9}\/[A-Za-z0-9._;()/:+-]+$/.test(text)
     ? text : "";

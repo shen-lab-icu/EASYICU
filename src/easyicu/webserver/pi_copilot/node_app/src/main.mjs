@@ -1911,11 +1911,15 @@ async function handleRequest(request) {
       assertExactKeys(params, new Set(), "pi_runtime_memory_invalid");
       return { pid: process.pid, ...sessionLifecycle.status() };
     case "runtime.maintain": {
-      assertExactKeys(params, new Set(["exclude_session_id"]), "pi_runtime_maintain_invalid");
+      assertExactKeys(params, new Set(["exclude_session_id", "memory_pressure"]), "pi_runtime_maintain_invalid");
       const excludeSessionId = boundedText(params.exclude_session_id, 160).trim();
+      const memoryPressure = boundedText(params.memory_pressure, 32).trim();
+      if (memoryPressure && !["normal", "soft", "emergency"].includes(memoryPressure)) {
+        throw Object.assign(new Error("invalid memory_pressure signal"), { code: "pi_runtime_maintain_invalid" });
+      }
       sessionLifecycle.suspendIdle({ excludeSessionId });
       sessionLifecycle.enforceHotLimit({ excludeSessionId });
-      sessionLifecycle.relieveMemoryPressure({ excludeSessionId });
+      sessionLifecycle.relieveMemoryPressure({ excludeSessionId, pressure: memoryPressure });
       return { pid: process.pid, ...sessionLifecycle.status() };
     }
     case "session.create":
@@ -2043,6 +2047,7 @@ async function shutdown() {
   try { rmSync(temporaryModelDir, { recursive: true, force: true }); } catch {}
 }
 
+sessionLifecycle.startIdleSweep();
 const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
 reader.on("line", (line) => { void handleLine(line); });
 reader.on("close", () => { void shutdown().finally(() => process.exit(0)); });
