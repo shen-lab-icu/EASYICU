@@ -204,7 +204,15 @@ def _artifacts(stage: Path) -> list[tuple[str, Path]]:
     return sorted(artifacts)
 
 
-class SandboxPublishBlockedError(ValueError): ...
+class SandboxPublishBlockedError(ValueError):
+    def __init__(self, artifact: str, rule: str | None = None) -> None:
+        if rule is None:
+            artifact, _, rule = artifact.rpartition(": ")
+        self.artifact = artifact
+        self.rule = rule or "unsafe_artifact"
+        super().__init__(
+            f"{self.artifact}: {self.rule}" if self.artifact else self.rule
+        )
 
 
 def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
@@ -217,8 +225,10 @@ def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
 
 def _json(pairs):
     obj = guard._unique_pairs(pairs)
+    if any(map(guard._identifier, obj)):
+        raise ValueError("identifier_key")
     invalid = [guard._normalize(k) for k, v in obj.items() if type(v) is not int]
-    if any(map(guard._is_count, invalid)) or any(map(guard._identifier, obj)):
+    if any(map(guard._is_count, invalid)):
         raise ValueError("row_like")
     rows = filter(dict.__instancecheck__, obj.values())
     if table := guard._table(obj, 0, 1, 0):
@@ -234,7 +244,11 @@ def _json(pairs):
 def _scan_text(text, ext, min_cell):
     lines = text.splitlines(True)
     if ext == ".json":
-        data = json.loads(text, object_pairs_hook=_json)
+        data = json.loads(
+            text,
+            object_pairs_hook=_json,
+            parse_constant=guard._reject_constant,
+        )
         if guard._project(data, min_cell, 1) != data:
             return ["small_cell"]
     elif (sep := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in set(",\t|;"):
@@ -261,6 +275,14 @@ def _scan_text(text, ext, min_cell):
             if len(rows) > 1 and (hits := _scan_text("\n".join(rows), m[2], min_cell)):
                 return hits
         lines = [re.sub(r"""['"]""", "", line).rstrip() + "=" for line in lines]
+        hits = set(guard.scan_text_lines(lines, min_cell=min_cell))
+        if any(
+            int(m[1] or m[2]) == 0
+            for line in lines
+            for m in guard._SMALL_TEXT.finditer(line)
+        ):
+            hits.add("small_cell")
+        return sorted(hits)
     else:
         return ["unsafe_artifact"]
     return guard.scan_text_lines(lines, min_cell=min_cell)
@@ -271,10 +293,15 @@ def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path
         if area != "code" or relative.suffix.lower() in {".svg", ".png", ".pdf"}:
             try:
                 hits = _scan_published_file(stage / area / relative, area, min_cell)
-            except (OSError, ValueError, csv.Error, IndexError, RecursionError):
+            except ValueError as exc:
+                rule = str(exc)
+                hits = [rule if rule in guard._REASONS else "unsafe_artifact"]
+            except (OSError, csv.Error, IndexError, RecursionError):
                 hits = ["unsafe_artifact"]
             if hits:
-                raise SandboxPublishBlockedError(f"{area}/{relative}: {hits[0]}")
+                raise SandboxPublishBlockedError(
+                    f"{area}/{relative.as_posix()}", hits[0]
+                )
     for area, relative in files:
         destination = workspace / area / run
         if area == "code":
@@ -373,8 +400,12 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                 artifacts = _artifacts(stage)
                 files += list(_publish(stage, workspace, run, artifacts, ctx.config.min_cell))
             except SandboxPublishBlockedError as exc:
-                reason = str(exc).rpartition(": ")[2]
-                return _failure("sandbox_artifact_blocked", files, reason=reason)
+                return _failure(
+                    "sandbox_artifact_blocked",
+                    files,
+                    artifact=exc.artifact,
+                    reason=exc.rule,
+                )
             except (OSError, ValueError):
                 return _failure(
                     "sandbox_artifact_blocked", files, reason="unsafe_artifact"

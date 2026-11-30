@@ -741,11 +741,21 @@ def guard_output(
         blocked, decision = _blocked(code, files)
         if code == "sandbox_artifact_blocked":
             reason = data.get("reason")
+            artifact = data.get("artifact")
             blocked["data"] = {
                 "reason": reason
                 if isinstance(reason, str) and reason in _REASONS
                 else "unsafe_artifact",
             }
+            if (
+                isinstance(artifact, str)
+                and len(artifact) <= 420
+                and not _time_val(artifact)
+                and (parts := artifact.split("/"))[0] in {"code", "results", "figures"}
+                and 2 <= len(parts) <= 7
+                and all(safe_file_part(part) for part in parts)
+            ):
+                blocked["data"]["artifact"] = artifact
         return blocked, decision
     if status == "error" and code == "sandbox_output_rejected":
         blocked, decision = _blocked(code)
