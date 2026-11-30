@@ -1568,12 +1568,11 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
-            if review._active.get():
-                cohort = review._state(ctx)["cohort"]
+            if review.active.get():
+                cohort = review.active.get()[0]["cohort"]
                 args = params.model_dump(mode="json", exclude_unset=True)
-                display = (cohort or {}).get("proposal", {}).get("display", {})
-                if gate := review.offer(ctx, "export", "pe_export_package", args, entries,
-                                        display | {"outputs": list(review.OUTPUTS)}):
+                if gate := review.offer(ctx, "export", "pe_export_package", args, [cohort, entries],
+                                        cohort["display"] | {"outputs": review.OUTPUTS}):
                     return gate
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             feedback = _analysis_status(document, ctx)

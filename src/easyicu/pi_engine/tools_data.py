@@ -2044,10 +2044,13 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
             rules["chronic_dialysis"] = screen
             definitions.append(definition_record("population", rules))
-            if review._active.get():
+            if review.active.get():
                 exact, _ = _reporting_flow({"source_icu_stays": {"n": initial_selection_size}, **flow}, rules, ctx)
                 versions = [definition_record(c.key, None).get("definition_id") for c in (*population.criteria, *columns)]
-                display = review.cohort_display(["population@1", *sorted(set(filter(None, versions)))], exact)
+                keys = ("step", "n_before", "n_excluded", "n_remaining")
+                display = {"definition": ["population@1", *sorted(set(filter(None, versions)))],
+                           "flow": {"columns": list(keys), "rows": [[row[k] for k in keys] for row in exact]},
+                           "outputs": review.OUTPUTS}
                 tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
                 gate = review.offer(ctx, "cohort", tool, args, [rules, exact, versions, review.OUTPUTS], display)
                 if gate is not None or freeze is not None:

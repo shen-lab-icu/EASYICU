@@ -379,7 +379,7 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError):
         return _error("invalid_discovery_spec", "The discovery spec must bind registered concepts to a supported method.")
-    if review._active.get():
+    if review.active.get():
         if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
             return gated
     with _workspace_lock(ctx.workspace):

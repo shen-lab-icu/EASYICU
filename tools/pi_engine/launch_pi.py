@@ -16,7 +16,8 @@ from typing import Any
 from deliverables_bridge import bridge_deliverables, scan_deliverables_smalln, write_run_receipt
 from easyicu.pi_engine import sandbox as pi_sandbox
 from easyicu.pi_engine.contracts import EngineConfig
-from gateway_pi import DEFAULT_MODEL, PiGateway
+from easyicu.pi_engine.review_checkpoint import REFUSED, load as review_state, operator
+from gateway_pi import DEFAULT_MODEL, PiGateway, strict_json
 from sandbox_pi import REPO_ROOT, TOOLS_DIR, agent_command, compute_leak_probe, import_s2432, leak_probe, node_binary, pi_node_modules, private_root, stop_started, target_paths
 from stage_pi import stage_pi_run, stage_synthetic_run
 import hashlib
@@ -282,7 +283,10 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                         receipt[key] = rt_data[key]
             if rt_stop:
                 receipt["stop_reason"] = rt_stop
-            if wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld"):
+            review = review_state(root / "private")
+            if review["pending"]:
+                receipt["status"] = "paused"
+            elif review["export"] and (wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld")):
                 receipt.update(withheld=wh, next_action=b["next_action"])
             write_run_receipt(root, receipt)
             meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
@@ -296,6 +300,16 @@ def main() -> None:
     for name, kw in (("qid", {"nargs": "?", "default": None}), ("run_dir", {"type": Path}), ("--qid", {"dest": "qid_opt", "default": None}), ("--arm", {"default": "pi"}), ("--cpus", {"default": None}), ("--seed", {"type": int, "default": int(os.environ.get("PI_ENGINE_SEED", "1"))}), ("--model", {"default": os.environ.get("PI_ENGINE_MODEL", DEFAULT_MODEL)}), ("--stub", {"action": "store_true"}), ("--synthetic", {"action": "store_true"}), ("--config-json", {"default": None}), ("--skip-collect", {"action": "store_true"})):
         p.add_argument(name, **kw)
     args = p.parse_args()
+    if args.qid == "review":
+        import sys
+
+        text = "" if sys.stdin.isatty() else sys.stdin.read(262145)
+        try:
+            result = operator(args.run_dir / "private", (strict_json(text) or {}) if text else None)
+        except (ValueError, RecursionError):
+            result = {"code": REFUSED}
+        print(json.dumps(result))
+        return
     if not (qid := args.qid_opt or args.qid):
         p.error("qid is required")
     os.umask(0o077)

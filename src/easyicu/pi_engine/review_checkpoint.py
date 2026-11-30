@@ -1,10 +1,10 @@
-"""Host-owned pause and resume for native PI research calls."""
+"""Private authority for clinician approval of native research calls."""
 
 import json
-import math
-import time
 from contextvars import ContextVar
 from dataclasses import replace
+from math import lcm
+from time import time
 from uuid import uuid4
 
 from easyicu.research_agent.authority.filesystem import (
@@ -13,143 +13,174 @@ from easyicu.research_agent.authority.filesystem import (
 )
 from easyicu.research_agent.canonical_json import canonical_sha256
 
-from .contracts import ToolResult
+from .contracts import EngineConfig, ToolContext, ToolResult
 from .guard import guard_output
 
-REQUIRED = "pi_review_required"
-REFUSED = "pi_review_refused"
-OUTPUTS = ("ZIP", "figures", "tables", "manuscript")
-_STATE = "clinical_review.json"
-_LIMIT = 262144
-_active = ContextVar("clinical_review", default=False)
+REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
+OUTPUTS = ["ZIP", "figures", "tables", "manuscript"]
+STATE = "clinical_review.json"
+active = ContextVar("clinical_review", default=None)
 
 
 def refusal(code=REFUSED):
-    return ToolResult(status="error", error_code=code, summary="Clinician review is required.")
+    return ToolResult(
+        status="error", error_code=code, summary="Clinician review is required."
+    )
 
 
 def load(folder):
-    with AnchoredDirectory.open(folder) as directory:
-        if directory.is_absent(_STATE):
-            return {}
-        with directory.open_regular(_STATE) as handle:
-            state = json.loads(handle.read(_LIMIT + 1))
-    if not isinstance(state, dict) or set(state) != {"scope", "cohort", "export"}:
-        raise ValueError(REFUSED)
-    for item in (state["cohort"], state["export"]):
-        if item is not None and (
-            item["phase"] not in {"pending", "approved", "done"}
-            or item["digest"] != canonical_sha256(item["proposal"])
-        ):
-            raise ValueError(REFUSED)
-    return state
+    from .tools_results import _open_artifact
+
+    try:
+        with _open_artifact(folder, STATE) as handle:
+            return json.loads(handle.read(262145))
+    except FileNotFoundError:
+        return {"pending": None, "cohort": None, "export": None}
 
 
-def _save(folder, state):
-    raw = json.dumps(state, allow_nan=False).encode()
-    if len(raw) > _LIMIT:
-        raise ValueError(REFUSED)
-    with AnchoredDirectory.open(folder) as directory:
-        directory.replace_bytes(_STATE, raw)
-
-
-def _state(ctx):
-    scope = canonical_sha256([ctx.session_id, ctx.run_id, dict(ctx.source), ctx.config.model_dump(mode="json")])
-    state = load(ctx.private_dir) or {"scope": scope, "cohort": None, "export": None}
-    if state["scope"] != scope:
-        raise ValueError(REFUSED)
-    return state
-
-
-def pending(state):
-    return next(((kind, state[kind]) for kind in ("cohort", "export")
-                 if state.get(kind) and state[kind]["phase"] != "done"), (None, None))
-
-
-def offer(ctx, kind, tool, arguments, binding, display):
-    if not _active.get():
+def offer(ctx, kind, tool, args, binding, display):
+    state, approved = active.get()
+    call = [tool, args, canonical_sha256(binding)]
+    if approved and approved["call"] == call:
         return None
-    state = _state(ctx)
-    if kind == "export" and (state["cohort"] or {}).get("phase") != "done":
-        return refusal()
-    current = state[kind]
-    candidate = {"tool": tool, "arguments": arguments, "binding": canonical_sha256(binding)}
-    if current and current["expires"] > time.time() and current["phase"] in {"approved", "done"}:
-        if all(current["proposal"][key] == value for key, value in candidate.items()):
-            return None
-    config = ctx.config.model_copy(update={"round_to": math.lcm(10, ctx.config.round_to)})
-    screened, status = guard_output({"data": display}, replace(ctx, config=config))
+    config = ctx.config.model_copy(update={"round_to": lcm(10, ctx.config.round_to)})
+    guarded, status = guard_output({"data": display}, replace(ctx, config=config))
     if status == "blocked":
         return refusal()
-    proposal = candidate | {"revision": uuid4().hex, "display": screened["data"]}
-    state[kind] = {"proposal": proposal, "digest": canonical_sha256(proposal),
-                   "phase": "pending", "expires": time.time() + 86400}
-    if kind == "cohort":
-        state["export"] = None
-    _save(ctx.private_dir, state)
+    state["pending"] = {
+        "kind": kind,
+        "call": call,
+        "display": guarded["data"],
+        "context": _scope(ctx),
+        "expires": int(time()) + 86400,
+        "revision": uuid4().hex,
+    }
     return refusal(REQUIRED)
 
 
-def _run(ctx, dispatch, tool, arguments):
-    token = _active.set(True)
-    try:
-        return dispatch(tool, arguments, ctx)
-    finally:
-        _active.reset(token)
+def _scope(ctx):
+    return [
+        ctx.session_id,
+        ctx.run_id,
+        dict(ctx.source),
+        ctx.config.model_dump(mode="json"),
+        str(ctx.workspace),
+        str(ctx.private_dir),
+    ]
 
 
-def transact(ctx, dispatch, tool=None, arguments=None, *, decision=None):
+def transact(ctx, dispatch, tool=None, args=None, *, decision=None):
     from .tools_results import _workspace_lock
 
-    if ctx.private_dir is None:
-        return dispatch(tool, arguments, ctx) if decision is None else refusal().model_dump()
+    if ctx.private_dir is None and decision is None:
+        return dispatch(tool, args, ctx)
     try:
-        with _workspace_lock(ctx.private_dir):
-            state = _state(ctx)
-            kind, item = pending(state)
-            if decision is None:
-                if item:
-                    return dict(refusal(REQUIRED).model_dump(), guard="passed")
-                return _run(ctx, dispatch, tool, arguments)
-            if not item or not isinstance(decision, dict) or decision.get("digest") != item["digest"] or item["expires"] <= time.time():
-                raise ValueError(REFUSED)
-            proposal = item["proposal"]
-            action = decision.get("action")
-            args = proposal["arguments"]
-            if action == "confirm" and decision.keys() == {"action", "digest"}:
-                item["phase"] = "approved"
-                _save(ctx.private_dir, state)
-            elif action == "edit" and decision.keys() == {"action", "digest", "changes"} and item["phase"] == "pending":
-                changes = decision["changes"]
-                if not isinstance(changes, dict) or not changes or (kind == "cohort" and changes.keys() != {"population"}):
-                    raise ValueError(REFUSED)
-                args = args | changes
-                if args == proposal["arguments"]:
-                    raise ValueError(REFUSED)
-            else:
-                raise ValueError(REFUSED)
-            result = _run(ctx, dispatch, proposal["tool"], args)
-            state = _state(ctx)
-            if result["status"] == "ok" and state[kind]["digest"] == item["digest"]:
-                state[kind]["phase"] = "done"
-                _save(ctx.private_dir, state)
-            elif state[kind]["digest"] == item["digest"]:
-                item["phase"] = "pending"
-                _save(ctx.private_dir, state)
-            elif action == "confirm":
+        with (
+            _workspace_lock(ctx.private_dir),
+            AnchoredDirectory.open(ctx.private_dir) as directory,
+        ):
+            state = load(ctx.private_dir)
+            item = state["pending"]
+            approved = None
+            if decision is not None:
+                if (
+                    not isinstance(decision, dict)
+                    or not item
+                    or item["context"] != _scope(ctx)
+                    or item["expires"] <= time()
+                    or decision.get("digest") != canonical_sha256(item)
+                ):
+                    raise ValueError
+                tool, args, _ = item["call"]
+                match decision:
+                    case {"action": "confirm", "digest": _} if len(decision) == 2:
+                        approved = item
+                    case {
+                        "action": "edit",
+                        "digest": _,
+                        "changes": dict() as edits,
+                    } if len(decision) == 3:
+                        if (
+                            not edits
+                            or (
+                                item["kind"] == "cohort"
+                                and edits.keys() != {"population"}
+                            )
+                            or args | edits == args
+                        ):
+                            raise ValueError
+                        args = args | edits
+                    case _:
+                        raise ValueError
+            elif item or (tool == "pe_export_package" and not state["cohort"]):
+                return dict(
+                    refusal(REQUIRED if item else REFUSED).model_dump(), guard="passed"
+                )
+            token = active.set((state, approved))
+            try:
+                result = dispatch(tool, args, ctx)
+            finally:
+                active.reset(token)
+            if approved and state["pending"] is item and result["status"] == "ok":
+                state[item["kind"]] = item
+                state["pending"] = None
+            if (
+                state["pending"] is not item
+                and (state["pending"] or {}).get("kind") == "cohort"
+            ):
+                state.update(cohort=None, export=None)
+            if item or state["pending"]:
+                raw = json.dumps(state, allow_nan=False).encode()
+                if len(raw) > 262144:
+                    raise ValueError
+                directory.replace_bytes(STATE, raw)
+            if approved and state["pending"] is not None:
                 return dict(refusal().model_dump(), guard="blocked")
             return result
-    except (AuthorityFilesystemError, OSError, ValueError, KeyError, TypeError, RecursionError):
+    except (
+        AuthorityFilesystemError,
+        OSError,
+        ValueError,
+        KeyError,
+        TypeError,
+        RecursionError,
+    ):
         return dict(refusal().model_dump(), guard="blocked")
 
 
-def cohort_display(definitions, exact):
-    # Suppress every differing denominator when a small exclusion could be
-    # recovered by subtracting any pair of displayed flow rows.
-    counts = ("n_before", "n_excluded", "n_remaining")
-    return {"definition": definitions, "flow": {
-        "columns": ["step", *counts],
-        "rows": [[row["step"], *(row[key] for key in counts)] for row in exact],
-    }, "outputs": list(OUTPUTS)}
+def card(folder):
+    item = load(folder)["pending"]
+    return (
+        item["display"] | {"digest": canonical_sha256(item), "kind": item["kind"]}
+        if item
+        else None
+    )
 
 
+def operator(folder, decision=None):
+    """Read a guarded card or resume its exact call from the host filesystem."""
+    from pathlib import Path
+    from .receipts import dispatch_unpaused
+
+    try:
+        folder = Path(folder).absolute()
+        if decision is None:
+            return card(folder)
+        session, run, source, config, work, _ = load(folder)["pending"]["context"]
+        work = Path(work)
+        ctx = ToolContext(
+            session,
+            run,
+            work,
+            source,
+            EngineConfig.model_validate(config),
+            work / "guard_log.jsonl",
+            private_dir=folder,
+        )
+        return {
+            "code": transact(ctx, dispatch_unpaused, decision=decision).get(
+                "error_code"
+            )
+        }
+    except (AuthorityFilesystemError, OSError, ValueError, KeyError, TypeError):
+        return {"code": REFUSED}
