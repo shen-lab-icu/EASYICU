@@ -18,6 +18,9 @@
 .gpi-connect-close:hover,.gpi-connect-close:focus-visible{border-color:var(--provider-line);background:var(--provider-accent-soft);color:var(--provider-ink);outline:0}
 .gpi-connect-close:disabled{opacity:.45;cursor:default}
 .gpi-connect-dialog>.gpi-error.inline{margin:0 24px 14px}
+.gpi-first-run-content{display:grid;gap:12px}
+.gpi-first-run-content .btn{justify-self:start;text-align:start;white-space:normal}
+.gpi-first-run-content p{margin:0}
 .gpi-connect-dialog .gpi-link{color:#55564f;text-decoration:none}
 .gpi-connect-dialog .gpi-link:hover,.gpi-connect-dialog .gpi-link:focus-visible{background:var(--provider-accent-soft);color:var(--provider-ink);outline:0}
 .gpi-provider-shell>.gpi-setup-actions.gpi-setup-actions-later{flex-direction:column;align-items:stretch;gap:6px}

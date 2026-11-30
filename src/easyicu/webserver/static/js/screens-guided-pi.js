@@ -64,7 +64,7 @@
   function restoreConfiguredResearchProvider() {
     const runtime = state.runtime || {};
     const config = runtime.configuration || {}, hosted = MODULES.optional('hosted');
-    // A hosted instance has only the administrator's API connection.
+    if (state.connectPrompt?.provider === 'codex' && !hosted?.active()) return;
     if ((hosted && hosted.active()) || (
       config.connection_verified === true
       && config.credential_present === true
@@ -83,7 +83,7 @@
   }
   function connectionReady() {
     return state.researchProvider === 'codex'
-      ? connectionConfigured() && shellReady()
+      ? connectionConfigured() && shellReady() && state.codexProbeFailedModel !== state.researchModel
       : apiResearchReady();
   }
   function projectId() { return String((state.project && state.project.id) || '').trim(); }
@@ -207,8 +207,13 @@
   } = PROVIDER_CONTROL;
   // 遇到问题: a reference the administrator can look up (ids only).
   const HELP = MODULES.require('help').create({ tr, esc, context: () => ({ projectId: projectId(), sessionId: state.session && state.session.session_id, runId: state.latestRun && state.latestRun.run_id, jobId: state.childJobId || state.jobId }) });
+  const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
+  const FIRST_RUN = MODULES.optional('firstRun')?.create({
+    state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
+    projectId, isStaticPreview, ask: () => CONNECT.ask('manual'),
+  });
   const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
-    body: () => MODULES.require('provider').renderConnectionBody(setupOptions()) });
+    wizard: FIRST_RUN, body: connectionBody });
   const RUN_OUTCOME = MODULES.require('runOutcome').create({
     tr, esc, iconHtml, resourceButton, api, projectId, host: () => state.host, session: () => state.session,
     canPreview: () => Boolean(state.session) && !state.busy && !state.childJobId && !sessionIsStale(),
@@ -602,10 +607,10 @@
     const previousConnectionTop = previousConnection ? previousConnection.scrollTop : null;
     if (!state.demoMode) RUN_FILES.sync();
     const restoring = !state.session && (state.loading || state.projectLoading || state.projectDiscoveryLoading);
+    const wizard = state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
-      && (CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
-    // The first screen before any project is the same composer-first page.
+      && (wizard || CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
     const emptySessionFocused = !restoring && !setupFocused && state.shell !== 'legacy'
       && !state.demoMode && (!projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
       && !state.taskDraft
@@ -626,13 +631,13 @@
       });
     }
     state.host.hidden = false;
-    const markup = restoring
+    const markup = wizard || ((restoring
       ? restoringPanel()
       : state.shell === 'legacy'
       ? statusBanner()
       : (state.demoMode ? demoPanel() : (state.projectIssue === 'pi_project_study_context_missing'
         ? activatePanel()
-        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel())))))) + (setupFocused ? '' : CONNECT.dialogHtml());
+        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel()))))))) + (setupFocused ? '' : CONNECT.dialogHtml()));
     // A menu the researcher has open (layout, more, composer) survives the
     // repaint that every progress event of a running job triggers.
     const menus = window.EU_POPOVER_MENUS;
@@ -704,11 +709,12 @@
         try { await prepareProject(); }
         catch (error) { state.error = errorText(error); }
       }
-      if (!connectionReady() && !state.connectionDeferred) state.showSetup = true;
+      if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;
     } catch (error) {
       state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
       state.error = errorText(error);
     } finally {
+      if (state.host) await FIRST_RUN?.open(state.host);
       state.loading = false;
       state.projectLoading = false;
       render();
@@ -1119,6 +1125,7 @@
     if (!queued || Date.now() - queued.at > FIRST_QUESTION_MS || projectId() !== expectedId) return;
     await startEntry({ pendingQuestion: queued.text });
     if (projectId() !== expectedId || !state.session) return;
+    state.firstQuestionDraft = null;
     state.draft = queued.text;
     render();
     await sendMessage();
@@ -1742,10 +1749,9 @@
     if (!host) return Promise.resolve();
     if (state.host === host) return state.startupPromise || Promise.resolve();
     closeSource(); closeChildSource(); state.host = host; state.conv = host.closest('.gd-conv'); state.shell = 'pi';
-    // Restore the project/session first. That path resets the composer draft;
-    // seeding before it completed made Open from Skill Hub silently disappear.
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
+    FIRST_RUN?.bind(host);
     // Plans to review and finished runs, marked on their rows (owner: attention).
     const attention = MODULES.optional('attention');
     if (attention) attention.bind({
@@ -1757,7 +1763,6 @@
       : Promise.resolve(null);
     // Capabilities first: the status read needs to know a hosted instance.
     state.startupPromise = capabilitiesReady.then(() => loadStatus()).then(async () => {
-      if (state.host) render(true);
       // Get Started's workflow demo asks once for the read-only replay (screens-help.js).
       let helpDemo = false;
       try {
@@ -1802,6 +1807,12 @@
     startEntry,
     bindProject,
     queueFirstQuestion,
+    requireModel: resume => CONNECT.ask('send_message', resume),
+    openModelConnection: provider => {
+      if (provider === 'codex') state.researchProvider = provider;
+      CONNECT.ask('manual', null, true);
+      state.connectPrompt.provider = provider;
+    },
     isActive,
     rebind,
     notifyExtractionHandoff,

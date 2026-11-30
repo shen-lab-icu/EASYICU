@@ -379,3 +379,4 @@
 .set-personal-foot{display:flex;align-items:center;gap:12px;color:var(--ink-3);font-size:12px}
 .set-personal-foot button{margin-left:auto}
 .set-personal-foot .is-over,.set-personal-error{color:var(--danger,#b42318)}
+.settings-page :is([data-settings-model-relogin], [data-settings-model-logout])[hidden] { display: none }

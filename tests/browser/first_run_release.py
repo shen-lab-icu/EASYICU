@@ -1,0 +1,224 @@
+"""Exercise the shipped first-run UI against local web and desktop-token servers."""
+
+import sys
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+TEST_KEY = "synthetic-model-credential"
+MIMIC = "mimic_iv_demo_v2_2"
+EICU = "eicu_demo_v2_0_1"
+
+
+def exercise(browser, base, language, out, token=""):
+    context = browser.new_context(viewport={"width": 1280, "height": 920})
+    context.add_init_script(f"localStorage.setItem('easyicu_lang', '{language}')")
+    context.add_init_script("""window.projectBeforeConnect = false;
+      new MutationObserver(() => {
+        if (!document.querySelector('[data-first-run-step]') &&
+          document.querySelector('.gpi-first-question, .gpi-panel:not(.gpi-restoring)')) {
+          window.projectBeforeConnect = true;
+        }
+      }).observe(document, {childList:true, subtree:true});""")
+    context.route("**/*", lambda r: r.fallback() if r.request.url.startswith(base + "/") else r.abort())
+    page = context.new_page()
+    page.set_default_timeout(15000)
+    failures = []
+    page.on("pageerror", lambda error: failures.append(str(error)))
+    page.on("console", lambda message: failures.append("credential in console") if TEST_KEY in message.text else None)
+    checked_responses = []
+
+    def inspect_response(request):
+        if "/api/copilot/pi/provider-config" in request.url:
+            body = request.response().text()
+            checked_responses.append(TEST_KEY not in body)
+
+    context.on("requestfinished", inspect_response)
+    state = {"api": False, "account": False, "registered": [], "polls": 0, "jobs": [], "calls": []}
+
+    def runtime():
+        ready = state["api"] or state["account"]
+        return {"status": "ready" if state["api"] else "setup_required", "shell_ready": ready,
+                "configuration": {"credential_present": True, "connection_verified": True, "provider": "deepseek",
+                                  "model": "deepseek-chat", "api_transport": "openai-completions",
+                                  "base_url": "https://api.deepseek.com/v1"} if state["api"] else {}}
+
+    def auth():
+        return {"authentication_verified": state["account"], "model_selection": {"model": "synthetic-codex"}}
+
+    def route(endpoint, callback):
+        context.route(base + "/api/" + endpoint, callback)
+
+    route("copilot/pi/status", lambda r: r.fulfill(json={"runtime": runtime()}))
+    route("copilot/pi/research-provider/codex/status", lambda r: r.fulfill(json={"auth": auth()}))
+    route("copilot/pi/research-provider/codex/login",
+          lambda r: r.fulfill(status=400, json={"detail": {"error": "codex_auth_login_failed"}}))
+
+    def logout(r):
+        state["account"] = False
+        state["calls"].append("logout")
+        r.fulfill(json={"auth": auth()})
+
+    route("copilot/pi/research-provider/codex/logout", logout)
+
+    def configure(r):
+        sent = r.request.post_data_json
+        assert sent["api_key"] == TEST_KEY
+        assert (sent["provider"], sent["base_url"], sent["model"]) == (
+            "deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+        state["api"] = True
+        r.fulfill(json={"runtime": runtime()})
+
+    route("copilot/pi/provider-config", configure)
+    route("workspaces/registry", lambda r: r.fulfill(json={"sources": [
+        {"ok": True, "path": f"/synthetic/{source}", "label": label}
+        for source, label in ((MIMIC, "MIMIC-IV demo"), (EICU, "eICU demo")) if source in state["registered"]
+    ]}))
+    route("demo-sources", lambda r: r.fulfill(json={"sources": [
+        {"id": source, "status": {"data_dir_confirmed": True}} for source in (MIMIC, EICU)]}))
+
+    def submit(r):
+        if len(state["jobs"]) < 2:
+            assert not state["api"] and not state["account"]
+        state["jobs"].append(r.request.post_data_json["source_id"])
+        state["polls"] = 0
+        r.fulfill(json={"job_id": "synthetic-demo-job"})
+
+    def poll(r):
+        state["polls"] += 1
+        if state["polls"] == 1:
+            r.fulfill(json={"status": "running", "events": [{"phase": "download"}]})
+        else:
+            state["registered"].append(state["jobs"][-1])
+            r.fulfill(json={"status": "done", "result": {"registered_source": {"ok": True}}})
+
+    route("jobs/demo-source-prepare", submit)
+    route("jobs/synthetic-demo-job", poll)
+    page.on("dialog", lambda dialog: dialog.dismiss())
+    page.goto(base + ("/?desktop_token=" + token if token else "/"))
+    first = page.locator("[data-gpi-first-question]")
+    cards = page.locator("[data-gpi-starter-example]")
+
+    def step(n):
+        return page.locator(f'[data-first-run-step="{n}"]')
+
+    def button(action):
+        return page.locator(f'[data-first-run="{action}"]')
+
+    expect(step(1)).to_be_visible()
+    expect(first).to_have_count(0)
+    assert not page.evaluate("window.projectBeforeConnect")
+    assert "desktop_token" not in page.url
+    expect(cards).to_have_count(8)
+    expect(cards.nth(0)).to_contain_text("MIMIC-IV demo")
+    expect(cards.nth(1)).to_contain_text("eICU demo")
+    expect(cards.nth(2)).to_contain_text("需要自己的数据库" if language == "zh" else "Needs your own database")
+    expect(page.locator("[data-gpi-starter-browse]")).to_be_visible()
+    page.locator("[data-gpi-codex-login]").click()
+    expect(step(1).locator(".gpi-error")).to_be_visible()
+    expect(cards).to_have_count(8)
+    prompt = cards.nth(0).get_attribute("data-gpi-starter-compose")
+    cards.nth(0).click()
+    expect(page.locator("[data-first-run-question]")).to_have_value(prompt)
+    expect(step(1)).to_be_visible()
+    button("skip-model").click()
+    expect(step(2)).to_be_visible()
+    toggle = step(2).locator("[data-lang-toggle]")
+    title = step(2).locator("#gpi-first-run-title")
+    toggle.click()
+    expect(title).to_contain_text("Choose data" if language == "zh" else "选择数据")
+    toggle.click()
+    expect(title).to_contain_text("选择数据" if language == "zh" else "Choose data")
+    expect(first).to_have_count(0)
+    step(2).locator("summary").click()
+    button(MIMIC).click()
+    expect(step(2).get_by_role("status")).to_contain_text("正在下载" if language == "zh" else "Downloading")
+    page.screenshot(path=str(out / f"wizard-{language}-step2.png"))
+    expect(step(3)).to_be_visible()
+    expect(first).to_have_count(0)
+    assert not page.evaluate("window.projectBeforeConnect")
+    page.screenshot(path=str(out / f"wizard-{language}-step3.png"))
+    button("skip").click()
+    expect(first).to_have_value(prompt)
+    expect(cards).to_have_count(8)
+    cards.nth(1).click()
+    expect(page.locator("#gpi-connect-title")).to_be_visible()
+    expect(first).to_have_value(cards.nth(1).get_attribute("data-gpi-starter-compose"))
+    page.locator("[data-gpi-connect-dismiss]").first.click()
+    page.goto(base + "/#extraction")
+    widget = page.locator("[data-official-demo-widget]")
+    registered = page.locator("[data-ex-registered]")
+    expect(registered.filter(has_text="MIMIC-IV demo")).to_be_visible()
+    eicu_row = registered.filter(has_text="eICU demo")
+    expect(eicu_row).to_have_count(0)
+    navigations = []
+    page.once("framenavigated", lambda frame: navigations.append(frame.url))
+    widget.locator("summary").click()
+    widget.locator(f'[data-official-demo="{EICU}"]').click()
+    expect(widget.get_by_role("status")).to_contain_text("已验证并登记" if language == "zh" else "validated and registered")
+    expect(eicu_row).to_be_visible()
+    assert not navigations
+    assert state["jobs"] == [MIMIC, EICU]
+    state["registered"].clear()
+    page.goto(base + "/#guided")
+    page.reload()
+    expect(step(1)).to_be_visible()
+    page.locator('[data-gpi-research-provider="api"]').click()
+    form = page.locator("[data-gpi-provider-form]")
+    expect(form.locator("[data-gpi-provider-preset]")).to_have_value("deepseek")
+    expect(form.locator("[name=base_url]")).to_have_value("https://api.deepseek.com/v1")
+    expect(form.locator("[name=model]")).to_have_value("deepseek-chat")
+    assert form.locator("optgroup:last-child option").evaluate_all("(options) => options.map(o => o.value)") == [
+        "ollama", "lmstudio", "cliproxyapi"]
+    key = form.locator("[name=api_key]")
+    expect(key).to_have_attribute("type", "password")
+    page.screenshot(path=str(out / f"wizard-{language}-step1.png"))
+    key.fill(TEST_KEY)
+    form.locator('[type="submit"]').click()
+    expect(key).to_have_value("")
+    button("model").click()
+    expect(step(2)).to_be_visible()
+    step(2).locator("summary").click()
+    button(MIMIC).click()
+    expect(step(3)).to_be_visible()
+    expect(first).to_have_count(0)
+    button("skip").click()
+    expect(first).to_be_visible()
+    assert page.evaluate("window.EU_SETTINGS.first_run_completed") is True
+    page.reload()
+    expect(first).to_be_visible()
+    expect(cards).to_have_count(8)
+    page.goto(base + "/#settings")
+    page.locator('[data-settings-jump="set-model"]').click()
+    expect(page.locator("#set-model")).to_be_visible()
+    expect(page.locator("[data-settings-model-status]")).to_contain_text("deepseek-chat")
+    expect(page.locator("[data-settings-model-key]")).to_contain_text("••••••••")
+    state.update(api=False, account=True)
+    page.reload()
+    expect(page.locator("[data-settings-model-status]")).to_contain_text("synthetic-codex")
+    page.locator("[data-settings-model-logout]").click()
+    expect(page.locator("[data-settings-model-logout]")).to_be_hidden()
+    state.update(account=True, api=True)
+    page.reload()
+    page.locator("[data-settings-model-relogin]").click()
+    expect(page.locator("[data-gpi-codex-login]")).to_be_visible()
+    assert state["calls"] == ["logout", "logout"]
+    page.goto(base + "/#tutorial")
+    setup = page.locator(".guide-step").first.inner_text()
+    word_order = ("ChatGPT", "API", "DeepSeek")
+    assert [setup.index(word) for word in word_order] == sorted(setup.index(word) for word in word_order)
+    expect(page.locator(".guide-step").nth(1)).to_contain_text("下载官方演示数据" if language == "zh" else "Download official demo data")
+    assert not failures, failures
+    assert checked_responses and all(checked_responses)
+    context.close()
+    print(f"PASS {language} {'desktop-token' if token else 'web'} setup, step 2 language toggle, cards, "
+          "Data demo registry refresh without reload, settings, help, key masking")
+
+
+if __name__ == "__main__":
+    web, desktop, token, screenshots = sys.argv[1:]
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(args=["--disable-dev-shm-usage"], timeout=45000)
+        exercise(browser, web, "en", Path(screenshots))
+        exercise(browser, desktop, "zh", Path(screenshots), token)
+        browser.close()

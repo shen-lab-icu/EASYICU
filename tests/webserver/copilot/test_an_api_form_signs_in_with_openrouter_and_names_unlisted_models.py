@@ -215,5 +215,5 @@ def test_an_unlisted_model_is_named_by_the_researcher_and_saved_with_its_key() -
     }
     assert out["editedAddress"]["api_key"] == "sk-typed-for-gateway"
     assert "credential_source" not in out["editedAddress"]
-    assert out["groups"] == ["国内服务", "国际服务", "机构云", "本机", "代理与网关"]
+    assert out["groups"] == ["国内服务", "国际服务", "机构云", "兼容服务", "本机"]
     assert out["firstOptions"] == ["deepseek", "qwen", "zhipu", "moonshot", "doubao", "siliconflow", "minimax"]

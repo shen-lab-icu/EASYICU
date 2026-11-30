@@ -120,11 +120,12 @@
           <p>${tr('Write your clinical question. EasyICU creates a project for it, which keeps the study setup, runs, evidence and conversations.', '写下你的临床问题。EasyICU 会为它新建一个项目，研究配置、运行、证据和对话都保存在项目里。')}</p>
         </header>
         <div class="gpi-compose gpi-entry-compose"><div class="gpi-compose-card">
-          <textarea data-gpi-first-question rows="2" maxlength="12000" aria-label="${tr('Research question', '研究问题')}" placeholder="${tr('What ICU research question do you want to study?', '你想研究什么 ICU 科学问题？')}">${esc(pendingQuestion())}</textarea>
+          <textarea data-gpi-first-question rows="2" maxlength="12000" aria-label="${tr('Research question', '研究问题')}" placeholder="${tr('What ICU research question do you want to study?', '你想研究什么 ICU 科学问题？')}">${esc(state.firstQuestionDraft ?? pendingQuestion())}</textarea>
           <div class="gpi-actions"><div class="gpi-action-leading"></div><div class="gpi-action-trailing">
             <button class="btn primary" type="button" data-project-from-question aria-label="${tr('Send', '发送')}" title="${tr('Send', '发送')}">${iconHtml('arrow', 15)}</button>
           </div></div>
         </div></div>
+        ${STARTERS?.homeGallery?.(tr) || ''}
         <div class="gpi-secondary-actions"><button class="gpi-link" type="button" data-gpi-demo>${iconHtml('play', 14)} ${tr('Demo: from question to result', '演示：从提问到结果')}</button></div>
       </section>`;
     }

@@ -85,6 +85,54 @@
   function extensionUi() { return window.EU_SETTINGS_EXTENSIONS || {}; }
   function personalSection() { return window.EU_SETTINGS_PERSONALIZATION ? window.EU_SETTINGS_PERSONALIZATION.section() : ''; }
   function piEngineSection() { return window.EU_SETTINGS_PI_ENGINE ? window.EU_SETTINGS_PI_ENGINE.section() : ''; }
+  function modelConnectionSection() {
+    const text = window.EU_FIRST_RUN_TEXT;
+    if (!text) return '';
+    return `<div class="sec-stack" id="set-model"><h2>${text('modelSection')}</h2></div>
+      <div class="card pad">${row(text('status'), '<span data-settings-model-status role="status">' + text('checking') + '</span>',
+        hostedInstance() ? '' : `<button class="btn sm" type="button" data-settings-model-change>${text('change')}</button>
+        <button class="btn sm" type="button" data-settings-model-relogin hidden>${text('relogin')}</button>
+        <button class="btn sm" type="button" data-settings-model-logout hidden>${text('logout')}</button>`)}
+      ${hostedInstance() ? '' : `<div data-settings-model-key hidden>${text('apiKey')} · <span aria-label="${text('keySaved')}">••••••••</span></div>`}</div>`;
+  }
+  async function readModelConnection(root) {
+    const status = root.querySelector('[data-settings-model-status]');
+    if (!status) return;
+    const text = window.EU_FIRST_RUN_TEXT, api = window.EU_API;
+    const change = root.querySelector('[data-settings-model-change]');
+    const relogin = root.querySelector('[data-settings-model-relogin]');
+    const logout = root.querySelector('[data-settings-model-logout]');
+    const key = root.querySelector('[data-settings-model-key]');
+    const open = provider => {
+      window.EasyICU.guidedPi.optional('shell')?.openModelConnection(provider);
+      window.location.hash = '#guided';
+    };
+    if (change) change.onclick = () => open();
+    for (const control of [relogin, logout].filter(Boolean)) {
+      control.onclick = async () => {
+        relogin.disabled = logout.disabled = true;
+        try {
+          await api.logoutPiCopilotCodex();
+          if (control === relogin) open('codex');
+          if (root.contains(status)) await readModelConnection(root);
+        } catch (_) { status.textContent = text('unavailable'); }
+        finally { relogin.disabled = logout.disabled = false; }
+      };
+    }
+    const hosted = hostedInstance();
+    const [service, account] = await Promise.allSettled([
+      api?.loadPiCopilotStatus?.(), hosted ? null : api?.loadPiCopilotCodexStatus?.(),
+    ]);
+    const runtime = service.value?.runtime, config = runtime?.configuration || {}, auth = account.value?.auth;
+    if (relogin) relogin.hidden = logout.hidden = auth?.authentication_verified !== true;
+    if (key) key.hidden = config.credential_present !== true;
+    const model = runtime?.status === 'ready' && config.connection_verified !== false
+      ? [config.provider || runtime.provider, config.model || runtime.model]
+      : (runtime?.shell_ready || runtime?.status === 'ready') && auth?.authentication_verified && auth.model_selection?.model
+        ? ['Codex', auth.model_selection.model] : [];
+    status.textContent = model.length ? [text('connected'), ...model].filter(Boolean).join(' · ')
+      : runtime ? text('disconnected') : text('unavailable');
+  }
 
   function row(t, d, ctl) {
     return `<div class="set-row"><div class="sr-main"><div class="sr-t">${t}</div><div class="sr-d">${d}</div></div><div class="sr-ctl">${ctl}</div></div>`;
@@ -592,6 +640,7 @@
         <p class="lead">${T('The administrator sets up the model and the data. Here you adjust your own display.', '模型和数据由管理员统一配置。这里只调整你自己的界面。')}</p>
       </div>
       ${settingsNotice ? `<div class="note ok mt-12" data-settings-notice><div class="ico">${icon('check', 14)}</div><div class="body"><div class="t">${T('Settings updated', '设置已更新')}</div><div class="d">${h(settingsNotice)}</div></div></div>` : ''}
+      ${modelConnectionSection()}
       ${languageSection()}
       ${accountSection()}
       ${aboutSection(true)}
@@ -611,6 +660,7 @@
         <div class="set-nav col gap-6" style="font-size:12.5px;">
           ${[
             [dual('Capabilities', '能力'), 'layers', 'set-capabilities'],
+            [T('Model', '模型'), 'agent', 'set-model'],
             [T('Workspace', '工作区'), 'folder', 'set-workspace'],
             [T('Storage locations', '存储位置'), 'folder', 'set-storage'],
             [T('Privacy', '隐私'), 'shield', 'set-privacy'],
@@ -646,6 +696,7 @@
       </div>
       ${settingsNotice ? `<div class="note ok mt-12" data-settings-notice><div class="ico">${icon('check', 14)}</div><div class="body"><div class="t">${T('Settings updated', '设置已更新')}</div><div class="d">${h(settingsNotice)}</div></div></div>` : ''}
 
+      ${modelConnectionSection()}
       ${rememberedKeysSection()}
       ${storageSection()}
 
@@ -678,6 +729,7 @@
       </div>`;
     },
     afterRender(root) {
+      void readModelConnection(root);
       const rerender = () => { if (typeof window.__euRender === 'function') window.__euRender(); };
       const setNotice = msg => { settingsNotice = msg || ''; rerender(); };
       if (!hostedInstance() && (S0().about || {}).deployment === 'desktop' && !settingsKeysLoading && Date.now() - settingsKeysReadAt > 3000 && window.EU_API?.loadRememberedProviderKeys) {

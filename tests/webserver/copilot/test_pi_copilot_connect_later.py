@@ -151,7 +151,11 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     send_text = owner.split("async function sendText(", 1)[1].split("text = String(text || '').trim();", 1)[0]
     assert "CONNECT.ask('send_message'" in send_text
     load_status = owner.split("async function loadStatus()", 1)[1].split("async function createSession()", 1)[0]
-    assert "if (!connectionReady() && !state.connectionDeferred) state.showSetup = true;" in load_status
+    # The first-run wizard owns new startup. A shell without it still has the same connection-page gate.
+    assert "if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;" in load_status
+    # Decide setup before the loading state can expose the workspace on either entry.
+    assert load_status.index("await FIRST_RUN?.open(state.host)") < load_status.index("state.loading = false;", load_status.index("} finally {"))
+    assert "const markup = wizard ||" in owner
     # The dialog sits over the workspace, never over the connection page.
     assert "(setupFocused ? '' : CONNECT.dialogHtml())" in owner
     assert "CONNECT.focusDialog(state.host)" in owner

@@ -112,8 +112,10 @@ def test_the_local_page_keeps_desktop_guidance_and_entry_points() -> None:
     assert "抽取、审阅和分析在本机运行" in body
     # Conversation first: the replay, the model, the public demo, own data.
     assert "data-help-workflow-demo" in body
-    assert "第一次打开研究对话时，选择一个模型服务" in body
-    assert "从 PhysioNet 下载官方 eICU Demo（130.6 MB）" in body
+    sign_in = body.index("先用 ChatGPT / Codex 账户登录")
+    api_key = body.index("选择「API 连接」并粘贴密钥。默认选中 DeepSeek")
+    demo = body.index("点击「下载官方演示数据」，再选 MIMIC-IV demo 或 eICU demo")
+    assert sign_in < api_key < demo
     assert 'data-help-question="在 eICU demo 中，不同 ICU 类型的患者，ICU 住院时长有什么差别？"' in body
     # The data use agreement's expectation is stated; no declaration is asked
     # (owner decision 2026-10-27).

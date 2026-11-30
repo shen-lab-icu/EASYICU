@@ -548,6 +548,33 @@ def test_conversation_registry_is_read_from_the_runtime_bundle(tmp_path: Path) -
     assert install.codex_conversation_models(tmp_path) == frozenset({"gpt-5.6-sol", "gpt-5.5"})
 
 
+def test_first_run_model_check_requires_login_and_checks_only_the_selected_model(monkeypatch):
+    client = TestClient(app)
+    prefix = "/api/copilot/pi/research-provider/codex"
+    selected = {"model": "gpt-5.6-sol"}
+    probe_calls = []
+
+    assert client.post(prefix + "/verify", json=selected).status_code == 400
+    response = client.post(prefix + "/login", json={"flow": "browser"})
+    assert response.status_code == 200
+    _FakeRuntime.logged_in = True
+    client.get(prefix + "/status")
+
+    def answer(_runtime, _cwd, model):
+        probe_calls.append(model)
+        return len(probe_calls) > 1
+
+    monkeypatch.setattr(codex_account_sessions, "_probe_account_model", answer)
+    for body in ({}, {"model": ""}, {"model": None}, {"model": "missing"}, {**selected, "prompt": "Override"}):
+        assert client.post(prefix + "/verify", json=body).status_code in {400, 422}
+    assert not probe_calls
+    failure = client.post(prefix + "/verify", json=selected)
+    assert failure.status_code == 400
+    assert failure.json()["detail"]["error"] == "codex_auth_model_probe_failed"
+    assert client.post(prefix + "/verify", json=selected).json() == {"ok": True}
+    assert probe_calls == ["gpt-5.6-sol", "gpt-5.6-sol"]
+
+
 def test_desktop_opens_the_validated_sign_in_page_in_the_system_browser(monkeypatch) -> None:
     """S3057e: the desktop webview drops window.open, so the backend opens it."""
     opened: list[str] = []
