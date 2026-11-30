@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -18,7 +19,8 @@ from easyicu.webserver.pi_copilot.provider_credentials import (
 
 
 def _ctx(tmp_path: Path) -> ToolContext:
-    ws = tmp_path / "ws"
+    root = tmp_path.resolve()
+    ws = root / "ws"
     (ws / "code").mkdir(parents=True, exist_ok=True)
     (ws / "manuscript").mkdir(parents=True, exist_ok=True)
     return ToolContext(
@@ -27,7 +29,7 @@ def _ctx(tmp_path: Path) -> ToolContext:
         ws,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
-        tmp_path / "g.jsonl",
+        root / "g.jsonl",
     )
 
 
@@ -122,47 +124,124 @@ def test_leg207_literature_source_integrity(tmp_path: Path) -> None:
     assert good["status"] == "ok" and good["data"]["findings"] == []
 
 
+def test_leg185_figure_empty_source_rejected(tmp_path: Path) -> None:
+    """LEG-185: pe_validators_figure_reconciliation rejects empty figure sources fail-closed."""
+    ctx = _ctx(tmp_path)
+    results_path = ctx.workspace / "results" / "result_tables.json"
+    results_path.parent.mkdir(parents=True, exist_ok=True)
+    nonempty = {
+        "id": "plot",
+        "title": "Group summary",
+        "columns": ["term", "estimate"],
+        "rows": [["Marker", 5.0]],
+    }
+    empty = {**nonempty, "rows": []}
+    doc = {
+        "question": "Compare groups",
+        "database": "miiv",
+        "cohort_flow": [],
+        "definitions": [],
+        "estimates": [],
+        "tables": [nonempty],
+    }
+    results_path.write_text(json.dumps(doc), "utf-8")
+
+    bad = dispatch(
+        "pe_validators_figure_reconciliation",
+        {"source": empty, "upstream_table": "plot"},
+        ctx,
+    )
+    assert bad["status"] == "ok"
+    assert {f["code"] for f in bad["data"]["findings"]} == {"figure_source_mismatch"}
+
+    clean = dispatch(
+        "pe_validators_figure_reconciliation",
+        {"source": nonempty, "upstream_table": "plot"},
+        ctx,
+    )
+    assert clean["status"] == "ok" and clean["data"]["findings"] == []
+
+    results_path.write_text(json.dumps({**doc, "tables": [empty]}), "utf-8")
+    both_empty = dispatch(
+        "pe_validators_figure_reconciliation",
+        {"source": empty, "upstream_table": "plot"},
+        ctx,
+    )
+    assert both_empty["status"] == "ok"
+    assert {f["code"] for f in both_empty["data"]["findings"]} == {
+        "figure_source_mismatch"
+    }
+
+
 def test_leg208_036_038_042_target_trial_population_compile(tmp_path: Path) -> None:
     """LEG-208, LEG-036, LEG-038, LEG-042: pe_validators_target_trial compiles population provenance/windows/events."""
     ctx = _ctx(tmp_path)
-    cohort = dict(
-        cohort_name="demo_icu",
-        database="miiv",
-        n_stays=200,
-        inclusion_criteria=["adult ICU stays", "first ICU stay"],
-        outcome_columns=["mort_28d"],
-    )
+    binary = {
+        "dtype": "int64",
+        "observed_domain": {"n_unique": 2, "is_binary": True, "levels": [0, 1]},
+    }
     rc = dict(
-        research_question="Does early lactate predict 28-day mortality?",
-        cohort=cohort,
+        research_question="Does early vasopressor in shock reduce 28-day mortality?",
+        cohort=dict(
+            cohort_name="demo_icu",
+            database="miiv",
+            n_stays=100,
+            id_columns=["stay_id"],
+            n_patients=100,
+            outcome_columns=["mort_28d"],
+        ),
+        target_outcome="mort_28d",
         variables=[
-            dict(
-                name="age",
-                dtype="float",
-                role="demographic",
-                description="0-24h from icu_admission",
-            ),
-            dict(
-                name="mort_28d", dtype="int", role="outcome", description="whole_stay"
-            ),
-            dict(name="time_to_event", dtype="float", role="time", unit="days"),
+            {"name": "stay_id", "dtype": "int64", "role": "id"},
+            {"name": "age", "dtype": "float64", "role": "demographic", "unit": "years"},
+            {"name": "los_icu", "dtype": "float64", "role": "outcome", "unit": "days"},
+            {"name": "death", "role": "outcome", **binary},
+            {"name": "mort_28d", "role": "outcome", **binary},
+            {
+                "name": "followup_days_28d",
+                "dtype": "float64",
+                "role": "outcome",
+                "unit": "days",
+            },
+            {
+                "name": "death_time",
+                "dtype": "float64",
+                "observation_semantics": {
+                    "kind": "conditional_event_time",
+                    "event_status_column": "death",
+                    "representative_column": "death_time",
+                    "time_origin": "icu_admission",
+                    "time_unit": "h",
+                },
+            },
+            {"name": "shock", "analysis_window": "icu_admission[0,6]h", **binary},
+            {
+                "name": "vaso_ind_onset_time",
+                "dtype": "float64",
+                "analysis_window": "icu_admission[0,30]h",
+            },
+            {
+                "name": "other_vaso_onset_time",
+                "dtype": "float64",
+                "analysis_window": "icu_admission[0,30]h",
+            },
         ],
     )
-    crit = dict(
+    clean_crit = dict(
         id="c1",
-        quote="include patients with mort_28d within first 24h",
+        quote="shock",
         source="question",
         role="include",
         kind="condition_present",
-        concepts_all_of=["mort_28d"],
-        window={"start_hours": 0.0, "end_hours": 24.0},
+        concepts_all_of=["shock"],
+        window={"start_hours": 0.0, "end_hours": 6.0},
     )
     trial = dict(
         treatment=dict(
             quote="early vasopressor",
             source="question",
-            concepts=["norepi"],
-            treatment_class="vasopressor",
+            concepts=["vaso_ind", "other_vaso"],
+            treatment_class="vasoactive",
         ),
         strategies=dict(
             quote="early vs defer",
@@ -171,17 +250,40 @@ def test_leg208_036_038_042_target_trial_population_compile(tmp_path: Path) -> N
             defer_label="defer",
         ),
         time_zero=dict(
-            quote="ICU admission", source="question", hours_after_icu_admission=0.0
+            quote="Six hours", source="question", hours_after_icu_admission=6.0
         ),
-        grace_period=dict(quote="6h", source="question", hours=6.0),
-        outcome=dict(quote="28d mortality", source="question", endpoint="mort_28d"),
+        grace_period=dict(quote="One day", source="question", hours=24.0),
+        outcome=dict(quote="28-day mortality", source="question", endpoint="mort_28d"),
+        indication=dict(quote="shock", source="question", criterion_ids=["c1"]),
+        confounders=[
+            {
+                "name": "age",
+                "source": "question",
+                "clinical_rationale": "Age informs risk.",
+            }
+        ],
     )
-    res = dispatch(
+
+    bad_crit = dict(clean_crit, concepts_all_of=["missing_cond"])
+    bad = dispatch(
         "pe_validators_target_trial",
-        {"context": rc, "population": {"criteria": [crit]}, "trial": trial},
+        {"context": rc, "population": {"criteria": [bad_crit]}, "trial": trial},
         ctx,
     )
-    assert res["status"] == "ok" and res["data"]["findings"]
+    assert bad["status"] == "ok"
+    assert {f["code"] for f in bad["data"]["findings"]} == {
+        "target_trial_binding_incomplete"
+    }
+    assert "analysis_plan/target_trial/population/population_inclusion_not_applied" in {
+        f["location"] for f in bad["data"]["findings"]
+    }
+
+    clean = dispatch(
+        "pe_validators_target_trial",
+        {"context": rc, "population": {"criteria": [clean_crit]}, "trial": trial},
+        ctx,
+    )
+    assert clean["status"] == "ok" and clean["data"]["findings"] == []
 
 
 def test_leg043_provider_credentials_resolution(

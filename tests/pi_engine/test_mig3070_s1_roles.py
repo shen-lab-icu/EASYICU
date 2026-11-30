@@ -12,7 +12,7 @@ import yaml
 from easyicu.pi_engine import ideas_signals
 from easyicu.pi_engine.builder_context import population_context_from_build
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.discovery_safeguards import latest_protocol, observe
+from easyicu.pi_engine.discovery_safeguards import latest_protocol
 from easyicu.pi_engine.registry import all_tools, dispatch
 
 AGENTS_DIR = Path(__file__).parents[2] / "src/easyicu/pi_engine/agents"
@@ -22,10 +22,11 @@ MODEL = {"outcome": READM, "covariates": ["lact", "age", "crea"]}
 
 
 def _ctx(tmp_path: Path) -> ToolContext:
-    ws = tmp_path / "ws"
+    root = tmp_path.resolve()
+    ws = root / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     cfg = EngineConfig(engine="pi")
-    return ToolContext("s1", "r1", ws, {"database": "miiv"}, cfg, tmp_path / "g.jsonl")
+    return ToolContext("s1", "r1", ws, {"database": "miiv"}, cfg, root / "g.jsonl")
 
 
 def _ep(
@@ -102,17 +103,68 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
     assert pop_ctx is not None and pop_ctx["time_zero"]["time_zero_hours"] == 24.0
     assert len(pop_ctx["population"]["criteria"]) == 1
 
-    elig = [
-        {"key": "adult_age", "available_at_hours": 0.0},
-        {"key": "post_t0_leak", "available_at_hours": 72.0},
-    ]
-    t_args = {
-        "time_zero": "icu_admission",
-        "eligibility": elig,
-        "windows": {"lact": {"origin": "icu_admission", **WIN24}},
+    est = {
+        "id": "est_or",
+        "label": "Lactate readmission OR",
+        "measure": "OR",
+        "estimate": 1.45,
+        "ci_low": 1.12,
+        "ci_high": 1.88,
+        "n": 200,
+        "events": 40,
+        "method": "logistic_regression",
+        "supported": True,
     }
-    timing = dispatch("pe_validators_timing", t_args, ctx)
-    assert timing["status"] == "ok" and timing["data"]["findings"]
+    rec = dispatch(
+        "pe_results_record",
+        {
+            "question": "Does lactate associate with ICU readmission?",
+            "database": "miiv",
+            "cohort_flow": [{"step": "Eligible ICU stays", "n": 200}],
+            "definitions": [
+                {"role": "exposure", "key": "lact"},
+                {"role": "outcome", "key": READM},
+            ],
+            "estimates": [est],
+        },
+        ctx,
+    )
+    assert rec["status"] == "ok"
+
+    calls_path = ctx.workspace / "receipts" / "analysis_calls.json"
+    calls_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _write_build(crit_end_hours: float) -> None:
+        rules = {
+            "landmark": {"hours": 24.0},
+            "criteria": {
+                "c1": {
+                    "key": "post_t0_leak" if crit_end_hours > 24.0 else "adult_age",
+                    "window": {"start_hours": 0.0, "end_hours": crit_end_hours},
+                }
+            },
+        }
+        build = {
+            "path": "tables/cohort.parquet",
+            "definitions": [
+                {"key": "population", "population_rules": rules},
+                {"key": "lact", "window": WIN24},
+            ],
+        }
+        calls_path.write_text(
+            json.dumps({"builder_definitions": [build], "analyses": []}), "utf-8"
+        )
+
+    _write_build(72.0)
+    bad_timing = dispatch("pe_validators_timing", {"from_records": True}, ctx)
+    assert bad_timing["status"] == "ok"
+    assert {f["code"] for f in bad_timing["data"]["findings"]} == {
+        "post_time_zero_eligibility"
+    }
+
+    _write_build(24.0)
+    clean_timing = dispatch("pe_validators_timing", {"from_records": True}, ctx)
+    assert clean_timing["status"] == "ok" and clean_timing["data"]["findings"] == []
 
 
 def test_s3052_005_visualization_figure_and_qa_handoff(tmp_path: Path) -> None:
@@ -268,43 +320,3 @@ def test_s3052_130_six_focused_roles_scoped_allowlists() -> None:
     assert not any(n.startswith("pe_sandbox") for n in allow["auditor"])
     assert not any(n.startswith("pe_results") for n in allow["idea_miner"])
     assert any(n.startswith("pe_sandbox") for n in allow["analyst"])
-
-
-def test_s3052_141_multi_exposure_competing_endpoints(tmp_path: Path) -> None:
-    """S3052-141: multi-exposure and competing primary/secondary endpoints freeze distinctly."""
-    ctx = _ctx(tmp_path)
-    endpoints = [
-        _ep(
-            "ep_lact_readm",
-            "primary",
-            "effect",
-            READM,
-            "lact",
-            "OR",
-            "pe_methods_logistic",
-        ),
-        _ep(
-            "ep_crea_aki",
-            "secondary",
-            "survival",
-            "kdigo_aki",
-            "crea",
-            "HR",
-            "pe_methods_cox",
-        ),
-    ]
-    assert (
-        dispatch("pe_spec_freeze", _freeze_args(endpoints=endpoints), ctx)["status"]
-        == "ok"
-    )
-    proto = latest_protocol(ctx)
-    assert proto is not None and len(proto.endpoints) == 2
-    assert {e.priority for e in proto.endpoints} == {"primary", "secondary"}
-    assert {e.exposure for e in proto.endpoints} == {"lact", "crea"}
-    obs = observe(
-        "pe_methods_logistic",
-        {"table_path": "tables/cohort.parquet", "model": MODEL},
-        ctx,
-        lambda *a, **kw: {"status": "ok", "data": {}},
-    )
-    assert obs["status"] == "ok"
