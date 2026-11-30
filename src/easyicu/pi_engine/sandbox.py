@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
+from contextlib import suppress
 from contextvars import ContextVar
 import selectors
 import signal
@@ -333,9 +334,12 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
 
 
 def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
+    from .repairs import workspace as repair_workspace
+
     workspace = ctx.workspace.resolve()
     files: list[str] = []
     advice, candidate, applied = (), None, False
+    completed = edited = False
     try:
         for name in _WRITABLE:
             _directory(workspace / name)
@@ -374,13 +378,16 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                     shutil.rmtree(stage)
                     stage.mkdir(mode=0o700)
                     _prepare_stage(stage)
-                    script.write_text(candidate[1], encoding="utf-8")
+                    edited = True
+                    repair_workspace.write_script(code_dir, candidate[1], workspace)
                     returncode, stdout, stderr = _capture(argv)
             except InterruptedError:
                 return _failure("sandbox_cancelled", files)
             except TimeoutError:
                 return _failure("sandbox_timeout", files)
-            except ValueError:
+            except ValueError as exc:
+                if str(exc) == "sandbox_artifact_blocked":
+                    return _failure(str(exc), files, reason="unsafe_artifact")
                 return _failure("sandbox_output_blocked", files)
             finally:
                 _ACTIVE_RUN.reset(ws_token)
@@ -392,12 +399,21 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
             except ValueError as exc:
                 return _failure("sandbox_output_rejected", files, reason=str(exc))
             data.update(notice)
-            if candidate:
-                data["repair"] = candidate[0].rule_id
-                if guard.guard_output({"status": "ok", "data": data}, ctx)[1] == "blocked":
-                    return _failure("sandbox_output_rejected", files)
             try:
                 artifacts = _artifacts(stage)
+                all_files = files + [
+                    f"{area}/{run}/{'generated/' if area == 'code' else ''}{relative.as_posix()}"
+                    for area, relative in artifacts
+                ]
+                if not guard._safe_files(all_files):
+                    dated = any(map(guard._time_val, all_files))
+                    reason = "timestamp_blocked" if dated else "unsafe_artifact"
+                    return _failure("sandbox_artifact_blocked", files, reason=reason)
+                if candidate:
+                    data["repair"] = candidate[0].rule_id
+                    probe = {"status": "ok", "data": data, "files": all_files}
+                    if guard.guard_output(probe, ctx)[1] == "blocked":
+                        return _failure("sandbox_output_rejected", files)
                 files += list(_publish(stage, workspace, run, artifacts, ctx.config.min_cell))
             except SandboxPublishBlockedError as exc:
                 return _failure(
@@ -410,10 +426,14 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                 return _failure(
                     "sandbox_artifact_blocked", files, reason="unsafe_artifact"
                 )
+        summary = "Sandbox computation completed."
+        result = ToolResult(status="ok", summary=summary, data=data, files=files)
+        completed = True
         applied = candidate is not None
     except (OSError, ValueError, TypeError, KeyError):
-        return _failure("sandbox_unavailable", files)
+        return _failure("sandbox_unavailable", files[:1])
     finally:
+        cleanup_error = None
         if advice or candidate:
             attempts = [Attempt.record(rule, params.code, params.code, "ADVISORY") for rule in advice]
             if candidate:
@@ -421,17 +441,20 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                     candidate[0], params.code, candidate[1], "APPLIED" if applied else "ROLLED_BACK",
                 ))
             try:
-                repair_receipts.write(code_dir, attempts)
-            except OSError:
-                applied = False
-                raise
-            finally:
-                if candidate and not applied:
-                    script.write_text(params.code, encoding="utf-8")
-                    for target in (workspace / "results" / run, workspace / "figures" / run, code_dir / "generated"):
-                        if target.exists():
-                            shutil.rmtree(target)
-    return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
+                repair_receipts.write(code_dir, attempts, root=workspace)
+            except OSError as exc:
+                completed = False
+                cleanup_error = exc
+                directory = repair_workspace.open_directory(code_dir, workspace)
+                with suppress(OSError), directory as dfd:
+                    os.unlink("repair.jsonl", dir_fd=dfd)
+        if files and not completed:
+            cleanup_error = repair_workspace.purge(workspace, run, code_dir) or cleanup_error
+            if edited:
+                repair_workspace.write_script(code_dir, params.code, workspace)
+        if cleanup_error is not None:
+            raise cleanup_error
+    return result
 
 
 TOOLS = (

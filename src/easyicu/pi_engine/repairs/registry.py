@@ -43,12 +43,22 @@ def _frame(stderr, script):
 
 
 def propose(source, stderr, script):
+    if not isinstance(source, str) or not isinstance(stderr, bytes) or script is None:
+        return None
     try:
         lines, diagnostic = _frame(stderr, script)
         try:
             compile(source, "<sandbox>", "exec", dont_inherit=True)
             tree = parse(source)
         except SyntaxError as error:
+            header, text, caret, message = stderr.splitlines()
+            if not (
+                header == f'  File "{script}", line 1'.encode()
+                and text == b"    " + (error.text or "").strip().encode()
+                and re.fullmatch(rb" +\^+", caret)
+                and message == b"SyntaxError: invalid syntax"
+            ):
+                return None
             rule, candidate = _PREFIX, mechanical.strip_prefix(source, error)
         else:
             if len(lines) != 1 or stderr.count(b"\n  File ") != 1:
