@@ -210,15 +210,7 @@
   const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
   const FIRST_RUN = MODULES.optional('firstRun')?.create({
     state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
-    async fillQuestion(text) {
-      if (!projectId()) state.firstQuestionDraft = text;
-      else {
-        if (!state.session) await createSession();
-        state.draft = text;
-      }
-      render();
-      state.host?.querySelector('[data-gpi-first-question], [data-gpi-input]')?.focus();
-    },
+    projectId, createSession, isStaticPreview,
   });
   const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
     wizard: FIRST_RUN, body: connectionBody });
@@ -1761,10 +1753,7 @@
     // seeding before it completed made Open from Skill Hub silently disappear.
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
-    host.addEventListener('click', event => FIRST_RUN?.handleClick(event));
-    host.addEventListener('input', event => {
-      if (event.target.matches('[data-gpi-first-question]')) state.firstQuestionDraft = event.target.value;
-    });
+    FIRST_RUN?.bind(host);
     // Plans to review and finished runs, marked on their rows (owner: attention).
     const attention = MODULES.optional('attention');
     if (attention) attention.bind({
@@ -1776,10 +1765,7 @@
       : Promise.resolve(null);
     // Capabilities first: the status read needs to know a hosted instance.
     state.startupPromise = capabilitiesReady.then(() => loadStatus()).then(async () => {
-      if (FIRST_RUN && !isStaticPreview() && !MODULES.optional('hosted')?.active()) {
-        const registry = await api().hydrateWorkspaceRegistry().catch(() => null);
-        if (state.host === host) FIRST_RUN.open(registry);
-      }
+      await FIRST_RUN?.open(host);
       if (state.host) render(true);
       // Get Started's workflow demo asks once for the read-only replay (screens-help.js).
       let helpDemo = false;

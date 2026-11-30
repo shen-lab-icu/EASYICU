@@ -153,7 +153,7 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     load_status = owner.split("async function loadStatus()", 1)[1].split("async function createSession()", 1)[0]
     # The first-run wizard owns new startup. A shell without it still has the same connection-page gate.
     assert "if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;" in load_status
-    assert "FIRST_RUN.open(registry)" in owner
+    assert "await FIRST_RUN?.open(host);" in owner
     # The dialog sits over the workspace, never over the connection page.
     assert "(setupFocused ? '' : CONNECT.dialogHtml())" in owner
     assert "CONNECT.focusDialog(state.host)" in owner
