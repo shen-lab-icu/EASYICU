@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -11,7 +12,7 @@ import pytest
 from easyicu.pi_engine import leakage_advisory, leakage_scan, tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
 from easyicu.pi_engine.leakage_scan import LeakageFinding, scan_analysis_code
-from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.receipts import dispatch_recorded, record_analysis
 from easyicu.pi_engine.registry import dispatch
 from test_c197_sandbox_literature import stub_pdf as stub_pdf
 from test_m1c_results import COMPLETE_MANUSCRIPT, ESTIMATE, SECTIONS, _PROSE
@@ -368,11 +369,16 @@ print('{"aggregates": {"contrast": {"n": 40}}}')
     assert report["aggregated_recommendation"] == clean["aggregated_recommendation"]
     assert leak["message"] == (
         "Potential leakage (identifier_feature_leakage / outcome_predictor_leakage / "
-        f"pre_split_fit) - {_ADVISORY_PHRASE}."
+        f"pre_split_fit) - {_ADVISORY_PHRASE}. scanned 1 / skipped 0."
     )
     rev = dispatch("pe_validators_manuscript_completeness", {"strategy": "review"}, ctx)
     assert (rev["status"], rev["guard"]) == ("ok", "passed")
     assert "leakage_screen" in json.dumps(rev["data"])
+    (tmp_path / sandbox["files"][0]).write_bytes(b"\xff")
+    assert deliver() == before
+    rev = dispatch("pe_validators_manuscript_completeness", {"strategy": "review"}, ctx)
+    assert (rev["status"], rev["guard"]) == ("ok", "passed")
+    assert "scanned 0 / skipped 1 (unscannable: invalid_utf8)" in json.dumps(rev["data"])
 
 
 def test_advisory_leakage_screen_clean_empty_broken_and_unsafe(tmp_path: Path) -> None:
@@ -392,3 +398,77 @@ def test_advisory_leakage_screen_clean_empty_broken_and_unsafe(tmp_path: Path) -
         link(replay)
         assert msg(ctx, None, None, opener) is None
         path.unlink()
+
+
+@pytest.fixture
+def screen(tmp_path):
+    ctx = ToolContext("s", "r", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "g")
+
+    def record(index, source=None, *, status="ok", files=None):
+        relative = f"code/sandbox-{index:032x}/analysis.py"
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if source is not None:
+            path.write_bytes(source)
+        result = dict(status=status, guard="passed", files=[relative] if files is None else files)
+        record_analysis(ctx, "pe_sandbox_run_python", {}, result)
+        return path
+
+    def message():
+        journal = tools_results.read_analysis(ctx)
+        return leakage_advisory.leakage_advisory_message(
+            ctx, None, journal, tools_results._open_artifact
+        )
+
+    return record, message
+
+
+_LEAKY_SCRIPT = b"scaler.fit(X)\ntrain_test_split(X, y)\n"
+_CLEAN_SCREEN = f"Leakage screen - {_ADVISORY_PHRASE}. "
+
+
+def test_scan_reaches_late_journaled_script(screen):
+    record, message = screen
+    for index in range(65):
+        record(index, b"")
+    record(65, _LEAKY_SCRIPT)
+    assert message() == f"Potential leakage (pre_split_fit) - {_ADVISORY_PHRASE}. scanned 66 / skipped 0."
+
+
+def test_scan_uses_distinct_successful_bindings(screen):
+    record, message = screen
+    record(0, _LEAKY_SCRIPT, status="error")
+    clean = record(2, b"# Synthetic multi-word analysis")
+    clean.parents[1].joinpath("analysis.py").write_bytes(_LEAKY_SCRIPT)
+    record(2)
+    assert message() == _CLEAN_SCREEN + "scanned 1 / skipped 0."
+    record(3, files=[])
+    record(4, files=["figures/analysis.py", "code/analysis.py"])
+    record(5, files=["code/../analysis.py"])
+    assert message() == _CLEAN_SCREEN + "scanned 1 / skipped 3 (unscannable: unattributed)."
+
+
+def test_scan_distinguishes_unscannable_scripts(screen):
+    record, message = screen
+    limit = leakage_advisory._MAX_SCRIPT_BYTES
+    record(0, b"#" * limit)
+    record(1, b"#" * (limit + 1))
+    record(2, b"\xff")
+    record(3, b"  pass\n")
+    assert message() == (
+        _CLEAN_SCREEN + "scanned 1 / skipped 3 (unscannable: invalid_utf8 / oversized / syntax_error)."
+    )
+
+
+@pytest.mark.parametrize("kind", ["missing", "symlink", "hardlink", "fifo"])
+def test_scan_reports_unavailable_artifacts(screen, kind):
+    record, message = screen
+    path = record(0, _LEAKY_SCRIPT, status="error")
+    target = record(1)
+    if kind == "symlink":
+        target.symlink_to(path)
+    elif kind == "hardlink":
+        target.hardlink_to(path)
+    elif kind == "fifo":
+        os.mkfifo(target)
+    assert message() == _CLEAN_SCREEN + "scanned 0 / skipped 1 (unscannable: artifact_unavailable)."
