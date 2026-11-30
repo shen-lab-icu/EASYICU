@@ -202,6 +202,7 @@ const sessions = new Map();
 const planAuthority = Symbol.for("easyicu.pi.planDigest");
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
+globalThis.__easyicuRunReceiptPath = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runReceiptPath) return r.runReceiptPath; return ""; };
 globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
 const activeRequestBySession = new Map();
 const sessionLifecycle = new HotSessionLifecycle({
