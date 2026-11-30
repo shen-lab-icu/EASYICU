@@ -27,6 +27,7 @@ from easyicu.pi_engine import (
     config as pi_engine_config,
     registry as pi_engine_registry,
     review_checkpoint as review,
+    tools_data,
 )
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.receipts import (
@@ -35,7 +36,6 @@ from easyicu.pi_engine.receipts import (
     read_receipt,
 )
 from easyicu.pi_engine.sandbox import _scan_text
-from easyicu.pi_engine.tools_data import local_source_binding, safe_local_source_path
 from easyicu.pi_engine.tools_results import _open_artifact
 from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
 
@@ -44,6 +44,7 @@ from easyicu.webserver.model_recommendation import ModelRecommendation, ModelSel
 from easyicu.webserver import (
     agent_runs,
     guided_sessions,
+    hosted,
     jobs,
     primary_cohort,
     provider_gate,
@@ -1800,18 +1801,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "This data source is unavailable in Copilot.",
                 status_code=403,
             )
-        raw_path = bound.get("path") if isinstance(bound, Mapping) else ""
-        if safe := safe_local_source_path(raw_path):
-            for name in ("_manifest.json", "easyicu_export_manifest.json"):
-                with suppress(OSError, ValueError, AttributeError):
-                    with _open_artifact(safe, name) as handle:
-                        dp = json.loads(handle.read(4_194_304)).get("data_path")
-                    if isinstance(dp, str) and dp.strip():
-                        raw_path = dp.strip()
-                        break
         source = (
             {
-                "path": raw_path,
+                "path": bound["path"],
                 "database": bound["database"],
                 "format": bound.get("format") or "auto",
             }
@@ -1820,12 +1812,18 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and bound.get("database")
             else {}
         )
+        auth = record.data_source_authorization
+        if source and not hosted.is_hosted() and auth.status == "confirmed":
+            if auth.confirmed_at and auth.local_content:
+                source["local_content"] = auth.local_content
         run, specs = (
             workspace.create_run(record.session_id, run_id, source, config, review_mode=review_mode, reopen=reopen),
             pi_engine_registry.all_tools(config),
         )
-        if source:
-            local_source_binding(run, write=True)
+        try:
+            tools_data.local_source_binding(run, write=not reopen, optional=True)
+        except tools_data._LOCAL_ERRORS:
+            raise PiCopilotError("pe_local_source_refused", "Confirmed local source unavailable.", status_code=409) from None
         return RunReceipt(
             run,
             model,
@@ -2661,6 +2659,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             extraction_scope=extraction_scope,
             source=source,
             confirmed_at=utc_now(),
+            local_content=tools_data.local_confirmation(context.get("data_source")),
         )
         self._save_record(record)
         return {

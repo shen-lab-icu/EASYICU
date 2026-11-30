@@ -20,6 +20,8 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from easyicu.webserver import hosted
+
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
 from . import guard
@@ -298,6 +300,8 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
             raw_path = Path(ctx.source["path"]).absolute()
             if workspace.is_relative_to(raw_path):
                 raise ValueError("overlapping_input")
+            if not hosted.path_allowed(raw_path, instance_owned=True):
+                raise ValueError("disallowed_input")
             raw = _input(raw_path)
         run = f"sandbox-{uuid4().hex}"
         code_dir = workspace / "code" / run
@@ -312,6 +316,10 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 (stage / name).mkdir()
             (stage / "code" / ".state").mkdir()
             (stage / "code" / script.name).touch()
+            if raw is not None and ctx.config.engine == "pi" and not hosted.is_hosted():
+                from .tools_data import local_source_binding
+
+                local_source_binding(ctx)
             argv = _command(workspace, tables, raw, stage, script)
             if is_cancelled(workspace):
                 return _failure("sandbox_cancelled", files)
@@ -342,7 +350,7 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
                 return _failure(
                     "sandbox_artifact_blocked", files, reason="unsafe_artifact"
                 )
-    except (OSError, ValueError, TypeError, KeyError):
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError):
         return _failure("sandbox_unavailable", files)
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
 

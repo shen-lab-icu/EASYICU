@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 import json
 import logging
 from functools import cache
+from hashlib import file_digest, sha256
 from math import inf, lcm
 import os
 from pathlib import Path, PurePosixPath
@@ -45,7 +46,7 @@ from easyicu.concept_output_sources import (
     COMPOSITE_LOADER_SUPPORT,
     CONCEPT_OUTPUT_LOAD_SOURCES,
 )
-from easyicu.databases.profiles import get_packaged_registry
+from easyicu.databases.profiles import get_database_profile, get_packaged_registry
 from easyicu.databases.research_capabilities import (
     ResearchCapabilityProfile,
     research_capability_profile,
@@ -90,6 +91,8 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
 from easyicu.scores.sepsis import suspected_infection_inputs, suspected_infection_mode
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
+from easyicu.storage_binding import binding_unit
+from easyicu.storage_layout import CONVERSION_MANIFEST, CONVERSION_MANIFEST_SCHEMA
 from easyicu.table.utils import aggregate_by
 from easyicu.utils.time_units import (
     ICU_TIME_POST_DISCHARGE_HOURS,
@@ -1764,53 +1767,110 @@ def _observation_audit(table, columns, semantics, pairs):
 
 
 _LOCAL_BINDING = "confirmed_local_source.json"
-_SEALED = re.compile(
-    r"baseline_s2432|build[_-]?ref|eval_design_s2432|eval_registry|sealed[_-]?ref", re.I
-)
+_LOCAL_REFUSED = "pe_local_source_refused"
+_CONVERT_FIRST = "pe_local_source_convert_first"
+_LOCAL_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)
 
 
-def safe_local_source_path(source, excluded=()) -> Path | None:
-    raw = Path(source) if isinstance(source, (str, Path)) and source else Path()
-    if "\x00" in str(raw) or not raw.is_absolute() or ".." in raw.parts:
-        return None
-    norm = Path(os.path.normpath("/" + raw.as_posix().lstrip("/")))
-    fallback = Path.home() / "easyicu_dev9/baseline_s2432"
-    base = Path(os.environ.get("PI_ENGINE_BASELINE_ROOT") or fallback).expanduser()
-    if norm == norm.parent or not base.is_absolute() or _SEALED.search(str(norm)):
-        return None
-    with suppress(OSError, ValueError, RuntimeError):
-        roots = [base, Path(os.path.realpath(base.parent)) / base.name]
-        roots += [Path(d).resolve(strict=False) for d in excluded if d]
-        if not any(norm.is_relative_to(r) or r.is_relative_to(norm) for r in roots):
-            SecureDirectory(norm).close()
-            return norm
-    return None
+def _absolute_source(path):
+    if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
+        raise Refused(_LOCAL_REFUSED)
+    return path
 
 
-def local_source_binding(ctx: ToolContext, *, write: bool = False) -> bool:
+def _local_identity(source, excluded=()):
     from .tools_results import _open_artifact
 
-    if not ctx.private_dir or hosted.is_hosted() or ctx.source.get("binding"):
-        return False
-    with suppress(KeyError, TypeError, ValueError, OSError, RuntimeError):
-        excl = (ctx.workspace, ctx.private_dir)
-        if not (safe := safe_local_source_path(ctx.source["path"], excl)):
-            return False
-        roots = (ctx.workspace.resolve(), ctx.private_dir.resolve(), safe)
-        scope = [ctx.session_id, ctx.run_id, _profile(ctx).schema_database, *roots]
-        expected = {"scope": canonical_sha256([str(item) for item in scope])}
-        if write:
-            with AnchoredDirectory.open(ctx.private_dir) as d:
-                d.replace_bytes(_LOCAL_BINDING, json.dumps(expected).encode())
-            return True
-        with _open_artifact(ctx.private_dir, _LOCAL_BINDING) as h:
-            st, mode = os.fstat(h.fileno()), stat.S_IFREG | 0o600
-            if os.name == "posix" and (st.st_mode != mode or st.st_uid != os.getuid()):
-                return False
-            raw = h.read(257)
-        opts = {"object_pairs_hook": _unique_pairs, "parse_constant": _reject_constant}
-        return len(raw) <= 256 and json.loads(raw, **opts) == expected
-    return False
+    root = _absolute_source(Path(source["path"]))
+    default_root = Path.home() / "easyicu_dev9/baseline_s2432"
+    baseline = Path(os.getenv("PI_ENGINE_BASELINE_ROOT", str(default_root)))
+    registry = os.getenv("PI_ENGINE_SNAPSHOT_REGISTRY")
+    reg = Path(registry) if registry else default_snapshot_registry()
+    protected = [baseline, *excluded]
+    with suppress(FileNotFoundError):
+        with _open_artifact(reg.parent, reg.name) as stream:
+            protected.extend(Path(row["path"]) for row in json.load(stream))
+    for path in (*protected, *(p.resolve() for p in protected)):
+        if root.is_relative_to(path) or path.is_relative_to(root):
+            raise Refused(_LOCAL_REFUSED)
+    reserved = r"^(baseline_s2432$|eval_design_s2432$|eval_registry$|(?:build|sealed)[_-]?ref)"
+    if any(re.match(reserved, part, re.I) for part in root.parts):
+        raise Refused(_LOCAL_REFUSED)
+    with SecureDirectory(root) as selected:
+        try:
+            with _open_artifact(root, CONVERSION_MANIFEST) as stream:
+                raw = stream.read(4_194_305)
+        except FileNotFoundError:
+            raise Refused(_CONVERT_FIRST) from None
+        if len(raw) > 4_194_304:
+            raise Refused(_LOCAL_REFUSED)
+        manifest = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        db = research_capability_profile(source["database"]).schema_database
+        if manifest["schema_version"] != CONVERSION_MANIFEST_SCHEMA:
+            raise Refused(_LOCAL_REFUSED)
+        if Path(manifest["data_path"]) != root:
+            raise Refused(_LOCAL_REFUSED)
+        if research_capability_profile(manifest["database"]).schema_database != db:
+            raise Refused(_LOCAL_REFUSED)
+        expected = {CONVERSION_MANIFEST: sha256(raw).hexdigest()}
+        for table in manifest["tables"]:
+            for output in table["outputs"]:
+                name = output["relative_path"]
+                digest = output.get("sha256")
+                if expected.setdefault(name, digest) != digest or Path(name).suffix != ".parquet":
+                    raise Refused(_LOCAL_REFUSED)
+        if len(expected) == 1 or None in expected.values():
+            raise Refused(_CONVERT_FIRST)
+        versions = {}
+        for name, path, info in _input_members(root):
+            if name not in expected:
+                raise Refused(_LOCAL_REFUSED)
+            with _open_artifact(root, name) as stream:
+                digest = file_digest(stream, "sha256").hexdigest()
+                signature = _stat_signature(os.fstat(stream.fileno()))
+            if digest != expected[name] or signature != _stat_signature(info):
+                raise Refused(_LOCAL_REFUSED)
+            versions[str(path)] = (*signature[2:], signature[1], signature[0])
+        selected.assert_still_selected()
+        if len(expected) != len(versions):
+            raise Refused(_LOCAL_REFUSED)
+        return canonical_sha256([selected.identity, expected, versions]), versions
+
+
+def local_confirmation(source):
+    if not source or hosted.is_hosted():
+        return None
+    try:
+        profile = get_database_profile(source["database"])
+        return None if profile.parent_key else _local_identity(source)[0]
+    except _LOCAL_ERRORS as exc:
+        return _CONVERT_FIRST if str(exc) == _CONVERT_FIRST else None
+
+
+def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
+    from .tools_results import _open_artifact
+
+    identity = ctx.source.get("local_content")
+    if identity in (None, _CONVERT_FIRST):
+        if optional and (write or not os.path.lexists(ctx.private_dir / _LOCAL_BINDING)):
+            return
+        raise Refused(identity or _LOCAL_REFUSED)
+    if hosted.is_hosted() or not ctx.private_dir:
+        raise Refused(_LOCAL_REFUSED)
+    expected = canonical_sha256([ctx.session_id, ctx.run_id, identity]).encode()
+    if write:
+        with AnchoredDirectory.open(ctx.private_dir) as d:
+            d.publish_immutable_bytes(_LOCAL_BINDING, expected)
+        return
+    with _open_artifact(ctx.private_dir, _LOCAL_BINDING) as h:
+        if os.name == "posix" and os.fstat(h.fileno()).st_mode != stat.S_IFREG | 0o600:
+            raise Refused(_LOCAL_REFUSED)
+        if h.read(65) != expected:
+            raise Refused(_LOCAL_REFUSED)
+    actual, versions = _local_identity(ctx.source, (ctx.workspace, ctx.private_dir))
+    if actual != identity:
+        raise Refused(_LOCAL_REFUSED)
+    return versions
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
@@ -1922,6 +1982,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                     "Choose a later endpoint or set landmark_hours before the outcome horizon."
                 ),
             )
+    local_versions = None
     try:
         profile = _profile(ctx)
         database = profile.schema_database
@@ -1935,10 +1996,14 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
         elif (demo := verified_public_demo_raw(source)) is not None:
             if demo.database != database:
                 raise ValueError
-        elif not local_source_binding(ctx):
-            raise ValueError
-    except (KeyError, TypeError, ValueError, OSError):
-        return _error("A verified, bound analysis source is required.")
+        else:
+            local_versions = local_source_binding(ctx)
+    except _LOCAL_ERRORS as exc:
+        if str(exc) == _CONVERT_FIRST:
+            hint = "Convert to a checksummed EasyICU export first. 请先转换为带校验摘要的 EasyICU 导出。"
+            return ToolResult(status="error", summary=hint, error_code=_CONVERT_FIRST)
+        summary = "A verified, bound analysis source is required."
+        return ToolResult(status="error", summary=summary, error_code=_LOCAL_REFUSED)
     if any(
         registered_definition(column.key) is None
         and not profile.concept(column.key).defined
@@ -2023,7 +2088,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
     definitions = []
     landmark = {}
     try:
-        with _mute_extraction_logs():
+        scope = binding_unit({"versions": local_versions}) if local_versions else nullcontext()
+        with _mute_extraction_logs(), scope:
             id_col = api.get_id_col_for_database(database)
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
@@ -2418,6 +2484,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
+            if local_versions:
+                local_source_binding(ctx)
             if review.active.get():
                 records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
                 versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})
