@@ -71,6 +71,7 @@ from .receipts import read_builder_definitions
 from .registry import _invalid_fields, _published_parameters
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
+from . import methods_dx8b as dx8b
 from .tools_methods_tte import TTEParams, run_tte
 
 _LANDMARK_RELATIVE_CLOCKS = {*_FIXED_FOLLOWUP, "los_icu", "icu_death_time_hours"}
@@ -206,35 +207,35 @@ class LandmarkSpec(_SurvivalGrid):
     landmark_hours: PositiveTime
 
 
+_NumericCovariates = Annotated[list[Column], Field(min_length=1, max_length=40)]
+
+
 class _RiskSetSpec(_Spec):
-    risk_set: Literal["admission", "landmark"] | None = Field(
-        default=None, description="Optional declaration of the table's risk set."
-    )
-    landmark_hours: LandmarkHours | None = Field(
-        default=None, description="If set, match table landmark (h after ICU admission)"
-    )
+    risk_set: Literal["admission", "landmark"] | None = None
+    landmark_hours: LandmarkHours | None = Field(default=None, description="Match table landmark (h).")
 
 
-class CoxSpec(_RiskSetSpec, _AssessableSpec):
+class CoxSpec(_RiskSetSpec, dx8b.RcsMixin, _AssessableSpec):
     duration: Column
     event: Column
-    covariates: Covariates
+    covariates: _NumericCovariates
     strata: list[Column] = Field(default_factory=list, max_length=4)
-    patient_cluster: Column | None = Field(
-        default=None, description="Private column with the patient grouping for sandwich variance",
-    )
+    patient_cluster: Column | None = Field(default=None, description="Private patient group.")
 
 
-class RegressionSpec(_AssessableSpec):
+class RegressionSpec(dx8b.RcsMixin, _AssessableSpec):
     outcome: Column
-    covariates: Covariates
+    covariates: _NumericCovariates
+    patient_cluster: dx8b.OptCol = Field(default_factory=lambda: None)
 
 
 class LogisticSpec(RegressionSpec, _RiskSetSpec):
-    pass
+    marginal_exposure: dx8b.OptCol = Field(default_factory=lambda: None)
 
 
-class PropensitySpec(RegressionSpec):
+class PropensitySpec(_AssessableSpec):
+    outcome: Column
+    covariates: Covariates
     treatment: Column = Field(description="Treatment indicator coded 0 for control and 1 for treated")
     effect: Literal["mean_difference", "risk_difference", "risk_ratio", "odds_ratio"]
     C: Annotated[StrictFloat, Field(gt=0, allow_inf_nan=False)] = DEFAULT_C
@@ -864,7 +865,10 @@ def _cox(params, ctx):
     group_rows = _group_rows(codes.map(lambda index: f"group_{index + 1}"), ctx, rows[spec.event])
     if any(not isinstance(row[2], int) for row in group_rows):
         raise _small_cell()
-    model = rows[[*numeric, *spec.strata]].copy()
+    covs, rcs_info = list(spec.covariates), None
+    if spec.rcs:
+        rows, covs, rcs_info = dx8b.expand_rcs(rows, spec.rcs, spec.rcs_knots, covs)
+    model = rows[[spec.duration, spec.event, *covs, *spec.strata]].copy()
     if spec.patient_cluster:
         bind_groups(model, rows, PlannedDependenceRequirement(group_source=spec.patient_cluster,
                                                               group_derivation="identity"))
@@ -884,18 +888,22 @@ def _cox(params, ctx):
             else:
                 fit_frame = model
                 fitter = fit_landmark_cox(model, duration_col=spec.duration, event_col=spec.event)
-            ph, ph_method = _cox_diagnostics(model, spec, fitter, fit_frame, clustered)
+            s = spec.model_copy(update={"covariates": covs}) if rcs_info else spec
+            ph, ph_method = _cox_diagnostics(model, s, fitter, fit_frame, clustered)
     except Exception:
         raise _MethodError("The Cox model or PH diagnostic did not complete.") from None
     method = "cox_ph_patient_sandwich" if clustered else "cox_ph"
     estimates = []
     for index, term in enumerate(spec.covariates, start=1):
+        if term == spec.rcs:
+            continue
         row = fitter.summary.loc[term]
         estimates.append(Estimate(
             id=f"cox_{index}", label=term, measure="HR", method=method,
             **_interval(row["exp(coef)"], row["exp(coef) lower 95%"], row["exp(coef) upper 95%"]),
             p_value=float(row["p"]), n=_count(len(rows), ctx), events=_count(events, ctx),
         ))
+    extra = dx8b.cox_rcs(fitter, rcs_info, estimates, method, len(rows), events, ctx) if rcs_info else {}
     if not np.isfinite(ph[["test_statistic", "p_value"]].to_numpy(dtype=float)).all() or any(
         not math.isfinite(item.p_value) for item in estimates
     ):
@@ -904,7 +912,7 @@ def _cox(params, ctx):
                               columns=["term", "statistic", "p_value"], rows=ph.iloc[:, :3].values.tolist())
     return _result("Cox model and PH diagnostics computed.", estimates,
                    [_group_table(group_rows), diagnostics],
-                   files=[_effect_plot(ctx, "cox", estimates)], ph_method=ph_method)
+                   files=[_effect_plot(ctx, "cox", estimates)], ph_method=ph_method, **extra)
 
 
 def _check_fit(fit: EstimatorResult, n: int):
@@ -921,6 +929,8 @@ def _check_fit(fit: EstimatorResult, n: int):
 
 def _regression(params, ctx, *, kind):
     spec = params.model
+    if spec.patient_cluster or spec.rcs or getattr(spec, "marginal_exposure", None):
+        return dx8b.run_glm(params, ctx, kind)
     columns = [spec.outcome, *spec.covariates]
     rows = _complete(_read(params, ctx, columns, risk_set=spec if kind == "logistic" else None), columns)
     events = _binary(rows[spec.outcome]) if kind == "logistic" else None
@@ -1233,10 +1243,10 @@ def _tool(verb, description, params, run):
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Table one or prevalence.", TableParams[DescribeSpec], _describe),
     _tool("km", "Grouped Kaplan-Meier survival at declared times + log-rank test.", TableParams[KMSpec], _km),
-    _tool("cox", "Cox fit + PH test. Numeric covariates, optional strata/patient clustering. Admission/landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Complete-case logistic regression, admission/landmark table.",
+    _tool("cox", "Cox + PH; numeric covariates, strata/cluster/RCS, admission/landmark.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Complete-case logistic, numeric covariates, admission/landmark.",
           TableParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Complete-case linear regression: coefficients and intervals.",
+    _tool("linear", "Complete-case linear; numeric covariates.",
           TableParams[RegressionSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Grouped Kaplan-Meier at fixed landmark hours with exposure known then.",
           TableParams[LandmarkSpec], _landmark),
