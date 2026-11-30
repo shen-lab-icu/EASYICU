@@ -1020,6 +1020,19 @@ def create_guided_session(body: Dict[str, Any]) -> Dict[str, Any]:
 
 def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
     payload = body if isinstance(body, dict) else {}
+    lookup_id = payload.get("draft_id")
+    if "project_dir" not in payload and isinstance(lookup_id, str) and lookup_id:
+        try:
+            rows = json.loads(_CONFIG_PATH.read_bytes())["drafts"]
+        except FileNotFoundError:
+            rows = []
+        matches = [row for row in rows if row["id"] == lookup_id]
+        if not matches and isinstance(rows, list):
+            return {"ok": False, "error": "guided_draft_not_found"}
+        draft = matches[0] if len(matches) == 1 else {}
+        if not draft or draft.get("surface_visibility", "product") != "product":
+            return {"ok": False, "error": "invalid_guided_registry"}
+        payload = {**payload, "project_dir": draft.get("project_dir")}
     project_dir = _safe_project_dir(
         payload.get("project_dir"), allow_marked_external=True
     )

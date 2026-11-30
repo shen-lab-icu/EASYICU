@@ -9,6 +9,7 @@
   'use strict';
 
   window.EU_API = window.EU_API || {};
+  const fetch = (path, options = {}) => (window.EU_GUIDED_STARTUP?.fetch || globalThis.fetch)(path, options);
 
   // A hosted instance marks its index (app.py). Until /api/capabilities
   // answers, the first render then already shows the hosted page, on the
@@ -27,7 +28,7 @@
       try { const payload = await res.json(); d = payload && payload.detail; } catch (e) {}
       throw apiError(path, res, d);
     }
-    return res.json();
+    return window.EU_GUIDED_STARTUP?.json(path, res) ?? res.json();
   }
 
   /* Backend validation errors ship a human sentence in detail.reason next to

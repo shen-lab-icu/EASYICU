@@ -7,13 +7,23 @@
 
   let active = false;
   let watchdog = 0;
-  // A cold server can be slow, but a startup that has not settled by then is
-  // a product stop with a typed code, never an endless cover (pilot1 11-17).
-  const STARTUP_LIMIT_MS = 120000;
+  let generation;
+  const STARTUP_LIMIT_MS = 10000;
+  const reads = /^\/api\/(?:capabilities|workspaces\/registry|guided\/projects\/[^/]+\/notes|copilot\/pi\/(?:status|research-provider\/codex\/(?:status|models)|sessions(?:\/[^/]+)?|projects\/[^/]+\/(?:workflow|runs\/[^/]+\/(?:artifacts|evidence)\/[^/]+)))$/;
+  const writes = /^\/api\/(?:guided\/(?:drafts(?:\/list)?|project\/open)|copilot\/pi\/projects\/initialize)$/;
+  function track(request) {
+    generation.pending.push(request.catch(() => {}));
+    return request;
+  }
+  function restoreFetch(path, options) {
+    if (!generation || !(options.method === 'POST' ? writes : reads).test(path.split('?')[0])) return fetch(path, options);
+    return track(fetch(path, { ...options, signal: generation.controller.signal, headers: { ...options.headers, 'X-EasyICU-Restore': '1' } }));
+  }
 
   function begin() {
     active = true;
     clearTimeout(watchdog);
+    generation = { controller: new AbortController(), started: performance.now(), pending: [] };
     watchdog = setTimeout(() => { if (active) fail('guided_startup_timeout'); }, STARTUP_LIMIT_MS);
   }
 
@@ -37,13 +47,12 @@
       String(document.documentElement.lang || '').startsWith('zh');
   }
 
-  // Replace the cover with a readable, typed stop. The startup's own state is
-  // not trusted after a failure, so the only offered action is a reload.
   function fail(code, error) {
     active = false;
     clearTimeout(watchdog);
+    generation?.controller.abort();
     const name = error && error.name ? String(error.name).slice(0, 40) : '';
-    console.error('[guided-startup]', code, error || '');
+    console.error('[guided-startup]', code, Number.isInteger(error?.status) ? error.status : 0, Math.round(performance.now() - generation.started));
     window.EU_GUIDED_STARTUP_FAILURE = Object.freeze({ code, error: name });
     const zh = lang();
     document.querySelectorAll('[data-guided-startup-shield]').forEach((shield) => {
@@ -53,14 +62,16 @@
       card.textContent = '';
       const text = document.createElement('span');
       text.textContent = zh
-        ? '研究工作区未能完成加载（' + code + (name ? ' · ' + name : '') + '）。请重新加载页面。'
-        : 'The research workspace did not finish loading (' + code + (name ? ' · ' + name : '') + '). Reload the page.';
+        ? '研究工作区未能完成加载（' + code + (name ? ' · ' + name : '') + '）。'
+        : 'The research workspace did not finish loading (' + code + (name ? ' · ' + name : '') + ').';
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'gd-startup-reload';
-      button.textContent = zh ? '重新加载' : 'Reload';
-      button.addEventListener('click', () => window.location.reload());
+      button.textContent = zh ? '重试' : 'Retry';
+      button.addEventListener('click', () => window.location.reload(), { once: true });
       card.append(text, button);
+      card.insertAdjacentHTML('beforeend', `<button type="button" class="gd-startup-reload">${zh ? '选择/新建项目' : 'Choose or create a project'}</button>`);
+      card.lastElementChild.onclick = () => { finish(document, null); window.EU_GUIDED_PROJECTS?.showProjects(true); };
     });
   }
 
@@ -77,9 +88,14 @@
     }
   }
 
-  function finish(root) {
+  async function finish(root, signal = generation?.controller.signal) {
+    if (active) await new Promise(requestAnimationFrame);
+    while (active && generation.pending.length) await Promise.all(generation.pending.splice(0));
+    if (signal?.aborted) return;
+    if (active) console.info('[guided-startup]', 'ready', 0, Math.round(performance.now() - generation.started));
     active = false;
     clearTimeout(watchdog);
+    generation = undefined;
     // The app shell may re-render while startup requests are in flight. The
     // callback's original root can therefore be detached; clear the currently
     // connected shell as well so a stale root cannot leave the cover behind.
@@ -93,5 +109,6 @@
     });
   }
 
-  window.EU_GUIDED_STARTUP = Object.freeze({ begin, fail, finish, guard, isActive, markup });
+  window.EU_GUIDED_STARTUP = Object.freeze({ begin, fail, finish, guard, isActive, markup, fetch: restoreFetch,
+    json: (path, response) => active && reads.test(path.split('?')[0]) ? track(response.json()) : response.json() });
 })();
