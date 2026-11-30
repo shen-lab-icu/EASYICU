@@ -95,7 +95,27 @@ def exercise(browser, base, language, out, token=""):
     route("jobs/demo-source-prepare", submit)
     route("jobs/synthetic-demo-job", poll)
     page.on("dialog", lambda dialog: dialog.dismiss())
-    page.goto(base + ("/?desktop_token=" + token if token else "/"))
+    if token:
+        page.goto(base + "/?desktop_token=" + token)
+        page.wait_for_url(base + "/")
+    page.goto(base + "/#settings")
+    folder_requests = []
+    page.on("request", lambda request: folder_requests.append(True) if "/api/fs/list" in request.url else None)
+
+    def browse_once(key):
+        before = len(folder_requests)
+        page.locator(f'[data-setup-browse="{key}"]').click()
+        expect(page.locator("[data-pk-cur]")).not_to_be_empty()
+        page.locator("[data-pk-close]").click()
+        assert len(folder_requests) - before == 1, f"{key} browse must fire one request"
+
+    change_export = page.locator('[data-storage-change="export_dir"]')
+    for _ in range(3):
+        change_export.click()
+        page.locator("[data-storage-cancel]").click()
+    change_export.click()
+    browse_once("export_dir")
+    page.evaluate("location.hash = '#guided'")
     first = page.locator("[data-gpi-first-question]")
     cards = page.locator("[data-gpi-starter-example]")
 
@@ -123,6 +143,7 @@ def exercise(browser, base, language, out, token=""):
     expect(step(1)).to_be_visible()
     button("skip-model").click()
     expect(step(2)).to_be_visible()
+    browse_once("project_dir")
     button("skip").click()
     expect(step(3)).to_be_visible()
     toggle = step(3).locator("[data-lang-toggle]")
@@ -147,8 +168,12 @@ def exercise(browser, base, language, out, token=""):
     button("next").click()
     expect(first).to_have_value(prompt)
     expect(cards).to_have_count(8)
+    first.press("Enter")
+    expect(page.locator("#gpi-connect-title")).to_have_text(
+        "连接模型后继续" if language == "zh" else "Connect a model to continue")
+    page.locator("[data-gpi-connect-dismiss]").first.click()
     cards.nth(1).click()
-    expect(page.locator("#gpi-connect-title")).to_be_visible()
+    expect(page.locator("#gpi-connect-title")).to_have_text("连接模型" if language == "zh" else "Connect a model")
     expect(first).to_have_value(cards.nth(1).get_attribute("data-gpi-starter-compose"))
     page.locator("[data-gpi-connect-dismiss]").first.click()
     page.goto(base + "/#extraction")
@@ -197,25 +222,31 @@ def exercise(browser, base, language, out, token=""):
     page.screenshot(path=str(out / f"wizard-{language}-step2.png"))
     button("next").click()
     expect(step(3)).to_be_visible()
-    field("data_dir").fill(" ")
+    demo_cache = field("data_dir").input_value()
+    source = step(3).locator("[data-setup-source]")
+    source.fill(" ")
     button("folder").click()
     expect(step(3).get_by_role("alert")).to_be_visible()
-    field("data_dir").fill(str(synthetic_root / "unknown-database"))
+    source.fill(str(synthetic_root / "unknown-database"))
     button("folder").click()
     expect(step(3).get_by_role("alert")).to_be_visible()
-    button("detect").click()
+    with page.expect_response(lambda response: response.url.endswith("/api/data/setup-candidates")) as detected:
+        button("detect").click()
+    assert detected.value.status == 200
     candidate = step(3).locator("[data-setup-candidate]")
     expect(candidate).to_have_count(1)
     expect(candidate).to_contain_text("MIMIC-IV")
     data = str(Path(candidate.get_attribute("data-setup-candidate")).resolve())
     candidate.click()
-    expect(field("data_dir")).to_have_value(data)
+    expect(source).to_have_value(data)
+    expect(field("data_dir")).to_have_value(demo_cache)
     expect(button("extract")).to_be_visible()
     button("extract").click()
     page.wait_for_url("**/#extraction")
     page.goto(base + "/#guided")
     expect(step(3)).to_be_visible()
-    expect(field("data_dir")).to_have_value(data)
+    expect(source).to_have_value(data)
+    expect(field("data_dir")).to_have_value(demo_cache)
     page.screenshot(path=str(out / f"wizard-{language}-step3.png"))
     button("next").click()
     expect(step(4)).to_be_visible()
@@ -227,11 +258,19 @@ def exercise(browser, base, language, out, token=""):
     button("next").click()
     expect(step(5)).to_contain_text("deepseek-chat")
     expect(step(5)).to_contain_text(project)
-    expect(step(5)).to_contain_text(data)
+    expect(step(5)).to_contain_text(demo_cache)
     expect(step(5)).to_contain_text(export)
     expect(step(5)).to_contain_text("在线" if language == "zh" else "Online")
     page.screenshot(path=str(out / f"wizard-{language}-step5.png"))
-    button("next").click()
+    with page.expect_response(lambda response: response.url.endswith("/api/settings") and response.request.method == "POST") as saved:
+        button("next").click()
+    assert saved.value.status == 200
+    assert {"data_dir", "data_dir_confirmed"}.isdisjoint(saved.value.request.post_data_json)
+    assert saved.value.json()["data_dir"] == demo_cache
+    for key in ("project_dir", "export_dir"):
+        refused = page.request.post(base + "/api/settings", data={key: data})
+        assert refused.status == 400
+        assert "storage_path_not_writable" in refused.text()
     expect(first).to_be_visible()
     assert page.evaluate("window.EU_SETTINGS.first_run_completed") is True
     page.reload()
@@ -245,7 +284,7 @@ def exercise(browser, base, language, out, token=""):
     expect(page.locator("[data-settings-model-key]")).to_contain_text("••••••••")
     expect(field("language")).to_have_value(language)
     assert page.evaluate("window.EU_SETTINGS.discover_legacy_exports") is True
-    for name, value in (("project_dir", project), ("data_dir", data), ("export_dir", export)):
+    for name, value in (("project_dir", project), ("data_dir", demo_cache), ("export_dir", export)):
         page.locator(f'[data-storage-change="{name}"]').click()
         expect(field(name)).to_have_value(value)
         page.locator("[data-storage-cancel]").click()
@@ -280,7 +319,9 @@ def exercise(browser, base, language, out, token=""):
     assert checked_responses and all(checked_responses)
     context.close()
     print(f"PASS {language} {'desktop-token' if token else 'web'} setup, data-step language toggle, cards, "
-          "data discovery and demo registration, defaults, settings edits, reset, help, key masking")
+          "inaccessible child skipped, read-only source Save and writable destination checks, "
+          "one request per folder click after rerenders and route changes, demo registration, defaults, "
+          "settings edits, reset, help, key masking")
 
 
 if __name__ == "__main__":

@@ -136,7 +136,7 @@ def test_native_shell_language_icon_is_stateful() -> None:
     assert "window.setLang(val);" in settings_js
     assert "window.EU_LANG = val;" not in settings_js
     assert "saveSetting('data_mode'" not in i18n_js
-    assert "js/i18n.js?v=20261130-s3079" in index_html
+    assert "js/i18n.js?v=20261130-firstrun3c" in index_html
     assert "js/api.js?v=20261130-s3079" in index_html
 
 
@@ -994,7 +994,7 @@ def test_native_settings_controls_are_backend_wired() -> None:
     assert "css/tweaks.css?v=20260625-stage96" in index_html
     assert "css/settings.css?v=20261130-s3059c" in index_html
     assert "js/screens-settings-extensions.js?v=20261028-set1" in index_html
-    assert "js/screens-settings.js?v=20261130-s3079" in index_html
+    assert "js/screens-settings.js?v=20261130-firstrun3c" in index_html
     assert "js/screens-settings-personalization.js?v=20261026-personal1" in index_html
     assert index_html.index("js/screens-settings-personalization.js") < index_html.index("js/screens-settings.js")
     assert ".settings-cap-panel" in settings_css

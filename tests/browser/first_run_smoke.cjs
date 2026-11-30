@@ -103,7 +103,7 @@ async function exercise(browser, lang) {
   await first.fill(question);
   await first.press('Enter');
   await setup.waitFor();
-  assert.match(await setup.innerText(), /^1 \/ 3/);
+  assert.equal(await setup.innerText(), lang === 'zh' ? '连接模型后继续' : 'Connect a model to continue');
   assert.equal(await first.inputValue(), question);
   assert.equal(requests, 0);
 
@@ -134,8 +134,7 @@ async function exercise(browser, lang) {
   await shot(2);
   await button('skip').click();
   await steps(3).waitFor();
-  const folder = page.locator('[data-setup-key="data_dir"]');
-  const defaultData = await folder.inputValue();
+  const folder = page.locator('[data-setup-source]');
   await folder.fill('');
   await button('folder').click();
   await steps(3).getByRole('alert').waitFor();
@@ -152,7 +151,6 @@ async function exercise(browser, lang) {
     await folder.fill(source.path);
     await button('folder').click();
   } else {
-    await folder.fill(defaultData);
     await steps(3).locator('summary').click();
     await page.locator('[data-official-demo="eicu_demo_v2_0_1"]').click();
   }

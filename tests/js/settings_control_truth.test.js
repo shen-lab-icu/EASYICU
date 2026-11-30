@@ -55,6 +55,15 @@ test('publication status respects the master switch', () => {
   assert.doesNotMatch(html, /settings-cap-status on/);
 });
 
+test('only the export field can inherit the export default', () => {
+  const { screen } = settings();
+  const defaults = { setup_export_default: '/synthetic/export', data_dir: null };
+  assert.match(screen.setupField('data_dir', defaults), /value=""/);
+  assert.match(screen.setupField('project_dir', defaults), /value=""/);
+  assert.match(screen.setupField('export_dir', defaults), /value="\/synthetic\/export"/);
+  assert.match(screen.setupField('export_dir', { ...defaults, export_dir: '/synthetic/other' }), /value="\/synthetic\/other"/);
+});
+
 test('MCP extension state changes carry the reviewed revision', async () => {
   const sent = [];
   let click;

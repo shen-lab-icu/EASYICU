@@ -28,6 +28,8 @@ import json
 import os
 import re
 import sys
+from collections.abc import Iterator
+from contextlib import suppress
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 
@@ -367,21 +369,31 @@ def _has_glob(path: Path, pattern: str) -> bool:
         return False
 
 
+def _setup_entries(folder: Path, check: Callable[[Path], bool]) -> Iterator[Path]:
+    with suppress(OSError):
+        if not folder.is_symlink():
+            for path in folder.glob("*"):
+                with suppress(OSError):
+                    if not path.is_symlink() and check(path):
+                        yield path
+
+
 def setup_data_candidates() -> Dict[str, Any]:
     """Check immediate children of the home folders named in setup."""
-    home = Path.home().resolve()
+    try:
+        home = Path.home().resolve()
+    except OSError:
+        return {"candidates": []}
     candidates = []
     for root in (home, home / "Data", home / "Documents", home / "Downloads"):
-        for path in sorted(root.glob("*")) if not root.is_symlink() else ():
-            if path.name.startswith(".") or path.is_symlink() or not _safe_dir(path):
+        for path in sorted(_setup_entries(root, Path.is_dir)):
+            if path.name.startswith("."):
                 continue
             tables = {
                 entry.name.casefold().split(".", 1)[0]
                 for folder in (path, path / "icu", path / "hosp")
-                if not folder.is_symlink()
-                for entry in folder.glob("*")
+                for entry in _setup_entries(folder, Path.is_file)
                 if entry.name.casefold().endswith((".csv", ".csv.gz", ".parquet"))
-                and not entry.is_symlink() and entry.is_file()
             }
             matches = [db for db, signature in _CORE_TABLES.items() if db != "miii" and tables.issuperset(signature)]
             if len(matches) == 1:

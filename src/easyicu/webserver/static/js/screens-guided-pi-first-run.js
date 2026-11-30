@@ -74,14 +74,16 @@
   const button = (action, label, disabled = false, style = '') =>
     `<button type="button" class="btn ${style}" data-first-run="${action}" ${disabled ? 'disabled' : ''}>${t(label)}</button>`;
   const demoDataHtml = () => `<div data-official-demo-widget>${demoChoices('data-official-demo', dataBusy)}<p role="status">${dataNotice ? esc(t(dataNotice)) : ''}</p></div>`;
-  const dataHtml = () => `<div data-setup-data class="gpi-first-run-content">
+  const dataHtml = (sourcePath = '') => `<div data-setup-data class="gpi-first-run-content">
+    <label class="gpi-model-field">${t('sourceFolder')}<input class="input mono" data-setup-source aria-label="${t('sourceFolder')}" value="${esc(sourcePath)}" autocomplete="off"></label>
+    <button type="button" class="btn sm" data-setup-browse="source">${window.t('Browse folders', '浏览文件夹')}</button>
     ${button('detect', 'detect')}<div data-setup-candidates aria-live="polite"></div>
     ${button('folder', 'validate')}<p data-setup-data-status role="status"></p>
     <button type="button" class="btn" data-first-run="extract" hidden>${t('extract')}</button>${demoDataHtml()}</div>`;
 
   function bindData(root, repaint) {
-    const input = () => root.querySelector('[data-setup-key="data_dir"]');
-    bindDemoData(root, repaint, () => input()?.value.trim());
+    const input = () => root.querySelector('[data-setup-source]');
+    bindDemoData(root, repaint, () => root.querySelector('[data-setup-key="data_dir"]')?.value.trim());
     root.addEventListener('click', async event => {
       const widget = event.target.closest('[data-setup-data]'), field = input();
       const trigger = event.target.closest('[data-first-run], [data-setup-candidate]');
@@ -121,7 +123,7 @@
   }
 
   function create({ state, api, render, configured, ready, verify, connectionBody, projectId, isStaticPreview, ask }) {
-    let step = 0, busy = false, notice = '', draft = {};
+    let step = 0, busy = false, notice = '', draft = {}, sourcePath = '';
     const values = () => ({ ...window.EU_SETTINGS, ...draft });
     async function open(host) {
       if (isStaticPreview() || modules.optional('hosted')?.active() || state.connectPrompt) return;
@@ -140,7 +142,7 @@
       if (!step || state.connectPrompt) return '';
       const locked = busy || state.setupSaving || state.codexBusy || state.modelDiscovering;
       const body = step === 1 ? connectionBody() : step === 5 ? summary()
-        : fields[step - 1].map(key => settingsUi().setupField(key, values())).join('') + (step === 3 ? dataHtml() : '');
+        : fields[step - 1].map(key => settingsUi().setupField(key, values())).join('') + (step === 3 ? dataHtml(sourcePath) : '');
       return `<div class="gpi-connect-backdrop" data-gpi-connection-page><section class="gpi-provider-shell gpi-connect-dialog" data-gpi-connect-dialog data-first-run-step="${step}" role="dialog" aria-modal="true" aria-labelledby="gpi-first-run-title" tabindex="-1">
         <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title">${step} / 5 · ${t(['model', 'workspace', 'data', 'defaults', 'review'][step - 1])}</h2>
           ${step === 1 ? `<p>${t('modelHint')}</p>` : ''}</div><button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${window.t('Switch language', '切换语言')}">${window.EU_LANG === 'zh' ? 'EN' : '中'}</button></header>
@@ -171,10 +173,11 @@
       } else {
         busy = true; render();
         try {
+          if (draft.data_dir === window.EU_SETTINGS?.data_dir) delete draft.data_dir;
           const saved = await api().saveSettings({ ...draft, ...(draft.data_dir ? { data_dir_confirmed: true } : {}), first_run_completed: true });
           if (saved?.first_run_completed !== true) throw new Error('first_run_completion_not_saved');
           window.applySettingsState?.(saved, { syncStorage: true });
-          step = 0; draft = {};
+          step = 0; draft = {}; sourcePath = '';
           void api().hydrateWorkspaceRegistry().then(() => render()).catch(() => {});
         } catch (_) { notice = 'saveError'; }
         finally { busy = false; }
@@ -202,6 +205,7 @@
       });
       host.addEventListener('input', event => {
         if (event.target.matches('[data-gpi-first-question], [data-first-run-question]')) state.firstQuestionDraft = event.target.value;
+        if (event.target.matches('[data-setup-source]')) sourcePath = event.target.value;
         if (event.target.dataset.setupKey) draft[event.target.dataset.setupKey] = settingsUi().setupValue(event.target);
       });
     }

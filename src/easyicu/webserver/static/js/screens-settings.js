@@ -52,7 +52,7 @@
     if (key === 'inference_location') return select('inference', [['online', text('online')], ['local', text('local')]]);
     if (key === 'discover_legacy_exports') return `<label><input type="checkbox" ${attr} ${values[key] ? 'checked' : ''}> ${text('discover')}</label>`;
     const label = text(key);
-    return `<label class="gpi-model-field">${label}<input class="input mono" name="path" ${attr} aria-label="${label}" value="${h(values[key] ?? values.setup_export_default ?? '')}" autocomplete="off"></label>
+    return `<label class="gpi-model-field">${label}<input class="input mono" name="path" ${attr} aria-label="${label}" value="${h(values[key] ?? (key === 'export_dir' ? values.setup_export_default : '') ?? '')}" autocomplete="off"></label>
       <button type="button" class="btn sm" data-setup-browse="${key}">${T('Browse folders', '浏览文件夹')}</button>`;
   }
   function bindSetupFolders(root) {
@@ -916,8 +916,9 @@
         });
       });
       if (!hostedInstance() && firstRun()) {
-        bindSetupFolders(root);
-        firstRun().bindData(root, rerender);
+        const storage = root.querySelector('.settings-storage');
+        bindSetupFolders(storage);
+        firstRun().bindData(storage, rerender);
         root.querySelector('[data-setup-reset]')?.addEventListener('click', async () => {
           try {
             await window.EU_API.saveSetting('first_run_completed', false);
