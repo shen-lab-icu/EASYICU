@@ -45,3 +45,5 @@
 /* The OpenRouter sign-in row and its signed-in note span the API form. */
 .gpi-provider-shell .gpi-setup-grid>.wide{grid-column:1/-1}
 .gpi-provider-shell .gpi-provider-login{display:flex}
+/* The ChatGPT sign-in address shown for copying when the desktop browser did not open (screens-guided-pi-provider.js). */
+.gpi-auth-url{display:grid;gap:4px;font-size:12px;color:#55564f}.gpi-auth-url input{width:100%;min-width:0;font:inherit;font-size:12px;padding:6px 8px;border:1px solid var(--provider-line,#d8d6cc);border-radius:6px;background:#fff;color:inherit}

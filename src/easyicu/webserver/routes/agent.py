@@ -544,7 +544,7 @@ def _jobs_agent_run(body: Dict[str, Any], request: Request) -> dict:
         except codex_account_sessions.CodexAccountSessionError as exc:
             raise HTTPException(
                 status_code=400,
-                detail={"error": exc.code},
+                detail=codex_account_sessions.error_detail(exc.code),
             ) from exc
 
     def submit() -> dict:
@@ -875,7 +875,7 @@ def jobs_agent_run_review(body: Dict[str, Any], request: Request) -> dict:
         except codex_account_sessions.CodexAccountSessionError as exc:
             raise HTTPException(
                 status_code=400,
-                detail={"error": exc.code},
+                detail=codex_account_sessions.error_detail(exc.code),
             ) from exc
 
     def submit() -> dict:
@@ -1255,7 +1255,7 @@ def post_agent_run_codex_auth_login(
     try:
         return codex_account_sessions.start_login(request, response)
     except codex_account_sessions.CodexAccountSessionError as exc:
-        raise HTTPException(status_code=400, detail={"error": exc.code}) from exc
+        raise HTTPException(status_code=400, detail=codex_account_sessions.error_detail(exc.code)) from exc
 
 
 @control_router.post("/api/agent-runs/codex-auth/cancel")
@@ -1263,7 +1263,7 @@ def post_agent_run_codex_auth_cancel(request: Request) -> dict:
     try:
         return codex_account_sessions.cancel_login(request)
     except codex_account_sessions.CodexAccountSessionError as exc:
-        raise HTTPException(status_code=400, detail={"error": exc.code}) from exc
+        raise HTTPException(status_code=400, detail=codex_account_sessions.error_detail(exc.code)) from exc
 
 
 @control_router.post("/api/agent-runs/codex-auth/logout")
@@ -1271,7 +1271,7 @@ def post_agent_run_codex_auth_logout(request: Request) -> dict:
     try:
         return codex_account_sessions.logout(request)
     except codex_account_sessions.CodexAccountSessionError as exc:
-        raise HTTPException(status_code=400, detail={"error": exc.code}) from exc
+        raise HTTPException(status_code=400, detail=codex_account_sessions.error_detail(exc.code)) from exc
 
 
 @control_router.get("/api/agent-runs/provider-status")
