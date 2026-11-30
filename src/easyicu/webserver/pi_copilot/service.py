@@ -2113,12 +2113,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         pin = {}
         if reservation is not None:
             pin = {"reservation": secrets.token_hex(16)}
+            stopped = threading.Event()
+
+            def renew() -> None:
+                # Cover host work before delivery. The sidecar also protects in-flight turns.
+                while not stopped.wait(15):
+                    with suppress(OSError, PiCopilotError):
+                        gateway.request("session.renew", pin, timeout=5)
 
             def release() -> None:
+                stopped.set()
                 with suppress(OSError, PiCopilotError):
                     gateway.request("session.release", pin, timeout=5)
 
             reservation.callback(release)
+            threading.Thread(target=renew, daemon=True).start()
         state_params: Dict[str, Any] = {
             "session_id": record.session_id,
             "transcript_limit": max(1, min(200, int(transcript_limit))),

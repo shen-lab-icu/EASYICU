@@ -3,6 +3,7 @@
 import shutil
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -89,3 +90,55 @@ def test_service_admission_pins_until_prompt_delivery(gateway, tmp_path, monkeyp
     assert job.status == "done", job.error
     service.create_session(**create)
     assert service._ensure_open(service._get_record(session_id))["message_count"] == 2
+
+
+def test_release_timeout_does_not_strand_capacity(gateway, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "load_settings", lambda: {"ai_enabled": True})
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
+    create = {"project_id": "project", "agent_mode": "workspace", "external_llm_opt_in": True}
+    session_id = service.create_session(**create)["session"]["session_id"]
+    request, directory = gateway.request, gateway.session_dir
+    clock = directory / "lease-clock"
+    renewed, release_lost = threading.Event(), threading.Event()
+    with pytest.raises(PiCopilotError, match="invalid turn reservation"):
+        request("session.create", {"session_id": "second", "reservation": ""})
+    assert request("session.state", {"session_id": session_id})["message_count"] == 0
+    assert request("session.renew", {}) == {"renewed": False}
+
+    def lose_release(method, params, **kwargs):
+        if method == "session.release":
+            release_lost.set()
+            raise PiCopilotError("pi_gateway_timeout", "synthetic timeout", status_code=504)
+        result = request(method, params, **kwargs)
+        if method == "session.renew" and result["renewed"]:
+            renewed.set()
+        return result
+
+    monkeypatch.setattr(gateway, "request", lose_release)
+    sidecar_pid = request("runtime.memory")["pid"]
+    with ExitStack() as reservation:
+        service._ensure_open(service._get_record(session_id), reservation=reservation)
+        clock.write_text("30000")
+        assert renewed.wait(20)
+        clock.write_text("65000")
+    assert release_lost.is_set()
+    with pytest.raises(PiCopilotError) as blocked:
+        service.create_session(**create)
+    assert (blocked.value.code, blocked.value.status_code) == ("pi_shell_session_capacity", 429)
+
+    params = {"session_id": session_id, "message": "Hold",
+              "intent": "report_host_study_extraction", "host_receipt": {}}
+    with ThreadPoolExecutor() as executor:
+        pending = executor.submit(request, "session.prompt", params)
+        try:
+            wait_until((directory / "sdk-entered").is_file, timeout=5)
+            clock.write_text("130000")
+            gateway.maintain_sessions(memory_pressure="soft")
+            with pytest.raises(PiCopilotError) as active:
+                service.create_session(**create)
+            assert (active.value.code, active.value.status_code) == ("pi_shell_session_capacity", 429)
+        finally:
+            (directory / "sdk-release").touch()
+        assert pending.result(timeout=5)["message_count"] == 2
+    assert service.create_session(**create)["ok"]
+    assert request("runtime.memory")["pid"] == sidecar_pid

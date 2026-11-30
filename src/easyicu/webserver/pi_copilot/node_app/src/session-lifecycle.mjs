@@ -1,6 +1,7 @@
 import { totalmem } from "node:os";
 
 const MIB = 1024 * 1024;
+const TURN_RESERVATION_MS = 60_000;
 
 function boundedInteger(value, fallback, minimum, maximum) {
   const parsed = Number.parseInt(String(value ?? ""), 10);
@@ -100,7 +101,12 @@ export class HotSessionLifecycle {
   }
 
   _candidates(excludeSessionId = "") {
-    const pinned = new Set(this.pins.values());
+    const now = performance.now();
+    const pinned = new Set();
+    for (const [token, lease] of this.pins) {
+      if (lease.expiresAt <= now) this.pins.delete(token);
+      else pinned.add(lease.sessionId);
+    }
     return [...this.sessions.values()]
       .filter((record) => (
         record.externalId !== excludeSessionId
@@ -173,18 +179,25 @@ export class HotSessionLifecycle {
 
   reserveOpen(sessionId, token) {
     if (this.opening.has(sessionId)) throw sessionCapacityError(this.status());
-    this.admit({ incoming: 1 });
-    this.pin(sessionId, token);
+    this.pin(sessionId, token, { incoming: 1 });
     this.opening.add(sessionId);
   }
 
-  pin(sessionId, token) {
-    if (token === undefined) return;
-    if (typeof token !== "string" || !/^[a-f0-9]{32}$/.test(token)
-        || (this.pins.get(token) ?? sessionId) !== sessionId) {
+  pin(sessionId, token, { incoming = 0 } = {}) {
+    if (token !== undefined && (typeof token !== "string" || !/^[a-f0-9]{32}$/.test(token)
+        || (this.pins.get(token)?.sessionId ?? sessionId) !== sessionId)) {
       throw Object.assign(new Error("invalid turn reservation"), { code: "pi_session_reservation_invalid" });
     }
-    this.pins.set(token, sessionId);
+    if (incoming) this.admit({ incoming });
+    if (token !== undefined) this.pins.set(token, { sessionId, expiresAt: performance.now() + TURN_RESERVATION_MS });
+  }
+
+  renew(token) {
+    const lease = this.pins.get(token);
+    const now = performance.now();
+    if (!lease || lease.expiresAt <= now) return false;
+    lease.expiresAt = now + TURN_RESERVATION_MS;
+    return true;
   }
 
   status() {

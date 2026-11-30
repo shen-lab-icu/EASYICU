@@ -5,6 +5,9 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 if (process.env.POLICY_TEST_SDK_PRELOAD === "1") {
   delete process.env.POLICY_TEST_SDK_PRELOAD;
+  const clock = join(process.env.EASYICU_PI_SESSION_DIR, "lease-clock");
+  const now = performance.now.bind(performance);
+  Object.defineProperty(performance, "now", { value: () => now() + (existsSync(clock) ? Number(readFileSync(clock, "utf8")) : 0) });
   register(import.meta.url);
 }
 export function resolve(specifier, context, next) {
@@ -42,6 +45,10 @@ export async function createAgentSession({ model, sessionManager: manager, tools
     getActiveToolNames: () => tools, setActiveToolsByName() {},
     subscribe: () => () => {}, dispose() {},
     async prompt(text) {
+      if (text.includes("Hold")) {
+        writeFileSync(signal("sdk-entered"), "");
+        for (let attempt = 0; !existsSync(signal("sdk-release")) && attempt < 500; attempt++) await delay(10);
+      }
       this.messages.push({ role: "user", content: text }, {
         role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Ready." }],
       });

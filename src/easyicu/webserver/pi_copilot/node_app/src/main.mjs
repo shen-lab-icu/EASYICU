@@ -1972,6 +1972,9 @@ async function handleRequest(request) {
       sessionLifecycle.pin(record.externalId, params.reservation);
       return state;
     }
+    case "session.renew":
+      assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
+      return { renewed: sessionLifecycle.renew(params.reservation) };
     case "session.release":
       assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
       return { released: sessionLifecycle.pins.delete(params.reservation) };
