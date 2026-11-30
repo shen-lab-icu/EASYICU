@@ -2310,12 +2310,14 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 )
                 if isinstance(window, dict) and (pre := owner.pop("pre_icu_n", None)):
                     window["pre_icu_info"] = _pre_icu_info(column, pre, database, ctx)
+                if name != column.key and isinstance(window, dict):
+                    window["concept_key"] = column.key
                 definitions.append(definition_record(
                     column.key, rules, window=window, aggregation=column.aggregation or "none",
                     semantics=semantics, owner=owner, availability=record, declare=column.declare, executed=executed, defaulted=defaulted, empty_cohort=not stays,
                 ))
                 if name != column.key:
-                    definitions[-1]["key"], window["concept_key"] = name, column.key
+                    definitions[-1]["key"] = name
                 record_pinned_definitions(definitions[-1], applied_pins)
             if hours is not None:
                 try:

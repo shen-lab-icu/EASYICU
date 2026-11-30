@@ -584,6 +584,26 @@ def _differences(expected, observed, prefix):
         yield prefix
 
 
+def _outcome_read(outcome: ConceptColumn, columns: object) -> bool:
+    w = outcome.window
+    want = (w.start_hours, w.end_hours) if w else None
+    names = (_output_names([outcome, outcome])[0], outcome.key) if w else (outcome.key,)
+    for name in names if isinstance(columns, Mapping) else ():
+        if name not in columns:
+            continue
+        entry = columns[name]
+        if not isinstance(entry, Mapping) or "window" not in entry:
+            return True
+        ew = entry.get("window")
+        if want is None and ew is None:
+            return True
+        if want and isinstance(ew, Mapping):
+            s, e = ew.get("start_hours"), ew.get("end_hours")
+            if bool not in (type(s), type(e)) and (s, e) == want:
+                return True
+    return False
+
+
 def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
     source = _database(ctx)
     builds = [(index, row) for index, row in enumerate(receipts)
@@ -594,7 +614,7 @@ def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
         return "exploratory", [], "before_freeze" if read else "not_observed"
     changes = []
     table = spec.table()
-    first = next((index for index, row in builds if spec.outcome.key in row["design"]["columns"]), None)
+    first = next((index for index, row in builds if _outcome_read(spec.outcome, row["design"]["columns"])), None)
     order = "not_observed" if first is None else ("before_freeze" if first < frozen else "after_freeze")
     if order != "after_freeze":
         changes.append("outcome_read_order")

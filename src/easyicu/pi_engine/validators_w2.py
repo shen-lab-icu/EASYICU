@@ -314,6 +314,9 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
         if anchor not in (None, risk_set) or landmark not in (None, hours):
             yield issue("time_anchor_mismatch", "Method and build time origins differ.")
             break
+    from .validators_cohort_window import cohort_window_issues
+
+    yield from cohort_window_issues(build, rules, ctx)
     cutoff = hours or 0
     criteria = (rules.get("criteria") or {}).values()
     ends = [(c.get("window") or {}).get("end_hours", 0) for c in criteria]

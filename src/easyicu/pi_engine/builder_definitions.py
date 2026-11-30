@@ -132,11 +132,12 @@ def _concept_code_list(record, registered, producer):
 
 def _rule_elements(record, producer, registered, declare, executed) -> dict[RuleSlot, RuleElement]:
     window = record["window"]
-    los_death = producer.get("los_death") or ("include" if record["key"] in {"los_icu", "los_hosp"} else None)
     windowed = isinstance(window, dict)
+    concept_key = (window.get("concept_key") if windowed else None) or record["key"]
+    los_death = producer.get("los_death") or ("include" if concept_key in {"los_icu", "los_hosp"} else None)
     clip = window.get("clip") if windowed else None
     defaults = _WINDOWED.copy() if windowed else {}
-    defaults.update(_FAMILY_DEFAULTS.get(_rule_family(record["key"], registered), {}))
+    defaults.update(_FAMILY_DEFAULTS.get(_rule_family(concept_key, registered), {}))
     bounds = {field: getattr(registered, field, None) for field in ("minimum", "maximum")}
     bounds = {field: bound for field, bound in bounds.items() if bound is not None}
     context = {key: record[key] for key in ("baseline", "terminal_clipping") if record.get(key)}
