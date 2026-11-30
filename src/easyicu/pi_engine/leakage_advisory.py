@@ -1,47 +1,44 @@
-"""Advisory analysis-code leakage screen (never blocks)."""
+"""Summarize leakage findings from a run's analysis scripts."""
 
-import os
-from collections.abc import Mapping
+import re
 from contextlib import suppress
-from pathlib import Path
+from itertools import islice
 
 from .leakage_scan import scan_analysis_code
-from .tools_results import _open_artifact
 
-_PHRASE = "advisory screen; does not guarantee absence of leakage"
+_MAX_SCRIPT_BYTES = 256 * 1024
+_DISCLOSURE = "advisory screen; does not guarantee absence of leakage"
 
 
-def leakage_advisory_message(ctx, doc=None, journal=None):
+def _analysis_paths(code_dir, calls):
+    if code_dir.is_symlink() or not code_dir.is_dir():
+        return
+    yield "code/analysis.py"
+    if any(call.get("tool") == "pe_sandbox_run_python" for call in calls):
+        for entry in code_dir.iterdir():
+            if re.fullmatch(r"sandbox-[0-9a-f]{32}", entry.name):
+                yield f"code/{entry.name}/analysis.py"
+
+
+def leakage_advisory_message(ctx, document, journal, open_artifact) -> str | None:
     try:
-        if not (ws := os.fsdecode(ctx.workspace)).strip():
-            return None
-        root, codes, seen = Path(ws), set(), 0
-        if (code_dir := root / "code").is_symlink() or not code_dir.is_dir():
-            return None
-        j, defs, outs = journal if isinstance(journal, Mapping) else {}, [], []
-        for d in getattr(doc, "definitions", ()) or ():
-            if isinstance(k := getattr(d, "key", None), str) and hasattr(d, "role"):
-                defs.append(dict(role=d.role, key=k, column=k.removeprefix("custom:")))
-        for b in j.get("builder_definitions") or ():
-            defs.extend(b.get("definitions") or () if isinstance(b, Mapping) else ())
-        for c in (x for x in j.get("analyses") or () if isinstance(x, Mapping)):
-            a = c.get("effective_arguments") or c.get("arguments")
-            if isinstance(a, Mapping) and isinstance(m := a.get("model"), Mapping):
-                outs.extend((m.get("outcome"), m.get("event")))
-        spec, scan = {"definitions": defs, "outcomes": outs}, scan_analysis_code
-        for folder, dirs, files in os.walk(code_dir, followlinks=False):
-            dirs[:] = [d for d in sorted(dirs) if d[0] != "."]
-            for name in sorted(f for f in files if f[0] != "." and f.endswith(".py")):
-                rel = Path(folder, name).relative_to(root).as_posix()
-                if seen >= 64 or rel == "code/pe_tool_replay.py":
-                    continue
-                with suppress(Exception):
-                    with _open_artifact(root, rel) as fh:
-                        buf = fh.read(262_145)
-                    if len(buf) <= 262_144:
-                        seen += 1
-                        codes |= {f.code for f in scan(buf.decode(), spec=spec)}
-        msg = f"Potential leakage ({' / '.join(sorted(codes))}) - {_PHRASE}."
-        return msg if codes else None
+        calls = (journal or {}).get("analyses") or ()
+        outcomes = [
+            definition.key.removeprefix("custom:")
+            for definition in getattr(document, "definitions", ())
+            if definition.role == "outcome"
+        ]
+        codes = set()
+        paths = _analysis_paths(ctx.workspace / "code", calls)
+        for path in islice(paths, 64):
+            with suppress(Exception):
+                with open_artifact(ctx.workspace, path) as handle:
+                    source = handle.read(_MAX_SCRIPT_BYTES + 1)
+                if len(source) <= _MAX_SCRIPT_BYTES:
+                    text = source.decode()
+                    findings = scan_analysis_code(text, outcome_columns=outcomes)
+                    codes.update(finding.code for finding in findings)
+        labels = " / ".join(sorted(codes))
+        return f"Potential leakage ({labels}) - {_DISCLOSURE}." if labels else None
     except Exception:
         return None
