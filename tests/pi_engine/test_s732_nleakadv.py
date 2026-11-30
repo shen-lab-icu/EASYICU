@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import pytest
 
-from easyicu.pi_engine import leakage_scan, tools_results
+from easyicu.pi_engine import leakage_advisory, leakage_scan, tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
 from easyicu.pi_engine.leakage_scan import LeakageFinding, scan_analysis_code
+from easyicu.pi_engine.registry import dispatch
+from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_ROOT = _REPO_ROOT / "src" / "easyicu"
@@ -45,9 +48,18 @@ def _find_prod_scanner_callers(root: Path) -> list[tuple[str, int, str]]:
 
 
 def test_scanner_never_blocks_and_has_no_blocking_callers() -> None:
-    """S2982 #1: scanner is purely advisory with zero blocking production callers."""
+    """S2982 #1 / X24: scanner is purely advisory with exact allow-listed caller only."""
     callers = _find_prod_scanner_callers(_SRC_ROOT)
-    assert callers == [], f"Unexpected production leakage_scan callers: {callers}"
+    assert callers and {rel for rel, _, _ in callers} == {
+        "src/easyicu/pi_engine/leakage_advisory.py"
+    }, f"Unexpected production leakage_scan callers: {callers}"
+    adv_refs = [
+        p.relative_to(_REPO_ROOT).as_posix()
+        for p in sorted(_SRC_ROOT.rglob("*.py"))
+        if p.name != "leakage_advisory.py"
+        and "leakage_advisory" in p.read_text("utf-8")
+    ]
+    assert adv_refs == ["src/easyicu/pi_engine/tools_results.py"]
 
     res = scan_analysis_code("scaler.fit(X)\ntrain_test_split(X, y)")
     assert isinstance(res, tuple) and all(isinstance(f, LeakageFinding) for f in res)
@@ -317,3 +329,74 @@ def test_methods_disclosure_in_tools_results(tmp_path: Path) -> None:
     assert _ADVISORY_PHRASE in low
     for token in ("partial", "lambda", "inter-procedural", "dynamic"):
         assert token in low, token
+
+
+def test_advisory_leakage_screen_never_blocks(tmp_path: Path, monkeypatch) -> None:
+    """X24: leaky script adds advisory comment; manuscript, review, export stay ok."""
+
+    def _render(*, tex_path: Path) -> PDFRenderResult:
+        pdf = tex_path.with_suffix(".pdf")
+        pdf.write_bytes(b"%PDF-1.4\n")
+        return PDFRenderResult(pdf, None, None, "synthetic", True, [])
+
+    monkeypatch.setattr(tools_results, "render_pdf_for_run", _render)
+    ctx = ToolContext("s", "r", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "g")
+    est = dict(id="p", label="E", measure="mean_difference", estimate=0.4, n=40)
+    est.update(p_value=0.04, method="linear")
+    defs = [{"role": "outcome", "key": "synth_target"}]
+    rec = dict(question="X24", database="synthetic", definitions=defs, estimates=[est])
+    assert dispatch("pe_results_record", rec, ctx)["status"] == "ok"
+    p = "We checked the synthetic results against aggregate estimates. " * 3
+    ab = "".join(f"**{k}:** {p}\n\n" for k in ("Background", "Methods", "Results"))
+    ab += f"**Conclusions:** {p}\n\n"
+    ks = "introduction methods results discussion limitations conclusion".split()
+    secs = {"title": "Synthetic X24", "abstract": ab, **dict.fromkeys(ks, p)}
+    man = {"sections": secs, "citation_keys": ["strobe_2007"]}
+    cw = dispatch("pe_results_write_manuscript", man, ctx)
+    ce = dispatch("pe_export_package", {}, ctx)
+    assert (cw["status"], ce["status"]) == ("ok", "ok")
+    rev_path = tmp_path / "receipts/advisory_review.json"
+    cr = json.loads(rev_path.read_bytes())
+    assert "leakage_screen" not in json.dumps(cr)
+    sb = tmp_path / "code/sandbox-0123456789abcdef0123456789abcdef"
+    sb.mkdir(parents=True)
+    src = 'scaler.fit(X)\ntrain_test_split(X, y)\nmodel.fit(df[["stay_id", "synth_target"]], y)\n'
+    (sb / "analysis.py").write_text(src, encoding="utf-8")
+    lw = dispatch("pe_results_write_manuscript", man, ctx)
+    le = dispatch("pe_export_package", {}, ctx)
+    assert (lw["status"], le["status"]) == (cw["status"], ce["status"]) == ("ok", "ok")
+    assert lw["data"]["analysis_status"] == cw["data"]["analysis_status"]
+    rep = json.loads(rev_path.read_bytes())
+    meth = next(c for c in rep["critiques"] if c["reviewer"] == "methodologist")
+    leak = next(c for c in meth["comments"] if c["topic"] == "leakage_screen")
+    assert rep["advisory_only"] is True and leak["severity"] == "info"
+    assert leak["evidence_refs"] == ["code/"] and _ADVISORY_PHRASE in leak["message"]
+    expected = "pre_split_fit outcome_predictor_leakage identifier_feature_leakage"
+    assert all(code in leak["message"] for code in expected.split())
+    rev = dispatch("pe_validators_manuscript_completeness", {"strategy": "review"}, ctx)
+    assert (rev["status"], rev["guard"]) == ("ok", "passed")
+    assert (
+        "leakage_screen"
+        in rev["data"]["advisory_review"]["critiques"]["methodologist"]["comments"]
+    )
+
+
+def test_advisory_leakage_screen_clean_empty_broken_and_unsafe(tmp_path: Path) -> None:
+    """X24: clean, None, empty, broken, corrupt, symlink, hardlink inputs yield None."""
+    msg = leakage_advisory.leakage_advisory_message
+    ctx = ToolContext("s", "r", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "g")
+    assert msg(None) is None and msg(ctx, None, "bad") is None
+    code = tmp_path / "code"
+    (code / ".state").mkdir(parents=True)
+    leaky = "scaler.fit(X)\ntrain_test_split(X, y)\n"
+    (code / "analysis.py").write_text("x = 1\n", encoding="utf-8")
+    (code / "empty.py").write_text("", encoding="utf-8")
+    (code / "broken.py").write_text("def broken(:\n", encoding="utf-8")
+    (code / "pe_tool_replay.py").write_text(leaky, encoding="utf-8")
+    (code / ".state/skip.py").write_text(leaky, encoding="utf-8")
+    (code / "bad_utf8.py").write_bytes(b"\xff\xfe\x00")
+    ext = tmp_path / "ext.py"
+    ext.write_text(leaky, encoding="utf-8")
+    (code / "sym.py").symlink_to(ext)
+    (code / "hard.py").hardlink_to(ext)
+    assert msg(ctx, None, None) is None
