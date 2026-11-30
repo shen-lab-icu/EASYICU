@@ -4,7 +4,10 @@ const path = require("node:path");
 const test = require("node:test");
 
 const fakeSession = `
-  export class DefaultResourceLoader { async reload() {} }
+  export class DefaultResourceLoader {
+    async reload() {}
+    getExtensions() { return { extensions: [] }; }
+  }
   export const SettingsManager = { inMemory: () => ({}) };
   export const SessionManager = { inMemory: () => ({}) };
   export const ModelRuntime = {
@@ -68,7 +71,7 @@ function runWithExport(response) {
     } });
   `;
   const runner = path.resolve(__dirname, "../../tools/pi_engine/pi_runner.mjs");
-  const { status, stdout } = spawnSync(
+  const { status, stdout, stderr } = spawnSync(
     process.execPath,
     ["--import", "data:text/javascript," + encodeURIComponent(hook), runner],
     {
@@ -76,6 +79,7 @@ function runWithExport(response) {
       input: "Synthetic session.",
       env: {
         ...process.env,
+        PI_ENGINE_SUBAGENTS: "0",
         EASYICU_PI_SUBAGENT_EXTENSIONS: "",
         EASYICU_PI_TOOL_CATALOG: "/pi_engine/tool_catalog.json",
         PI_ENGINE_MAX_NUDGES: "1",
@@ -83,7 +87,7 @@ function runWithExport(response) {
       },
     },
   );
-  assert.equal(status, 0);
+  assert.equal(status, 0, stderr);
   return stdout;
 }
 
@@ -94,4 +98,13 @@ test("runner ends on completed_not_estimable using the export feedback", () => {
     metadata: { analysis_status: "not_completed" },
   };
   assert.equal(runWithExport(response), "1");
+});
+
+test("runner retries an incomplete export despite metadata claiming completion", () => {
+  const response = {
+    status: "ok",
+    data: { analysis_status: "not_completed" },
+    metadata: { analysis_status: "completed" },
+  };
+  assert.equal(runWithExport(response), "2");
 });
