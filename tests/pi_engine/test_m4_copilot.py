@@ -98,6 +98,22 @@ globalThis.fetch = async (input, init) => {
           if (url !== "http://127.0.0.1:1/v1/chat/completions") throw new Error("Unexpected model endpoint");
           const body = JSON.parse(init?.body ?? await input.text());
   const userText = JSON.stringify(body.messages.findLast(message => message.role === "user")?.content);
+  if (userText.includes("X208 interrupted")) {
+    writeFileSync(new URL("./crash-ready", import.meta.url), "ready");
+    await wait(30000);
+  }
+  if (userText.includes("X208 recovered")) {
+    const reflection = body.messages.find(message => JSON.stringify(message.content).includes(
+        "Prior Pi tool outcomes for reflection only",
+    ));
+    const restored = JSON.stringify(reflection?.content ?? "");
+    const verified = restored.includes("pe_spec_freeze") && restored.includes("succeeded")
+      && !JSON.stringify(body.messages).includes("X208 interrupted");
+    const chunk = {id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
+      choices: [{index: 0, delta: {content: verified ? "Synthetic restored conversation." : "Invalid restore."}, finish_reason: "stop"}]};
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+      {headers: {"Content-Type": "text/event-stream"}});
+  }
   if (userText.includes("Synthetic questionnaire")) return questionnaireResponse(body, userText);
           const system = body.messages.find(message => message.role === "system")?.content;
           if (typeof system !== "string" || !system.includes("Follow fixture skill.")
@@ -213,6 +229,97 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
     for target in (sid, other["session_id"]):
         run = _send_and_wait(service, target, project, f"{prefix} reuse")
         assert not service.engine_run_resource(run)[1].get("confirmations")
+
+
+def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
+    from easyicu.pi_engine.contracts import EngineConfig
+    from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+    from tests.support.native_demo_export import _native_demo
+    from tools.pi_engine.stub_model_pi import build_rounds
+
+    service, project = offline_sidecar, "synthetic-resume"
+    demo, _ = _native_demo(tmp_path / "demo")
+    study = study_contexts.upsert_context({
+        "title": project, "data_source": {"path": str(demo), "database": "eicu_demo"},
+    })
+    service.project_store.bind(project, study["id"])
+    service.set_engine_config(project, EngineConfig(engine="pi"))
+    (_, spec), _ = build_rounds({"pe_spec_freeze", "pe_methods_logistic"})
+    staged_app = tmp_path / "node_app/src"
+    (staged_app / "freeze.json").write_text(json.dumps(spec))
+    sid = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
+    service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
+    run_id = _send_and_wait(service, sid, project, "Synthetic questionnaire hosted freeze")
+    baseline = service.get_session(sid, project_id=project)["session"]["transcript"]
+    assert any(row["role"] == "assistant" for row in baseline)
+    journal = Path(service._get_record(sid).pi_session_file)
+    seal = journal.with_name(f"{journal.name}.resume")
+    committed = journal.read_bytes()
+    assert b"easyicu.reflection-memory/1" in committed
+    turn = service.send_message(sid, project_id=project, message="X208 interrupted")
+    job = jobs.MANAGER.get(turn["job_id"])
+    deadline = time.monotonic() + 15
+    while not (staged_app / "crash-ready").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert (staged_app / "crash-ready").exists()
+    crashed = service.gateway._process
+    crashed.kill()
+    crashed.wait(timeout=5)
+    while job.status == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert job.status == "failed"
+    interrupted = journal.read_bytes()
+    assert interrupted.startswith(committed) and len(interrupted) > len(committed)
+    service = PiCopilotService(gateway=service.gateway, store_path=service.store_path)
+    monkeypatch.setattr(service, "_provider_gate", lambda **_: {})
+
+    def refuses(code):
+        with pytest.raises(PiCopilotError) as error:
+            service.get_session(sid, project_id=project)
+        assert error.value.code == code
+        assert str(journal) not in json.dumps(error.value.detail)
+
+    lines = interrupted.splitlines(keepends=True)
+    for malformed in (
+        b"",
+        interrupted + b'{"type":',
+        interrupted + b'\n',
+        interrupted + lines[-1],
+        b"".join([lines[0], lines[-1], *lines[1:-1]]),
+        interrupted.replace(b'"succeeded"', b'"failed"', 1),
+    ):
+        journal.write_bytes(malformed)
+        refuses("pi_session_resume_invalid")
+    journal.write_bytes(interrupted)
+    saved_seal = seal.read_bytes()
+    seal.unlink()
+    refuses("pi_session_resume_invalid")
+    seal.symlink_to(journal)
+    refuses("pi_session_resume_invalid")
+    seal.unlink()
+    os.link(journal, seal)
+    refuses("pi_session_resume_invalid")
+    seal.unlink()
+    os.mkfifo(seal, 0o600)
+    refuses("pi_session_resume_invalid")
+    seal.unlink()
+    seal.write_bytes(saved_seal)
+
+    root, _ = service.engine_run_resource(run_id)
+    plan = root / "results/specs" / f"{spec['idea_id']}.json"
+    original = plan.read_bytes()
+    plan.write_bytes(original + b" ")
+    refuses("plan_lock_mismatch")
+    assert journal.read_bytes() == interrupted
+    plan.write_bytes(original)
+
+    reopened = service.get_session(sid, project_id=project)["session"]
+    assert reopened["transcript"] == baseline
+    assert "reflection-memory" not in json.dumps(reopened)
+    assert str(journal) not in json.dumps(reopened)
+    _send_and_wait(service, sid, project, "X208 recovered")
+    restored = service.get_session(sid, project_id=project)["session"]["transcript"]
+    assert "Synthetic restored conversation." in json.dumps(restored)
 
 
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(

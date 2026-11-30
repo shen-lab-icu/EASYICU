@@ -2137,6 +2137,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         transcript_cursor: Optional[str] = None,
         transcript_limit: int = 100,
     ) -> Dict[str, Any]:
+        from .session_storage import reopen_session
+
         gateway = self._conversation_gateway(record)
         state_params: Dict[str, Any] = {
             "session_id": record.session_id,
@@ -2153,8 +2155,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         except PiCopilotError as exc:
             if exc.code != "pi_session_not_open":
                 raise
-        opened = gateway.request(
-            "session.create",
+        config = self._engine_config_for_session(record)
+        opened = reopen_session(
+            gateway,
+            state_params,
             {
                 "session_id": record.session_id,
                 "session_file": record.pi_session_file,
@@ -2170,9 +2174,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "extension_snapshot": record.extension_activation.model_dump(
                     mode="json"
                 ),
-                **self._engine_session_params(self._engine_config_for_session(record)),
+                **self._engine_session_params(config),
             },
-            timeout=30,
+            record, self.workspace_root, config, self.replay_store,
         )
         if transcript_cursor is None and int(transcript_limit) == 100:
             return opened

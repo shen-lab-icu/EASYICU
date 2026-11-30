@@ -11,11 +11,19 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Iterable, Optional
+
+from easyicu.pi_engine.discovery_safeguards import assert_plan_lock_byte_identity
+from easyicu.pi_engine.guard import _reject_constant, _unique_pairs
+from easyicu.pi_engine.review_checkpoint import _INVALID, PlanLockIntegrityError
+from easyicu.pi_engine.tools_results import _open_artifact, _write_artifact
+from easyicu.pi_engine.workspace import EngineWorkspace
+from easyicu.research_agent.canonical_json import sha256_bytes
 
 from easyicu.webserver.hosted import require_instance_path
 
-from .contracts import PiCopilotError
+from .contracts import PiCopilotError, utc_now
 
 
 DEFAULT_ORPHAN_GRACE_SECONDS = 7 * 24 * 60 * 60
@@ -29,9 +37,7 @@ def _utc_batch_id(now: float) -> str:
 
 def _resolved_references(paths: Iterable[str | Path]) -> set[Path]:
     return {
-        Path(path).expanduser().absolute()
-        for path in paths
-        if str(path or "").strip()
+        Path(path).expanduser().absolute() for path in paths if str(path or "").strip()
     }
 
 
@@ -303,6 +309,89 @@ class SessionStorageMaintenance:
             temporary.replace(destination / "manifest.json")
         finally:
             temporary.unlink(missing_ok=True)
+
+
+_REOPEN_LOCK = Lock()
+MEMORY = "easyicu.reflection-memory/1"
+ROLLBACK = "easyicu.crash-resume/1"
+
+
+def reopen_session(gateway, state, params, record, workspace_root, config, replay):
+    with _REOPEN_LOCK:
+        try:
+            return gateway.request("session.state", state, timeout=5)
+        except PiCopilotError as exc:
+            if exc.code != "pi_session_not_open":
+                raise
+        _recover(gateway.session_dir, record, workspace_root, config, replay)
+        return gateway.request("session.create", params, timeout=30)
+
+
+def _recover(root, record, workspace_root, config, replay):
+    try:
+        path = Path(record.pi_session_file)
+        if path.parent != root or path.suffix != ".jsonl":
+            raise ValueError
+        with _open_artifact(root, path.name) as handle:
+            raw = handle.read()
+        options = dict(object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        *lines, end = raw.decode().split("\n")
+        header, *rows = [json.loads(line, **options) for line in lines]
+        binding = header["type"], header["id"]
+        if end or binding != ("session", record.pi_session_id):
+            raise ValueError
+        seen = {None}
+        for row in rows:
+            key, parent = row["id"], row["parentId"]
+            if type(key) is not str or key in seen or parent not in seen:
+                raise ValueError
+            seen.add(key)
+        try:
+            with _open_artifact(root, f"{path.name}.resume") as handle:
+                size, digest = json.loads(handle.read(128), **options)
+        except FileNotFoundError:
+            has_memory = any(row.get("customType") == MEMORY for row in rows)
+            if has_memory or record.last_turn_status == "interrupted":
+                raise ValueError
+            size, digest = len(raw), sha256_bytes(raw)
+        if type(size) is not int or not 0 < size <= len(raw):
+            raise ValueError
+        prefix = raw[:size]
+        if not prefix.endswith(b"\n") or sha256_bytes(prefix) != digest:
+            raise ValueError
+        if config.engine == "pi":
+            sid, pid = record.session_id, record.project_id
+            study = record.binding.study_context_id or ""
+            workspace = EngineWorkspace(workspace_root, pid, study)
+            turns = replay.snapshot(session_id=sid, project_id=pid)["turns"]
+            seen.discard(None)
+            jobs = {
+                row["job_id"] for row in turns if row.get("assistant_entry_id") in seen
+            }
+            for job in jobs | ({record.last_message_job_id} - {None}):
+                run = workspace.create_run(sid, job, {}, config, reopen=True)
+                assert_plan_lock_byte_identity(run)
+        committed = prefix.count(b"\n") - 1
+        if committed == len(rows):
+            return
+        leaf = rows[committed - 1]["id"] if committed else None
+        last = rows[-1]
+        if last.get("customType") == ROLLBACK and last["parentId"] == leaf:
+            return
+        marker = dict(
+            type="custom",
+            customType=ROLLBACK,
+            parentId=leaf,
+            id=secrets.token_hex(16),
+            timestamp=utc_now(),
+        )
+        _write_artifact(root, path.name, raw + json.dumps(marker).encode() + b"\n")
+    except PlanLockIntegrityError as exc:
+        raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
+    except _INVALID as exc:
+        raise PiCopilotError(
+            "pi_session_resume_invalid", "Saved Pi session is invalid.", status_code=409
+        ) from exc
 
 
 __all__ = [
