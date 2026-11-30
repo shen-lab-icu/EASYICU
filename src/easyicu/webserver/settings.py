@@ -32,7 +32,6 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List
 
 import easyicu
-from easyicu.research_agent.providers import codex_app_server
 from easyicu.runtime.memory_manager import positive_memory_budget_mb, resolve_extraction_memory_budget
 from easyicu.webserver import state_paths, storage_locations
 from easyicu.webserver.host_security import local_access_policy
@@ -151,7 +150,6 @@ _COERCE = {
     "tool_audit_enabled": parse_bool,
     "density": _choice("density"),
     "reduce_motion": parse_bool,
-    "codex_executable_path": codex_app_server.normalize_codex_path,
 }
 
 
@@ -301,7 +299,11 @@ def _write_settings(payload: Dict[str, Any], config_path: Path | None = None) ->
     config_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = config_path.with_name(config_path.name + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    key = "codex_executable_path"
+    changed = payload[key] != _read_raw(config_path).get(key)
     tmp.replace(config_path)
+    if changed and (mod := sys.modules.get("easyicu.webserver.codex_account_sessions")):
+        mod.shutdown_all()
 
 
 def _defaults() -> Dict[str, Any]:
@@ -367,10 +369,6 @@ def update_settings(patch: Dict[str, Any], *, config_path: Path | None = None) -
     apply would leave the client's view and the file disagreeing.
     """
     accepted = _validate_patch(patch)
-    if cpath := accepted.get("codex_executable_path"):
-        if (code := codex_app_server.validate_codex_executable(cpath)["code"]) != "ok":
-            err = {"key": "codex_executable_path", "code": code, "reason": code}
-            raise SettingsValidationError([err])
     if {"extraction_memory_budget_mb", "extraction_memory_budget_confirmed_mb"} & accepted.keys():
         if "extraction_memory_budget_mb" not in accepted:
             raise SettingsValidationError([{
@@ -394,9 +392,6 @@ def update_settings(patch: Dict[str, Any], *, config_path: Path | None = None) -
             # A patch naming both with different values revokes.
             current.update(dict.fromkeys(_ONE_OPT_IN, all(written)))
         _write_settings(current, config_path)
-        if "codex_executable_path" in accepted:
-            if mod := sys.modules.get("easyicu.webserver.codex_account_sessions"):
-                mod.shutdown_all()
         return current
 
 

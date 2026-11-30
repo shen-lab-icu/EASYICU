@@ -1,177 +1,197 @@
-"""Contract tests for X19 user-chosen Codex executable path and validation API."""
-
-from __future__ import annotations
-
+"""Synthetic X19 tests through the picker and App Server resolution."""
 import json
 import os
 import sys
-from pathlib import Path
+import time
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from easyicu.research_agent.providers import codex_app_server
-from easyicu.research_agent.providers.codex_app_server import (
-    CodexAppServerError,
-    _probe_exec_path,
-    normalize_codex_path,
-    resolve_codex_app_server_executable,
-    validate_codex_executable,
-)
+from easyicu.research_agent.providers import codex_app_server as codex
 from easyicu.research_agent.providers.subprocess_env import CODEX_APP_SERVER_EXECUTABLE_ENV
-from easyicu.webserver import codex_account_sessions, settings as settings_store
+from easyicu.webserver import codex_account_sessions, settings
 from easyicu.webserver.app import app
+from easyicu.webserver.routes import system
+
+SAVE = "/api/settings/codex-path"
+TEST = SAVE + "/validate"
+POSIX = pytest.mark.skipif(os.name == "nt", reason="Uses synthetic POSIX launchers")
 
 
-def _make_bin(path: Path, body: str = 'echo "codex-cli 0.42.0"\n', mode: int = 0o700) -> Path:
+def executable(path, script='echo "codex-cli 0.42.0"'):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("#!/bin/sh\n" + body, encoding="utf-8")
-    path.chmod(mode)
+    path.write_text("#!/bin/sh\n" + script + "\n", encoding="utf-8")
+    path.chmod(0o700)
     return path
 
 
-@pytest.fixture()
-def isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    cfg_dir = tmp_path / "cfg"
-    monkeypatch.setattr(settings_store, "_CONFIG_DIR", cfg_dir)
-    monkeypatch.setattr(settings_store, "_CONFIG_PATH", cfg_dir / "webserver_settings.json")
-    monkeypatch.setattr(codex_app_server, "_CHATGPT_APP_CODEX", tmp_path / "no-app" / "codex")
-    monkeypatch.setattr(codex_app_server, "_CHATGPT_APP_CODEX_CLI", tmp_path / "no-cli" / "codex")
-    monkeypatch.setattr(codex_app_server, "bundled_codex_executable", lambda: None)
-    monkeypatch.setattr(codex_app_server, "_account_home", lambda: tmp_path / "empty-home")
-    monkeypatch.setattr(codex_app_server, "_login_shell_codex", lambda: None)
+@pytest.fixture
+def picker(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "_CONFIG_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(system, "_last_codex_test", None)
     monkeypatch.delenv("EASYICU_HOSTED", raising=False)
-    return tmp_path
+    monkeypatch.setattr(codex, "_CHATGPT_APP_CODEX", tmp_path / "no-app")
+    monkeypatch.setattr(codex, "_CHATGPT_APP_CODEX_CLI", tmp_path / "no-cli")
+    return TestClient(app)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX fake executables")
-def test_resolution_order_env_then_setting_then_bundled_then_path(
-    isolated: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    env_bin = _make_bin(isolated / "env" / "codex")
-    user_bin = _make_bin(isolated / "user" / "codex")
-    bundled_bin = _make_bin(isolated / "bundled" / "codex")
-    path_bin = _make_bin(isolated / "path" / "codex")
-    monkeypatch.setattr(codex_app_server, "bundled_codex_executable", lambda: bundled_bin)
-    settings_store.update_settings({"codex_executable_path": str(user_bin)})
-
-    # 1. Env override wins over user setting, bundled, PATH.
-    assert resolve_codex_app_server_executable(
-        {CODEX_APP_SERVER_EXECUTABLE_ENV: f'"{env_bin}"', "PATH": str(path_bin.parent)}
-    ) == str(env_bin.resolve())
-    # 2. User setting wins over bundled and PATH when env override absent.
-    assert resolve_codex_app_server_executable({"PATH": str(path_bin.parent)}) == str(
-        user_bin.resolve()
-    )
-    # 3. Empty setting restores byte-identical default: bundled wins over PATH.
-    settings_store.update_settings({"codex_executable_path": None})
-    assert resolve_codex_app_server_executable({"PATH": str(path_bin.parent)}) == str(
-        bundled_bin.resolve()
-    )
-    # 4. Without bundled, PATH wins.
-    monkeypatch.setattr(codex_app_server, "bundled_codex_executable", lambda: None)
-    assert resolve_codex_app_server_executable({"PATH": str(path_bin.parent)}) == str(
-        path_bin.resolve()
-    )
-    # 5. Works from EASYICU_HOME/webserver_settings.json even when settings module is unloaded.
-    home_cfg = isolated / "home2" / ".easyicu" / "webserver_settings.json"
-    home_cfg.parent.mkdir(parents=True)
-    home_cfg.write_text(json.dumps({"codex_executable_path": str(user_bin)}), encoding="utf-8")
-    monkeypatch.setenv("EASYICU_HOME", str(isolated / "home2"))
-    monkeypatch.delitem(sys.modules, "easyicu.webserver.settings", raising=False)
-    assert resolve_codex_app_server_executable({"PATH": str(path_bin.parent)}) == str(user_bin.resolve())
+def select(client, route, path):
+    return client.post(route, json={"path": str(path)})
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX fake executables")
-def test_broken_saved_setting_fails_closed(isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    user_bin = _make_bin(isolated / "gone" / "codex")
-    bundled_bin = _make_bin(isolated / "bundled" / "codex")
-    monkeypatch.setattr(codex_app_server, "bundled_codex_executable", lambda: bundled_bin)
-    settings_store.update_settings({"codex_executable_path": str(user_bin)})
-    user_bin.unlink()
-    with pytest.raises(CodexAppServerError, match="codex_auth_executable_setting_invalid"):
-        resolve_codex_app_server_executable({"PATH": str(bundled_bin.parent)})
+def rejected(response, code):
+    assert response.status_code == 400
+    assert response.json() == {"detail": {"code": code, "version": None}}
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX fake executables")
-def test_validation_codes_including_timeout_and_fifo(isolated: Path) -> None:
-    good = _make_bin(isolated / "My Tools" / "codex.exe", 'echo "codex-cli 0.42.0"\n')
-    no_exec = _make_bin(isolated / "noexec" / "codex", mode=0o600)
-    bad_exit = _make_bin(isolated / "fail" / "codex", "exit 2\n")
-    no_ver = _make_bin(isolated / "nover" / "codex", 'echo "PATH=/opt/v1.2.3/bin"\n')
-    slow = _make_bin(isolated / "slow" / "codex", "exec sleep 5\n")
-    broken_link = isolated / "broken-link"
-    broken_link.symlink_to(isolated / "does-not-exist")
-    fifo = isolated / "named.fifo"
+def test_malformed_picker_bodies(picker):
+    for route in (TEST, SAVE):
+        for body in (b'"/synthetic/canary"', b'{"path":"/synthetic/canary"', b'',
+                     b'{"path":null}', b'{}', b'[["path","/synthetic/canary"]]',
+                     b'{"path":"","path":"/synthetic/canary"}', b'{"path":"x","extra":1}'):
+            rejected(picker.post(route, content=body), "invalid_request")
+
+
+@POSIX
+def test_only_test_runs_and_save_reuses_one_shot_result(picker, tmp_path, monkeypatch):
+    marker = tmp_path / "ran"
+    monkeypatch.setenv("OPENAI_API_KEY", "SYNTHETIC_X19_CANARY")
+    path = executable(tmp_path / "My Tools" / "codex", f'''
+test ! -e "{marker}" || exit 2
+test -z "$OPENAI_API_KEY" || exit 3
+: > "{marker}"
+echo "codex-cli 1.2.3 HOME=$HOME PATH=$PATH"
+''')
+    patch = {"codex_executable_path": str(path), "extraction_memory_budget_confirmed_mb": 42}
+    assert picker.post("/api/settings", json=patch).status_code == 400
+    assert not marker.exists()
+    rejected(select(picker, SAVE, path), "test_required")
+    assert not marker.exists()
+    expected = {"code": "ok", "version": "1.2.3"}
+    assert select(picker, TEST, f' "{path}" ').json() == expected
+    assert marker.exists()
+    assert settings.load_settings()["codex_executable_path"] is None
+    rejected(select(picker, SAVE, executable(tmp_path / "elsewhere")), "test_required")
+    assert select(picker, SAVE, f"'{path}'").json() == expected
+    assert settings.load_settings()["codex_executable_path"] == str(path)
+    rejected(select(picker, TEST, path), "no_version")
+    rejected(select(picker, SAVE, path), "test_required")
+
+
+@POSIX
+def test_cheap_path_and_strict_version(picker, tmp_path):
+    good = executable(tmp_path / "codex")
+    fifo = tmp_path / "fifo"
     os.mkfifo(fifo)
-
-    assert validate_codex_executable(f'  "{good}"  ') == {"code": "ok", "version": "codex-cli 0.42.0"}
-    assert validate_codex_executable(f"'{good}'") == {"code": "ok", "version": "codex-cli 0.42.0"}
-    for bad in (None, "", "  ", '""', 123, True, "codex", "./codex", f"{good}\x00", str(broken_link), str(isolated / "missing")):
-        assert validate_codex_executable(bad) == {"code": "not_found", "version": None}
-    for non_exec in (str(no_exec), str(isolated), str(fifo)):
-        assert validate_codex_executable(non_exec) == {"code": "not_executable", "version": None}
-    assert validate_codex_executable(str(bad_exit)) == {"code": "no_version", "version": None}
-    assert validate_codex_executable(str(no_ver)) == {"code": "no_version", "version": None}
-    assert validate_codex_executable(str(slow), timeout=0.2) == {"code": "timeout", "version": None}
-
-
-def test_macos_and_windows_path_rules(isolated: Path) -> None:
-    win_quoted = '  "C:\\Program Files\\OpenAI Codex\\codex.exe"  '
-    assert normalize_codex_path(win_quoted, is_windows=True) == "C:\\Program Files\\OpenAI Codex\\codex.exe"
-    with pytest.raises(ValueError):
-        normalize_codex_path("C:relative\\codex.exe", is_windows=True)
-    assert normalize_codex_path('"/Applications/My App/codex"', is_windows=False) == "/Applications/My App/codex"
-    exe = _make_bin(isolated / "win bin" / "codex.exe")
-    txt = _make_bin(isolated / "win bin" / "codex.txt")
-    assert _probe_exec_path(exe, win=True) == (exe.resolve(), "ok")
-    assert _probe_exec_path(exe.with_suffix(""), win=True) == (exe.resolve(), "ok")
-    assert _probe_exec_path(txt, win=True) == (None, "not_executable")
+    no_exec = executable(tmp_path / "noexec")
+    no_exec.chmod(0o600)
+    broken = tmp_path / "broken-link"
+    broken.symlink_to(tmp_path / "missing")
+    for path in ("", " ", '""', "codex", "./codex", f"{good}\0", broken, tmp_path / "missing"):
+        rejected(select(picker, TEST, path), "not_found")
+    for path in (fifo, no_exec, tmp_path):
+        rejected(select(picker, TEST, path), "not_executable")
+    for output in ("other-tool 1.2.3", "banner\ncodex-cli 1.2.3", "codex 1.2.3-arbitrary"):
+        rejected(select(picker, TEST, executable(good, f'printf "%s\\n" "{output}"')), "no_version")
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX fake executables")
-def test_api_validate_set_clear_hosted_and_no_leakage(
-    isolated: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    sentinel = "CANARY_SECRET_9911"
-    monkeypatch.setenv("OPENAI_API_KEY", sentinel)
-    monkeypatch.setenv(CODEX_APP_SERVER_EXECUTABLE_ENV, str(isolated / "env-canary" / "codex"))
-    leaky = _make_bin(
-        isolated / "secret dir" / "codex",
-        f'echo "codex-cli 1.2.3 ({isolated}) HOME=$HOME KEY=$OPENAI_API_KEY"\n',
-    )
-    shutdowns: list[int] = []
-    monkeypatch.setattr(codex_account_sessions, "shutdown_all", lambda: shutdowns.append(1))
-    client = TestClient(app)
+def test_windows_batch_paths_refused(picker, tmp_path, monkeypatch):
+    monkeypatch.setattr(codex, "os", SimpleNamespace(name="nt", access=os.access, X_OK=os.X_OK))
+    native = executable(tmp_path / "codex.exe")
+    assert codex.selected_codex_path(str(native)) == native
+    for suffix in (".cmd", ".bat", ".com"):
+        path = executable(tmp_path / f"codex{suffix}", "exit 1")
+        rejected(select(picker, TEST, path), "not_executable")
+        rejected(select(picker, SAVE, path), "not_executable")
 
-    val_resp = client.post("/api/settings/codex-path/validate", json={"path": f'"{leaky}"'})
-    assert val_resp.status_code == 200
-    assert val_resp.json() == {"code": "ok", "version": "codex-cli 1.2.3"}
-    assert settings_store.load_settings()["codex_executable_path"] is None
 
-    bad_resp = client.post("/api/settings/codex-path", json={"path": str(isolated / "missing")})
-    assert bad_resp.status_code == 400
-    assert bad_resp.json()["detail"] == {"code": "not_found", "version": None}
-    assert client.post("/api/settings", json={"codex_executable_path": str(isolated / "missing")}).status_code == 400
+@POSIX
+def test_version_budget_combines_streams(picker, tmp_path):
+    path = executable(tmp_path / "codex", f'''exec "{sys.executable}" - <<'EOF'
+import os
+os.write(1, b"codex-cli 1.2.3\\n" + b"x" * 2000)
+os.write(2, b"x" * 2100)
+while True:
+    os.write(2, b"x" * 4096)
+EOF''')
+    rejected(select(picker, TEST, path), "no_version")
 
-    set_resp = client.post("/api/settings/codex-path", json={"path": f'"{leaky}"'})
-    assert set_resp.status_code == 200
-    assert set_resp.json() == {"code": "ok", "version": "codex-cli 1.2.3"}
-    assert settings_store.load_settings()["codex_executable_path"] == str(leaky)
-    assert len(shutdowns) == 1
 
-    clr_resp = client.post("/api/settings/codex-path/clear")
-    assert clr_resp.status_code == 200 and clr_resp.json() == {"code": "ok", "version": None}
-    assert settings_store.load_settings()["codex_executable_path"] is None
-    assert client.delete("/api/settings/codex-path").status_code == 200
+@POSIX
+@pytest.mark.parametrize("tail", ["wait", "exit 0"], ids=["waiting", "exited"])
+def test_timeout_kills_and_reaps_launcher_group(tmp_path, tail):
+    ready = tmp_path / "child-ready"
+    escaped = tmp_path / "child-finished"
+    path = executable(tmp_path / "codex", f'''
+(sleep 1; : > "{escaped}") &
+: > "{ready}"
+{tail}
+''')
+    with pytest.raises(codex.CodexAppServerError, match="^timeout$"):
+        codex.probe_codex_version(path, timeout=0.25)
+    assert ready.exists()
+    time.sleep(1)
+    assert not escaped.exists()
 
-    for text in (val_resp.text, bad_resp.text, set_resp.text, clr_resp.text):
-        for forbidden in (str(isolated), str(leaky), "env-canary", sentinel, "OPENAI_API_KEY", "HOME=", "PATH="):
-            assert forbidden not in text
 
-    monkeypatch.setenv("EASYICU_HOSTED", "1")
-    for ep in ("/api/settings/codex-path/validate", "/api/settings/codex-path", "/api/settings/codex-path/clear"):
-        r = client.post(ep, json={"path": str(leaky)})
-        assert r.status_code == 403 and r.json()["detail"]["error"] == "unavailable_when_hosted"
-    assert "codex_executable_path" not in client.get("/api/settings").json()
-    assert json.loads(settings_store._CONFIG_PATH.read_text("utf-8"))["codex_executable_path"] is None
+@POSIX
+def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
+    user = executable(tmp_path / "chosen path" / "codex")
+    override = executable(tmp_path / "override" / "codex")
+    bundled = executable(tmp_path / "bundled" / "codex")
+    on_path = executable(tmp_path / "path" / "codex")
+    monkeypatch.setattr(codex, "bundled_codex_executable", lambda: bundled)
+    env = {"PATH": str(on_path.parent)}
+    for raw in ("relative/codex", str(tmp_path / "absent"), 12, False, []):
+        settings._CONFIG_PATH.write_text(json.dumps({"codex_executable_path": raw}))
+        with pytest.raises(codex.CodexAppServerError, match="codex_auth_executable_setting_invalid"):
+            codex.resolve_codex_app_server_executable(env)
+        assert codex.resolve_codex_app_server_executable({CODEX_APP_SERVER_EXECUTABLE_ENV: str(override)}) == str(override)
+    settings._CONFIG_PATH.write_text(json.dumps({"codex_executable_path": str(user)}) + "trailing")
+    assert codex.resolve_codex_app_server_executable(env) == str(user)
+    with monkeypatch.context() as hosted:
+        hosted.setenv("EASYICU_HOSTED", "1")
+        assert codex.resolve_codex_app_server_executable(env) == str(bundled)
+        assert codex.resolve_codex_app_server_executable({CODEX_APP_SERVER_EXECUTABLE_ENV: str(override)}) == str(override)
+        for route in (TEST, SAVE):
+            assert select(picker, route, user).json()["detail"]["error"] == "unavailable_when_hosted"
+        assert "codex_executable_path" not in picker.get("/api/settings").json()
+    shutdowns = []
+    monkeypatch.setattr(codex_account_sessions, "shutdown_all", lambda: shutdowns.append(True))
+    assert picker.post("/api/settings/reset").status_code == 200
+    assert shutdowns == [True]
+    assert settings.load_settings()["codex_executable_path"] is None
+    assert codex.resolve_codex_app_server_executable(env) == str(bundled)
+    monkeypatch.setattr(codex, "bundled_codex_executable", lambda: None)
+    assert codex.resolve_codex_app_server_executable(env) == str(on_path)
+
+
+@POSIX
+def test_symlink_launcher_keeps_sibling_node(picker, tmp_path, monkeypatch):
+    target = executable(tmp_path / "package" / "cli.js")
+    target.write_text("#!/usr/bin/env node\n")
+    launcher = tmp_path / "bin" / "codex"
+    executable(launcher.with_name("node"))
+    launcher.symlink_to(target)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty-path"))
+    assert select(picker, TEST, launcher).json() == {"code": "ok", "version": "0.42.0"}
+    assert select(picker, SAVE, launcher).status_code == 200
+    found = codex.resolve_codex_app_server_executable({})
+    assert codex.codex_child_path(found, {}) == str(launcher.parent)
+    launcher.unlink()
+    launcher.symlink_to(executable(tmp_path / "other"))
+    rejected(select(picker, SAVE, launcher), "test_required")
+
+
+@POSIX
+@pytest.mark.xfail(strict=True, reason="Saved aliases still resolve again after server restart")
+def test_repointed_saved_launcher_requires_new_test(picker, tmp_path):
+    launcher = tmp_path / "codex"
+    launcher.symlink_to(executable(tmp_path / "tested"))
+    assert select(picker, TEST, launcher).status_code == 200
+    assert select(picker, SAVE, launcher).status_code == 200
+    launcher.unlink()
+    launcher.symlink_to(executable(tmp_path / "untested"))
+    with pytest.raises(codex.CodexAppServerError, match="codex_auth_executable_setting_invalid"):
+        codex.resolve_codex_app_server_executable({})

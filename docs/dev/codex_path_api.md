@@ -1,27 +1,25 @@
-# Codex Executable Path API (X19)
+# Codex executable picker (X19)
 
-Backend contract for mounting the Codex executable picker in **Settings → Model** and **first-run wizard step 1** (`le_firstrun3`).
+Test a local executable with `POST /api/settings/codex-path/validate` and save it with
+`POST /api/settings/codex-path`. Both requests take exactly `{"path":"…"}`.
+Both return `{"code":"ok","version":"1.2.3"}` on success. Only Test runs
+`--version`. Save checks the file and requires the same normalized path and
+resolved target from the most recent successful Test in this server process.
+A failed Test clears that result. The selected Windows path must end in `.exe`.
 
-## Setting & Resolution Order
-- Store: `webserver_settings.json` key `codex_executable_path` (`string | null`, default `null`; hidden and blocked when `EASYICU_HOSTED=1`).
-- Order: `EASYICU_CODEX_EXECUTABLE` env > `codex_executable_path` setting > bundled binary > ChatGPT app > `PATH` > installed/login-shell. When `codex_executable_path` is empty, default resolution is unchanged.
-- Path normalization: trims whitespace, strips one matching quote pair (`"..."` / `'...'`), supports spaces and Windows `.exe` paths, requires an absolute path.
+A rejection returns HTTP 400 with `{"detail":{"code":"…","version":null}}`.
+The codes are `invalid_request`, `not_found`, `not_executable`, `no_version`,
+`timeout`, `test_required`, and `path_unavailable`. Test accepts a leading
+`codex X.Y.Z` or `codex-cli X.Y.Z` line from the combined streams. The
+probe stops at 4 KiB or five seconds. Responses contain no raw probe output.
 
-## Endpoints
-| Method & Path | Body | Success (`200`) | Failure |
-|---|---|---|---|
-| `POST /api/settings/codex-path/validate` | `{"path": "..."}` | `{"code": "<code>", "version": "<str>\|null"}` | `403` when hosted |
-| `POST /api/settings/codex-path` | `{"path": "..."}` | `{"code": "ok", "version": "<str>"}` | `400 {"detail": {"code": "<code>", "version": null}}`; `403` hosted |
-| `POST /api/settings/codex-path/clear` (also `DELETE /api/settings/codex-path`) | none | `{"code": "ok", "version": null}` | `403` when hosted |
+Read the saved path as `codex_executable_path` from `GET /api/settings`.
+`POST /api/settings/reset` clears it along with the other local preferences.
+Generic settings writes reject `codex_executable_path`. Save and reset stop
+cached App Server runtimes when the stored path changes.
 
-Responses return `code` and `version` only; paths and environment values are never echoed. Read the saved path from `GET /api/settings` (`codex_executable_path`). Setting or clearing stops cached App Server runtimes so the next call uses the new path.
-
-## Result Codes & Bilingual Message Keys
-| Code | Message key | en | zh |
-|---|---|---|---|
-| `ok` | `codexPath.ok` | Codex executable verified (`{version}`). | 已验证 Codex 可执行文件（`{version}`）。 |
-| `not_found` | `codexPath.notFound` | File not found. Enter the full path to `codex`. | 未找到文件，请输入 `codex` 的完整路径。 |
-| `not_executable` | `codexPath.notExecutable` | Path is not an executable file. | 该路径不是可执行文件。 |
-| `no_version` | `codexPath.noVersion` | Program did not report a Codex version via `--version`. | 程序未能通过 `--version` 返回有效版本。 |
-| `timeout` | `codexPath.timeout` | Version check timed out after 5 seconds. | 版本检查超时（超过 5 秒）。 |
-| `codex_auth_executable_setting_invalid` | `codexPath.settingInvalid` | Saved Codex path is no longer valid. Update or clear it in Settings. | 已保存的 Codex 路径已失效，请在设置中更新或清除。 |
+The administrator's `EASYICU_CODEX_EXECUTABLE` override takes priority.
+An invalid saved path raises `codex_auth_executable_setting_invalid`.
+The bundled, ChatGPT app, PATH, and installed or login-shell candidates remain
+the default discovery order. Hosted instances refuse Test and Save with HTTP
+403 and exclude the local setting from both the settings response and resolution.

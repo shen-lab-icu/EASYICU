@@ -118,7 +118,6 @@ _ADMIN_ROUTES = frozenset({
     "/api/settings/reset",
     "/api/settings/codex-path/validate",
     "/api/settings/codex-path",
-    "/api/settings/codex-path/clear",
     "/api/extensions/mcp/install", "/api/extensions/mcp/test",
     "/api/copilot/pi/provider-config", "/api/copilot/pi/provider-config/models",
     "/api/copilot/pi/provider-config/declaration",
