@@ -74,10 +74,9 @@ def subgroup_performance(rows, axes, spec, metrics, ctx):
     for name, masks in partitions.items():
         cells = [rows.loc[mask] for mask in masks]
         shown = [not hide_margins and _supported(cell, spec, ctx) for cell in cells]
-        unsupported = [cell for cell, show in zip(cells, shown, strict=True) if not show]
-        if any(shown) and (
-            len(unsupported) == 1 or sum(not cell.empty for cell in unsupported) == 1
-        ):
+        hidden_n = shown.count(False)
+        populated_n = sum(not cell.empty for cell in cells)
+        if any(shown) and (hidden_n == 1 or populated_n - sum(shown) == 1):
             complement = min(
                 (i for i, show in enumerate(shown) if show),
                 key=lambda i: (len(cells[i]), labels[name][i]),
@@ -104,7 +103,8 @@ def extend_prediction(data, rows, options, ctx):
             raise ValueError("insufficient recalibration support")
         outcomes = rows[spec.outcome_column].to_numpy(int)
         probabilities = rows[spec.probability_column].to_numpy(float)
-        result = pv._recalibration(outcomes, probabilities, method)
+        epsilon = spec.calibration_logit_epsilon
+        result = pv._recalibration(outcomes, probabilities, method, epsilon=epsilon)
         if updated := result.get("metrics"):
             updated["calibration_intercept"] = updated["calibration_joint_intercept"]
             result["metrics"] = {key: updated[key] for key in metrics}

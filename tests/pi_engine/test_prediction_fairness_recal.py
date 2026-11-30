@@ -6,6 +6,7 @@ from itertools import permutations
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.special import logit
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
@@ -115,7 +116,7 @@ def singleton(case):
 def test_same_complement_in_every_roster_order(singleton, unequal):
     ctx, frame, labels = singleton
     if unequal:
-        frame.loc[0, "group"] = labels[1]
+        frame.loc[30, "group"] = labels[0]
     visible = labels[0] if unequal else labels[1]
     baseline = None
     for roster in [*permutations(labels), (*labels, "Unused")]:
@@ -219,3 +220,35 @@ def test_logistic_separation_returns_typed_unavailability(case):
     result = published(case, run((case[0], frame), recalibration="logistic"))["recalibration"]
     assert result["status"] == "not_estimable_perfect_separation"
     assert set(result) == {"method", "status", "evaluation_scope"}
+
+
+@pytest.mark.parametrize("method", ["intercept_only", "logistic"])
+def test_recalibration_fit_and_transform_use_declared_clipping(case, method):
+    ctx, frame = case
+    frame = frame.assign(score=frame.score / 2)
+    epsilon = 0.49
+    validation = VALIDATION | {"calibration_logit_epsilon": epsilon}
+    data = published((ctx, frame), run((ctx, frame), validation=validation, recalibration=method))
+    assert data["performance"]["calibration_status"] == "not_estimable_constant_probability"
+    recal = data["recalibration"]
+    if method == "logistic":
+        assert recal["status"] == "not_estimable_constant_probability"
+        assert "metrics" not in recal
+    else:
+        rate = data["performance"]["event_rate"]
+        assert recal["status"] == "estimated"
+        assert recal["intercept"] == pytest.approx(logit(rate) - logit(epsilon))
+        assert recal["metrics"]["mean_predicted_probability"] == pytest.approx(rate)
+
+
+def test_post_recalibration_metrics_use_declared_clipping(case):
+    ctx, frame = case
+    frame = frame.assign(
+        score=np.where(frame.index % 2, 0.48, 0.50),
+        flag=(frame.index % 3 == 0).astype(int),
+    )
+    validation = VALIDATION | {"calibration_logit_epsilon": 0.49}
+    data = published((ctx, frame), run((ctx, frame), validation=validation, recalibration="logistic"))
+    recal = data["recalibration"]
+    assert recal["status"] == "estimated"
+    assert recal["metrics"]["calibration_status"] == "not_estimable_constant_probability"
