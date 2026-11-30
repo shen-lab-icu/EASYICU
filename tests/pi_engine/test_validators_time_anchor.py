@@ -25,7 +25,9 @@ def timing(tmp_path):
         tmp_path / "guard.jsonl",
     )
 
-    def run(windows, *, origin="ICU admission", exposures=(_EXPOSURE,)):
+    def run(
+        windows, *, origin="ICU admission", exposures=(_EXPOSURE,), from_records=False
+    ):
         result = dispatch(
             "pe_results_record",
             {
@@ -37,7 +39,9 @@ def timing(tmp_path):
         )
         assert (result["status"], result["guard"]) == ("ok", "passed")
         return dispatch(
-            "pe_validators_timing", {"time_zero": origin, "windows": windows}, ctx
+            "pe_validators_timing",
+            {"time_zero": origin, "windows": windows, "from_records": from_records},
+            ctx,
         )
 
     return run, tmp_path, ctx
@@ -89,6 +93,36 @@ def test_unavailable_view_blocks(timing, windows, key, blank):
     assert _errors(run(windows)) == {
         ("evidence_unavailable", f"timing.windows.{_VIEWS[key]}")
     }
+
+
+@pytest.mark.parametrize("from_records", [False, True], ids=["declared", "recorded"])
+@pytest.mark.parametrize(
+    ("primary_origin", "primary_code"),
+    [
+        (None, "evidence_unavailable"),
+        ("admission", None),
+        ("hospital admission", "time_anchor_mismatch"),
+    ],
+    ids=["missing", "matching", "mismatched"],
+)
+def test_missing_reserved_views_still_check_exposure(
+    timing, primary_origin, primary_code, from_records
+):
+    run, _, _ = timing
+    windows = {}
+    if primary_origin is not None:
+        windows[_EXPOSURE] = {
+            "origin": primary_origin,
+            "start_hours": -4,
+            "end_hours": 0,
+        }
+    expected = {
+        ("evidence_unavailable", "timing.windows.operational_definition"),
+        ("evidence_unavailable", "timing.windows.observation_window"),
+    }
+    if primary_code is not None:
+        expected.add((primary_code, "timing.windows.primary_exposure"))
+    assert _errors(run(windows, from_records=from_records)) == expected
 
 
 @pytest.mark.parametrize("origin", ["", "   "], ids=["empty", "whitespace"])

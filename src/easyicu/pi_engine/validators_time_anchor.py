@@ -1,6 +1,6 @@
 """Check time_zero and the primary exposure's window against
 time_anchor:operational_definition and time_anchor:observation_window.
-Either reserved windows key requests the check in pe_validators_timing.
+The check applies to exposure results and explicitly supplied anchor views.
 """
 
 from collections.abc import Iterator
@@ -26,7 +26,8 @@ def normalize_anchor(value: str) -> str:
 def time_anchor_findings(
     document: ResultsDocument, params: "_TimingCheckParams"
 ) -> Iterator[_Finding]:
-    if not any(key.startswith(_PREFIX) for key in params.windows):
+    exposures = [item for item in document.definitions if item.role == "exposure"]
+    if not exposures and not any(key.startswith(_PREFIX) for key in params.windows):
         return
     origin = normalize_anchor(params.time_zero)
     if not origin:
@@ -36,7 +37,6 @@ def time_anchor_findings(
             "Supply the declared study time origin.",
             "timing.time_zero",
         )
-    exposures = [item for item in document.definitions if item.role == "exposure"]
     primary = None
     if len(exposures) == 1:
         exposure = exposures[0]
