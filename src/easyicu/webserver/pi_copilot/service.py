@@ -3779,9 +3779,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         def park_review(tool, call_id, live, release):
                             folder = engine_receipt.run.private_dir
                             card = review.pending(folder, after=review.time()) or {}
+                            if card.get("tool") != tool or "digest" not in card:
+                                return False
+
                             def refuse():
                                 with self._lock:
-                                    if job.id not in self._engine_reviews and card.get("digest"):
+                                    if job.id not in self._engine_reviews:
                                         review.transact(engine_receipt.run, decision={"action": "cancel", "digest": card["digest"]})
                                 return False
 
@@ -3794,10 +3797,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                             except (OSError, PiCopilotError):
                                 return refuse()
                             with self._lock:
-                                if (
-                                    job.id in self._engine_reviews or card.get("tool") != tool
-                                    or job.cancel_requested
-                                ):
+                                if job.id in self._engine_reviews or job.cancel_requested:
                                     return refuse()
                                 digest = review.save_provider_context(
                                     folder, messages, call_id

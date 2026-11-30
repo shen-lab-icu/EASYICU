@@ -134,7 +134,7 @@ def transact(ctx, tool=None, args=None, *, decision=None):
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _open_artifact, _workspace_lock
 
-    if ctx.review_mode == "off":
+    if ctx.review_mode == "off" or (ctx.private_dir is None and tool == "pe_spec_freeze"):
         return dispatch(tool, args, ctx)
     try:
         ctx.private_dir.mkdir(mode=0o700, exist_ok=True)

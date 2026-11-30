@@ -74,13 +74,14 @@ def test_native_freeze_fit_export(context):
     assert dispatch_recorded(EXPORT, {}, ctx)["status"] == "ok"
 
 
-@pytest.mark.parametrize("invalid", ["absent", "link"])
+@pytest.mark.parametrize("invalid", ["absent", "interactive_absent", "link"])
 def test_freeze_refuses_without_authority(context, invalid):
     private = None
     if invalid == "link":
         private = context.workspace.parent / "authority-link"
         private.symlink_to(context.private_dir)
-    result = freeze(replace(context, private_dir=private))
+    mode = "interactive" if invalid == "interactive_absent" else "off"
+    result = dispatch_recorded(FREEZE, PROPOSAL, replace(context, private_dir=private, review_mode=mode))
     assert result["error_code"] == "plan_lock_authority_unavailable"
     assert list(context.workspace.iterdir()) == []
 
