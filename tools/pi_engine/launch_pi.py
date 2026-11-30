@@ -10,13 +10,15 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 from threading import Thread
 import time
 from typing import Any
 from deliverables_bridge import bridge_deliverables, scan_deliverables_smalln, write_run_receipt
 from easyicu.pi_engine import sandbox as pi_sandbox
 from easyicu.pi_engine.contracts import EngineConfig
-from gateway_pi import DEFAULT_MODEL, PiGateway
+from gateway_pi import DEFAULT_MODEL, BudgetStopHandler, PiGateway
+from provider_budget import ProviderBudgetStop
 from sandbox_pi import REPO_ROOT, TOOLS_DIR, agent_command, compute_leak_probe, import_s2432, leak_probe, node_binary, pi_node_modules, private_root, stop_started, target_paths
 from stage_pi import stage_pi_run, stage_synthetic_run
 import hashlib
@@ -161,7 +163,8 @@ def prepare_pi_config_bundle(
     return prompt_path, catalog_path, skills_dst, catalog_entries
 
 
-def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_spec: str | None = None, model: str = DEFAULT_MODEL, stub: bool = False, synthetic: bool = False, config_json: str | None = None, skip_collect: bool = False, source_override: dict[str, str] | None = None) -> int:
+def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_spec: str | None = None, model: str = DEFAULT_MODEL, stub: bool = False, synthetic: bool = False, config_json: str | None = None, skip_collect: bool = False, source_override: dict[str, str] | None = None, on_budget_stop: BudgetStopHandler | None = None) -> int:
+    """Run an attempt. The host callback may return the offered action to retry a denied call."""
     launch_mod, meter_mod, stage_mod, timing_mod, collect_mod = (import_s2432(n) for n in ("launch", "meter", "stage", "timing", "collect"))
     LaunchError, root = launch_mod.LaunchError, root.resolve()
     locked = source_override is not None
@@ -216,7 +219,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             raise LaunchError("leak_self_test_failed")
         fd = os.open(bridge, os.O_DIRECTORY)
         try:
-            gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=event_time, source_override=source_override, skills_dir=root / "skills/pi_skills" if locked else None)
+            gateway = PiGateway(f"/proc/self/fd/{fd}/gateway.sock", run=root, stage=stage, config=config, allowed_tools=allowed_tools, model=model, stub=stub, relay=relay, api_key=api_key, proxy_env=proxy_env, node_bin=node_bin, pi_modules=modules, event_sink=events_sink, guard_sink=guard_sink, events_cls=meter_mod.Events, utc_now_fn=event_time, source_override=source_override, skills_dir=root / "skills/pi_skills" if locked else None, on_budget_stop=on_budget_stop)
         finally:
             os.close(fd)
         meter_mod.write_json(root / "work/engine_identity.json", engine_identity(source=gateway.source))
@@ -251,10 +254,15 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 rt_data = {}
             if not isinstance(rt_data, dict):
                 rt_data = {}
-            rt_stop = gateway.budget.stop or rt_data.get("stop_reason")
-            rt_stop = rt_stop if rt_stop in {"budget_exhausted", "wall_clock"} else None
+            with gateway.lock:
+                provider_stop = gateway.budget.stop
+                budget_receipt = gateway.budget.receipt()
+            billable = budget_receipt["billable_equivalent_tokens"]
+            rt_stop = provider_stop["reason_code"] if provider_stop else (
+                "wall_clock" if rt_data.get("stop_reason") == "wall_clock" else None
+            )
             failure = failure or rt_stop or gateway.failure or ("missing_or_invalid_usage" if not gateway.events.usage_events or gateway.events.bad_usage_events else ("stub_sequence_incomplete" if stub and gateway.model_requests != len(gateway.stub_rounds) + 1 else None))
-            cap_hit = failure in {"wall_clock", "budget_exhausted"}
+            cap_hit = failure in {"wall_clock", "provider_budget_exhausted"}
             exit_code = 124 if cap_hit else (125 if failure and not exit_code else exit_code)
             elapsed, timing_data = round(time.monotonic() - started, 3), replay_timing(root, gateway.trace, timing_mod, meter_mod.write_json)
             provider = "stub" if stub else ("relay" if relay else "openai-codex")
@@ -280,12 +288,15 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 for key in ("review_rounds", "review_cap_hits"):
                     if key in rt_data:
                         receipt[key] = rt_data[key]
+            receipt["provider_budget"] = budget_receipt
+            if provider_stop:
+                receipt["provider_stop"] = provider_stop
             if rt_stop:
                 receipt["stop_reason"] = rt_stop
             if wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld"):
                 receipt.update(withheld=wh, next_action=b["next_action"])
             write_run_receipt(root, receipt)
-            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": meter_mod.TOKEN_LIMIT, "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": gateway.events.billable > meter_mod.TOKEN_LIMIT, "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(gateway.events.billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
+            meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": budget_receipt["limit"], "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": billable > budget_receipt["limit"], "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
     if not skip_collect:
         collect_mod.collect_run(root)
     return exit_code
@@ -299,8 +310,12 @@ def main() -> None:
     if not (qid := args.qid_opt or args.qid):
         p.error("qid is required")
     os.umask(0o077)
+
+    def report_budget_stop(stop: ProviderBudgetStop) -> None:
+        print(json.dumps({"stop": stop}, ensure_ascii=False), file=sys.stderr)
+
     try:
-        code = run_engine_pi(qid, args.run_dir, arm=args.arm, seed=args.seed, cpus_spec=args.cpus, model=args.model, stub=args.stub, synthetic=args.synthetic, config_json=args.config_json, skip_collect=args.skip_collect)
+        code = run_engine_pi(qid, args.run_dir, arm=args.arm, seed=args.seed, cpus_spec=args.cpus, model=args.model, stub=args.stub, synthetic=args.synthetic, config_json=args.config_json, skip_collect=args.skip_collect, on_budget_stop=report_budget_stop)
     except Exception as exc:
         p.exit(125, f"launcher status {str(exc) if exc.__class__.__name__ == 'LaunchError' else type(exc).__name__}\n")
     print("attempt completed" if code == 0 else "attempt incomplete")

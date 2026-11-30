@@ -2,7 +2,7 @@
 from __future__ import annotations
 from base64 import b64encode
 from collections import Counter
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from functools import cached_property, lru_cache
@@ -23,12 +23,13 @@ from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import _safe_files
 from easyicu.pi_engine.registry import catalog
-from provider_budget import ProviderBudget
+from provider_budget import BudgetContinuation, ProviderBudget, ProviderBudgetStop, ProviderUsage
 from sandbox_pi import TOOLS_DIR, import_s2432
 from stub_model_pi import build_rounds, fixture
 
 DEFAULT_MODEL, MAX_REQUEST = "gpt-6-luna", 4 * 1024 * 1024
 _CALL_ORDER: ContextVar[int | None] = ContextVar("pi_call_order", default=None)
+BudgetStopHandler = Callable[[ProviderBudgetStop], BudgetContinuation | None]
 
 
 def strict_json(payload: bytes | str) -> Any:
@@ -245,7 +246,7 @@ def approved_item(item: Any, selected: set[str]) -> bool:
 class PiGateway(ThreadingMixIn, UnixStreamServer):
     daemon_threads = True
 
-    def __init__(self, endpoint: str, *, run: Path, stage: dict[str, Any], config: EngineConfig, allowed_tools: set[str], model: str, stub: bool, relay: str | None, api_key: str | None, proxy_env: Mapping[str, str] | None, node_bin: Path | None, pi_modules: Path | None, event_sink, guard_sink, events_cls, utc_now_fn, source_override: dict[str, str] | None = None, skills_dir: Path | None = None) -> None:
+    def __init__(self, endpoint: str, *, run: Path, stage: dict[str, Any], config: EngineConfig, allowed_tools: set[str], model: str, stub: bool, relay: str | None, api_key: str | None, proxy_env: Mapping[str, str] | None, node_bin: Path | None, pi_modules: Path | None, event_sink, guard_sink, events_cls, utc_now_fn, source_override: dict[str, str] | None = None, skills_dir: Path | None = None, on_budget_stop: BudgetStopHandler | None = None) -> None:
         self.run, self.stage, self.stub = run.resolve(), stage, stub
         # PI figure publication cannot yet supply checkpoint and audit authority.
         self.config = config.model_copy(update={"allow_external_figure_upload": False})
@@ -257,10 +258,17 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         self.proxy_env, self.event_sink, self.guard_sink = dict(proxy_env or {}), event_sink, guard_sink
         self.events, self.utc_now, self.trace, self.lock = events_cls(), utc_now_fn, [], Lock()
         self.calls, self.model_requests, self.failure = 0, 0, None
-        self.budget = ProviderBudget()
+        self.provider = "stub" if stub else ("relay" if self.relay else "openai-codex")
+        self.budget = ProviderBudget(self.provider, model)
+        self.on_budget_stop = on_budget_stop
         self.sent_system_turns: dict[int, tuple[str | None, int | None]] = {}
         self.tool_call_counts, self.guard_status_counts, self.stub_rounds = Counter(), Counter(), build_rounds(self.allowed_tools)
         super().__init__(str(endpoint), _PiGatewayHandler)
+
+    def continue_with_higher_budget(self, action: BudgetContinuation) -> bool:
+        """Apply the offered action from the host while this gateway is alive."""
+        with self.lock:
+            return self.budget.continue_with_higher_budget(action)
 
     def stamp(self, kind: str, event: str | None = None, call: int | None = None) -> None:
         self.trace.append({"timestamp": self.utc_now(), "type": kind, "payload": {**({} if event is None else {"type": event}), **({} if call is None else {"call_id": call})}})
@@ -358,18 +366,22 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
         if not isinstance(raw := resp.get("usage"), dict):
             self.failure = "provider_usage_missing"
             return
-        usage = {"input_tokens": raw.get("input_tokens"), "output_tokens": raw.get("output_tokens"), "cached_input_tokens": (raw.get("input_tokens_details") or {}).get("cached_tokens", 0), "reasoning_output_tokens": (raw.get("output_tokens_details") or {}).get("reasoning_tokens", 0)}
+        try:
+            components = ProviderUsage.from_response(raw, explicit=self.provider == "openai-codex")
+            details = raw.get("output_tokens_details", {})
+            reasoning = details.get("reasoning_tokens", 0) if isinstance(details, dict) else None
+            if type(reasoning) is not int or not 0 <= reasoning <= components.output_tokens:
+                raise ValueError("invalid reasoning token count")
+        except ValueError:
+            self.failure = "provider_usage_invalid"
+            return
+        usage = {"input_tokens": raw["input_tokens"], "output_tokens": components.output_tokens, "cached_input_tokens": components.cache_read_tokens, "reasoning_output_tokens": reasoning}
         self.events.consume(json.dumps({"type": "provider.receipt", "model": self.model}))
         self.events.consume(json.dumps({"type": "turn.completed", "usage": usage}))
-        if (
-            all(type(tokens) is int and tokens >= 0 for tokens in usage.values())
-            and (actual := usage["input_tokens"] + usage["output_tokens"]) > 0
-        ):
-            self.budget.remaining += reserved - actual
-            if actual > reserved:
-                self.failure = "provider_usage_exceeded_reservation"
+        if not self.budget.settle(reserved, components):
+            self.failure = "provider_usage_exceeded_reservation"
         self.stamp("token_usage_record")
-        self.audit(self.event_sink, {"type": "model.turn", "timestamp": self.utc_now(), "provider": "stub" if self.stub else ("relay" if self.relay else "openai-codex"), "model": self.model, "usage": usage})
+        self.audit(self.event_sink, {"type": "model.turn", "timestamp": self.utc_now(), "provider": self.provider, "model": self.model, "usage": usage | components._asdict()})
 
 
 _LOGGED_ARGUMENT_TOOLS = ("pe_data_build_table", "pe_concepts_get", "pe_methods_")
@@ -683,17 +695,24 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             raise ValueError("invalid max_output_tokens")
         output = request["max_output_tokens"] = max(16, min(output, 16_384))
         payload = json.dumps(request, ensure_ascii=False).encode("utf-8")
-        with gw.lock:
-            self.reserved = gw.budget.reserve(payload, output)
-            if self.reserved:
-                index = gw.model_requests
-                gw.model_requests += 1
-        if not self.reserved:
-            self._send(
-                429,
-                "application/json",
-                b'{"error":"budget_exhausted (insufficient_quota)"}',
-            )
+        frames = len(msgs) + len(selected) + sum(
+            len(content) for item in msgs if isinstance(content := item.get("content"), list)
+        )
+        for can_offer in (True, False):
+            with gw.lock:
+                self.reserved = gw.budget.reserve(payload, output, frames=frames)
+                if self.reserved:
+                    index = gw.model_requests
+                    gw.model_requests += 1
+                    break
+                stop = gw.budget.stop
+            assert stop is not None
+            if can_offer and (notify := getattr(gw, "on_budget_stop", None)):
+                if (action := notify(stop)) is not None:
+                    gw.continue_with_higher_budget(action)
+                continue
+            error = {"code": stop["reason_code"], "type": "insufficient_quota", "message": stop["message"]["en"]}
+            self._send(429, "application/json", json.dumps({"error": error, "stop": stop}).encode())
             return
         if gw.stub:
             outputs = [i.get("output") for i in request.get("input", []) if isinstance(i, dict) and i.get("type") == "function_call_output"]
@@ -724,8 +743,9 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
         if not isinstance(event, dict):
             return
         kind = event.get("type")
-        items = [event.get("item")] if kind in {"response.output_item.added", "response.output_item.done"} else (event.get("response", {}).get("output", []) if kind in {"response.completed", "response.incomplete"} else [])
-        if any(not approved_item(item, selected) for item in items):
+        response = event.get("response")
+        items = [event.get("item")] if kind in {"response.output_item.added", "response.output_item.done"} else (response.get("output", []) if isinstance(response, dict) and kind in {"response.completed", "response.incomplete"} else [])
+        if not isinstance(items, list) or any(not approved_item(item, selected) for item in items):
             self.server.failure = "unexpected_provider_tool_call"
             return
         with self.server.lock:

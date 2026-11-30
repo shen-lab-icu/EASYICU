@@ -1,6 +1,6 @@
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { translate } from "./codex_bridge_request.mjs";
+import { responseUsage, translate } from "./codex_bridge_request.mjs";
 import { createHash } from "node:crypto";
 
 const [mode, modelId = "gpt-6-luna", effort = "medium"] = process.argv.slice(2);
@@ -53,7 +53,6 @@ for (const block of msg.content || []) {
     idx++;
   }
 }
-const u = msg.usage || {};
-const resp = { id: msg.responseId || `resp_${Date.now()}`, object: "response", model: msg.responseModel || msg.model || model.id, created_at: Math.floor(Date.now() / 1000), status: msg.stopReason === "length" ? "incomplete" : "completed", output, error: null, incomplete_details: null, usage: { input_tokens: (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0), output_tokens: u.output ?? 0, total_tokens: u.totalTokens, input_tokens_details: { cached_tokens: u.cacheRead ?? 0 }, output_tokens_details: { reasoning_tokens: u.reasoning ?? 0 } } };
+const resp = { id: msg.responseId || `resp_${Date.now()}`, object: "response", model: msg.responseModel || msg.model || model.id, created_at: Math.floor(Date.now() / 1000), status: msg.stopReason === "length" ? "incomplete" : "completed", output, error: null, incomplete_details: null, usage: responseUsage(msg.usage ?? {}) };
 const all = [["response.created", { response: { ...resp, output: [], status: "in_progress", usage: null } }], ...events, ["response.completed", { response: resp }]];
 all.forEach(([type, body], seq) => process.stdout.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq, ...body })}\n\n`));
