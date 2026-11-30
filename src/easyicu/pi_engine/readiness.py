@@ -1,0 +1,168 @@
+"""Project readiness from the guarded tool receipts of a single Pi run."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from easyicu.runtime.platform_compat import secure_directory_tree
+
+from . import tools_results as tools
+from .contracts import ToolContext
+from .guard import _unique_pairs
+
+READINESS_FILE = "receipts/readiness.json"
+_ANALYSIS = "pe_results_record"
+_MANUSCRIPT = "pe_results_write_manuscript"
+_EXPORT = "pe_export_package"
+_GATES = {
+    _ANALYSIS: "analysis",
+    "pe_validators_flow": "scientific_block",
+    "pe_numeric_audit_manuscript": "evidence_checks",
+    _MANUSCRIPT: "manuscript",
+    "pe_validators_privacy": "artifact_privacy",
+    _EXPORT: "export_scan",
+}
+_EMPTY = dict.fromkeys(_GATES.values(), "pending")
+_MANUSCRIPT_GATES = ("scientific_block", "evidence_checks", "manuscript")
+_AFTER_RENDER = ("manuscript", "evidence_checks", "artifact_privacy", "export_scan")
+_ANALYSIS_WRITES = (
+    _ANALYSIS,
+    "pe_data_build_table",
+    "pe_spec_freeze",
+    "pe_sandbox_run_python",
+)
+
+
+def _matrix(gates: dict[str, str]) -> dict:
+    blocking = next((key for key in _EMPTY if gates[key] == "blocked"), None)
+    if blocking:
+        status = "blocked"
+    elif gates["analysis"] != "passed":
+        status = "not_ready"
+    elif any(gates[key] != "passed" for key in _MANUSCRIPT_GATES):
+        status = "analysis_only"
+    elif "pending" in gates.values():
+        status = "manuscript_ready"
+    else:
+        status = "publication_ready"
+    return {"status": status, "blocking_gate": blocking, "gates": gates}
+
+
+def _load(root: Path) -> dict[str, str]:
+    try:
+        with tools._open_artifact(root, READINESS_FILE) as handle:
+            raw = handle.read(4097)
+        if len(raw) > 4096:
+            return _EMPTY.copy()
+        gates = json.loads(raw, object_pairs_hook=_unique_pairs)["gates"]
+        if (
+            isinstance(gates, dict)
+            and gates.keys() == _EMPTY.keys()
+            and all(
+                value in ("pending", "passed", "blocked") for value in gates.values()
+            )
+        ):
+            return gates
+    except (*tools._IO_ERRORS, ValueError, KeyError, TypeError, RecursionError):
+        pass
+    return _EMPTY.copy()
+
+
+def _audit(data: dict, guard: str) -> str:
+    findings = data.get("findings")
+    if not isinstance(findings, list):
+        return "pending"
+    severities = [
+        item.get("severity") if isinstance(item, dict) else None for item in findings
+    ]
+    if "error" in severities:
+        return "blocked"
+    if (
+        guard == "passed"
+        and not any(value != "warning" for value in severities)
+        and data.get("more_findings") is False
+        and "not_applicable" not in data
+    ):
+        return "passed"
+    return "pending"
+
+
+def _observed(name: str, result: dict, ctx: ToolContext) -> str:
+    guard, data = result.get("guard"), result.get("data")
+    if guard == "blocked" or result.get("error_code") in (
+        "disclosure_incomplete",
+        "pdf_render_failed",
+        "manuscript_render_failed",
+    ):
+        return "blocked"
+    if result.get("status") != "ok" or not isinstance(data, dict):
+        return "pending"
+    if guard not in ("passed", "redacted"):
+        return "pending"
+    if name not in (_ANALYSIS, _MANUSCRIPT, _EXPORT):
+        return _audit(data, guard)
+    if name == _ANALYSIS:
+        try:
+            coverage = tools._analysis_status(tools._read_results(ctx), ctx)
+        except (*tools._IO_ERRORS, ValueError, TypeError, KeyError):
+            return "pending"
+        if coverage.get("analysis_status") in {"completed", "completed_not_estimable"}:
+            return "passed"
+        return "pending"
+    if name == _MANUSCRIPT and data.get("missing_primary_endpoints"):
+        return "blocked"
+    if name == _EXPORT and data.get("project_error_code") == "project_privacy_blocked":
+        return "blocked"
+    endpoints = data.get("endpoints")
+    delivered = endpoints.get("delivered") if isinstance(endpoints, dict) else None
+    complete = (
+        data.get("analysis_status") == "completed"
+        and isinstance(delivered, list)
+        and bool(delivered)
+        and all(isinstance(label, str) and label.strip() for label in delivered)
+    )
+    if name == _EXPORT and (guard != "passed" or "reason" in data):
+        return "pending"
+    return "passed" if complete else "pending"
+
+
+def record_readiness(
+    name: str, ctx: ToolContext, dispatch: Callable[[], dict[str, Any]]
+) -> dict[str, Any]:
+    """Keep checks with the output they evaluated, including across retries."""
+    gate = _GATES.get(name)
+    changes_analysis = name in _ANALYSIS_WRITES or name.startswith("pe_methods_")
+    if ctx.config.engine != "pi" or not (gate or changes_analysis):
+        return dispatch()
+
+    with (
+        secure_directory_tree(ctx.workspace, ("receipts",), create=True) as folder,
+        tools._workspace_lock(folder.path),
+    ):
+        prior = _load(ctx.workspace)
+        reset = (
+            _EMPTY
+            if changes_analysis
+            else _AFTER_RENDER
+            if name == _MANUSCRIPT
+            else (gate,)
+        )
+        gates = prior | dict.fromkeys(reset, "pending")
+        if prior != gates:
+            _save(ctx.workspace, gates)
+        result = dispatch()
+        if gate:
+            gates[gate] = _observed(name, result, ctx)
+            _save(ctx.workspace, gates)
+        if gate or prior != gates:
+            result = result | {"files": [*result["files"], READINESS_FILE]}
+        return result
+
+
+def _save(root: Path, gates: dict[str, str]) -> None:
+    tools._write_artifact(
+        root, READINESS_FILE, (json.dumps(_matrix(gates)) + "\n").encode()
+    )

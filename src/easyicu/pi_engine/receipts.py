@@ -441,6 +441,14 @@ _DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
 def dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
+    from .readiness import record_readiness
+
+    return record_readiness(name, ctx, lambda: _dispatch_recorded(name, arguments, ctx))
+
+
+def _dispatch_recorded(
+    name: str, arguments: Mapping[str, Any], ctx: ToolContext
+) -> dict[str, Any]:
     from .registry import dispatch
 
     if name == "pe_export_package":
