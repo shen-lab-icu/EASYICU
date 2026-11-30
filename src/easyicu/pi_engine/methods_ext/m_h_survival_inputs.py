@@ -4,7 +4,6 @@ import json
 import os
 import stat
 from pathlib import Path
-from typing import Annotated
 
 import numpy as np
 import pandas as pd
@@ -15,8 +14,8 @@ from easyicu.runtime.platform_compat import SecureDirectory
 
 from ..guard import _identifier, _time_val, guard_output, safe_text
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
-from ..tools_methods import _check_risk_set, _minimum, _optional_count
-from ..tools_w6_common import Column, Level, Spec, TableParams
+from ..tools_methods import _check_risk_set, _minimum
+from ..tools_w6_common import Column, Level, Spec, TableParams, rounded
 
 
 class Reconciliation(Spec):
@@ -43,8 +42,7 @@ class Reconciliation(Spec):
         return self
 
 
-class ReconciliationParams(TableParams[Reconciliation]):
-    pass
+ReconciliationParams = TableParams[Reconciliation]
 
 
 class SurvivalMethodError(ValueError):
@@ -132,11 +130,11 @@ def read_survival_table(ctx, params, columns, *, risk_set=None):
     return path.as_posix(), frame, semantics, origin
 
 
-def numeric(series):
+def numeric(series, *, allow_boolean=False):
     """Convert numeric representations without treating booleans or dates as times."""
     dtype = series.dtype
     if (
-        pd.api.types.is_bool_dtype(dtype)
+        (pd.api.types.is_bool_dtype(dtype) and not allow_boolean)
         or pd.api.types.is_datetime64_any_dtype(dtype)
         or pd.api.types.is_timedelta64_dtype(dtype)
     ):
@@ -145,8 +143,9 @@ def numeric(series):
         from datetime import date, timedelta
 
         semantic = series.map(
-            lambda value: isinstance(
-                value, (bool, np.bool_, date, timedelta, np.datetime64, np.timedelta64)
+            lambda value: (
+                isinstance(value, (date, timedelta, np.datetime64, np.timedelta64))
+                or (not allow_boolean and isinstance(value, (bool, np.bool_)))
             )
         )
         series = series.mask(semantic)
@@ -158,7 +157,7 @@ def disclose_counts(ctx, **counts):
     minimum = _minimum(ctx)
     if any(0 < count < minimum for count in counts.values()):
         return dict.fromkeys(counts)
-    return {key: _optional_count(count, ctx) for key, count in counts.items()}
+    return rounded(ctx, **counts)
 
 
 def reconcile(frame, spec, ctx, path, *, withhold_counts=False):
