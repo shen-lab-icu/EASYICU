@@ -774,6 +774,8 @@ def register_source(
     A fresh registration replaces any earlier release claim at this path.
     Browser registration/patch routes never accept ``source_identity``.
     """
+    if not str(path or "").strip():
+        return {"ok": False, "error": "data_root_not_configured"}
     source = _source_from_path(path, label=label)
     if not source.get("ok"):
         return {"ok": False, "error": source.get("error"), "source": source}

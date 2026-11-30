@@ -6,7 +6,8 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, HTTPException
 
-from easyicu.webserver import dataio
+from easyicu.runtime.data_root import discover_data_root_candidates
+from easyicu.webserver import dataio, hosted, sources
 
 router = APIRouter()
 
@@ -24,6 +25,14 @@ def fs_mkdir(body: Dict[str, Any]) -> dict:
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result)
     return result
+
+
+@router.get("/api/data/candidates")
+def data_candidates(database: str | None = None) -> dict:
+    rs = [(r, "hosted") for r in hosted.data_roots()] if hosted.is_hosted() else None
+    reg = sources.load_registry(planning_metadata_only=True, registered_only=True)
+    adm = [s["path"] for s in reg["sources"] if s.get("path")]
+    return discover_data_root_candidates(database, rs, adm, hosted.path_allowed)
 
 
 @router.post("/api/data/scan")

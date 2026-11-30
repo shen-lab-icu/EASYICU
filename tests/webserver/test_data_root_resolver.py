@@ -1,0 +1,205 @@
+"""Tests for explicit ICU data root resolver and read-only candidates API (X70-X75)."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+import pytest
+
+from easyicu.runtime.data_root import (
+    DataRootError,
+    discover_data_root_candidates,
+    historical_os_data_roots,
+    require_data_root,
+    resolve_data_root,
+)
+from easyicu.webserver import dataio, hosted, sources
+from easyicu.webserver.app import app
+
+
+def _make_synthetic_db(folder: Path, kind: str = "miiv") -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    if kind == "miiv":
+        (folder / "hosp").mkdir(exist_ok=True)
+        (folder / "icu").mkdir(exist_ok=True)
+        (folder / "icu" / "icustays.csv").write_text("subject_id,hadm_id,stay_id\n", encoding="utf-8")
+        (folder / "hosp" / "patients.csv").write_text("subject_id,gender\n", encoding="utf-8")
+    elif kind == "mimic":
+        (folder / "icustays.csv").write_text("subject_id,hadm_id,icustay_id\n", encoding="utf-8")
+        (folder / "patients.csv").write_text("subject_id,gender\n", encoding="utf-8")
+    elif kind == "eicu":
+        (folder / "patient.csv").write_text("patientunitstayid,gender\n", encoding="utf-8")
+        (folder / "apachepatientresult.csv").write_text("patientunitstayid,apachescore\n", encoding="utf-8")
+    elif kind == "export_miiv":
+        (folder / "_manifest.json").write_text(json.dumps({"database": "miiv"}), encoding="utf-8")
+        (folder / "demographics.parquet").write_bytes(b"PAR1")
+    return folder
+
+
+def test_fresh_home_with_implicit_dirs_selects_nothing(tmp_path, monkeypatch):
+    home, cwd, mount_like = tmp_path / "home", tmp_path / "cwd", tmp_path / "data"
+    _make_synthetic_db(home / "data" / "mimic", "mimic")
+    _make_synthetic_db(cwd / "data" / "mimic", "mimic")
+    _make_synthetic_db(mount_like / "mimic", "mimic")
+    _make_synthetic_db(home / ".local" / "share" / "easyicu" / "mimic", "mimic")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("EASYICU_DATA_PATH", raising=False)
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.chdir(cwd)
+    assert resolve_data_root() is None
+    assert resolve_data_root(db="mimic") is None
+    with pytest.raises(DataRootError) as exc:
+        require_data_root(db="mimic")
+    assert exc.value.code == "data_root_not_configured"
+    assert dataio.scan_path("")["error"] == "data_root_not_configured"
+    assert sources.register_source("")["error"] == "data_root_not_configured"
+    with pytest.raises(DataRootError) as conv_exc:
+        dataio.make_convert_runner("", "miiv")(None)
+    assert conv_exc.value.code == "data_root_not_configured"
+    with pytest.raises(DataRootError) as exp_exc:
+        dataio.make_export_runner("   ", "miiv")(None)
+    assert exp_exc.value.code == "data_root_not_configured"
+
+
+def test_precedence_admitted_env_explicit_and_confirmed_settings(tmp_path):
+    admitted_dir = _make_synthetic_db(tmp_path / "admitted_miiv", "export_miiv")
+    env_root = tmp_path / "env_root"
+    env_miiv = _make_synthetic_db(env_root / "mimiciv" / "3.1", "miiv")
+    explicit_dir = _make_synthetic_db(tmp_path / "explicit_eicu", "eicu")
+    settings_dir = _make_synthetic_db(tmp_path / "settings_eicu", "eicu")
+    admitted = [{"path": str(admitted_dir), "database": "miiv"}]
+
+    res_adm = resolve_data_root(db="MIMIC-IV", admitted=admitted, env={})
+    assert res_adm == {"path": admitted_dir.resolve(), "origin": "admitted_registration", "database": "miiv"}
+
+    res_env = resolve_data_root(db="mimiciv", admitted=admitted, cfg=settings_dir, env={"EASYICU_DATA_PATH": str(env_root)})
+    assert res_env == {"path": env_miiv.resolve(), "origin": "env", "database": "miiv"}
+
+    res_exp = resolve_data_root(explicit_dir, db="eicu", admitted=admitted, env={"EASYICU_DATA_PATH": str(env_root)})
+    assert res_exp == {"path": explicit_dir.resolve(), "origin": "explicit", "database": "eicu"}
+
+    res_cfg = resolve_data_root(db="eicu", admitted=admitted, cfg=settings_dir, env={})
+    assert res_cfg == {"path": settings_dir.resolve(), "origin": "settings", "database": "eicu"}
+
+    with pytest.raises(DataRootError) as bad_env:
+        resolve_data_root(admitted=admitted, env={"EASYICU_DATA_PATH": str(tmp_path / "missing")})
+    assert bad_env.value.code == "env_data_path_invalid"
+
+
+def test_historical_os_roots_for_macos_windows_and_xdg(tmp_path):
+    home = tmp_path / "u"
+    mac = historical_os_data_roots(system="Darwin", home=home, env={})
+    assert mac == (((home / "Library/Application Support/easyicu").resolve(strict=False), "macos_app_support"),)
+
+    win = historical_os_data_roots(
+        system="Windows",
+        home=home,
+        env={"LOCALAPPDATA": str(tmp_path / "local"), "APPDATA": str(tmp_path / "roam")},
+    )
+    assert [tag for _, tag in win] == ["windows_localappdata", "windows_appdata"]
+    assert historical_os_data_roots(system="Windows", home=home, env={})[0][1] == "windows_home"
+
+    xdg = historical_os_data_roots(system="Linux", home=home, env={"XDG_DATA_HOME": str(tmp_path / "xdg")})
+    assert xdg[0] == ((tmp_path / "xdg/easyicu").resolve(strict=False), "xdg_data_home")
+    assert xdg[1] == ((home / ".local/share/easyicu").resolve(strict=False), "xdg_data_home")
+
+
+def test_candidates_api_lists_os_locations_counts_only_without_selecting(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    mac_miiv = _make_synthetic_db(home / "Library/Application Support/easyicu/miiv", "miiv")
+    xdg_eicu = _make_synthetic_db(home / ".local/share/easyicu/eicu", "eicu")
+    corrupt = home / ".local/share/easyicu/broken"
+    corrupt.mkdir(parents=True)
+    (corrupt / "_manifest.json").write_text("{truncated", encoding="utf-8")
+
+    mac_res = discover_data_root_candidates(
+        roots=historical_os_data_roots(system="Darwin", home=home, env={}),
+        admitted=[mac_miiv],
+    )
+    assert mac_res["ok"] is True and mac_res["selected"] is None
+    assert len(mac_res["candidates"]) == 1
+    row = mac_res["candidates"][0]
+    assert row["path"] == str(mac_miiv.resolve())
+    assert row["database"] == "miiv" and row["database_label"] == "MIMIC-IV"
+    assert row["csv_count"] == 2 and row["parquet_count"] == 0 and row["admitted"] is True
+    assert "icustays.csv" not in json.dumps(mac_res)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(sources, "_CONFIG_PATH", tmp_path / "state" / "webserver_sources.json")
+    resp = TestClient(app).get("/api/data/candidates")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["selected"] is None
+    assert [c["path"] for c in body["candidates"]] == [str(xdg_eicu.resolve())]
+    assert body["candidates"][0]["database_label"] == "eICU"
+    assert "patient.csv" not in resp.text
+    assert resolve_data_root(env={}) is None
+
+
+def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
+    home, allowed, outside = tmp_path / "home", tmp_path / "allowed", tmp_path / "outside"
+    _make_synthetic_db(home / ".local/share/easyicu/mimic", "mimic")
+    allowed_eicu = _make_synthetic_db(allowed / "eicu", "eicu")
+    outside_miiv = _make_synthetic_db(outside / "miiv", "miiv")
+    (allowed / "escape").symlink_to(outside_miiv, target_is_directory=True)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("EASYICU_HOSTED", "1")
+    monkeypatch.setenv("EASYICU_DATA_ROOTS", str(allowed))
+    monkeypatch.setattr(sources, "_CONFIG_PATH", tmp_path / "state" / "webserver_sources.json")
+
+    resp = TestClient(app).get("/api/data/candidates")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["selected"] is None
+    assert [c["path"] for c in body["candidates"]] == [str(allowed_eicu.resolve())]
+
+    with pytest.raises(DataRootError) as bad_ctrl:
+        resolve_data_root("bad\npath", env={})
+    assert bad_ctrl.value.code == "data_root_invalid"
+
+    with pytest.raises(DataRootError) as dis:
+        resolve_data_root(outside_miiv, env={}, allow=hosted.path_allowed)
+    assert dis.value.code == "data_root_disallowed"
+
+
+def test_existing_admitted_registration_in_sources_json_works_without_migration(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    saved = _make_synthetic_db(home / ".local/share/easyicu/miiv_export", "export_miiv")
+    cfg_path = tmp_path / "state" / "webserver_sources.json"
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(
+        json.dumps({"sources": [{"path": str(saved), "database": "miiv"}], "active_path": str(saved)}),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.setattr(sources, "_CONFIG_PATH", cfg_path)
+    reg = sources.load_registry(planning_metadata_only=True, registered_only=True)
+    res = resolve_data_root(db="miiv", admitted=reg["sources"], env={})
+    assert res == {"path": saved.resolve(), "origin": "admitted_registration", "database": "miiv"}
+    body = TestClient(app).get("/api/data/candidates").json()
+    assert body["selected"] is None
+    assert any(c["path"] == str(saved.resolve()) and c["admitted"] is True for c in body["candidates"])
+
+
+def test_candidates_skips_symlinks_and_fifos_without_hanging(tmp_path):
+    root, outside = tmp_path / "root", tmp_path / "outside"
+    root.mkdir()
+    outside_db = _make_synthetic_db(outside / "eicu", "eicu")
+    (root / "linked").symlink_to(outside_db, target_is_directory=True)
+    fifo_dir = root / "fifo_dir"
+    fifo_dir.mkdir()
+    os.mkfifo(fifo_dir / "_manifest.json")
+    os.mkfifo(fifo_dir / "icustays.csv")
+    res = discover_data_root_candidates(roots=[(root, "xdg_data_home")])
+    assert res == {"ok": True, "selected": None, "candidates": []}
