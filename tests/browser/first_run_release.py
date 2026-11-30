@@ -172,6 +172,8 @@ def exercise(browser, base, language, out, token=""):
     expect(first).to_be_visible()
     expect(cards).to_have_count(8)
     page.goto(base + "/#settings")
+    page.locator('[data-settings-jump="set-model"]').click()
+    expect(page.locator("#set-model")).to_be_visible()
     expect(page.locator("[data-settings-model-status]")).to_contain_text("deepseek-chat")
     expect(page.locator("[data-settings-model-key]")).to_contain_text("••••••••")
     state.update(api=False, account=True)
