@@ -19,6 +19,18 @@ DEVICE_URL = "https://auth.openai.com/codex/device"
 DEVICE_CODE = "TEST-1234"
 MODEL = "gpt-5-easyicu-e2e"
 ROOT = Path(__file__).resolve().parents[2]
+MISSING_CODEX = """import os, runpy
+from easyicu.research_agent.providers.codex_app_server import (
+    CodexAppServerError, resolve_codex_app_server_executable,
+)
+try:
+    resolve_codex_app_server_executable(os.environ)
+except CodexAppServerError as error:
+    assert error.code == "codex_auth_executable_missing"
+else:
+    raise SystemExit("A real Codex is discoverable on this host")
+runpy.run_module("uvicorn", run_name="__main__")
+"""
 
 
 def pytest_addoption(parser):
@@ -142,27 +154,20 @@ def web(artifacts, request, tmp_path):
         PYTHONDONTWRITEBYTECODE="1",
         PYTHONPATH=f"{ROOT / 'src'}:{env['RUN_WW3_GUARD']}:{os.environ.get('PYTHONPATH', '')}",
     )
+    command = [sys.executable, "-m", "uvicorn"]
     if request.node.originalname != "test_a4_missing_codex":
         write_codex(tmp_path / "bin")
         env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
     else:
-        # Check actual discovery, including absolute Finder fallback candidates,
-        # before any UI action could accidentally launch a real binary.
-        subprocess.run(
-            [
-                sys.executable,
-                "-c",
-                "from easyicu.research_agent.providers.codex_app_server import "
-                "resolve_codex_app_server_executable as resolve, CodexAppServerError; "
-                "import os\n"
-                "try: resolve(os.environ)\n"
-                "except CodexAppServerError as error: "
-                "assert error.code == 'codex_auth_executable_missing'\n"
-                "else: raise SystemExit('A real Codex is discoverable on this host')",
-            ],
-            check=True,
-            env=env,
-        )
+        # Give OS-level Codex discovery the same fresh home as the app.
+        passwd = tmp_path / "passwd"
+        uid, gid = os.getuid(), os.getgid()
+        passwd.write_text(f"easyicu:x:{uid}:{gid}::{home}:/usr/sbin/nologin\n")
+        prefix = ["bwrap", "--die-with-parent", "--unshare-user", "--ro-bind", "/", "/"]
+        prefix.extend(("--bind", str(tmp_path), str(tmp_path)))
+        prefix.extend(("--ro-bind", str(passwd), "/etc/passwd", "--"))
+        command = prefix + [sys.executable, "-c", MISSING_CODEX]
+        env["READ_GUARD_LOG"] = str(tmp_path / "guard.log")
     output = (
         artifacts.parent.parent / f"{artifacts.name}-{request.node.name}.server.log"
     )
@@ -170,8 +175,12 @@ def web(artifacts, request, tmp_path):
         listener.bind(("127.0.0.1", 0))
         listener.listen()
         url = f"http://127.0.0.1:{listener.getsockname()[1]}"
-        command = [sys.executable, "-m", "uvicorn", "easyicu.webserver.app:app"]
-        command += ["--fd", str(listener.fileno()), "--no-access-log"]
+        command += [
+            "easyicu.webserver.app:app",
+            "--fd",
+            str(listener.fileno()),
+            "--no-access-log",
+        ]
         process = subprocess.Popen(
             command,
             cwd=ROOT,

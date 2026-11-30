@@ -103,7 +103,7 @@ steps.A3 = async page => {
   await page.getByRole('radio', { name: tr('API connection', 'API 连接'), exact: true }).click();
   await form.locator('[data-gpi-provider-preset]').selectOption('ollama');
   await form.locator('[name=base_url]').fill(mock);
-  await form.locator('[name=api_key]').fill('easyicu-e2e');
+  await form.locator('[name=api_key]').fill('synthetic-provider-key');
   const remember = form.locator('input[name=remember_key]:enabled');
   if (await remember.count()) await remember.uncheck();
   await form.getByRole('button', { name: tr('Connect and list models', '连接并读取模型'), exact: true }).click();
@@ -133,9 +133,9 @@ steps.A4 = async page => {
 
 steps.A5 = async (page, errors) => {
   await page.goto(base + '/#settings');
-  await visible(page.getByRole('heading', { name: tr('Model credentials', '模型密钥'), exact: true }));
+  await visible(page.getByRole('heading', { name: tr('Storage locations', '存储位置'), exact: true }));
   await screenshot(page, 'settings');
-  await page.goto(base + '/#data');
+  await page.goto(base + '/#extraction');
   await visible(page.locator('.eudata-main'));
   await screenshot(page, 'data');
   await page.goto(base + '/#help');
