@@ -3842,7 +3842,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 refreshed.pi_session_file = (
                     str(state.get("session_file") or "") or refreshed.pi_session_file
                 )
-                if not resolve_question_source:
+                # TA36: on the Pi engine, message text never confirms a
+                # source; only the host-issued confirmation action does.
+                if not engine_pi and not resolve_question_source:
                     self._confirm_registered_source_selected_in_turn(
                         refreshed, user_message=provider_text
                     )
@@ -4009,7 +4011,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
             # Confirm an already bound export after turn validation and before
             # taking the tool-authority snapshot used by the provider turn.
-            if not resolve_question_source:
+            # Legacy engine only (TA36): Pi text has no source authority.
+            if not engine_pi and not resolve_question_source:
                 self._confirm_registered_source_selected_in_turn(
                     record, user_message=provider_text
                 )
