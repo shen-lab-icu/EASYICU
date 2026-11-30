@@ -28,7 +28,11 @@ def _store() -> Path:
     root = state_paths.state_root() / "private-pi-session-seals"
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = root.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
+    if (
+        not stat.S_ISDIR(info.st_mode)
+        or info.st_mode & 0o077
+        or info.st_uid != os.getuid()
+    ):
         raise ValueError("pi_session_seal_store_invalid")
     return root
 
@@ -51,7 +55,9 @@ def _has_turns(path: Path) -> bool:
 def _migrated(journals: Path) -> list[str]:
     """Journals present when seals were introduced; written once, never extended."""
     store = _store()
-    names = sorted(p.name for p in journals.glob("*.jsonl") if p.is_file() and _has_turns(p))
+    names = sorted(
+        p.name for p in journals.glob("*.jsonl") if p.is_file() and _has_turns(p)
+    )
     with AnchoredDirectory.open(store) as directory:
         try:
             _publish_once(directory, MARKER, json.dumps(names).encode())
@@ -87,9 +93,15 @@ def committed_size(session_id: str, journals: Path, name: str, raw: bytes) -> in
             return len(raw)
         raise ValueError("pi_session_seal_missing") from None
     size, mac = body["size"], body["mac"]
-    if type(size) is not int or not 0 < size <= len(raw) or raw[size - 1 : size] != b"\n":
+    if (
+        type(size) is not int
+        or not 0 < size <= len(raw)
+        or raw[size - 1 : size] != b"\n"
+    ):
         raise ValueError("pi_session_seal_invalid")
-    if not isinstance(mac, str) or not hmac.compare_digest(mac, _mac(session_id, raw[:size])):
+    if not isinstance(mac, str) or not hmac.compare_digest(
+        mac, _mac(session_id, raw[:size])
+    ):
         raise ValueError("pi_session_seal_invalid")
     return size
 

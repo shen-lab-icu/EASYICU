@@ -358,7 +358,8 @@ def _recover(root, record, workspace_root, config, replay):
             for job in jobs | ({record.last_message_job_id} - {None}):
                 run = workspace.create_run(sid, job, {}, config, reopen=True)
                 assert_plan_lock_byte_identity(run)
-        if size < len(raw):  # Sidecar output past the host commit is discarded, never trusted.
+        # Sidecar output past the host commit is discarded, never trusted.
+        if size < len(raw):
             _write_artifact(root, path.name, raw[:size])
     except PlanLockIntegrityError as exc:
         raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
@@ -374,7 +375,9 @@ def seal_journal(gateway, record, *, initial=False):
     if root is None or not file or Path(file).parent != Path(root):
         return
     try:
-        session_seal.seal(record.session_id, Path(root), Path(file).name, initial=initial)
+        session_seal.seal(
+            record.session_id, Path(root), Path(file).name, initial=initial
+        )
     except (OSError, ValueError):
         pass  # An unsealed commit rolls back to the previous seal on recovery.
 
