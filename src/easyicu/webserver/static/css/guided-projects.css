@@ -130,7 +130,7 @@
   min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
   color:var(--ink-4);font-size:var(--type-label);line-height:1.4
 }
-.gd-sess .ss-time{align-self:start;padding-top:1px;color:var(--ink-4);font:500 var(--type-meta)/1.4 var(--font-mono);white-space:nowrap;opacity:.8}
+.gd-sess .ss-time{align-self:start;padding-top:1px;color:var(--ink-4);font:500 var(--type-meta)/1.4 var(--font-mono);white-space:nowrap;opacity:1}
 .gd-sessline:hover .ss-time,.gd-sessline:focus-within .ss-time{opacity:0}
 .gd-sess-action{
   position:absolute;right:7px;top:50%;z-index:1;transform:translateY(-50%) scale(.92);
