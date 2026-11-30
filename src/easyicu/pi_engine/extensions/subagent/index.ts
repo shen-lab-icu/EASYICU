@@ -36,6 +36,7 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { writerGuidance } from "./writer_guidance.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
@@ -67,8 +68,8 @@ function countFindings(text: string): number {
 	return count;
 }
 
-function updateReviewReceipt(mutator: (data: Record<string, unknown>) => void, boundPath = ""): void {
-	const receiptPath = boundPath || process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : "");
+function updateReviewReceipt(mutator: (data: Record<string, unknown>) => void): void {
+	const receiptPath = process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : "");
 	if (!receiptPath) return;
 	fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
 	let data: Record<string, unknown> = {};
@@ -504,14 +505,8 @@ async function runSingleAgent(
 	};
 
 	try {
-		let writerPrompt = agent.systemPrompt;
-		const lookup = (globalThis as any).__easyicuRunReceiptPath; const receiptPath = lookup ? lookup(dispatchDefaults.sessionId) : (process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : ""));
-		if (agentName === "writer" && receiptPath && fs.existsSync(receiptPath)) { updateReviewReceipt((data) => {
-				const skills = data.publication_skills as any; if (skills?.guidance && typeof skills.guidance === "object") {
-					for (const [id, text] of Object.entries(skills.guidance)) if (typeof text === "string") writerPrompt += `\n\n[Publication skill: ${id}]\n${text.slice(0, 6000)}`;
-					skills.applied_skill_ids = Object.keys(skills.guidance); }
-			}, receiptPath);
-		}
+		let guidance = agentName === "writer" ? writerGuidance(dispatchDefaults.sessionId) : undefined;
+		const writerPrompt = agent.systemPrompt + (guidance?.prompt ?? "");
 		if (writerPrompt.trim()) {
 			const tmp = await writePromptToTempFile(agent.name, writerPrompt);
 			tmpPromptDir = tmp.dir;
@@ -566,6 +561,10 @@ async function runSingleAgent(
 				const message = eventMessage as Message;
 				currentResult.messages.push(message);
 				if (message.role === "assistant") {
+					if (guidance && ["stop", "length", "toolUse"].includes(message.stopReason)) {
+						guidance.acknowledge();
+						guidance = undefined;
+					}
 					currentResult.usage.turns++;
 					currentResult.usage.input += message.usage.input;
 					currentResult.usage.output += message.usage.output;

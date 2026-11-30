@@ -18,6 +18,7 @@ from .builder_context import PopulationContextRecord, population_context_from_bu
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, ToolContext
 from .workspace import atomic_write, public_file
+from .writer_guidance import merge_writer_ack
 
 RECEIPT_FILE = "receipts/run_receipt.json"
 _FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
@@ -130,8 +131,8 @@ class RunReceipt:
             saved = None
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
             self._receipt["confirmations"] = saved["confirmations"]
-        if isinstance(saved, dict) and "publication_skills" in saved:
-            self._receipt["publication_skills"] = saved["publication_skills"]
+        if skills := self._receipt.get("publication_skills"):
+            merge_writer_ack(self._path, skills)
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
