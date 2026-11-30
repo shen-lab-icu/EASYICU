@@ -125,7 +125,7 @@ def recorded_inputs(protocol, ctx):
                 concepts_all_of=[key],
                 window=window,
                 missing_policy="retain"
-                if rule["missing_policy"] == "treat_as_not_met"
+                if rule["action"] == "exclude" and rule["missing_policy"] == "treat_as_not_met"
                 else "exclude",
             )
         )

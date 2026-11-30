@@ -48,6 +48,7 @@ def synthetic_trial(tmp_path, monkeypatch):
         "status": "boolean",
         "empty": False,
         "clock": 48.0,
+        "partial_rrt": False,
     }
     data = pd.DataFrame(
         {
@@ -96,7 +97,15 @@ def synthetic_trial(tmp_path, monkeypatch):
                 + [1] * (2 * len(edge)),
             }
             return {key: _tbl(rows, key, "t")}
-        if key == "rrt":
+        if key == "rrt" and state["partial_rrt"]:
+            third = len(selected) // 3
+            rows = {
+                "stay_id": selected[: 2 * third],
+                "t": 2,
+                key: [1.0] * third + [0.0] * third,
+            }
+            return {key: _tbl(rows, key, "t")}
+        if key in {"rrt", "vent_ind"}:
             return {key: _tbl({"stay_id": selected, "t": 2, key: 1.0}, key, "t")}
         if key == "death":
             flags = pd.Series([i % 3 == 0 for i in selected], dtype="boolean")
@@ -381,6 +390,39 @@ def test_freeze_keeps_eligibility_and_analysis_windows_separate(synthetic_trial)
     assert rrt["analysis_window"] == "icu_admission[0,3]h"
     assert eligibility["variables"][0]["analysis_window"] == "icu_admission[0,6]h"
     assert criteria[0]["window"] == BASELINE
+
+
+@pytest.mark.parametrize(
+    ("action", "missing_policy", "projected", "remaining"),
+    [
+        ("include", "treat_as_not_met", "exclude", 20),
+        ("exclude", "treat_as_not_met", "retain", 40),
+        ("include", "complete_case", "exclude", 20),
+        ("exclude", "complete_case", "exclude", 20),
+        ("include", "exclude", "exclude", 20),
+        ("exclude", "exclude", "exclude", 20),
+    ],
+)
+def test_recorded_trial_projects_applied_missing_policy(
+    synthetic_trial, action, missing_policy, projected, remaining
+):
+    from easyicu.pi_engine.discovery_safeguards import latest_protocol
+    from easyicu.pi_engine.target_trial_binding import recorded_inputs
+
+    ctx, state = synthetic_trial
+    state["partial_rrt"] = True
+    spec = protocol()
+    criteria = spec["population"]["criteria"]
+    criteria[0].update(action=action, missing_policy=missing_policy)
+    if action == "exclude":
+        criteria.insert(0, POPULATION["criteria"][0] | {"key": "vent_ind"})
+    built = build(ctx, population=spec["population"])
+    assert (built["status"], built["guard"]) == ("ok", "passed")
+    assert built["data"]["cohort_flow"][f"criterion_{len(criteria)}"]["n"] == remaining
+    frozen = freeze(ctx, spec)
+    assert (frozen["status"], frozen["guard"]) == ("ok", "passed")
+    _, applied, _ = recorded_inputs(latest_protocol(ctx), ctx)
+    assert applied[-1]["missing_policy"] == projected
 
 
 def test_interrupted_freeze_rechecks_a_rebuilt_table(synthetic_trial):
