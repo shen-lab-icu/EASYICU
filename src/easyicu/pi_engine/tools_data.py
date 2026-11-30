@@ -2049,6 +2049,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                 versions = [definition_record(c.key, None).get("definition_id") for c in (*population.criteria, *columns)]
                 keys = ("step", "n_before", "n_excluded", "n_remaining")
                 display = {"definition": ["population@1", *sorted(set(filter(None, versions)))],
+                           "eligibility": rules,
                            "flow": {"columns": list(keys), "rows": [[row[k] for k in keys] for row in exact]},
                            "outputs": review.OUTPUTS}
                 tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))

@@ -115,6 +115,7 @@ def test_edit_changes_digest_and_restarts_exact_build(context):
     ) == {"code": REQUIRED}
     amended = launch(context)
     assert amended["digest"] != first["digest"]
+    assert amended["eligibility"]["age_min_years"] == 60
     assert flow_totals(amended) != flow_totals(first)
     assert confirm(context, first["digest"]) == {"code": REFUSED}
     assert not table.exists()
