@@ -1,4 +1,6 @@
 from functools import partial
+from pathlib import PurePosixPath
+from types import SimpleNamespace
 from typing import Annotated, Literal
 
 from pydantic import Field, FiniteFloat, StrictInt, model_validator
@@ -11,9 +13,11 @@ from easyicu.research_agent.execution.runners.target_trial_executor import _esti
 from easyicu.research_agent.methods import clone_censor_weight as ccw
 from easyicu.research_agent.methods import clone_censor_weight_diagnostics as diagnostics
 from easyicu.research_agent.methods.msm import fit_longitudinal_msm
+from easyicu.research_agent.planning.cohort_eligibility import cohort_predicates_after_time_zero
 
 from . import tools_w6_common as shared
 from .contracts import Estimate, ResultTable, ToolResult
+from .receipts import read_analysis
 from .tools_data import LandmarkHours
 
 Column = TypeAliasType("Col", shared.Column)
@@ -118,6 +122,26 @@ def _table(key, title, columns, rows):
     return ResultTable(id=key, title=title, columns=columns.split(), rows=rows)
 
 
+def _late_eligibility(ctx, params, zero):
+    build = read_analysis(ctx)["tables"].get(PurePosixPath(params.table_path).as_posix())
+    if not build:
+        return ()
+    variables = []
+    for col in build.get("concepts", ()):
+        if window := col.get("window"):
+            label = "icu_admission[{start_hours},{end_hours}]h".format_map(window)
+            flag = SimpleNamespace(name=col["key"], role="other", analysis_window=label)
+            variables.append(flag)
+    spec = params.model
+    window = dict(anchor="icu_admission", end_offset_hours=zero)
+    return cohort_predicates_after_time_zero(
+        SimpleNamespace(variables=variables),
+        inclusion=[dict(concept_id=k, time_window=window) for k in spec.inclusions],
+        exclusion=[dict(concept_id=k, time_window=window) for k in spec.exclusions],
+        time_zero_hours=zero,
+    )
+
+
 def _clone_censor_weight(params, ctx):
     from . import tools_methods as m
 
@@ -137,6 +161,8 @@ def _clone_censor_weight(params, ctx):
         timing = ccw.TrialTiming(int(zero), spec.grace_period_hours, spec.horizon_hours)
     except ccw.CloneCensorWeightError:
         raise m._RiskSetMismatch("The recorded origin is incompatible with the declared trial timing.") from None
+    if _late_eligibility(ctx, params, zero):
+        raise m._RiskSetMismatch("Eligibility windows must end by trial time zero.")
     inc, exc = frame[spec.inclusions], frame[spec.exclusions]
     flow = ccw.reconcile_eligibility(frame, inclusions=dict(inc.items()), exclusions=dict(exc.items()))
     rows = frame.take(flow.analysis_positions)

@@ -1643,9 +1643,7 @@ def _is_stay_outcome(key: str) -> bool:
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     from .restricted_clearance import outcome_clearance
 
-    outcomes = {column.key for column in params.outcome_columns()}
-    columns = outcomes | {column.key for column in params.concepts}
-    if (refusal := outcome_clearance(ctx, params.name, columns, outcomes)) is not None:
+    if (refusal := outcome_clearance(ctx, params)) is not None:
         return refusal
     for prev in read_analysis(ctx).get("failed_builds", []):
         if isinstance(prev, dict) and prev.get("window") is not None:

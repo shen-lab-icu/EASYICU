@@ -1,9 +1,11 @@
 """X210 checks at the registered PI entry points using synthetic metadata."""
 
+import pandas as pd
 import pytest
 
-from easyicu.pi_engine import tools_data
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine import tools_data, tools_methods
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.registry import dispatch
 
 
@@ -34,7 +36,7 @@ def source_gate(monkeypatch):
     return visited
 
 
-def _freeze(ctx, question, primary, *, table="study", secondary=None):
+def _freeze(ctx, question, primary, *, table="study", secondary=None, **overrides):
     spec = dict(
         idea_id=table,
         question=question,
@@ -61,7 +63,7 @@ def _freeze(ctx, question, primary, *, table="study", secondary=None):
                 outcome={"key": secondary},
             )
         ]
-    reply = dispatch("pe_spec_freeze", spec, ctx)
+    reply = dispatch("pe_spec_freeze", spec | overrides, ctx)
     assert (reply["status"], reply["guard"]) == ("ok", "passed")
     return ctx.workspace / reply["files"][0]
 
@@ -196,3 +198,208 @@ def test_target_trial_predicate_is_bound_to_time_zero(ctx, end, refused):
     details = {item["location"] for item in result["data"]["findings"]}
     finding = "analysis_plan/target_trial/element/tte_eligibility_after_time_zero"
     assert (finding in details) is refused
+
+
+def _build(ctx, keys, **overrides):
+    args = {"name": "study", "concepts": [{"key": key} for key in keys]}
+    return dispatch("pe_data_build_table", args | overrides, ctx)
+
+
+def _denial(result, code="pe_outcome_definition_mismatch"):
+    assert (result["status"], result["error_code"], result["guard"]) == (
+        "error", code, "passed",
+    )
+    assert result["data"] == {}
+    assert result["files"] == []
+
+
+@pytest.mark.parametrize(
+    "question,primary,secondary,concepts,outcomes",
+    [
+        (_ICU, "death", "icu_death", ["age", "death", "icu_death"], []),
+        (_FIXED, "mort_90d", "mort_28d", ["age", "mort_90d", "mort_28d"], []),
+        (_FIXED, "mort_28d", None, ["age"], ["mort_28d", "mort_90d"]),
+        (_FIXED, "mort_28d", "mort_90d", ["age"], ["mort_28d", "mort_90d"]),
+        (_FIXED, "mort_28d", None, ["age", "mort_90d_assumption_based"], []),
+        (_FIXED, "mort_28d", None, ["age"], ["mort_90d_assumption_based"]),
+        (
+            "Estimate 28-day mortality. At 6 and 12 hours, predict death in the next 7 days.",
+            "mort_90d", None, ["age"], ["mort_90d"],
+        ),
+        (
+            "At 6 and 12 hours, predict death in the next 28 days.",
+            "mort_28d", None, ["age"], ["mort_28d"],
+        ),
+    ],
+)
+def test_all_built_mortality_roles_must_match(ctx, source_gate, question, primary, secondary, concepts, outcomes):
+    _freeze(ctx, question, primary, secondary=secondary)
+    _denial(_build(ctx, concepts, outcomes=outcomes))
+    assert not source_gate
+
+
+def test_matching_static_and_registered_assumption_endpoint(ctx, source_gate):
+    _freeze(
+        ctx, "Estimate 28-day mortality. At 6 and 12 hours, predict death in the next 7 days.",
+        "mort_28d_assumption_based",
+    )
+    result = _build(ctx, ["age"], outcomes=["mort_28d_assumption_based"])
+    assert result["summary"] == "A verified, bound analysis source is required."
+    assert source_gate
+
+
+def test_renamed_table_and_newer_blank_freeze_cannot_escape_authority(ctx, source_gate):
+    _freeze(ctx, _FIXED, "mort_28d", idea_id="original")
+    _denial(
+        _build(ctx, ["mort_90d"], name="renamed"),
+        "pe_outcome_authority_unavailable",
+    )
+    _freeze(ctx, None, "mort_90d", idea_id="newer")
+    _denial(_build(ctx, ["mort_90d"]))
+    assert not source_gate
+
+
+def test_corrupt_unrelated_freeze_is_skipped(ctx, source_gate):
+    _freeze(ctx, _FIXED, "mort_28d")
+    sibling = _freeze(ctx, "90-day mortality", "mort_90d", table="sibling")
+    sibling.write_text("{", encoding="utf-8")
+    result = _build(ctx, ["age", "mort_28d"])
+    assert result["summary"] == "A verified, bound analysis source is required."
+    assert source_gate
+
+
+@pytest.mark.parametrize("duration,include,allowed", [
+    ("followup_days_28d", True, True),
+    ("followup_days_28d", False, False),
+    ("followup_days_90d", True, False),
+])
+def test_fixed_survival_requires_its_paired_followup(ctx, source_gate, duration, include, allowed):
+    _freeze(
+        ctx, "Estimate survival to day 28.", "mort_28d", covariates=[duration],
+        method={"tool": "pe_methods_cox", "arguments": {
+            "table_path": "tables/study.parquet",
+            "model": {"event": "mort_28d", "duration": duration, "covariates": ["age"]},
+        }},
+    )
+    result = _build(ctx, ["age", "mort_28d", *([duration] if include else [])])
+    assert bool(source_gate) is allowed
+    if not allowed:
+        _denial(result)
+
+
+def _criterion(key, end):
+    return {"action": "include", "key": key, "window": {"start_hours": 0, "end_hours": end},
+            "missing_policy": "complete_case"}
+
+
+@pytest.mark.parametrize("end", [6, 7])
+def test_build_uses_frozen_trial_time_zero_before_source(ctx, source_gate, end):
+    stated = {"source": "question", "quote": "Trial protocol"}
+    trial = {
+        "treatment": dict(stated, concepts=["vaso_ind"], treatment_class="vasoactive"),
+        "strategies": dict(stated, initiate_label="early", defer_label="defer"),
+        "time_zero": dict(stated, hours_after_icu_admission=6),
+        "grace_period": dict(stated, hours=24),
+        "outcome": dict(stated, endpoint="mort_28d"),
+    }
+    _freeze(ctx, _FIXED, "mort_28d", target_trial=trial)
+    result = _build(ctx, ["age"], landmark_hours=7, population={"criteria": [_criterion("sep3", end)]})
+    assert bool(source_gate) is (end == 6)
+    if end == 7:
+        _denial(result, "pe_criterion_window")
+
+
+def test_denied_build_does_not_persist_unregistered_criterion(ctx, source_gate):
+    from easyicu.pi_engine.discovery_safeguards import _BINDINGS
+
+    marker = "synthetic free text criterion"
+    _freeze(ctx, _FIXED, "mort_28d")
+    _denial(_build(ctx, ["mort_90d"], population={"criteria": [_criterion(marker, 1)]}))
+    assert marker not in (ctx.workspace / _BINDINGS).read_text()
+    assert not source_gate
+
+
+@pytest.mark.parametrize("role,end", [("inclusions", 6), ("inclusions", 7), ("exclusions", 7)])
+def test_clone_censor_eligibility_uses_recorded_window(ctx, monkeypatch, role, end):
+    from easyicu.pi_engine.tools_methods_tte import ccw
+
+    path = "tables/study.parquet"
+    monkeypatch.setattr(tools_data, "_run_build_table", lambda *_: ToolResult(
+        status="ok", summary="Synthetic build.", files=[path],
+    ))
+    build = {"name": "study", "concepts": [
+        {"key": "sep3", "aggregation": "any", "window": {"start_hours": 0, "end_hours": end}}
+    ]}
+    assert dispatch_recorded("pe_data_build_table", build, ctx)["status"] == "ok"
+    monkeypatch.setattr(tools_methods, "_read", lambda *_, **__: (pd.DataFrame(columns=["sep3"]), None))
+    visited = []
+
+    def reconcile(*_, **__):
+        visited.append(True)
+        raise tools_methods._MethodError("Synthetic reconciliation boundary.")
+
+    monkeypatch.setattr(ccw, "reconcile_eligibility", reconcile)
+    model = {
+        "strategy": "clone_censor",
+        "stay_id": "stay_key",
+        "onset_hours": "onset",
+        "death_hours": "endpoint",
+        "icu_exit_hours": "exit",
+        "endpoint_observed": "observed",
+        "covariates": ["age"],
+        "time_zero_hours": 6,
+        "grace_period_hours": 24,
+        "horizon_hours": 48,
+        "onset_window_hours": [-1, 48],
+        role: ["sep3"],
+    }
+    result = dispatch("pe_methods_tte", {"table_path": path, "model": model}, ctx)
+    expected = "method_failed" if end == 6 else "method_risk_set_mismatch"
+    assert result["error_code"] == expected
+    assert result["guard"] == "passed"
+    assert bool(visited) is (end == 6)
+
+
+@pytest.mark.parametrize("path", ["tables/study.parquet", "tables/./study.parquet"])
+@pytest.mark.parametrize("endpoint", ["mort_28d", "mort_90d"])
+def test_bound_method_checks_cached_endpoint(ctx, monkeypatch, path, endpoint):
+    import hashlib
+
+    spec = _freeze(ctx, _FIXED, "mort_28d")
+    monkeypatch.setattr(tools_data, "_run_build_table", lambda *_: ToolResult(
+        status="ok", summary="Synthetic build.", files=["tables/study.parquet"],
+    ))
+    assert _build(ctx, ["age", "mort_28d"])["status"] == "ok"
+    visited = []
+
+    def read(*_, **__):
+        visited.append(True)
+        raise tools_methods._MethodError("Synthetic read boundary.")
+
+    monkeypatch.setattr(tools_methods, "_read", read)
+    result = dispatch("pe_methods_linear", {
+        "table_path": path, "model": {"outcome": endpoint, "covariates": ["age"]},
+        "idea_id": "study", "spec_hash": hashlib.sha256(spec.read_bytes()).hexdigest(),
+    }, ctx)
+    if endpoint == "mort_90d":
+        _denial(result)
+    assert bool(visited) is (endpoint == "mort_28d")
+
+
+@pytest.mark.parametrize("endpoint", ["mort_28d", "mort_90d"])
+def test_replay_preflights_recorded_authority_before_target_source(ctx, monkeypatch, endpoint):
+    import hashlib
+
+    from easyicu.pi_engine import tools_replication
+
+    spec = _freeze(ctx, _FIXED, "mort_28d")
+    visited = []
+    monkeypatch.setattr(tools_replication, "bind_demo_source", lambda _: visited.append(True))
+    call = dict(
+        idea_id="study", spec_hash=hashlib.sha256(spec.read_bytes()).hexdigest(),
+        table={"name": "study", "outcomes": [endpoint]},
+    )
+    result = tools_replication._replicate("eicu", ctx, call, {}, None)
+    expected = "no_verified_source" if endpoint == "mort_28d" else "pe_outcome_definition_mismatch"
+    assert result.reason == expected
+    assert bool(visited) is (endpoint == "mort_28d")

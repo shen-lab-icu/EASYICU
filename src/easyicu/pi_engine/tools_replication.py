@@ -132,14 +132,18 @@ def _coverage(ctx: ToolContext, keys: list[str]) -> dict[str, Literal["absent", 
 
 def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, primary: _Effect) -> _DatabaseResult:
     from .registry import dispatch
-    from .tools_data import ConceptColumn, _output_names
+    from .restricted_clearance import _replay_authority, outcome_clearance
+    from .tools_data import BuildTableParams, ConceptColumn, _output_names
 
+    table = call["table"]
+    columns = [*table.get("concepts", []), *table.get("outcomes", [])]
+    design = BuildTableParams.model_validate(table) if columns else None
+    if design and (refusal := outcome_clearance(ctx, design, call)):
+        return _DatabaseResult(status="not_estimable", reason=refusal.error_code)
     source = bind_demo_source(database)
     if source is None:
         return _DatabaseResult(status="source_unavailable", reason="no_verified_source")
 
-    table = call["table"]
-    columns = [*table.get("concepts", []), *table.get("outcomes", [])]
     keys = [column if isinstance(column, str) else column["key"] for column in columns]
     target = replace(ctx, source=source)
     gaps = _coverage(target, keys)
@@ -156,7 +160,11 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         work.mkdir(mode=0o700)
         private_dir.mkdir(mode=0o700)
         target = replace(target, workspace=work, private_dir=private_dir)
-        built = dispatch("pe_data_build_table", table, target)
+        token = _replay_authority.set((work, design))
+        try:
+            built = dispatch("pe_data_build_table", table, target)
+        finally:
+            _replay_authority.reset(token)
         if built["status"] != "ok":
             if built.get("error_code") == "pe_column_unavailable":
                 column = built["data"].get("column")
