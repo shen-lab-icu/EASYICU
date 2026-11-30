@@ -2,7 +2,7 @@
 
 Scope is the v0.1.8 release source at `35534442f`. The review covers the Python package and bundled assets, desktop shell and sidecar, release and launch configuration, repository tools and scripts, and the static site. Distribution boundaries come from `MANIFEST.in:10`, `pyproject.toml:129`, `pyproject.toml:143` and `desktop/src-tauri/tauri.conf.json:34`. Repository tools are included in the audit because users can run them from a checkout. The explicit sdist and desktop resource lists do not install those tools.
 
-A hit is one default or one capture site. The first coordinate in each non-neutral row is its ledger key. Supporting call sites do not add to the count. Each neutral row groups the listed owners of a single behavior. Rows name source locations only. The audit used code and configuration and reports counts for data-related settings. Build rows distinguish source-visible risks from observed artifact contents.
+A hit is one default or one capture site. The first coordinate in each non-neutral row is its ledger key. Supporting call sites do not add to the count. Each neutral row groups the listed owners of a single behavior. Rows name source locations only. The final scan covers code and configuration and excludes generated demo outputs and replay fixtures. Build rows distinguish source-visible risks from observed artifact contents.
 
 ## Installed surfaces
 
@@ -105,6 +105,7 @@ A hit is one default or one capture site. The first coordinate in each non-neutr
 | Checkout workspace default | 1 | `tools/seal_buckets/seal_rebuild.sh:51` | No | Require an explicit diagnostic output directory. |
 | Checkout workspace default | 1 | `tools/thesis_support/frozen_equivalence.py:57` | No | Require the frozen source directory. |
 | Checkout workspace default | 1 | `tools/thesis_support/frozen_equivalence.py:66` | No | Remove the fallback to a sibling worktree. |
+| Checkout other app state | 1 | `tools/pi_engine/codex_bridge.mjs:16`, `tools/pi_engine/gateway_pi.py:738`, `tools/pi_engine/README.md:10` | No | Require an explicit credential binding for the checkout bridge. The omitted override delegates to Pi's existing per-user credential state. |
 | Embedded path text | 1 | `scripts/figures/QC-A02_easyicu_cross_database_reliability_audit.py:379` | No | Replace the workstation path in the example with a placeholder. |
 | Embedded path text | 1 | `scripts/figures/QC-A02_easyicu_cross_database_reliability_audit.py:380` | No | Replace the workstation path in the example with a placeholder. |
 | Embedded path text | 1 | `tools/measure_executor_ownership.py:54` | No | Use a placeholder in the command example. |
