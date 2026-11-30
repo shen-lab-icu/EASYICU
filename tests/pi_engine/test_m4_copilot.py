@@ -234,7 +234,7 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
 
 def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     from easyicu.pi_engine.contracts import EngineConfig
-    from easyicu.webserver.pi_copilot import session_seal, session_storage
+    from easyicu.webserver.pi_copilot import session_seal
     from easyicu.webserver.pi_copilot.contracts import PiCopilotError
     from tests.support.native_demo_export import _native_demo
     from tools.pi_engine.stub_model_pi import build_rounds
@@ -339,17 +339,16 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     assert json.loads(seal.read_bytes())["size"] == len(journal.read_bytes())  # Commit advanced it.
     sealed_turn = journal.read_bytes()
 
-    def crash_after_seal(gateway, record, *, initial=False):
-        seal_journal(gateway, record, initial=initial)
-        if not initial:
-            raise RuntimeError("synthetic crash before the replay commit")
+    def crash_at_replay_commit(**turn):
+        if turn["status"] == "done":
+            raise RuntimeError("synthetic crash at the replay commit")
+        return finish_turn(**turn)
 
-    seal_journal = session_storage.seal_journal
-    monkeypatch.setattr(session_storage, "seal_journal", crash_after_seal)
+    finish_turn = service.replay_store.finish_turn
+    monkeypatch.setattr(service.replay_store, "finish_turn", crash_at_replay_commit)
     turn = service.send_message(sid, project_id=project, message="X208c sealed turn")
     while jobs.MANAGER.get(turn["job_id"]).status == "running":
         time.sleep(0.02)
-    monkeypatch.setattr(session_storage, "seal_journal", seal_journal)
     grown = journal.read_bytes()
     assert grown.startswith(sealed_turn) and len(grown) > len(sealed_turn)
     service = PiCopilotService(gateway=service.gateway, store_path=service.store_path)
@@ -366,7 +365,11 @@ def _private(path):
 
 
 def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
     from easyicu.webserver.pi_copilot import session_seal
+    from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+    from easyicu.webserver.pi_copilot.session_storage import seal_journal
 
     monkeypatch.setattr(session_seal, "_store", lambda: _private(tmp_path / "seals"))
     journals = tmp_path / "journals"
@@ -385,8 +388,9 @@ def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):
     session_seal.seal("s-new", journals, new.name, initial=True)
     assert session_seal.committed_size("s-new", journals, new.name, raw) == raw.index(b"\n") + 1
     new.write_bytes(raw.replace(b"session", b"forged", 1))
-    with pytest.raises(ValueError, match="pi_session_seal_invalid"):
-        session_seal.seal("s-new", journals, new.name)  # A modified commit is never re-sealed.
+    with pytest.raises(PiCopilotError) as error:  # A modified commit is never re-sealed.
+        seal_journal(NS(session_dir=journals), NS(session_id="s-new", pi_session_file=str(new)))
+    assert error.value.code == "pi_session_seal_failed"
     new.write_bytes(raw[: raw.index(b"\n") + 1] + b'{"type":"message","id":"c"}\n')
     session_seal.seal("s-new", journals, new.name)
     assert session_seal.committed_size("s-new", journals, new.name, new.read_bytes()) == len(new.read_bytes())
