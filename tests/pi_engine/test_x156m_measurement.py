@@ -105,7 +105,7 @@ def build(tmp_path, monkeypatch):
 
 
 def success(method, ctx, **params):
-    result = method(ctx, params)
+    result = method(ctx, params).model_dump()
     assert result["status"] == "ok", result.get("error_code")
     assert guard_output(result, ctx)[1] == "passed"
     return result["data"]
@@ -141,14 +141,17 @@ def test_legacy_parity(build):
         audit["sensitivity"]["complete_case_n"]
         == reference["sensitivity"]["complete_case"]
     )
-    assert (
-        audit["sensitivity"]["imputation_eligible_n"]
-        == reference["sensitivity"]["mean_imputation"]
-    )
-    assert (
-        audit["sensitivity"]["imputation_eligible_n"]
-        == reference["sensitivity"]["median_imputation"]
-    )
+    for method in ("mean_imputation", "median_imputation"):
+        assert (
+            audit["sensitivity"]["imputation_eligible_n"]
+            == reference["sensitivity"][method]
+        )
+    for method, columns in zip(METHODS, (["age"], ["lact_h0_1"]), strict=True):
+        params = {"table_path": table_path, "columns": columns}
+        result = dispatch_recorded(
+            "pe_methods_ext", {"method": method["key"], "params": params}, ctx
+        )
+        assert (result["status"], result["guard"]) == ("ok", "passed")
 
 
 def test_small_cells_suppress_complement_and_multiplicity(build):
@@ -182,25 +185,25 @@ def test_invalid_params(method):
         {"table_path": "tables/build.parquet", "columns": ["age", "age"]},
         {"table_path": "tables/build.parquet", "columns": [""]},
     ):
-        assert method(None, args)["error_code"] == "measurement_invalid_arguments"
+        assert method(None, args).error_code == "measurement_invalid_arguments"
 
 
 def test_invalid_roles_and_provenance(build):
     ctx, run = build
     path = run(discordant=True)
     params = {"table_path": path, "columns": ["age"]}
-    assert WINDOWS(ctx, params)["error_code"] == "measurement_count_window_required"
+    assert WINDOWS(ctx, params).error_code == "measurement_count_window_required"
     for name in ("stay_id", "   ", "lact"):
         assert (
-            AUDIT(ctx, params | {"columns": [name]})["error_code"]
+            AUDIT(ctx, params | {"columns": [name]}).error_code
             == "measurement_column_unavailable"
         )
     assert (
-        AUDIT(ctx, params | {"provenance": {"age": "age"}})["error_code"]
+        AUDIT(ctx, params | {"provenance": {"age": "age"}}).error_code
         == "measurement_invalid_arguments"
     )
     assert (
-        AUDIT(ctx, params | {"provenance": {"age": "lact_h1_2"}})["error_code"]
+        AUDIT(ctx, params | {"provenance": {"age": "lact_h1_2"}}).error_code
         == "measurement_provenance_invalid"
     )
 
@@ -219,18 +222,16 @@ def test_build_binding_refuses_links_replacement_and_other_paths(build):
     params = {"table_path": path, "columns": ["age"]}
     other = table.with_name("other.parquet")
     os.link(table, other)
-    assert AUDIT(ctx, params)["status"] == "error"
-    assert (
-        AUDIT(ctx, params | {"table_path": "tables/other.parquet"})["status"] == "error"
-    )
+    assert AUDIT(ctx, params).status == "error"
+    assert AUDIT(ctx, params | {"table_path": "tables/other.parquet"}).status == "error"
     table.unlink()
     table.symlink_to(other.name)
-    assert AUDIT(ctx, params)["status"] == "error"
+    assert AUDIT(ctx, params).status == "error"
     table.unlink()
     os.mkfifo(table)
-    assert AUDIT(ctx, params)["status"] == "error"
+    assert AUDIT(ctx, params).status == "error"
     table.unlink()
     table.write_bytes(other.read_bytes())
-    assert AUDIT(ctx, params)["error_code"] == "measurement_build_required"
+    assert AUDIT(ctx, params).error_code == "measurement_build_required"
     (ctx.workspace / "receipts/analysis_calls.json").write_text("{")
-    assert AUDIT(ctx, params)["error_code"] == "measurement_input_unreadable"
+    assert AUDIT(ctx, params).error_code == "measurement_input_unreadable"

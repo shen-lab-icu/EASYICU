@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
-from ..errors import exception_label
+from ..contracts import ToolResult
 from ..guard import _identifier, guard_output, safe_text
 from ..receipts import read_analysis
 from ..tools_data import _FIXED_FOLLOWUP, _OUTCOMES
@@ -232,36 +232,36 @@ def _complete_case_advisory(ctx):
 def _run(ctx, params, *, model, method):
     try:
         params = model.model_validate(params)
-
         if ctx.config.round_to != 10:
             raise _Refusal("measurement_invalid_privacy_config")
-        data = method(ctx, params)
-        if guard_output({"status": "ok", "data": data}, ctx)[1] != "passed":
-            raise _Refusal("measurement_disclosure_blocked")
-        return dict(status="ok", data=data)
-    except ValidationError:
-        return dict(status="error", error_code="measurement_invalid_arguments", data={})
-    except _Refusal as exc:
-        return dict(status="error", error_code=str(exc), data={})
-    except Exception as exc:
-        return dict(
-            status="error",
-            error_code="measurement_input_unreadable",
-            data={"error_class": exception_label(exc)},
+        result = ToolResult(
+            status="ok", summary="Measurement audit complete.", data=method(ctx, params)
         )
+        if guard_output(result.model_dump(), ctx)[1] != "passed":
+            raise _Refusal("measurement_disclosure_blocked")
+        return result
+    except ValidationError:
+        code = "measurement_invalid_arguments"
+    except _Refusal as exc:
+        code = str(exc)
+    except Exception:
+        code = "measurement_input_unreadable"
+    return ToolResult(
+        status="error", summary="Measurement audit could not run.", error_code=code
+    )
 
 
 METHODS = [
     dict(
         key="missingness_audit",
-        hub_keys=("missingness-measurement-audit", "missingness_audit"),
+        hub_keys=["missingness-measurement-audit", "missingness_audit"],
         params_model=AuditParams,
         run=partial(_run, model=AuditParams, method=_measurement_audit),
         summary="Audit measurement availability, provenance and missingness sensitivity denominators.",
     ),
     dict(
         key="window_aggregation",
-        hub_keys=("window_aggregation",),
+        hub_keys=["window_aggregation"],
         params_model=WindowParams,
         run=partial(_run, model=WindowParams, method=_window_counts),
         summary="Audit observation counts from built half-open windows and their measurement sources.",
