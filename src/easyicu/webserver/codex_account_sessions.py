@@ -59,6 +59,37 @@ class CodexAccountSessionError(ValueError):
         super().__init__(self.code)
 
 
+# The human sentence the API client shows in place of the code (api.js reads
+# detail.reason). Bilingual because the server does not know the reader's
+# language; the guided error copy keeps a sentence that contains Chinese.
+_REASONS = {
+    "codex_auth_executable_missing": (
+        "找不到 ChatGPT 登录所需的 Codex 程序。请从 GitHub 下载并重新安装最新版 EasyICU（安装包自带 Codex）；"
+        "或者安装 Codex 后重启 EasyICU；也可以改用自己的 API key 连接模型。"
+        " EasyICU could not find the Codex program that ChatGPT sign-in needs. Reinstall the latest EasyICU "
+        "from GitHub (it includes Codex), or install Codex and restart EasyICU, or connect a model with your own API key."
+    ),
+    "codex_auth_executable_override_invalid": (
+        "环境变量 EASYICU_CODEX_EXECUTABLE 必须是可执行的 codex 程序的完整路径。请改正或删除它，然后重启 EasyICU。"
+        " EASYICU_CODEX_EXECUTABLE must be the full path of an executable codex program. Fix or remove it, then restart EasyICU."
+    ),
+    "codex_auth_app_server_start_failed": (
+        "Codex 程序无法启动。请重新安装最新版 EasyICU，或改用自己的 API key 连接模型。"
+        " The Codex program could not start. Reinstall the latest EasyICU, or connect a model with your own API key."
+    ),
+}
+
+
+def error_detail(code: str) -> dict[str, str]:
+    """HTTP error detail for a session failure: the stable code plus, when known, what to do."""
+
+    detail = {"error": str(code)}
+    reason = _REASONS.get(str(code))
+    if reason:
+        detail["reason"] = reason
+    return detail
+
+
 @dataclass(frozen=True)
 class CodexSessionCoordinates:
     binding_sha256: str

@@ -13,6 +13,7 @@ import queue
 import re
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
@@ -24,6 +25,107 @@ from .subprocess_env import CODEX_APP_SERVER_EXECUTABLE_ENV
 
 
 _CHATGPT_APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
+_CODEX_NAME = "codex.exe" if os.name == "nt" else "codex"
+_LOGIN_SHELL_TIMEOUT_SECONDS = 5.0
+
+
+def bundled_codex_executable() -> Path | None:
+    """The pinned Codex CLI the desktop installer ships beside the backend.
+
+    The frozen backend lives at ``resources/backend/<backend>``; the build
+    (``desktop/scripts/build_common.stage_codex``) places Codex at
+    ``resources/codex/<codex>``. A source checkout has no bundled copy.
+    """
+
+    if not getattr(sys, "frozen", False):
+        return None
+    return Path(sys.executable).resolve().parent.parent / "codex" / _CODEX_NAME
+
+
+def _account_home() -> Path | None:
+    # The App Server environment carries an isolated HOME; installed tools
+    # live under the operating-system account's real home directory.
+    try:
+        import pwd
+
+        return Path(pwd.getpwuid(os.getuid()).pw_dir)
+    except (ImportError, KeyError, OSError):
+        home = os.environ.get("USERPROFILE") or os.environ.get("HOME")
+        return Path(home) if home else None
+
+
+def _installed_codex_candidates() -> list[Path]:
+    """Usual install locations that a Finder- or Start-menu-launched app's PATH omits."""
+
+    home = _account_home()
+    candidates: list[Path] = []
+    if home is not None:
+        candidates += [
+            home / ".local" / "bin" / _CODEX_NAME,
+            home / ".codex" / "packages" / "standalone" / "current" / "bin" / _CODEX_NAME,
+            home / ".npm-global" / "bin" / _CODEX_NAME,
+            home / ".volta" / "bin" / _CODEX_NAME,
+        ]
+        nvm = home / ".nvm" / "versions" / "node"
+        try:
+            versions = sorted(nvm.glob("*/bin"), key=lambda item: item.parent.name, reverse=True)
+        except OSError:
+            versions = []
+        candidates += [directory / _CODEX_NAME for directory in versions]
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            candidates.append(Path(appdata) / "npm" / "codex.cmd")
+    else:
+        candidates += [Path("/opt/homebrew/bin/codex"), Path("/usr/local/bin/codex")]
+    return candidates
+
+
+def _login_shell_codex() -> Path | None:
+    """Ask the account's login shell, which loads the user's own PATH setup."""
+
+    if os.name == "nt":
+        return None
+    shell = ""
+    try:
+        import pwd
+
+        shell = pwd.getpwuid(os.getuid()).pw_shell
+    except (ImportError, KeyError, OSError):
+        shell = os.environ.get("SHELL", "")
+    if not shell or not Path(shell).is_absolute():
+        return None
+    home = _account_home()
+    environment = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"}
+    if home is not None:
+        environment["HOME"] = str(home)
+    try:
+        result = subprocess.run(
+            [shell, "-lc", "command -v codex"],
+            capture_output=True,
+            text=True,
+            timeout=_LOGIN_SHELL_TIMEOUT_SECONDS,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    if result.returncode != 0 or not lines:
+        return None
+    found = Path(lines[-1])
+    return found if found.is_absolute() else None
+
+
+def _usable(path: Path | None) -> bool:
+    if path is None:
+        return False
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved.is_file() and os.access(resolved, os.X_OK)
 
 
 class CodexAppServerError(RuntimeError):
@@ -183,6 +285,11 @@ def resolve_codex_app_server_executable(
     if configured_path.name != configured_text:
         raise CodexAppServerError("codex_auth_executable_missing")
 
+    if configured_text == "codex":
+        bundled = bundled_codex_executable()
+        if _usable(bundled):
+            return str(bundled.resolve())
+
     if _CHATGPT_APP_CODEX.is_file() and os.access(_CHATGPT_APP_CODEX, os.X_OK):
         return str(_CHATGPT_APP_CODEX.resolve())
 
@@ -190,9 +297,35 @@ def resolve_codex_app_server_executable(
         configured_text,
         path=environment.get("PATH"),
     )
-    if executable is None:
+    if executable is not None:
+        return str(Path(executable).resolve())
+    if configured_text != "codex":
         raise CodexAppServerError("codex_auth_executable_missing")
-    return str(Path(executable).resolve())
+    # An app opened from Finder or the Start menu inherits a minimal PATH.
+    # These are absolute, unresolved locations: a launcher script there
+    # (npm, nvm) finds its interpreter beside it (see codex_child_path).
+    for candidate in _installed_codex_candidates():
+        if _usable(candidate):
+            return str(candidate)
+    found = _login_shell_codex()
+    if _usable(found):
+        return str(found)
+    raise CodexAppServerError("codex_auth_executable_missing")
+
+
+def codex_child_path(executable: str, environment: Mapping[str, str]) -> str:
+    """PATH for the App Server child: the executable's own directory first.
+
+    An npm/nvm ``codex`` is a ``#!/usr/bin/env node`` launcher whose ``node``
+    sits in the same directory; a Finder-launched app's PATH lacks it.
+    """
+
+    current = str(environment.get("PATH") or "")
+    directory = str(Path(executable).parent)
+    parts = [part for part in current.split(os.pathsep) if part]
+    if directory in parts:
+        return current
+    return os.pathsep.join([directory, *parts])
 
 
 class CodexAppServerRuntime:
@@ -261,7 +394,10 @@ class CodexAppServerRuntime:
                     text=True,
                     bufsize=1,
                     cwd=self._cwd,
-                    env=dict(self._environment),
+                    env={
+                        **self._environment,
+                        "PATH": codex_child_path(executable, self._environment),
+                    },
                 )
             except OSError as exc:
                 raise CodexAppServerError(
@@ -530,5 +666,7 @@ class CodexAppServerRuntime:
 __all__ = [
     "CodexAppServerError",
     "CodexAppServerRuntime",
+    "bundled_codex_executable",
+    "codex_child_path",
     "resolve_codex_app_server_executable",
 ]

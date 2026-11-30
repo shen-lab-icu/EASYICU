@@ -35,6 +35,7 @@
       "resources/backend",
       "resources/node",
       "resources/NODE_LICENSE",
+      "resources/codex",
       "p"
     ],
     "icon": ["icons/icon.icns"],
