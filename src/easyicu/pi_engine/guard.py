@@ -443,6 +443,10 @@ class _CifGrid(dict):
         return [t for t in times if t in published]
 
 
+class _ClockSchema(str):
+    """Name of a builder projection that carries clock descriptors."""
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
@@ -475,7 +479,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             if isinstance(key, str) and (_time_key(key) or _time_val(key)):
                 from .target_trial_binding import is_clock_descriptor
 
-                if not is_clock_descriptor(name, key, item):
+                if not isinstance(name, _ClockSchema) or not is_clock_descriptor(name, key, item):
                     raise ValueError("timestamp_blocked")
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
@@ -571,6 +575,10 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 cp = p and not (
                     builder and key in {"cohort_flow", "observation_semantics_audit"}
                 )
+                if (builder and key == "columns") or (
+                    depth == 0 and name == "population_context" and key == "variables"
+                ):
+                    normalized = _ClockSchema(normalized)
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
         records = {}
         for scope, raw, projected in _strata_records(value, result):

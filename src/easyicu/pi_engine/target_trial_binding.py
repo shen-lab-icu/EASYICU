@@ -11,7 +11,7 @@ from easyicu.research_agent.icu_rules import classify_variable
 from easyicu.research_agent.planning import treatment_capture
 from easyicu.utils import death_time_semantics as dts
 
-from .builder_context import VariableDescriptor, to_research_context
+from .builder_context import to_research_context
 
 DEATH, DEATH_TIME = dts.DEATH_STATUS, dts.DEATH_TIME_COMPANION
 _ONSET = "_onset_time"
@@ -29,13 +29,15 @@ def onset_source(key):
 def is_clock_descriptor(scope, key, item):
     if not isinstance(item, dict) or item.get("dtype") != "float64":
         return False
-    fields = {
-        "columns": {"dtype", "non_missing", "is_binary"},
-        "variables": VariableDescriptor.__annotations__.keys(),
-    }
-    return item.keys() <= fields.get(scope, set()) and (
-        key == DEATH_TIME or onset_source(key)
-    )
+    source = DEATH if key == DEATH_TIME else onset_source(key)
+    if not source:
+        return False
+    if scope == "columns":
+        return ("non_missing" in item and item.keys() <= {"dtype", "non_missing", "is_binary"}
+                and item.get("is_binary", True) is True)
+    return (scope == "variables" and item.get("role") in {"concept", "outcome"}
+            and item.get("source_concept") == source and item.get("unit") == "hours"
+            and item.get("unit_normalization") == "as_recorded")
 
 
 def binary_domain(values):

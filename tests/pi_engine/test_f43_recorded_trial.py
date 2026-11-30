@@ -304,6 +304,22 @@ def test_clock_metadata_does_not_admit_private_values(synthetic_trial, clock):
     assert guard.guard_output(payload, ctx)[1] == "blocked"
 
 
+@pytest.mark.parametrize("binary", [48.5, 1, None, "true"])
+def test_native_clock_descriptor_requires_boolean_flag(synthetic_trial, binary):
+    ctx, _ = synthetic_trial
+    result = build(ctx)
+    assert result["guard"] == "passed"
+    result["data"]["columns"]["death_time"]["is_binary"] = binary
+    assert guard.guard_output(result, ctx)[1] == "blocked"
+
+
+def test_clock_descriptor_requires_native_projection(synthetic_trial):
+    ctx, _ = synthetic_trial
+    descriptor = {"dtype": "float64", "non_missing": 20}
+    payload = {"status": "ok", "data": {"columns": {"death_time": descriptor}}}
+    assert guard.guard_output(payload, ctx)[1] == "blocked"
+
+
 def test_interrupted_freeze_rechecks_a_rebuilt_table(synthetic_trial):
     ctx, _ = synthetic_trial
     assert build(ctx)["status"] == "ok"
