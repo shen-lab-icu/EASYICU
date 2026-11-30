@@ -2206,10 +2206,51 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     )
     assert "easyicu_guided_active_project:v1" in continuity
     assert "window.EU_GUIDED_PROJECT_CONTINUITY" in continuity
-    assert "project_dir" not in continuity
+    assert "localStorage.setItem(STORAGE_KEY, id)" in continuity
     assert "EU_GUIDED_PROJECT_CONTINUITY.remember" in guided
     assert "continuity.remembered()" in guided
     assert "openGuidedProjectMemory(rememberedRow, null, 'draft')" in guided
+
+
+def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required for the project continuity contract")
+    run_node(node, r"""
+      const assert = require('node:assert/strict');
+      global.window = global;
+      const key = 'easyicu_guided_active_project:v1';
+      const storage = new Map();
+      global.localStorage = { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) };
+      global.EU_SETTINGS = { first_run_completed: true, project_dir: ' /synthetic/workspace/ ' };
+      const id = 'synthetic-project';
+      let drafts;
+      let result = { ok: true };
+      global.EU_API = { loadGuidedDrafts: async () => ({ drafts }), openGuidedProject: async () => result };
+      require(process.argv[1]);
+      const owner = EU_GUIDED_PROJECT_CONTINUITY;
+      (async () => {
+        for (const path of ['/synthetic/workspace-other/project', '/synthetic/workspace/../foreign', null]) {
+          owner.remember(id);
+          drafts = path === null ? [] : [{ id, project_dir: path }];
+          await EU_API.loadGuidedDrafts();
+          assert.equal(owner.remembered(), '');
+          assert.equal(storage.has(key), false);
+        }
+        owner.remember(id);
+        drafts = [{ id, project_dir: '/synthetic/workspace/nested/project' }];
+        await EU_API.loadGuidedDrafts();
+        assert.equal(owner.remembered(), id);
+        assert.deepEqual([...storage.values()], [id]);
+        result = { blocked: true, error: 'guided_project_folder_not_found' };
+        await EU_API.openGuidedProject({ draft_id: id });
+        assert.equal(owner.remembered(), '');
+        owner.remember(id);
+        EU_SETTINGS.first_run_completed = false;
+        await EU_API.loadGuidedDrafts();
+        assert.equal(owner.remembered(), '');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    """, str(STATIC / "js" / "screens-guided-project-continuity.js"), check=True)
 
 
 def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:
