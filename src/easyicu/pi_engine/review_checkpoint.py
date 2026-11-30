@@ -95,6 +95,10 @@ def _source_digest(path):
     manifests.update(publication.SOURCE_PREPARATION_MANIFESTS)
     members = {key: files[key] for key in files.keys() - manifests}
     for name in files.keys() & manifests:
+        if name in publication.SOURCE_PREPARATION_MANIFESTS:
+            # A prepared (converted) source proves itself by its own receipt; its bytes stay in the digest.
+            publication._validate_source_receipts(root)
+            continue
         raw = _read(root, name)
         declaration = json.loads(raw, object_pairs_hook=_unique_pairs)
         records = publication.manifest_member_records(declaration)
