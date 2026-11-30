@@ -115,6 +115,7 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from . import hospital_followup as _hf
 from .builder_context import to_research_context
 from .receipts import (
     private_flow,
@@ -530,7 +531,10 @@ def _source_status(summary, ctx) -> ToolResult:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("Expected a private regular table file.")
                 with os.fdopen(fd, "rb", closefd=False) as handle:
-                    projected = ParquetFile(handle).read(columns=list(columns.values()))
+                    parquet = ParquetFile(handle)
+                    if _hf.META in (meta := parquet.schema_arrow.metadata or {}):
+                        _hf.reopen(meta[_hf.META], ctx.source)
+                    projected = parquet.read(columns=list(columns.values()))
             finally:
                 os.close(fd)
         frame = projected.to_pandas(ignore_metadata=True)
@@ -560,6 +564,8 @@ def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
     if params.summary.keys() & {"strategy", "table_path"}:
         try:
             return _source_status(params.summary, ctx)
+        except _hf.Refused as exc:
+            return ToolResult(status="error", error_code=str(exc), summary=str(exc))
         except (*_SOURCE_AUDIT_ERRORS, TypeError, AuthorityFilesystemError):
             return ToolResult(
                 status="error",

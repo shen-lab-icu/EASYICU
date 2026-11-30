@@ -18,6 +18,10 @@ META = b"easyicu.pi_engine.hospital_followup"
 class Refused(Exception):
     """Its message is a stable, value-free refusal code."""
 
+    def __init__(self, code, cause=None):
+        super().__init__(code)
+        self.cause = cause
+
 
 def authorize(source, database, grouping, time_varying=True):
     from .tools_data import bind_snapshot
@@ -35,8 +39,9 @@ def authorize(source, database, grouping, time_varying=True):
             )
             grant = binding.public_receipt()
             run = binding.materialize_hospital_mortality_followup
-    except (AttributeError, KeyError, TypeError, ValueError, OSError):
-        raise Refused("hospital_followup_authority_required") from None
+    except (AttributeError, KeyError, TypeError, ValueError, OSError) as err:
+        cause = err.code if isinstance(err, authority.RawSourceAuthorityError) else None
+        raise Refused("hospital_followup_authority_required", cause) from None
     return run, json.dumps([database, grouping, canonical_sha256(grant)]).encode()
 
 
