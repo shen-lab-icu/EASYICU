@@ -110,6 +110,8 @@ def post_guided_session(body: Dict[str, Any]) -> dict:
 def post_guided_project_open(body: Dict[str, Any]) -> dict:
     """Open or create Guided Copilot memory scoped to one local project folder."""
     result = guided_sessions.open_guided_project(body or {})
+    if result.get("error") == "guided_draft_not_found":
+        raise HTTPException(status_code=404, detail=result)
     if not result.get("ok") and not result.get("blocked"):
         raise HTTPException(status_code=400, detail=result)
     return result

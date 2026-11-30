@@ -98,6 +98,7 @@
         render();
         return;
       }
+      if (window.EU_GUIDED_STARTUP?.isActive()) window.EU_GUIDED_STARTUP.fail('guided_startup_request_failed', error);
       throw error;
     }
   }

@@ -809,22 +809,21 @@
       TRANSCRIPT.markSupersededPlanAttempts(state.messages, state.session);
       HOST_JOBS.sync();
       rememberSession(sessionId); setShell('pi');
-      const projectOwner = MODULES.require('project');
-      if (projectOwner && projectOwner.syncLocation) {
-        projectOwner.syncLocation(expectedProjectId, sessionId);
-      }
-      // The transcript is ready now. Show it while the independent workflow
-      // projection finishes, rather than keeping the conversation blocked.
+      MODULES.require('project').syncLocation?.(expectedProjectId, sessionId);
       render();
-      if (window.EU_GUIDED_STARTUP && window.EU_GUIDED_STARTUP.finish) {
-        window.EU_GUIDED_STARTUP.finish(document);
-      }
       if (refreshWorkflow !== false || !state.workflow) await loadWorkflow();
       if (expectedProjectId !== projectId() || expectedSelectionRevision !== state.sessionSelectionRevision) return;
       await PLAN_ACTIONS.continueSystemOwnedPlanProgression({passive: true});
     } catch (error) {
       if (expectedProjectId !== projectId() || expectedSelectionRevision !== state.sessionSelectionRevision) return;
-      rememberSession(''); state.error = errorText(error); render();
+      if (error.status === 404 && error.code === 'pi_session_not_found') {
+        rememberSession(''); state.session = null; state.messages = [];
+        MODULES.require('project').syncLocation(expectedProjectId);
+        const listed = await api().loadPiCopilotSessions(100, expectedProjectId).catch(() => null);
+        if (expectedProjectId !== projectId() || expectedSelectionRevision !== state.sessionSelectionRevision) return;
+        state.sessions = (listed?.sessions || state.sessions).filter(row => row.session_id !== sessionId);
+      } else state.error = errorText(error);
+      render();
     }
   }
 

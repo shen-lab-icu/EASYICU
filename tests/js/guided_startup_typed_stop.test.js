@@ -15,6 +15,7 @@ function node(tag) {
     append(...items) { this.children.push(...items); },
     addEventListener(type, fn) { this.listeners[type] = fn; },
     querySelector(selector) { return selector === '.gd-startup-card' ? this.card : null; },
+    insertAdjacentHTML(_, html) { this.lastElementChild = { html }; },
     remove() { this.removed = true; },
   };
   return element;
@@ -47,23 +48,29 @@ assert.equal(startup.isActive(), false);
 assert.equal(shield.getAttribute('data-guided-startup-failed'), 'guided_startup_render_failed');
 assert.equal(shield.getAttribute('role'), 'alert');
 assert.match(shield.card.children[0].textContent, /guided_startup_render_failed · TypeError/);
-assert.equal(shield.card.children[1].textContent, 'Reload');
+assert.equal(shield.card.children[1].textContent, 'Retry');
+assert.match(shield.card.lastElementChild.html, /Choose or create a project/);
 assert.equal(global.EU_GUIDED_STARTUP_FAILURE.code, 'guided_startup_render_failed');
 assert.equal(errors.length, 1);
 
 // A startup that never finishes is stopped by its bounded watchdog.
 startup.begin();
 const watchdog = timers[timers.length - 1];
-assert.equal(watchdog.ms, 120000);
+assert.equal(watchdog.ms, 10000);
 watchdog.fn();
 assert.equal(shield.getAttribute('data-guided-startup-failed'), 'guided_startup_timeout');
 
 // A startup that finished is never stopped afterwards.
 startup.begin();
 const settled = timers[timers.length - 1];
-startup.finish(global.document);
-shield.attributes['data-guided-startup-failed'] = 'unchanged';
-settled.fn();
-assert.equal(shield.getAttribute('data-guided-startup-failed'), 'unchanged');
+global.requestAnimationFrame = fn => fn();
+startup.finish(global.document).then(() => {
+  shield.attributes['data-guided-startup-failed'] = 'unchanged';
+  settled.fn();
+  assert.equal(shield.getAttribute('data-guided-startup-failed'), 'unchanged');
 
-process.stdout.write(JSON.stringify({ render_throw_typed: true, watchdog: true, settled_untouched: true }));
+  startup.fail('x');
+  assert.equal(global.EU_GUIDED_STARTUP_FAILURE.code, 'x');
+  assert.deepEqual(errors.at(-1), ['[guided-startup]', 'x', 0, 0]);
+  process.stdout.write(JSON.stringify({ render_throw_typed: true, watchdog: true, settled_untouched: true }));
+});

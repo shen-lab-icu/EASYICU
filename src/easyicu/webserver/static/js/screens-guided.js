@@ -1915,6 +1915,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     guidedDrafts = { loading: true, error: null, data: guidedDrafts.data || null };
     renderSessions();
     return window.EU_API.loadGuidedDrafts({ limit: 100 }).then(async data => {
+      if (!Array.isArray(data?.drafts)) throw new Error('guided_project_list_invalid');
       guidedDrafts = { loading: false, error: null, data: data };
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
@@ -1929,16 +1930,22 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
           ? continuity.remembered()
           : ''
       );
-      if (rememberedId) {
-        const rememberedRow = localDraftRows().find(row => row && row.id === rememberedId);
-        if (rememberedRow) {
-          selectedGuidedDraft = rememberedRow;
-          await openGuidedProjectMemory(rememberedRow, null, 'draft');
-        } else if (continuity.forget) {
-          continuity.forget(rememberedId);
-        }
-      }
+      if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(rememberedId)) return;
+      await window.EU_API.openGuidedProject({ draft_id: rememberedId, context: guidedBackendContext() }).then(result => {
+        if (!result?.ok || result.session?.draft_id !== rememberedId) throw new Error('guided_project_open_invalid');
+        selectedGuidedDraft = { id: rememberedId, title: result.session.project_title, project_dir: result.session.project_dir };
+        return piProjectShellActive() ? bindProjectToPi(result, selectedGuidedDraft) : restoreGuidedProjectThread(result, selectedGuidedDraft, 'draft');
+      }, err => {
+        if (err.status !== 404 || err.code !== 'guided_draft_not_found') throw err;
+        if (continuity?.remembered() !== rememberedId) return requestedId && window.EasyICU.guidedPi.require('shell').bindProject({ id: requestedId, title: requestedId });
+        piProjectOwner.syncLocation(null);
+        continuity.forget(rememberedId);
+        document.getElementById('gdPiShell')?.insertAdjacentHTML('beforebegin', `<p class="gpi-inline" role="status" data-gpi-restore-notice>${t('The saved project is no longer available.', '之前保存的项目已不可用。')}</p>`);
+      }).catch(err => {
+        if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', err);
+      });
     }).catch(err => {
+      if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', err);
       guidedDrafts = { loading: false, error: err.message || String(err), data: null };
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
@@ -2309,6 +2316,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
         window.EU_GUIDED_PROJECT_CONTINUITY.remember(projectId);
       }
       binding = copilot.bindProject({ id: projectId, title });
+      document.querySelectorAll('[data-gpi-restore-notice]').forEach(notice => notice.remove());
     }
     renderAside();
     renderSessions();
@@ -2997,7 +3005,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       const result = await window.EU_API.createGuidedDraft(blankGuidedDraftPayload(hosted.DEFAULT_PROJECT_TITLE));
       if (!result || result.ok === false || !result.draft) return;
       selectedGuidedDraft = result.draft;
-      loadGuidedDrafts(true);
+      guidedDrafts.data.drafts.unshift(result.draft);
       const opened = await bindGuidedDraftMemory(selectedGuidedDraft, true);
       if (opened && opened.ok && piProjectShellActive()) await bindProjectToPi(opened, selectedGuidedDraft);
     } catch (_) {
@@ -3366,15 +3374,6 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       if (piOwner && piOwner.mount) {
         if (piOwner.setProjectDiscoveryLoading) piOwner.setProjectDiscoveryLoading(true);
         piReady = Promise.resolve(piOwner.mount(root.querySelector('#gdPiShell')));
-        // The URL is already a project identity. Start its conversation while
-        // the left-rail catalog and legacy folder memory load independently.
-        // The catalog will supply the display title and folder binding later.
-        const projectOwner = window.EasyICU.guidedPi.require('project');
-        const requestedId = !selectedGuidedDraft && projectOwner.requestedProjectId
-          ? projectOwner.requestedProjectId() : '';
-        if (requestedId && piOwner.bindProject) {
-          piOwner.bindProject({ id: requestedId, title: requestedId });
-        }
       }
       const draftsReady = loadGuidedDrafts();
       Promise.allSettled([Promise.resolve(draftsReady), piReady]).then(() => openHostedLandingProject(piOwner)).finally(() => {
