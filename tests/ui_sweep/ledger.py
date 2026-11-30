@@ -12,14 +12,17 @@ def normalize(selector):
     selector = re.sub(r"\[([\w-]+)[^\]]*\]", r"[\1]", selector)
     selector = re.sub(r":nth-(?:last-)?(?:child|of-type)\(\d+\)", "", selector)
 
-    # IDs containing generated numbers, hashes, or known seeded prefixes are
-    # unstable in their entirety; keep the surrounding tag and classes.
+    # Only known generated id formats are unstable (uuid, long hex or digit
+    # runs, seeded prefixes); short designed ids such as sofa2 stay distinct.
     def stable_id(match):
         name = match.group()[1:]
         generated = (
-            any(c.isdigit() for c in name)
+            re.search(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-", name)
+            or re.search(r"(?:^|[_-])(?=[0-9a-fA-F]*\d)[0-9a-fA-F]{8,}(?:$|[_-])", name)
+            or re.search(r"\d{4,}", name)
             or re.fullmatch(r"[a-fA-F]{12,}", name)
-            or name.startswith(("pi_synth_", "draft_"))
+            or re.search(r"[_-](?=[A-Za-z0-9]*\d)[A-Za-z0-9]+$", name)
+            or name.startswith(("pi_synth_", "draft_", "study_"))
         )
         return "#*" if generated else match.group()
 

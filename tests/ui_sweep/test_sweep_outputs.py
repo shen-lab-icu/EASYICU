@@ -101,6 +101,22 @@ def test_stable_named_ids_remain_distinct():
     )
 
 
+def test_designed_ids_with_digits_stay_distinct():
+    # rvlduisweep2/rvlduifix2: sofa2 and news2 are designed ids, not generated.
+    assert ledger.normalize("section#sofa2.panel") == "section#sofa2.panel"
+    assert ledger.normalize("section#sofa2.panel") != ledger.normalize(
+        "section#news2.panel"
+    )
+    for generated in (
+        "li#pi_synth_07.row",
+        "li#draft_93231878cb40.row",
+        "li#row-1a2b3c4d5e6f.row",
+        "li#x-123e4567-e89b-12d3-a456-426614174000.row",
+        "li#item20261130.row",
+    ):
+        assert ledger.normalize(generated) == "li#*.row", generated
+
+
 @pytest.mark.parametrize(
     "payload",
     ["", "null", "[", '[["dictionary","text_overlap",".a",true]]'],
