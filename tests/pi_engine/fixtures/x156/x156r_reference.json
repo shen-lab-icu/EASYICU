@@ -1,0 +1,317 @@
+{
+  "evalue": [
+    {
+      "estimate": 2.1,
+      "estimate_type": "rr",
+      "e_value": 3.6198684153570664,
+      "e_value_lower_bound": 1.6898979485566354,
+      "note": null
+    },
+    {
+      "estimate": 0.55,
+      "estimate_type": "hr",
+      "e_value": 2.389450083720722,
+      "e_value_lower_bound": 1.6088913483778386,
+      "note": "HR converted to approximate RR using the common-outcome transformation; not a fixed-horizon risk ratio."
+    },
+    {
+      "estimate": 3.4,
+      "estimate_type": "or",
+      "e_value": 3.544087166028815,
+      "e_value_lower_bound": 1.0,
+      "note": "OR converted to RR at the observed event rate 0.2700"
+    },
+    {
+      "estimate": 0.6,
+      "estimate_type": "rr",
+      "e_value": 2.7207592200561264,
+      "e_value_lower_bound": 1.0,
+      "note": null
+    },
+    {
+      "estimate": 0.78,
+      "estimate_type": "or",
+      "e_value": 1.5927599440158948,
+      "e_value_lower_bound": 1.3228414149886927,
+      "note": "OR converted to RR at the observed event rate 0.4300"
+    },
+    {
+      "estimate": 1.5,
+      "estimate_type": "hr",
+      "e_value": 1.9785413868880748,
+      "e_value_lower_bound": null,
+      "note": "HR converted to approximate RR using the common-outcome transformation; not a fixed-horizon risk ratio."
+    }
+  ],
+  "negative_control": {
+    "outcome_column": "control",
+    "predictor_column": "exposure",
+    "n_used": 346,
+    "estimate": 1.927105757793233,
+    "ci": [
+      1.5224792420821491,
+      2.4392691204386527
+    ],
+    "p_value": 4.877697442545469e-08,
+    "significant_at_005": true,
+    "note": null
+  },
+  "mediation": {
+    "linear": {
+      "nde": 0.5036706918101616,
+      "nie": 0.5286157193288272,
+      "total_effect": 1.0322864111389887,
+      "prop_mediated": 0.5120824159116569,
+      "ci_nde": [
+        0.3829865300866611,
+        0.5849428808912999
+      ],
+      "ci_nie": [
+        0.4408707063586222,
+        0.611657897069839
+      ],
+      "ci_total": [
+        0.8890071673359817,
+        1.0963273011509815
+      ],
+      "se_nde": 0.06548769511181131,
+      "se_nie": 0.05588958895842334,
+      "se_total": 0.07438930635759958,
+      "coef_a": 0.6276120509000849,
+      "coef_b": 0.8422650880758539,
+      "coef_c_prime": 0.5036706918101616,
+      "interaction_p_value": 0.2913386672575395,
+      "outcome_type": "linear",
+      "n": 347,
+      "n_covariates": 1,
+      "n_bootstrap": 30,
+      "n_successful": 30,
+      "ci_level": 0.9,
+      "random_state": 7,
+      "assume_no_interaction": true,
+      "assume_sequential_ignorability": true,
+      "claim_ceiling": "analysis_only",
+      "method": "product_of_coefficients"
+    },
+    "binary": {
+      "nde": 0.5756016632522334,
+      "nie": 0.33198874762280034,
+      "total_effect": 0.9075904108750337,
+      "prop_mediated": 0.36579137862719435,
+      "ci_nde": [
+        0.4098077917012894,
+        0.8237648184685633
+      ],
+      "ci_nie": [
+        0.222155998612982,
+        0.49595915402647
+      ],
+      "ci_total": [
+        0.7451822200972634,
+        1.1317962764807374
+      ],
+      "se_nde": 0.13015314401344164,
+      "se_nie": 0.08206069448869205,
+      "se_total": 0.13303056103205138,
+      "coef_a": 0.6276120509000849,
+      "coef_b": 0.5289712763588291,
+      "coef_c_prime": 0.5756016632522334,
+      "interaction_p_value": 0.9364793865272512,
+      "outcome_type": "binary",
+      "n": 347,
+      "n_covariates": 1,
+      "n_bootstrap": 30,
+      "n_successful": 30,
+      "ci_level": 0.9,
+      "random_state": 7,
+      "assume_no_interaction": true,
+      "assume_sequential_ignorability": true,
+      "claim_ceiling": "analysis_only",
+      "method": "product_of_coefficients"
+    }
+  },
+  "robustness_panel": {
+    "linear": {
+      "primary_spec_id": "primary",
+      "rows": [
+        {
+          "spec_id": "primary",
+          "axis": "primary",
+          "n": 347,
+          "point_estimate": 1.0322864111389893,
+          "ci_low": 0.8875601711293417,
+          "ci_high": 1.177012651148637,
+          "se": 0.07358148082887842,
+          "evidence_id": "synthetic_0",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "linear",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        },
+        {
+          "spec_id": "variant_1",
+          "axis": "adjustment",
+          "n": 347,
+          "point_estimate": 1.249115353577107,
+          "ci_low": 1.097190511651142,
+          "ci_high": 1.4010401955030718,
+          "se": 0.07724217280105862,
+          "evidence_id": "synthetic_1",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "linear",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        },
+        {
+          "spec_id": "variant_2",
+          "axis": "cohort",
+          "n": 263,
+          "point_estimate": 1.117734244683944,
+          "ci_low": 0.9488333162504625,
+          "ci_high": 1.2866351731174255,
+          "se": 0.0857743918102231,
+          "evidence_id": "synthetic_2",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "linear",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        },
+        {
+          "spec_id": "variant_3",
+          "axis": "adjustment",
+          "n": 347,
+          "point_estimate": 1.036109874344232,
+          "ci_low": 0.8910517228902881,
+          "ci_high": 1.181168025798176,
+          "se": 0.07374947160327838,
+          "evidence_id": "synthetic_3",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "linear",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        }
+      ],
+      "row_count": 4,
+      "primary_point_estimate": 1.0322864111389893,
+      "range_low": 0.8875601711293417,
+      "range_high": 1.4010401955030718,
+      "n_variants": 3,
+      "locked_at": "synthetic",
+      "worst_by_axis": {
+        "adjustment": 1.036109874344232,
+        "cohort": 1.117734244683944
+      }
+    },
+    "or": {
+      "primary_spec_id": "primary",
+      "rows": [
+        {
+          "spec_id": "primary",
+          "axis": "primary",
+          "n": 346,
+          "point_estimate": 1.776396255627167,
+          "ci_low": 1.3919246888197239,
+          "ci_high": 2.267064937027579,
+          "se": 0.12444069428056656,
+          "evidence_id": "synthetic_0",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "or",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        },
+        {
+          "spec_id": "variant_1",
+          "axis": "adjustment",
+          "n": 346,
+          "point_estimate": 1.9271057577936281,
+          "ci_low": 1.5224857370842908,
+          "ci_high": 2.439258714392637,
+          "se": 0.12024451439391441,
+          "evidence_id": "synthetic_1",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "or",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        },
+        {
+          "spec_id": "variant_2",
+          "axis": "cohort",
+          "n": 262,
+          "point_estimate": 1.9177741391624914,
+          "ci_low": 1.4394065831388991,
+          "ci_high": 2.5551207642945255,
+          "se": 0.1463977295815105,
+          "evidence_id": "synthetic_2",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "or",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        },
+        {
+          "spec_id": "variant_3",
+          "axis": "adjustment",
+          "n": 346,
+          "point_estimate": 1.7722908129666064,
+          "ci_low": 1.388139673290535,
+          "ci_high": 2.2627512102439757,
+          "se": 0.12464946811288885,
+          "evidence_id": "synthetic_3",
+          "converged": true,
+          "notes": "",
+          "independent_variant": true,
+          "effect_scale": "or",
+          "estimand_id": "response_contrast",
+          "contrast_id": "exposure_plus_one",
+          "effect_unit": "one_unit",
+          "ci_source": "",
+          "not_estimable_reason": ""
+        }
+      ],
+      "row_count": 4,
+      "primary_point_estimate": 1.776396255627167,
+      "range_low": 1.388139673290535,
+      "range_high": 2.5551207642945255,
+      "n_variants": 3,
+      "locked_at": "synthetic",
+      "worst_by_axis": {
+        "adjustment": 1.7722908129666064,
+        "cohort": 1.9177741391624914
+      }
+    }
+  }
+}
