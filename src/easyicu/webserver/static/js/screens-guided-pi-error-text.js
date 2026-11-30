@@ -278,8 +278,8 @@
       }
       if (error.code === 'codex_auth_executable_missing') {
         return tr(
-          'Codex was not found for ChatGPT sign-in. Reinstall the latest EasyICU from GitHub (it includes Codex), install Codex (npm i -g @openai/codex), or switch to “API connection” and enter an API key.',
-          '未找到 ChatGPT 登录所需的 Codex 程序。请安装 Codex（npm i -g @openai/codex）或从 GitHub 重新安装最新版 EasyICU（安装包自带 Codex），也可以改用「API 连接」填入 API key。',
+          'Codex was not found. Install it (npm i -g @openai/codex), set its path in Settings if available, or enter an API key under “API connection” (DeepSeek preselected).',
+          '未找到 Codex。请安装 Codex（npm i -g @openai/codex），或在设置中填写已有的 Codex 路径（若有此选项），也可改用「API 连接」填入 API key（默认选择 DeepSeek）。',
         );
       }
       if (error.code === 'codex_auth_executable_override_invalid') {

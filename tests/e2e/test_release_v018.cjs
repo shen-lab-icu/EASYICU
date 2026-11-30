@@ -122,11 +122,14 @@ steps.A4 = async page => {
   const error = page.locator('.gpi-error').filter({ visible: true }).first();
   await visible(error);
   const message = await error.innerText();
-  assert.match(message, tr(/Reinstall.*API key/, /重新安装.*API key/));
+  assert.match(message, tr(/path in Settings if available.*API key.*DeepSeek preselected/, /设置.*Codex 路径.*若有此选项.*API key.*默认选择 DeepSeek/));
   assert.match(message, /npm i -g @openai\/codex/);
+  assert.doesNotMatch(message, /reinstall|gitHub|重新安装|自带/i);
   if (locale === 'en') assert.doesNotMatch(message, /[\u3400-\u9fff]/);
   assert.doesNotMatch(message, /codex_auth_executable_missing|Traceback|stack trace/i);
   await screenshot(page, 'actionable-error');
+  await page.getByRole('radio', { name: tr('API connection', 'API 连接'), exact: true }).click();
+  assert.equal(await page.locator('[data-gpi-provider-preset]').inputValue(), 'deepseek');
 };
 
 steps.A5 = async (page, errors) => {

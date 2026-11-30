@@ -61,13 +61,14 @@ for (const language of ['zh', 'en']) {
   test(`${language}: missing or broken Codex maps to actionable copy in UI language`, () => {
     const { jobErrorText } = modules.require('errorText').create({ tr });
     for (const [code, pattern] of [
-      ['codex_auth_executable_missing', tr(/Reinstall.*npm i -g @openai\/codex.*API key/, /npm i -g @openai\/codex.*重新安装.*API key/)],
+      ['codex_auth_executable_missing', tr(/npm i -g @openai\/codex.*path in Settings if available.*API key.*DeepSeek preselected/, /npm i -g @openai\/codex.*设置.*Codex 路径.*若有此选项.*API key.*默认选择 DeepSeek/)],
       ['codex_auth_executable_override_invalid', tr(/EASYICU_CODEX_EXECUTABLE.*restart EasyICU/, /EASYICU_CODEX_EXECUTABLE.*重启 EasyICU/)],
       ['codex_auth_app_server_start_failed', tr(/Reinstall.*API key/, /重新安装.*API key/)],
     ]) {
       for (const text of [errorText({ code }), jobErrorText(code)]) {
         assert.match(text, pattern, code);
         assert.doesNotMatch(text, new RegExp(code), code);
+        if (code === 'codex_auth_executable_missing') assert.doesNotMatch(text, /reinstall|gitHub|重新安装|自带/i);
         if (language === 'en') assert.doesNotMatch(text, /[\u3400-\u9fff]/, code);
       }
     }
