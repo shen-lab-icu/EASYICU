@@ -179,7 +179,7 @@ def exercise(browser, base, language, out, token=""):
     expect(page.locator("[data-settings-model-status]")).to_contain_text("synthetic-codex")
     page.locator("[data-settings-model-logout]").click()
     expect(page.locator("[data-settings-model-logout]")).to_be_hidden()
-    state["account"] = True
+    state.update(account=True, api=True)
     page.reload()
     page.locator("[data-settings-model-relogin]").click()
     expect(page.locator("[data-gpi-codex-login]")).to_be_visible()

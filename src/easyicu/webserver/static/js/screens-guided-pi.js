@@ -64,7 +64,7 @@
   function restoreConfiguredResearchProvider() {
     const runtime = state.runtime || {};
     const config = runtime.configuration || {}, hosted = MODULES.optional('hosted');
-    // A hosted instance has only the administrator's API connection.
+    if (state.connectPrompt?.provider === 'codex' && !hosted?.active()) return;
     if ((hosted && hosted.active()) || (
       config.connection_verified === true
       && config.credential_present === true
@@ -611,7 +611,6 @@
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
       && (wizard || CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
-    // The first screen before any project is the same composer-first page.
     const emptySessionFocused = !restoring && !setupFocused && state.shell !== 'legacy'
       && !state.demoMode && (!projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
       && !state.taskDraft
@@ -1750,8 +1749,6 @@
     if (!host) return Promise.resolve();
     if (state.host === host) return state.startupPromise || Promise.resolve();
     closeSource(); closeChildSource(); state.host = host; state.conv = host.closest('.gd-conv'); state.shell = 'pi';
-    // Restore the project/session first. That path resets the composer draft;
-    // seeding before it completed made Open from Skill Hub silently disappear.
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
     FIRST_RUN?.bind(host);
@@ -1811,7 +1808,11 @@
     bindProject,
     queueFirstQuestion,
     requireModel: resume => CONNECT.ask('send_message', resume),
-    openModelConnection: () => CONNECT.ask('manual', null, true),
+    openModelConnection: provider => {
+      if (provider === 'codex') state.researchProvider = provider;
+      CONNECT.ask('manual', null, true);
+      state.connectPrompt.provider = provider;
+    },
     isActive,
     rebind,
     notifyExtractionHandoff,

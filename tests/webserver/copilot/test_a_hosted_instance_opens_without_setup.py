@@ -242,6 +242,7 @@ process.stdout.write(JSON.stringify({
   adminControls: /data-setting="(ai_enabled|data_mode)"|id="set-(workspace|privacy|data-mode|capabilities)"|data-ext-manager/.test(html),
   paths: html.includes('/home/zhuhb'),
   reset: page.actionHtml.includes('data-settings-reset'),
+  modelTarget: rail.includes('data-settings-jump="set-model"'),
   railTargets: (rail.match(/data-settings-jump="([^"]+)"/g) || []).length,
 }));
 """
@@ -267,7 +268,7 @@ def test_hosted_settings_keep_the_clinicians_display_and_the_administrator_conta
     hosted = _settings("hosted")
     assert hosted == {
         "hosted": True, "contact": True, "language": True, "diagnostics": True,
-        "adminControls": False, "paths": False, "reset": False, "railTargets": 3,
+        "adminControls": False, "paths": False, "reset": False, "modelTarget": False, "railTargets": 3,
     }
 
     local = _settings("local")
@@ -276,7 +277,8 @@ def test_hosted_settings_keep_the_clinicians_display_and_the_administrator_conta
     assert local["reset"] is True
     # Personal instructions, storage locations and the per-project research
     # engine are per install, so only the local rail offers them.
-    assert local["railTargets"] == 9
+    assert local["modelTarget"] is True
+    assert local["railTargets"] == 10
 
 
 def test_a_hosted_skill_catalogue_imports_only_into_the_users_instance() -> None:

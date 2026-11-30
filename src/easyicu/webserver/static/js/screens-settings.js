@@ -103,17 +103,17 @@
     const relogin = root.querySelector('[data-settings-model-relogin]');
     const logout = root.querySelector('[data-settings-model-logout]');
     const key = root.querySelector('[data-settings-model-key]');
-    const open = () => {
-      window.EasyICU.guidedPi.optional('shell')?.openModelConnection();
+    const open = provider => {
+      window.EasyICU.guidedPi.optional('shell')?.openModelConnection(provider);
       window.location.hash = '#guided';
     };
-    if (change) change.onclick = open;
+    if (change) change.onclick = () => open();
     for (const control of [relogin, logout].filter(Boolean)) {
       control.onclick = async () => {
         relogin.disabled = logout.disabled = true;
         try {
           await api.logoutPiCopilotCodex();
-          if (control === relogin) open();
+          if (control === relogin) open('codex');
           if (root.contains(status)) await readModelConnection(root);
         } catch (_) { status.textContent = text('unavailable'); }
         finally { relogin.disabled = logout.disabled = false; }
