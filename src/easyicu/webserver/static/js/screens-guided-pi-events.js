@@ -636,8 +636,9 @@
           sendText(starterAction.text, [], starterAction.intent, true, 'host_prompt');
           return;
         }
-        if (starterAction && starterAction.kind === 'compose') {
+        if (starterAction && starterAction.kind === 'compose' && state.session) {
           prepareEntryCompose(starterAction);
+          if (event.target.closest('[data-gpi-starter-example]')) CONNECT.ask('manual');
           return;
         }
         const prefill = event.target.closest('[data-gpi-composer-prefill]');

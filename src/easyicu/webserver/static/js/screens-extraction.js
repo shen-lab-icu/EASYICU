@@ -1864,7 +1864,7 @@
             <button type="button" class="eudata-dictionary-link" data-nav="dictionary">${t('Data dictionary', '数据字典')}</button>
           </div>
         </header>
-        ${guidedNote}
+        ${guidedNote}${hostedServer() ? '' : window.EasyICU?.guidedPi?.optional('firstRun')?.demoDataHtml() || ''}
         <section class="eudata-workspace">${body}</section>`;
       if (window.EU_DESKTOP_MODULE_SHELL) return window.EU_DESKTOP_MODULE_SHELL.renderData({
         active: 'extraction', label: t('Data workspace', '数据工作台'), content,
@@ -1873,6 +1873,7 @@
     },
     afterRender(root) {
       const c = root.querySelector('.content') || root;
+      window.EasyICU?.guidedPi?.optional('firstRun')?.bindDemoData(root);
       // real-data connect / scan / convert
       const pathInput = root.querySelector('#exPathInput');
       if (pathInput) pathInput.addEventListener('input', () => { exPath = pathInput.value; });

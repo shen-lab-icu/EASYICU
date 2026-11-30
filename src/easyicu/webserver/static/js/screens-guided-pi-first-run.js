@@ -5,6 +5,56 @@
   const { esc } = window.EU_HTML;
   const t = window.EU_FIRST_RUN_TEXT;
 
+  const DEMOS = [
+    ['mimic_iv_demo_v2_2', 'MIMIC-IV demo'], ['eicu_demo_v2_0_1', 'eICU demo'],
+  ];
+
+  async function prepareDemo(api, id, progress) {
+    if (!DEMOS.some(([source]) => source === id)) throw new Error('first_run_demo_unavailable');
+    const sources = (await api.loadOfficialDemoSources())?.sources;
+    const demo = Array.isArray(sources) && sources.find(source => source?.id === id);
+    if (!demo?.status) throw new Error('first_run_demo_unavailable');
+    const status = demo.status;
+    if (status.data_dir_confirmed === false && !status.archive_ready && !status.raw_ready && !status.export_ready) {
+      if (!status.destination || !window.confirm(t('destination') + '\n' + status.destination)) return false;
+      await api.saveSettings({ data_dir: window.EU_SETTINGS?.data_dir, data_dir_confirmed: true });
+    }
+    const job = await api.startOfficialDemoSourcePrepare(id);
+    if (!job?.job_id) throw new Error('first_run_no_demo_job');
+    let snapshot, lastPhase;
+    do {
+      await new Promise(resolve => window.setTimeout(resolve, 1200));
+      snapshot = await api.loadJobSnapshot(job.job_id);
+      const phase = snapshot?.events?.at(-1)?.phase;
+      const label = ['download', 'register'].includes(phase) ? phase : 'prepare';
+      if (label !== lastPhase) { lastPhase = label; progress(label); }
+    } while (['queued', 'running'].includes(snapshot?.status));
+    if (snapshot?.status !== 'done' || snapshot.result?.registered_source?.ok !== true) {
+      throw new Error('first_run_demo_failed');
+    }
+    return true;
+  }
+
+  const demoChoices = (attribute, disabled) => `<details ${disabled ? 'open' : ''}><summary class="btn">${t('demo')}</summary>
+    ${DEMOS.map(([id, label]) => `<button type="button" class="btn" ${attribute}="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}</details>`;
+
+  function bindDemoData(root) {
+    const widget = root.querySelector('[data-official-demo-widget]');
+    widget?.addEventListener('click', async event => {
+      const choice = event.target.closest('[data-official-demo]');
+      if (!choice || choice.disabled) return;
+      const status = widget.querySelector('[role="status"]');
+      const buttons = widget.querySelectorAll('[data-official-demo]');
+      buttons.forEach(button => { button.disabled = true; });
+      status.textContent = t('working');
+      try {
+        const result = await prepareDemo(window.EU_API, choice.dataset.officialDemo, phase => { status.textContent = t(phase); });
+        status.textContent = result ? t('dataReady') : '';
+      } catch (_) { status.textContent = t('dataError'); }
+      finally { buttons.forEach(button => { button.disabled = false; }); }
+    });
+  }
+
   function create({ state, api, render, configured, ready, verify, connectionBody, projectId, isStaticPreview, ask }) {
     let step = 0, skipped = false, busy = false, valid = false, notice = '', path = '', raw = '', waitingForExport = false;
     const registered = registry => (registry?.sources || []).some(source => source?.ok === true);
@@ -50,28 +100,8 @@
         }
         await api().registerWorkspaceSource(found.path);
       } else {
-        const sources = (await api().loadOfficialDemoSources())?.sources;
-        const demo = sources?.find(source => source.id === action);
-        if (!demo) throw new Error('first_run_demo_unavailable');
-        if (demo.status?.data_dir_confirmed === false && !demo.status?.archive_ready && !demo.status?.raw_ready && !demo.status?.export_ready) {
-          if (!demo.status.destination || !window.confirm(t('destination') + '\n' + demo.status.destination)) return;
-          await api().saveSettings({ data_dir: window.EU_SETTINGS?.data_dir, data_dir_confirmed: true });
-        }
-        const job = await api().startOfficialDemoSourcePrepare(demo.id);
-        if (!job?.job_id) throw new Error('first_run_no_demo_job');
-        let snapshot;
-        do {
-          await new Promise(resolve => window.setTimeout(resolve, 1200));
-          snapshot = await api().loadJobSnapshot(job.job_id);
-          const phase = snapshot?.events?.at(-1)?.phase;
-          if (snapshot?.status === 'running' && phase) {
-            const progress = ['download', 'register'].includes(phase) ? phase : 'prepare';
-            if (notice !== progress) { notice = progress; render(); }
-          }
-        } while (snapshot?.status === 'running');
-        if (snapshot?.status !== 'done' || snapshot.result?.registered_source?.ok !== true) {
-          throw new Error('first_run_demo_failed');
-        }
+        const result = await prepareDemo(api(), action, phase => { notice = phase; render(); });
+        if (!result) return;
       }
       valid = registered(await api().hydrateWorkspaceRegistry());
       if (!valid) throw new Error('first_run_source_not_registered');
@@ -81,8 +111,7 @@
     function html() {
       if (!step || skipped || state.connectPrompt) return '';
       const body = step === 1 ? connectionBody() : `<div class="gpi-provider-section gpi-first-run-content">
-        ${step === 2 ? `<strong>${t('demo')}</strong>
-          <div>${button('mimic_iv_demo_v2_2', 'MIMIC-IV Demo', busy)} ${button('eicu_demo_v2_0_1', 'eICU Demo', busy)}</div>
+        ${step === 2 ? `${demoChoices('data-first-run', busy)}
           <label class="gpi-model-field">${t('folder')}<input data-first-run-path value="${esc(path)}" ${busy ? 'disabled' : ''}></label>
           ${button('folder', t('validate'), busy)} ${raw ? button('extract', t('extract'), busy) : ''}
           ${valid ? button('done-data', t('verify'), busy, 'primary') : ''}`
@@ -155,5 +184,7 @@
     return { open, html, bind };
   }
 
-  modules.declare('firstRun', { create });
+  modules.declare('firstRun', { create, bindDemoData,
+    demoDataHtml: () => `<div data-official-demo-widget>${demoChoices('data-official-demo', false)}<p role="status"></p></div>`,
+  });
 })();

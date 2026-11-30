@@ -234,7 +234,7 @@
     verify: ['Verify and continue', '验证并继续'],
     verifying: ['Checking model…', '正在检查模型…'],
     data: ['Choose data', '选择数据'],
-    demo: ['Download an official demo', '下载官方演示数据'],
+    demo: ['Download official demo data (MIMIC-IV demo / eICU demo)', '下载官方演示数据（MIMIC-IV demo / eICU demo）'],
     destination: ['Download and prepare the official demo in this folder?', '在此文件夹中下载并准备官方演示数据？'],
     folder: ['Use my own MIMIC-IV / eICU folder', '使用自己的 MIMIC-IV / eICU 文件夹'],
     validate: ['Validate folder', '验证文件夹'],
