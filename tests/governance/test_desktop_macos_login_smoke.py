@@ -15,8 +15,10 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
-import webbrowser
+import sys
+from threading import Timer
 
 parser = argparse.ArgumentParser()
 for name in ('port', 'parent-pid', 'state-dir', 'runtime-dir', 'node-bin'):
@@ -37,11 +39,21 @@ assert env == {
     'HOME': str(profile / 'home'),
     'PATH': f'{bin_dir}:/usr/bin:/bin',
     'TMPDIR': str(profile),
-    'BROWSER': 'open',
     'EASYICU_CODEX_EXECUTABLE': str(bin_dir / 'codex'),
     'EASYICU_DESKTOP_SESSION_TOKEN': token,
     'EASYICU_DISABLE_PROVIDER_ENV_FILE': '1',
 }
+assert shutil.which('osascript') == str(bin_dir / 'osascript')
+# Select CPython's default macOS controller on Linux too. Only its PATH-resolved
+# subprocess is replaced, so webbrowser still generates the AppleScript input.
+platform = sys.platform
+try:
+    sys.platform = 'darwin'
+    import webbrowser
+    assert isinstance(webbrowser.get(), webbrowser.MacOSXOSAScript)
+finally:
+    sys.platform = platform
+
 calls = profile / 'opener.jsonl'
 sample = 'https://auth.openai.com/oauth/authorize?state=desktop%20smoke&scope=openid'
 if MODE == 'early':
@@ -88,14 +100,23 @@ class Handler(BaseHTTPRequestHandler):
             url = url.replace('https:', 'http:')
         if MODE == 'wrong_fixture':
             url += '&changed=yes'
-        if MODE == 'extra_arg':
-            subprocess.run(['open', url, 'extra'], check=True)
-        elif MODE != 'no_open':
+        command = f'open location "{url}"'
+        invalid_commands = {
+            'extra_arg': command,
+            'wrong_command': f'log "{url}"',
+            'blank_command': '',
+            'duplicate_command': f'{command}\n{command}',
+            'partial_command': command[:-1],
+        }
+        if MODE in invalid_commands:
+            argv = ['osascript', 'extra'] if MODE == 'extra_arg' else ['osascript']
+            subprocess.run(argv, input=invalid_commands[MODE], text=True)
+        elif MODE not in {'no_open', 'deferred_open'}:
             assert webbrowser.open(url)
         if MODE == 'double_open':
             assert webbrowser.open(url)
         if MODE == 'partial_call':
-            calls.write_bytes(json.dumps([url]).encode())
+            calls.write_bytes(json.dumps(url).encode())
         if MODE == 'blank_call':
             calls.write_bytes(b'\n')
         reply = {'ok': True, 'login_started': True, 'browser_opened': True, 'auth_url': url}
@@ -116,8 +137,14 @@ class Handler(BaseHTTPRequestHandler):
             'duplicate_key': b'{"auth_url":null,' + body[1:],
         }.get(MODE, body)
         self.send_response(400 if MODE == 'http_error' else 200)
+        self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        self.wfile.flush()
+        if MODE in {'deferred_open', 'deferred_duplicate'}:
+            Timer(1, webbrowser.open, args=(url,)).start()
+        if MODE == 'backend_exit':
+            os._exit(0)
 
     def authorized(self):
         return self.headers.get('X-EasyICU-Desktop-Token') == token
@@ -129,16 +156,22 @@ HTTPServer(('127.0.0.1', int(args.port)), Handler).serve_forever()
 
 CASES = {
     "ok": "",
+    "deferred_open": "",
     "no_open": "expected exactly one opener call, recorded 0",
     "double_open": "expected exactly one opener call, recorded 2",
+    "deferred_duplicate": "expected exactly one opener call, recorded 2",
+    "backend_exit": "backend exited during opener observation",
     "wrong_host": "HTTPS URL at auth.openai.com",
     "http_url": "HTTPS URL at auth.openai.com",
     "wrong_fixture": "sign-in did not use the offline Codex fixture URL",
-    "extra_arg": "expected a single URL argument",
+    **dict.fromkeys(
+        ("extra_arg", "wrong_command", "blank_command", "duplicate_command", "partial_command"),
+        "expected one open location URL on osascript stdin without arguments",
+    ),
     "no_url": "missing a copyable auth_url",
     "blank_url": "missing a copyable auth_url",
     "numeric_url": "missing a copyable auth_url",
-    "different_url": "copyable auth_url differs from the opener argument",
+    "different_url": "copyable auth_url differs from the URL sent to osascript",
     "open_false": "did not report a started login and successful browser launch",
     "early": "opener was called before login start",
     "partial_call": "opener record is incomplete",
@@ -163,6 +196,7 @@ def test_packaged_login_gate(tmp_path, monkeypatch, mode, failure):
         backend.write_text(f"#!{sys.executable}\nMODE = {mode!r}\n{STUB}", encoding="utf-8")
         backend.chmod(0o700)
     monkeypatch.setenv("X17_AMBIENT_SENTINEL", "must not reach the backend")
+    monkeypatch.setenv("BROWSER", "ambient-browser")
     result = subprocess.run(
         [sys.executable, str(DESKTOP / "scripts/smoke_macos_login.py"), "--app", str(app)],
         capture_output=True, text=True, timeout=15,

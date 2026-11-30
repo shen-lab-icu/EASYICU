@@ -19,6 +19,7 @@ from smoke_macos import _free_port, _ready, backend_command
 
 FIXTURE_URL = "https://auth.openai.com/oauth/authorize?state=desktop%20smoke&scope=openid"
 LOGIN_PATH = "/api/agent-runs/codex-auth/login"
+OPENER_OBSERVATION_SECONDS = 2
 
 
 class SmokeFailure(Exception):
@@ -34,15 +35,15 @@ def _python_executable(path: Path, source: str) -> None:
 
 
 def _fixtures(bin_dir: Path, calls: Path) -> None:
-    _python_executable(bin_dir / "open", f"""
-import json, sys
+    # webbrowser's default macOS controller sends one AppleScript command on stdin.
+    _python_executable(bin_dir / "osascript", f"""
+import json, re, sys
+command = sys.stdin.read()
+match = re.fullmatch(r'open location "([^"\\r\\n]+)"\\n?', command) if not sys.argv[1:] else None
 with open({str(calls)!r}, 'a', encoding='utf-8') as log:
-    log.write(json.dumps(sys.argv[1:]) + '\\n')
+    log.write(json.dumps(match[1] if match else None) + '\\n')
+sys.exit(0 if match else 1)
 """)
-    # Block webbrowser's macOS fallback even if a regression ignores BROWSER.
-    osascript = bin_dir / "osascript"
-    osascript.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
-    osascript.chmod(0o700)
     _python_executable(bin_dir / "codex", f"""
 import json, os, sys
 if sys.argv[1:] != ['app-server']:
@@ -98,14 +99,14 @@ def _check_opener(calls: Path, auth_url: str) -> None:
         raise SmokeFailure(f"expected exactly one opener call, recorded {len(lines)}")
     if not raw.endswith(b"\n"):
         raise SmokeFailure("opener record is incomplete")
-    argv = json.loads(lines[0])
-    if not isinstance(argv, list) or len(argv) != 1 or not isinstance(argv[0], str):
-        raise SmokeFailure("expected a single URL argument to the opener")
-    opened = urlsplit(argv[0])
+    url = json.loads(lines[0])
+    if not isinstance(url, str):
+        raise SmokeFailure("expected one open location URL on osascript stdin without arguments")
+    opened = urlsplit(url)
     if opened.scheme != "https" or opened.netloc.lower() != "auth.openai.com":
         raise SmokeFailure("opener did not receive an HTTPS URL at auth.openai.com")
-    if argv[0] != auth_url:
-        raise SmokeFailure("copyable auth_url differs from the opener argument")
+    if url != auth_url:
+        raise SmokeFailure("copyable auth_url differs from the URL sent to osascript")
     if auth_url != FIXTURE_URL:
         raise SmokeFailure("sign-in did not use the offline Codex fixture URL")
 
@@ -135,7 +136,6 @@ def _smoke(app: Path, profile: Path) -> None:
         "HOME": str(home),
         "PATH": f"{bin_dir}:/usr/bin:/bin",
         "TMPDIR": str(profile),
-        "BROWSER": "open",
         "EASYICU_CODEX_EXECUTABLE": str(bin_dir / "codex"),
         "EASYICU_DESKTOP_SESSION_TOKEN": token,
         "EASYICU_DISABLE_PROVIDER_ENV_FILE": "1",
@@ -151,9 +151,15 @@ def _smoke(app: Path, profile: Path) -> None:
         if calls.exists():
             raise SmokeFailure("opener was called before login start")
         auth_url = _start_login(port, token)
+        # Keep the backend alive through the window for opener work deferred past the response.
+        try:
+            process.wait(timeout=OPENER_OBSERVATION_SECONDS)
+        except subprocess.TimeoutExpired:
+            _check_opener(calls, auth_url)
+        else:
+            raise SmokeFailure("backend exited during opener observation")
     finally:
         _stop(process)
-    _check_opener(calls, auth_url)
 
 
 def main() -> int:
