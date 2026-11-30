@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
+import random
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any
@@ -983,3 +986,66 @@ def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
     assert blk.returncode == 2
     assert json.loads(blk.stdout)["guard_status"] == "blocked"
     assert not (tmp_path / "o2").exists()
+
+
+def _doc_run(tmp_path, flow, subgroups=(), **doc):
+    run = _make_run(tmp_path / "x46", cohort_flow=flow, estimates=[])
+    path = run / "work/results/result_tables.json"
+    _jwrite(path, {**json.loads(path.read_text()), "subgroups": list(subgroups), **doc})
+    return project_run_review_report(run)
+
+
+_HIDE = {"missing_reasons": {"cohort_flow.x.n": {"code": "privacy_suppressed"}}}
+
+
+@pytest.mark.parametrize(
+    ("hidden", "parts"),
+    [
+        (400, (610, 480, 530, 560, 1090, 210, 130, 350)),  # 2x2: a = r1 - c2 + d
+        (40, (20, 20, 50, 30)),  # S732 CH_chain: 50 - 30 + 20
+        (300, (700, 400, 120, 180, 150, 250)),  # total -> arm -> stratum
+        (4327, (5000, 670)),  # canary: 5000 - 670 = 4330
+        (95, (44, 51)),  # rounding step: 40 + 50 = 90 vs hidden 95 -> 100
+    ],
+)
+def test_chained_complementary_suppression_blocks_signed_sums(tmp_path, hidden, parts):
+    flow = [{"step": "x", "n": hidden}]
+    sub = [{"label": f"g{i}", "n": n} for i, n in enumerate(parts)]
+    res, plain, page = _doc_run(tmp_path, flow, sub, **_HIDE)
+    vis = [r["n"] for r in res.evidence_counts["subgroups"] if type(r["n"]) is int]
+    assert res.evidence_counts["cohort_flow"][0]["n"] == "suppressed"
+    assert len(vis) < len(parts) and str(hidden) not in plain + page
+    for signs in itertools.product((-1, 0, 1), repeat=len(vis)):
+        total = sum(s * v for s, v in zip(signs, vis))
+        assert sum(map(abs, signs)) < 2 or total != mod.guard._count(hidden, 10, 10)
+
+
+def test_events_and_partitions_are_declared_groups(tmp_path):
+    flow = [{"step": "a", "n": 145}, {"step": "b", "n": 140, "excluded": 5}]
+    sub = [
+        {"label": "a", "n": 300, "events": 70},
+        {"label": "b", "n": 310, "events": 70},
+    ]
+    res, _, _ = _doc_run(tmp_path / "d", flow, sub)  # flow 140 = events 70 + 70
+    assert [r["events"] for r in res.evidence_counts["subgroups"]] == ["suppressed", 70]
+    flow, hundreds = [{"step": "x", "n": 300}], [{"label": "g", "n": 100}] * 10
+    res, _, _ = _doc_run(tmp_path / "i2", flow, hundreds, **_HIDE)  # one partition
+    assert [r["n"] for r in res.evidence_counts["subgroups"]].count(100) == 2
+    tables = [{"id": "t", "columns": ["label", "n"], "rows": [["g", 100]]}] * 3
+    res, _, _ = _doc_run(tmp_path / "t", flow, tables=tables, **_HIDE)
+    assert [r["n"] for r in res.evidence_counts["subgroups"]] == [100] * 3
+
+
+@pytest.mark.parametrize(("size", "top"), [(2500, 5000), (1000, 50000)])
+def test_complementary_search_is_bounded(tmp_path, size, top):
+    rng = random.Random(size)
+    rows = [
+        [f"r{i}", rng.randrange(10, top), rng.randrange(10, 500)] for i in range(size)
+    ]
+    table = {"id": "t", "columns": ["label", "n", "events"], "rows": rows}
+    start = time.monotonic()
+    res, plain, _ = _doc_run(
+        tmp_path, [{"step": "x", "n": 4327}], tables=[table], **_HIDE
+    )
+    assert time.monotonic() - start < 10
+    assert (res.status, res.guard_status, plain) == ("guard_blocked", "blocked", "")

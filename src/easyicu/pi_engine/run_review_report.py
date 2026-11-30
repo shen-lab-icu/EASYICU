@@ -268,7 +268,8 @@ def project_run_review_report(
     raw_flow = res_doc.get("cohort_flow") if res_doc is not None else None
     cstat = "present" if fl else "empty" if raw_flow == [] else "missing"
     subgroups = rows(rd.get("subgroups", []))
-    for table in rows(rd.get("tables", [])):
+    tags = [0] * len(subgroups)  # Declared partition of each row: list or table.
+    for t, table in enumerate(rows(rd.get("tables", [])), 1):
         try:
             if "n" in (columns := table["columns"]):
                 subgroups.extend(
@@ -276,6 +277,7 @@ def project_run_review_report(
                 )
         except (KeyError, TypeError, ValueError):
             corr.append("result_tables")
+        tags += [t] * (len(subgroups) - len(tags))
     clinical = dict(
         cohort_status=cstat,
         cohort_flow=counts(fl, "step name", "excluded"),
@@ -307,43 +309,50 @@ def project_run_review_report(
         if (hidden or hidden_n) and type(safe["excluded"]) is int:
             safe["excluded"] = "suppressed"
         previous, hidden = n, hidden_n
-    pairs = [
-        pair
-        for section in ("cohort_flow", "estimates", "subgroups")
-        for pair in zip(clinical[section], evidence[section])
-    ]
-    cells = [(r[k], s, k) for r, s in pairs for k in r.keys() & _COUNT_LABELS.keys()]
+    parts: dict[tuple[str, int], list[tuple[Any, dict, str]]] = {}
+    for sec in ("cohort_flow", "estimates", "subgroups"):
+        for i, (r, s) in enumerate(zip(clinical[sec], evidence[sec])):
+            part = parts.setdefault((sec, tags[i] if sec == "subgroups" else 0), [])
+            part += [(r[k], s, k) for k in _COUNT_LABELS if k in r]
+    cells = [cell for part in parts.values() for cell in part]
     hidden_values = {v for v, row, k in cells if isinstance(row[k], str)}
     hidden_rounded = {guard._count(n, floor, step) for n in hidden_values}
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
             row[key], status = "suppressed", "redacted"
-    for keys in ({"n", "excluded"}, {"events"}):  # Complementary suppression.
-        group = [(v, row, k) for v, row, k in cells if k in keys]
-        hid = {v for v, row, k in group if isinstance(row[k], str) and type(v) is int}
-        rounded = (x for v in hid for x in (v, guard._count(v, floor, step)))
-        hid = sorted({x for x in rounded if type(x) is int and x > 0})
-        while hid:
-            vis = [(row[k], row, k) for _, row, k in group if type(row[k]) is int]
-            limit = max([hid[-1], *(c[0] for c in vis)])
+    # Fixpoint: no hidden count (raw, rounded +/- a step) is a partition sum/difference.
+    hid, work = set(), 0
+    for v, row, k in cells:
+        if isinstance(row[k], str) and type(v) is int:
+            r = guard._count(v, floor, step)
+            hid |= {v, *(r + d for d in (-step, 0, step) if type(r) is int)}
+    while hid := {h for h in hid if h > 0}:
+        for part in parts.values():
+            vis = [(row[k], row, k, v) for v, row, k in part if type(row[k]) is int]
+            work += (len(part) + 2) * len(hid)  # scan + match cost of this visit
+            limit = max([*hid, *(c[0] for c in vis)])
             sums: dict[int, list[int]] = {0: []}
-            for i, (v, _, _) in enumerate(vis):
-                for total, idx in list(sums.items()):
-                    if total + v <= limit:
-                        sums.setdefault(total + v, [*idx, i])
-                if len(sums) > 2**16:
+            for i, (x, *_) in enumerate(vis):
+                work += len(sums) + sum(map(len, sums.values()))  # copy cost
+                if work > 2**24:  # Bounded search: refuse instead of hanging.
                     return _blocked()
-            match = [sums[h] for h in hid if sums.get(h)]
+                for tot, idx in list(sums.items()):
+                    if tot + x <= limit and len(sums.get(tot + x, ())) <= len(idx):
+                        sums[tot + x] = [*idx, i]
+            match = [sums[h] for h in hid if len(sums.get(h, ())) > 1]
             match += [
                 [*sums[p - h], j]
                 for j, (p, *_) in enumerate(vis)
                 for h in hid
-                if p - h in sums
+                if 0 < p - h in sums
             ]
-            if not match:
+            if match:
                 break
-            _, row, key = min((vis[i] for i in match[0]), key=lambda c: c[0])
-            row[key], status = "suppressed", "redacted"
+        else:
+            break
+        x, row, key, v = min((vis[i] for i in match[0]), key=lambda c: c[0])
+        row[key], status = "suppressed", "redacted"
+        hid |= {v, x}
     if any(isinstance(r.get("n"), str) for r in evidence["cohort_flow"]):
         evidence["cohort_status"] = "suppressed"
     plan = {"specs": specs}
