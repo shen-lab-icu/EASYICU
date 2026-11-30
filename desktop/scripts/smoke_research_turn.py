@@ -5,10 +5,11 @@ import argparse
 import http.client
 import json
 import math
+import socket
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import quote, urlencode
 
@@ -127,25 +128,43 @@ class Backend:
         return remaining
 
     def request(self, stage, path, payload=None):
-        conn = http.client.HTTPConnection(
-            HOST, self.port, timeout=self.remaining(stage)
-        )
+        conn = http.client.HTTPConnection(HOST, self.port)
+        timer = None
         try:
             method = "GET" if payload is None else "POST"
             body = None if payload is None else json.dumps(payload).encode()
+            conn.timeout = self.remaining(stage)
+            conn.connect()
+            sock = conn.sock  # getresponse() can detach the socket.
+
+            def interrupt_request():
+                with suppress(OSError):
+                    sock.shutdown(socket.SHUT_RDWR)
+
+            # A socket timeout only bounds one operation. Shutdown also wakes
+            # buffered header and body reads when the shared deadline expires.
+            timer = threading.Timer(self.remaining(stage), interrupt_request)
+            timer.daemon = True
+            timer.start()
+            self.remaining(stage)
             conn.request(method, path, body, self.headers)
-            response = conn.getresponse()
-            if response.status != 200:
-                raise GateError(f"{stage}: HTTP {response.status}")
-            result = json.load(response)
+            with conn.getresponse() as response:
+                self.remaining(stage)
+                if response.status != 200:
+                    raise GateError(f"{stage}: HTTP {response.status}")
+                result = json.load(response)
+            self.remaining(stage)
             if not isinstance(result, dict):
                 raise GateError(f"{stage}: expected a JSON object")
             return result
         except TimeoutError:
             raise GateError(f"{stage}: timed out") from None
         except (OSError, http.client.HTTPException, ValueError) as exc:
+            self.remaining(stage)
             raise GateError(f"{stage}: {type(exc).__name__}") from None
         finally:
+            if timer is not None:
+                timer.cancel()
             conn.close()
 
 
@@ -245,7 +264,7 @@ def run_gate(backend, model_url, seconds):
             result = backend.request("first turn poll", status_path)
             session = result.get("session") or {}
             status = session.get("last_turn_status")
-            if status in ("failed", "interrupted"):
+            if status in ("failed", "interrupted", "cancelled"):
                 raise GateError(f"first turn: {status}")
             if status == "done":
                 if not assistant_replied(session):
