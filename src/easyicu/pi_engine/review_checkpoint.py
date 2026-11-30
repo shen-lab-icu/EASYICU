@@ -129,10 +129,17 @@ def _result(code):
     )
 
 
+def _artifact_digest(workspace, path):
+    from .tools_results import _open_artifact
+
+    with _open_artifact(workspace, path) as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
 def transact(ctx, tool=None, args=None, *, decision=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
-    from .tools_results import _open_artifact, _workspace_lock
+    from .tools_results import _workspace_lock
 
     if ctx.review_mode == "off" or (ctx.private_dir is None and tool == "pe_spec_freeze"):
         return dispatch(tool, args, ctx)
@@ -153,7 +160,6 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 ):
                     raise ValueError
                 if action != "cancel":
-                    assert_plan_lock_byte_identity(ctx)
                     if item["expires"] <= time() or item["context"] != _scope(ctx):
                         raise ValueError
                 tool, args, _ = item["call"]
@@ -170,6 +176,21 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 return dict(
                     _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
                 )
+            if tool == "pe_export_package" and action != "cancel":
+                try:
+                    files = state["cohort"]["files"]
+                    if not files or files != {
+                        path: _artifact_digest(ctx.workspace, path) for path in files
+                    }:
+                        raise ValueError
+                except _INVALID:
+                    state.update(pending=None, export=None)
+                    directory.replace_bytes(
+                        STATE, json.dumps(state, allow_nan=False).encode()
+                    )
+                    raise
+            if action in {"confirm", "edit"}:
+                assert_plan_lock_byte_identity(ctx)
             approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:
@@ -188,12 +209,10 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                     result = dict(_result(REFUSED).model_dump(), guard="blocked")
             elif approved or action == "cancel":
                 if approved and result["status"] == "ok":
-                    if item["kind"] == "export":
-                        for path in result["files"]:
-                            with _open_artifact(ctx.workspace, path) as handle:
-                                item["files"][path] = hashlib.file_digest(
-                                    handle, "sha256"
-                                ).hexdigest()
+                    item["files"].update(
+                        (path, _artifact_digest(ctx.workspace, path))
+                        for path in result["files"]
+                    )
                     state[item["kind"]] = item
                 state["pending"] = None
             if item or state["pending"]:

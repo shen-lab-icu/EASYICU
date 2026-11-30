@@ -14,6 +14,7 @@ import pytest
 from easyicu.pi_engine import review_checkpoint as review
 from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
 from easyicu.pi_engine.tools_data import input_hashes
+from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT
 from easyicu.research_agent.canonical_json import canonical_sha256
 from tests.pi_engine.test_review_checkpoint import (
     ARGS, BUILD, EXPORT, confirm, context as context, pause,
@@ -182,3 +183,39 @@ def test_receipt_records_incomplete_freeze_response(context):
     writer = RunReceipt(context, {}, {FREEZE})
     for response in ({}, {"status": "ok"}, {"status": "ok", "data": {}}):
         writer.record_tool(FREEZE, response)
+
+
+@pytest.mark.parametrize("phase", ["offer", "confirm"])
+@pytest.mark.parametrize("drift", ["changed_table", "missing_flow", "linked_table"])
+def test_cohort_drift_refuses_export(context, phase, drift):
+    assert confirm(context, pause(context)["digest"]) == {"code": None}
+    assert dispatch_recorded(
+        "pe_results_record", {"question": "Synthetic cohort", "database": "eicu"}, context
+    )["status"] == "ok"
+    (manuscript := context.workspace / "manuscript").mkdir()
+    for name in ("manuscript.md", "references.bib", "manuscript.pdf"):
+        (manuscript / name).write_text("Synthetic manuscript.")
+    export_receipt = context.workspace / _EXPORT_RECEIPT
+    if phase == "offer":
+        assert confirm(context, pause(context, EXPORT, {})["digest"]) == {"code": None}
+        prior = export_receipt.read_bytes()
+    else:
+        card = pause(context, EXPORT, {})
+    table = context.workspace / "tables/review.parquet"
+    if drift == "missing_flow":
+        (context.workspace / "results/cohort_flow_review.json").unlink()
+    elif drift == "linked_table":
+        moved = table.with_suffix(".copy")
+        table.rename(moved)
+        table.symlink_to(moved)
+    else:
+        table.write_bytes(table.read_bytes() + b"synthetic drift")
+    if phase == "offer":
+        result = dispatch_recorded(EXPORT, {}, context)
+        assert export_receipt.read_bytes() == prior
+    else:
+        result = review.transact(context, decision={"action": "confirm", "digest": card["digest"]})
+        assert not export_receipt.exists()
+    assert (result["error_code"], result["guard"]) == (review.REFUSED, "blocked")
+    state = review.load(context.private_dir)
+    assert state["pending"] is state["export"] is None
