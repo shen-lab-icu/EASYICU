@@ -66,6 +66,7 @@
 
   function clear() {
     shown = null;
+    unopened = false;
     if (observer) observer.disconnect();
     observer = null;
     document.querySelectorAll(SLOT).forEach(slot => { slot.innerHTML = ''; });
@@ -123,10 +124,11 @@
   }
 
   // Never stack on another dialog (sign-in, a first-run guide): wait until none is open.
-  function announce(tries) {
-    if (announced || !shown || typeof document.createElement !== 'function' || !document.body) return;
+  function announce(tries, manual = false) {
+    if ((!manual && announced) || !shown || typeof document.createElement !== 'function' || !document.body) return;
+    if (document.querySelector?.('.eu-update-dialog')) return;
     if (document.querySelector && document.querySelector(MODAL)) {
-      if (tries > 0) setTimeout(() => announce(tries - 1), 2000);
+      if (tries > 0) setTimeout(() => announce(tries - 1, manual), 2000);
       return;
     }
     announced = true;
@@ -152,9 +154,17 @@
     let payload;
     try { payload = await api().loadUpdateCheck(); } catch (_) { return; }
     if (!payload || payload.status !== 'update_available' || !payload.latest_version) return;
+    showUpdate(payload);
+  }
+
+  function showUpdate(payload, manual = false) {
+    if (shown && shown.latest_version !== payload.latest_version) {
+      closeDialog();
+      clear();
+    }
     shown = payload;
     fill(document);
-    announce(150);
+    announce(150, manual);
     // Screens rebuild their rails on every route change; refill new slots.
     if (!observer && typeof window.MutationObserver === 'function') {
       observer = new window.MutationObserver(() => fill(document));
@@ -162,7 +172,44 @@
     }
   }
 
-  window.EU_UPDATE_NOTICE = { check, fill, announce };
+  const checkLabel = () => tr('Check for updates', '检查更新');
+
+  function buttonHtml() {
+    return `<div class="row gap-8 eu-update-check">
+      <button type="button" class="btn sm eu-update-check-button" data-update-check>${esc(checkLabel())}</button>
+      <span data-update-status role="status"></span>
+    </div>`;
+  }
+
+  function bind(root) {
+    const button = root.querySelector?.('[data-update-check]');
+    const status = root.querySelector?.('[data-update-status]');
+    if (button && status) button.addEventListener('click', () => checkManually(button, status));
+  }
+
+  async function checkManually(button, status) {
+    if (button.disabled) return;
+    button.disabled = true;
+    button.textContent = tr('Checking…', '正在检查…');
+    status.textContent = '';
+    let payload;
+    try { payload = await api().loadUpdateCheck(true); } catch (_) {}
+    button.textContent = checkLabel();
+    button.disabled = false;
+    if (payload?.status === 'update_available' && payload.latest_version) {
+      showUpdate(payload, true);
+    } else if (payload?.status === 'current') {
+      closeDialog();
+      clear();
+      const version = payload.current_version;
+      status.textContent = tr(`You have the latest version (${version})`, `已是最新版本 ${version}`);
+    } else if (payload?.status !== 'not_desktop' && payload?.status !== 'disabled') {
+      status.textContent = tr("Couldn't check for updates. Check your connection and try again.",
+        '暂时无法检查更新，请检查网络后重试');
+    }
+  }
+
+  window.EU_UPDATE_NOTICE = { check, fill, announce, buttonHtml, bind };
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('load', () => { setTimeout(() => { void check(); }, 2500); });
   }

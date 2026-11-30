@@ -31,3 +31,18 @@
 .eu-update-dialog-card .eu-update-link{margin-top:8px;color:var(--ink-3,#73746c)}
 .eu-update-dialog-card .eu-update-link span{color:var(--ink,#252622);overflow-wrap:anywhere;user-select:all}
 .eu-update-dialog-card footer{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
+
+.eu-help-release, .eu-update-check { flex-wrap: wrap; }
+.eu-update-check-button:disabled::before {
+  content: "";
+  width: 1em;
+  height: 1em;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: eu-update-spin .8s linear infinite;
+}
+@keyframes eu-update-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .eu-update-check-button:disabled::before { animation: none; }
+}
