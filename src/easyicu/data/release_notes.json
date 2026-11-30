@@ -2,6 +2,27 @@
   "schema_version": "easyicu.release-notes/1",
   "entries": [
     {
+      "version": "0.1.7",
+      "date": "2026-11-30",
+      "changes": [
+        {
+          "code": "codex_bundled",
+          "zh": "安装包现在自带 Codex 程序，「使用 ChatGPT 继续」登录不再需要电脑上另装 Codex；如果自带的找不到，EasyICU 还会查找常见安装位置和登录 shell 的 PATH。",
+          "en": "The installer now includes the Codex program, so \"Continue with ChatGPT\" no longer needs Codex installed on the computer; if the bundled copy is missing, EasyICU also looks in the usual install locations and the login shell's PATH."
+        },
+        {
+          "code": "codex_missing_way_on",
+          "zh": "找不到 Codex 时，提示会说明怎么办（重新安装最新版、安装 Codex，或改用自己的 API key），而不只显示错误代码。",
+          "en": "When Codex cannot be found, the message says what to do (reinstall the latest version, install Codex, or use your own API key) instead of showing only an error code."
+        },
+        {
+          "code": "use_for_exploration",
+          "zh": "仍是预览版：每个结果都需要您自己核对；不要用于发表或临床决策。",
+          "en": "Still a preview: check every result yourself; do not use it for publication or clinical decisions."
+        }
+      ]
+    },
+    {
       "version": "0.1.6",
       "date": "2026-11-30",
       "changes": [
