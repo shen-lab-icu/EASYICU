@@ -69,8 +69,7 @@ def setup(tmp_path, monkeypatch):
         ]
         build = dict(name="early", concepts=columns, include_patient_key=True)
         built = dispatch_recorded("pe_data_build_table", build, ctx)
-        assert built["status"] == "ok", built.get("error_code")
-        assert built["guard"] == "passed"
+        assert (built["status"], built["guard"]) == ("ok", "passed")
         frozen = pd.DataFrame(dict(patient_key=ids, subtype=y, partition=partition))
         args = dict(
             table_path=built["data"]["path"],
@@ -88,28 +87,30 @@ def setup(tmp_path, monkeypatch):
 
 
 def _write(ctx, args, frozen):
-    # Deliberately reverse the label table so only the subject key aligns rows.
     frozen.iloc[::-1].to_parquet(ctx.workspace / args["frozen_path"], index=False)
 
 
 def _guarded(ctx, args):
     result = run(ctx, args)
-    guarded, decision = guard_output(result, ctx)
-    assert decision == "passed"
-    assert guarded == result
-    return guarded
+    assert guard_output(result, ctx) == (result, "passed")
+    return result
 
 
 def _rounded(n):
     return (n + 5) // 10 * 10 if n else None
 
 
-@pytest.mark.parametrize("classes", [2, 3])
-def test_legacy_parity_and_aggregate_guard(setup, classes):
+@pytest.mark.parametrize(("classes", "public"), [(2, False), (3, False), (2, True)])
+def test_legacy_parity_and_aggregate_guard(setup, classes, public):
     ctx, args, frozen = setup(classes)
     frozen["patient_key"] = frozen.patient_key.astype(float)
     _write(ctx, args, frozen)
-    result = _guarded(ctx, METHODS[0]["params_model"].model_validate(args))
+    if public:
+        envelope = dict(method=METHODS[0]["key"], params=args)
+        result = dispatch_recorded("pe_methods_ext", envelope, ctx)
+        assert result["guard"] == "passed"
+    else:
+        result = _guarded(ctx, METHODS[0]["params_model"].model_validate(args))
     assert result["status"] == "ok", result.get("error_code")
     data = result["data"]
     assert data["claim_ceiling"] == "analysis_only" and "predictions" not in data
