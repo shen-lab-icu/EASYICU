@@ -121,7 +121,15 @@ class RunReceipt:
             "status": "running",
             "tools_called": self._tools,
         }
-        self._write()
+        if run.review_mode == "interactive":
+            self._receipt["review_session"] = run.session_id
+        if run.review_mode == "interactive" and (saved := read_receipt(run.workspace)):
+            self._receipt.update(saved)
+            self._tools = saved["tools_called"]
+            self._deliverables = {item["path"]: item for item in saved["deliverables"]}
+            self._findings["prior"] = saved["validator_findings"]
+        else:
+            self._write()
 
     def _write(self) -> None:
         try:
@@ -200,6 +208,10 @@ class RunReceipt:
             self._write()
 
     def finish(self, status: str) -> None:
+        from .review_checkpoint import pending
+
+        if status != "cancelled" and self.run.review_mode == "interactive" and pending(self.run.private_dir):
+            status = "paused"
         with self._lock:
             self._receipt.update(
                 ended=_utc_now(),
@@ -438,7 +450,7 @@ def dispatch_recorded(
 ) -> dict[str, Any]:
     from .review_checkpoint import transact
 
-    return transact(ctx, dispatch_unpaused, name, arguments)
+    return transact(ctx, name, arguments)
 
 
 def dispatch_unpaused(

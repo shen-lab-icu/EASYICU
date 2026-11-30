@@ -64,20 +64,21 @@ class EngineWorkspace:
         return _workspace_path(self.root, *self.study_parts, "engine_config.json")
     def session_settings(self, session_id: str) -> Path:
         return _workspace_path(self.root, *self.project_parts, "sessions", _coordinate(session_id), "engine_config.json")
-    def create_run(self, session_id: str, run_id: str, source: Mapping[str, Any], config: EngineConfig) -> ToolContext:
+    def create_run(self, session_id: str, run_id: str, source: Mapping[str, Any], config: EngineConfig, *, review_mode="off", reopen=False) -> ToolContext:
         if source.get("binding") == "evaluator_snapshot":
             raise ValueError("evaluator_snapshot_hosted_refused")
         if not _RUN_ID.fullmatch(run_id):
             raise ValueError("Invalid PI engine workspace run coordinate.")
         runs = _workspace_path(self.root, *self.study_parts, "runs")
-        runs.mkdir(mode=0o700, parents=True, exist_ok=True)
-        run = runs / run_id
-        run.mkdir(mode=0o700)
-        for d in _RUN_DIRECTORIES:
-            (run / d).mkdir(mode=0o700)
+        run = _workspace_path(runs, run_id)
         private_dir = _workspace_path(runs, ".private", run_id)
-        private_dir.parent.mkdir(mode=0o700, exist_ok=True)
-        private_dir.mkdir(mode=0o700)
+        if not reopen:
+            runs.mkdir(mode=0o700, parents=True, exist_ok=True)
+            run.mkdir(mode=0o700)
+            for d in _RUN_DIRECTORIES:
+                (run / d).mkdir(mode=0o700)
+            private_dir.parent.mkdir(mode=0o700, exist_ok=True)
+            private_dir.mkdir(mode=0o700)
         return ToolContext(
             session_id=session_id,
             run_id=run_id,
@@ -86,4 +87,5 @@ class EngineWorkspace:
             config=config,
             guard_log=run / "guard_log.jsonl",
             private_dir=private_dir,
+            review_mode=review_mode,
         )

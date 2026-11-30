@@ -1544,7 +1544,7 @@ def _empty_bibliography(root: Path) -> bool:
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     from . import review_checkpoint as review
-
+    files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
     with _workspace_lock(ctx.workspace):
         try:
             document = _read_results(ctx)
@@ -1558,6 +1558,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             for relative in dict.fromkeys(
                 (*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)
             ):
+                if review.active.get() and relative == "receipts/run_receipt.json":
+                    continue
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
                         digest = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -1568,12 +1570,11 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
-            files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
-            if review.active.get():
+            if interactive := review.active.get():
                 from .receipts import _ANALYSIS_FILE
                 from .reproducible_project import ARCHIVE, project_payload
 
-                cohort = review.active.get()[0]["cohort"]
+                cohort = interactive[0]["cohort"]
                 args = params.model_dump(mode="json", exclude_unset=True)
                 with _open_artifact(ctx.workspace, _RESULTS) as handle:
                     available = [_file_entry(_RESULTS, handle.read()), *entries[1:]]

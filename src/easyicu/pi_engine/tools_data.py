@@ -2367,14 +2367,14 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
             if review.active.get():
-                versions = [definition_record(c.key, None).get("definition_id") for c in (*population.criteria, *columns)]
-                keys = ("step", "n_before", "n_excluded", "n_remaining")
-                display = {"definition": ["population@1", *sorted(set(filter(None, versions)))],
+                records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
+                versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})
+                flow_keys = ("step", "n_before", "n_excluded", "n_remaining")
+                display = {"definition": ["population@1", *versions],
                            "eligibility": rules,
-                           "flow": {"columns": list(keys), "rows": [[row[k] for k in keys] for row in exact]},
-                           "outputs": review.OUTPUTS}
+                           "flow": {"columns": list(flow_keys), "rows": [[row[k] for k in flow_keys] for row in exact]}}
                 tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
-                gate = review.offer(ctx, "cohort", tool, args, [rules, exact, versions, review.OUTPUTS], display)
+                gate = review.offer(ctx, "cohort", tool, args, display, display)
                 if gate is not None or freeze is not None:
                     return gate
             public.extend(

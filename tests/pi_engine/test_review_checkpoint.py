@@ -2,9 +2,7 @@
 
 import json
 import os
-import subprocess
-import sys
-from pathlib import Path
+from dataclasses import replace
 
 import pandas as pd
 import pytest
@@ -13,7 +11,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine import review_checkpoint
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.reproducible_project import ARCHIVE
-from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, operator
+from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, pending, transact
 from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
 from easyicu.research_agent.canonical_json import canonical_sha256
@@ -21,7 +19,6 @@ from easyicu.research_agent.canonical_json import canonical_sha256
 BUILD = "pe_data_build_table"
 EXPORT = "pe_export_package"
 ARGS = {"name": "review", "population": {"age_min": 40}, "concepts": [{"key": "age"}]}
-LAUNCHER = Path(__file__).resolve().parents[2] / "tools/pi_engine/launch_pi.py"
 
 
 @pytest.fixture
@@ -63,49 +60,41 @@ def context(tmp_path, monkeypatch):
         EngineConfig(engine="pi"),
         work / "guard_log.jsonl",
         private_dir=private,
+        review_mode="interactive",
     )
 
 
-def launch(ctx, decision=None):
-    text = json.dumps(decision) if decision is not None else ""
-    result = subprocess.run(
-        [sys.executable, str(LAUNCHER), "review", str(ctx.workspace.parent)],
-        cwd=LAUNCHER.parents[2],
-        input=text,
-        text=True,
-        capture_output=True,
-        check=True,
-    )
-    return json.loads(result.stdout)
+def decide(ctx, decision):
+    return {"code": transact(ctx, decision=decision).get("error_code")}
 
 
 def confirm(ctx, digest):
-    return operator(ctx.private_dir, {"action": "confirm", "digest": digest})
+    return decide(ctx, {"action": "confirm", "digest": digest})
 
 
 def pause(ctx, tool=BUILD, args=ARGS):
     result = dispatch_recorded(tool, args, ctx)
     assert result.get("error_code") == REQUIRED
     assert result["guard"] == "passed"
-    return operator(ctx.private_dir)
+    return pending(ctx.private_dir)
 
 
 def flow_totals(card):
     return [row[3] for row in card["flow"]["rows"] if type(row[3]) is int]
 
 
-def test_edit_changes_digest_and_restarts_exact_build(context):
+def test_edit_changes_digest_and_reopens_exact_build(context):
     table = context.workspace / "tables/review.parquet"
     first = pause(context)
     assert not table.exists()
     assert first["kind"] == "cohort"
     assert any(item.startswith("age@") for item in first["definition"])
-    assert first["outputs"] == ["ZIP", "figures", "tables", "manuscript"]
+    assert first["tool"] == BUILD
     assert first["flow"]["rows"][1][2] == "<10"
     assert all(value % 10 == 0 for value in flow_totals(first))
     assert "patientunitstayid" not in json.dumps(first)
     assert confirm(context, "b" * 64) == {"code": REFUSED}
-    assert launch(
+    assert decide(
         context,
         {
             "action": "edit",
@@ -113,17 +102,17 @@ def test_edit_changes_digest_and_restarts_exact_build(context):
             "changes": {"population": {"age_min": 60}},
         },
     ) == {"code": REQUIRED}
-    amended = launch(context)
+    amended = pending(context.private_dir)
     assert amended["digest"] != first["digest"]
     assert amended["eligibility"]["age_min_years"] == 60
     assert flow_totals(amended) != flow_totals(first)
     assert confirm(context, first["digest"]) == {"code": REFUSED}
     assert not table.exists()
-    assert launch(context, {"action": "confirm", "digest": amended["digest"]}) == {
+    assert decide(replace(context), {"action": "confirm", "digest": amended["digest"]}) == {
         "code": None
     }
     assert table.is_file()
-    assert operator(context.private_dir) is None
+    assert pending(context.private_dir) is None
     assert confirm(context, amended["digest"]) == {"code": REFUSED}
 
 
@@ -132,7 +121,7 @@ def test_expired_and_other_workspace_approval_refused(context, monkeypatch):
     other = context.private_dir.parent / "other"
     other.mkdir()
     (other / STATE).write_bytes((context.private_dir / STATE).read_bytes())
-    assert operator(other, {"action": "confirm", "digest": first["digest"]}) == {
+    assert decide(replace(context, private_dir=other), {"action": "confirm", "digest": first["digest"]}) == {
         "code": REFUSED
     }
     later = review_checkpoint.time() + 86401
@@ -187,28 +176,34 @@ def test_explicit_protocol_freeze_uses_eligibility_preview(context):
         {"action": "edit", "digest": "current"},
         {"action": "edit", "digest": "current", "changes": {}},
         {"action": "edit", "digest": "current", "changes": {"name": "other"}},
-        {"action": "cancel", "digest": "current"},
+        {"action": "cancel", "digest": "current", "changes": {}},
     ],
 )
 def test_bad_decisions_leave_pending_untouched(context, bad):
     first = pause(context)
-    assert operator(
-        context.private_dir,
+    assert decide(
+        context,
         {
             key: first["digest"] if value == "current" else value
             for key, value in bad.items()
         },
     ) == {"code": REFUSED}
-    assert operator(context.private_dir) == first
+    assert pending(context.private_dir) == first
     assert not (context.workspace / "tables/review.parquet").exists()
 
 
-@pytest.mark.parametrize("mode", ["json", "blank", "symlink", "fifo", "hardlink"])
+@pytest.mark.parametrize("mode", ["json", "blank", "symlink", "fifo", "hardlink", "list", "duplicate", "nan", "inf"])
 def test_bad_checkpoint_storage_refuses(context, mode):
     state = context.private_dir / STATE
     other = context.workspace / "untrusted"
-    if mode in {"json", "blank"}:
-        state.write_text('{"pending":' if mode == "json" else "")
+    malformed = {
+        "json": '{"pending":', "blank": "", "list": "[]",
+        "duplicate": '{"pending": null, "cohort": null, "export": null, "export": null}',
+        "nan": '{"pending":{"expires":NaN},"cohort":null,"export":null}',
+        "inf": '{"pending":{"expires":1e999},"cohort":null,"export":null}',
+    }
+    if mode in malformed:
+        state.write_text(malformed[mode])
     elif mode == "symlink":
         state.symlink_to(other)
     elif mode == "hardlink":
@@ -217,7 +212,8 @@ def test_bad_checkpoint_storage_refuses(context, mode):
     else:
         os.mkfifo(state)
     assert dispatch_recorded(BUILD, ARGS, context)["error_code"] == REFUSED
-    assert operator(context.private_dir) == {"code": REFUSED}
+    assert pending(context.private_dir) == {"error_code": REFUSED}
+    assert dispatch_recorded(BUILD, ARGS, replace(context, review_mode="off"))["status"] == "ok"
 
 
 def test_export_pauses_before_files_are_published(context):
@@ -238,6 +234,10 @@ def test_export_pauses_before_files_are_published(context):
     archive.write_bytes(b"prior synthetic archive")
     checkpoint = pause(context, EXPORT, {})
     assert checkpoint["kind"] == "export"
+    assert checkpoint["outputs"] == sorted([
+        _EXPORT_RECEIPT, _EXPORT_RESULTS, "results/result_tables.json",
+        "manuscript/manuscript.md", "manuscript/manuscript.pdf", "manuscript/references.bib",
+    ])
     assert not (context.workspace / _EXPORT_RECEIPT).exists()
     assert not (context.workspace / _EXPORT_RESULTS).exists()
     assert archive.read_bytes() == b"prior synthetic archive"
@@ -245,8 +245,141 @@ def test_export_pauses_before_files_are_published(context):
     assert confirm(context, checkpoint["digest"]) == {"code": REFUSED}
     assert not (context.workspace / _EXPORT_RECEIPT).exists()
     assert archive.read_bytes() == b"prior synthetic archive"
-    edited = operator(context.private_dir)
+    edited = pending(context.private_dir)
     assert edited["digest"] != checkpoint["digest"]
     assert confirm(context, edited["digest"]) == {"code": None}
     assert (context.workspace / _EXPORT_RECEIPT).is_file()
     assert (context.workspace / _EXPORT_RESULTS).is_file()
+
+
+def test_export_binds_analysis_calls(context):
+    from easyicu.pi_engine.receipts import _ANALYSIS_FILE
+
+    assert confirm(context, pause(context)["digest"]) == {"code": None}
+    dispatch_recorded("pe_results_record", {"question": "Synthetic", "database": "eicu"}, context)
+    manuscript = context.workspace / "manuscript"
+    manuscript.mkdir()
+    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
+        (manuscript / name).write_text("Synthetic.")
+    checkpoint = pause(context, EXPORT, {})
+    journal = context.workspace / _ANALYSIS_FILE
+    journal.write_text(journal.read_text() + "\n")
+    assert confirm(context, checkpoint["digest"]) == {"code": REFUSED}
+    assert not (context.workspace / _EXPORT_RECEIPT).exists()
+
+
+def test_nested_dispatch_keeps_parent_review(context, monkeypatch):
+    from easyicu.pi_engine import registry
+    from easyicu.pi_engine.contracts import ToolResult, ToolSpec
+
+    assert confirm(context, pause(context)["digest"]) == {"code": None}
+    saved = (context.private_dir / STATE).read_bytes()
+    (work := context.workspace / "rep_work").mkdir()
+    child = replace(context, workspace=work, guard_log=work / "guard_log.jsonl")
+    specs = registry.all_tools
+
+    def replicate(_, _ctx):
+        result = registry.dispatch(BUILD, ARGS, child)
+        return ToolResult(status=result["status"], summary="Synthetic replication.")
+
+    build = next(spec for spec in specs(context.config) if spec.name == BUILD)
+    nested = ToolSpec("pe_test_nested", "data", "Test only.", build.params, replicate)
+    monkeypatch.setattr(registry, "all_tools", lambda config: [*specs(config), nested])
+    assert dispatch_recorded(nested.name, ARGS, context)["status"] == "ok"
+    assert (work / "tables/review.parquet").is_file()
+    assert (context.private_dir / STATE).read_bytes() == saved
+
+
+def test_missing_column_is_checked_before_pause_and_on_confirm(context, monkeypatch):
+    from easyicu.pi_engine import tools_data
+
+    args = ARGS | {"concepts": [{"key": "lact"}]}
+    result = dispatch_recorded(BUILD, args, context)
+    assert result["error_code"] == "pe_column_unavailable"
+    assert pending(context.private_dir) is None
+
+    load = tools_data._load_column
+
+    def unavailable(column, *args, **kwargs):
+        if column.key == "age":
+            raise tools_data._ColumnError("Synthetic column unavailable")
+        return load(column, *args, **kwargs)
+
+    card = pause(context)
+    monkeypatch.setattr(tools_data, "_load_column", unavailable)
+    assert confirm(context, card["digest"]) == {"code": "pe_column_unavailable"}
+    assert pending(context.private_dir) is None
+
+
+def test_cancel_clears_pending_without_build(context):
+    card = pause(context)
+    assert decide(context, {"action": "cancel", "digest": card["digest"]}) == {"code": None}
+    assert pending(context.private_dir) is None
+    assert not (context.workspace / "tables/review.parquet").exists()
+
+
+@pytest.mark.parametrize("age_min", [76, 100])
+def test_small_and_empty_preview(context, age_min):
+    context = replace(context, config=context.config.model_copy(update={"round_to": 1}))
+    card = pause(context, args=ARGS | {"population": {"age_min": age_min}})
+    assert card["flow"]["rows"][1][3] in {"<10", "suppressed"}
+    assert all(value % 10 == 0 for value in flow_totals(card))
+
+
+def test_hosted_download_requires_current_export(context, monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from easyicu.pi_engine.receipts import RunReceipt, read_receipt
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+    from easyicu.webserver.routes import pi_copilot
+
+    runs = context.workspace.parent / "runs"
+    runs.mkdir()
+    work, private = runs / context.run_id, runs / ".private" / context.run_id
+    private.parent.mkdir()
+    context.workspace.rename(work)
+    context.private_dir.rename(private)
+    context = replace(context, workspace=work, private_dir=private, guard_log=work / "guard_log.jsonl")
+    receipt = RunReceipt(context, {}, {"pe_results_record", EXPORT})
+    assert confirm(context, pause(context)["digest"]) == {"code": None}
+    record = dispatch_recorded("pe_results_record", {"question": "Synthetic", "database": "eicu"}, context)
+    assert record["status"] == "ok"
+    receipt.record_tool("pe_results_record", record)
+    (manuscript := work / "manuscript").mkdir()
+    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
+        (manuscript / name).write_text("Synthetic.")
+    service = PiCopilotService(store_path=runs / "copilot.json")
+    monkeypatch.setattr(service, "engine_run_resource", lambda _: (work, read_receipt(work)))
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    name = "results/result_tables.json"
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        url = f"/api/copilot/pi/engine-runs/{context.run_id}/files/{name}"
+        assert client.get(url).status_code == 404
+        card = pause(context, EXPORT, {})
+        assert client.get(url).status_code == 404
+        result = transact(context, decision={"action": "confirm", "digest": card["digest"]})
+        assert result["status"] == "ok"
+        receipt.record_tool(EXPORT, result)
+        assert client.get(url).status_code == 200
+        (work / name).write_text('{"question":"Changed synthetic results"}')
+        receipt.record_tool("pe_results_record", record)
+        assert client.get(url).status_code == 404
+    service.close()
+
+
+@pytest.mark.parametrize("population, code", [
+    ({"age_min": 40, "criteria": [{"key": "lact"}]}, "pe_invalid_arguments"),
+    ({"age_min": 40, "los_min_hours": 48}, "pe_landmark_los"),
+])
+def test_invalid_design_precedes_review(context, population, code):
+    args = ARGS | {"population": population, "landmark_hours": 24}
+    assert dispatch_recorded(BUILD, args, context)["error_code"] == code
+    assert pending(context.private_dir) is None
+
+
+def test_direct_private_dispatch_does_not_open_review(context):
+    from easyicu.pi_engine.registry import dispatch
+
+    assert dispatch(BUILD, ARGS, context)["status"] == "ok"
+    assert pending(context.private_dir) is None
