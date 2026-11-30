@@ -144,6 +144,7 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
         ("figures", "miss.svg", SVG.format('<g data-missing="0" data-n="20"/>').encode(), None),
         ("figures", "nsq1.svg", SVG.format("<g xmlns:q=\"urn:a'b deaths n=3\"/>").encode(), "small_cell"),
         ("figures", "nsq2.svg", SVG.format("<g xmlns:q='urn:a\"b deaths n=3'/>").encode(), "small_cell"),
+        ("figures", "nsq4.svg", SVG.format("<g xmlns:q='urn:x\"count: 3'/>").encode(), "small_cell"),
         ("figures", "nsq3.svg", SVG.format("<g xmlns=\"urn:it's n=3\"/>").encode(), "small_cell"),
         ("figures", "nsdot.svg", SVG.format('<g xmlns:a\u00b7b="urn:n=3"/>').encode(), "small_cell"),
         ("figures", "cref.svg", SVG.format('<g filter="url(#C1700000000_0_abcdefabcd)"/>').encode(), "identifier_key"),
