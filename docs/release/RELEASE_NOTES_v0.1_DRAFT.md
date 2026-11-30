@@ -19,14 +19,22 @@
 
 ## Disclosure — v0.1.4 error-path leak
 
-In v0.1.4, some errors during analysis or extraction could include table
-values in a request sent to the user's configured model provider. This mainly
-affected on-device Research Agent users who ran into one of these errors,
-including through the headless CLI or web/desktop analysis. The synthetic
-audit also observed the behavior on the web/desktop Copilot path. Across the
-audit, **10 of 11 applicable error types** showed the behavior. The sources are
-the v0.1.4 release commit `aa660efab` and the pre-release synthetic error-path
-audit.
+In v0.1.4 (`aa660efab`) and at the current development tip, some errors in the
+on-device repair and Copilot job-status paths could put table text into requests
+sent to the user's configured model provider. Both paths remain affected
+pending the fix (`fixed in TODO(source: le_legacyfix train)`).
+
+The pre-release synthetic error-path audit measured the same counts at both
+revisions for the legacy repair and Copilot job-status paths.
+
+- On-device repair (L), with `engine=legacy` (default), showed the behavior in
+  **10 of 11 applicable error types**. The path is used by the
+  `easyicu-research-agent` CLI and in on-device web/desktop analysis.
+- Web/desktop Copilot job status (W) showed the behavior in **1 of 6 applicable
+  error types**.
+- External-policy repair (E) had **0 affected error types** in both revisions.
+- The `engine=pi` gateway control (P) had **0 affected error types** at the
+  development tip.
 
 The train21 fix covers only the `engine=pi` gateway and the headless pi
 launcher. On those paths, the model receives fixed error labels and schema
@@ -37,9 +45,6 @@ build's headless pi launcher. S3027 landed in train21 at `a87a94385`
 [Error-label implementation](../../src/easyicu/pi_engine/errors.py) ·
 [Provider-payload checks](../../tests/pi_engine/test_provider_payload_canary_review.py) ·
 `3a4942917`, `3f06b48ea`
-
-- `engine=legacy` (default) — TODO(source: le_legacyerr)
-- `easyicu-research-agent` — TODO(source: le_legacyerr)
 
 ## Egress gateway scope
 
