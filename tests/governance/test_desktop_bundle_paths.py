@@ -270,7 +270,7 @@ def test_workflow_retains_path_report_when_build_fails():
 
     workflow = yaml.safe_load((ROOT / ".github/workflows/desktop_windows_build.yml").read_text())
     triggers = workflow.get("on") or workflow.get(True)
-    assert set(triggers) == {"workflow_dispatch", "push"}
+    assert set(triggers) == {"workflow_dispatch", "push", "schedule"}
     steps = workflow["jobs"]["installer"]["steps"]
     diagnostics = next(step for step in steps if step.get("with", {}).get("name") == "EasyICU-windows-smoke-diagnostics")
     assert diagnostics["if"] == "always()"

@@ -14,6 +14,7 @@ use uuid::Uuid;
 mod windows;
 
 mod runtime_config;
+mod update;
 
 const DESKTOP_TOKEN_ENV: &str = "EASYICU_DESKTOP_SESSION_TOKEN";
 const DOCKER_CONFIG_ERROR_JS: &str = "if (typeof window.easyicuDesktopStatus === 'function') { window.easyicuDesktopStatus('error', 'Docker 运行配置无效或不可读取，请检查 EasyICU 的 runtime/docker-runner.conf 后重新启动。'); }";
@@ -118,9 +119,11 @@ fn log_sidecar_events(
     });
 }
 
-fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-    let port = available_loopback_port()?;
-    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+fn spawn_backend(
+    app: &tauri::AppHandle,
+    port: u16,
+    token: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let app_data = windows::data_root()?;
     #[cfg(not(windows))]
@@ -178,8 +181,23 @@ fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let command = command.env("PYTHONDONTWRITEBYTECODE", "1");
     let (receiver, child) = command.spawn()?;
-    app.manage(BackendProcess(Mutex::new(Some(child))));
+    let process = app.state::<BackendProcess>();
+    *process.0.lock().map_err(|_| "backend process lock poisoned")? = Some(child);
     log_sidecar_events(receiver, log_dir.join("desktop-backend.log"));
+
+    Ok(())
+}
+
+fn start_backend(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let port = available_loopback_port()?;
+    let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
+    update::grant_access(app, port)?;
+    app.manage(BackendProcess(Mutex::new(None)));
+    spawn_backend(app.handle(), port, &token)?;
+    if app.try_state::<DockerConfigError>().is_some() {
+        return Ok(());
+    }
+    app.manage(update::BackendAddress { port, token: token.clone() });
 
     let window = app
         .get_webview_window("main")
@@ -231,6 +249,9 @@ pub fn run() {
     windows::configure_webview_data().expect("cannot create the Windows WebView data directory");
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
+        .invoke_handler(tauri::generate_handler![update::install_update])
         .on_page_load(|webview, payload| {
             if payload.event() == tauri::webview::PageLoadEvent::Finished
                 && webview.try_state::<DockerConfigError>().is_some()

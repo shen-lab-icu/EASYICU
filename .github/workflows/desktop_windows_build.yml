@@ -1,23 +1,24 @@
 name: Desktop installers (opt-in)
 
 on:
+  schedule:
+    - cron: '17 19 * * *'
   workflow_dispatch:
     inputs:
       model_cassette:
-        description: Optional reviewed public-demo cassette for the dev9 acceptance job
+        description: Optional reviewed public-demo cassette for Windows acceptance
         type: string
         default: ""
   push:
-    branches: [codex/dev9-expansion-20260917]
     tags: ['v*']
 
 permissions:
   contents: read
 
-# A newer dev9 push supersedes an unfinished branch build; tag builds always finish.
+  # Branch dispatches can supersede each other. Each tag run gets its own group.
 concurrency:
-  group: desktop-installers-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref_type == 'branch' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   installer:
@@ -42,22 +43,40 @@ jobs:
         with:
           python-version: '3.11'
           architecture: x64
+          cache: pip
+          cache-dependency-path: desktop/requirements-windows-x64-py311.lock
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.19.0'
           architecture: x64
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Locate the Cargo cache target
+        id: cargo-target
+        shell: bash
+        run: |
+          echo "path=$(node -p 'require("node:path").relative("desktop/src-tauri", process.env.CARGO_TARGET_DIR)')" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> ${{ steps.cargo-target.outputs.path }}
+          cache-workspace-crates: false
+          cache-bin: false
       - name: Select Windows Rust target
         run: |
           rustup default stable-x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Enable updater artifacts when a signing key is configured
+        if: env.HAS_UPDATER_SIGNING_KEY == 'true'
+        env:
+          HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: '"EASYICU_TAURI_UPDATER=true" >> $env:GITHUB_ENV'
       - name: Build installer and receipt
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: |
           python desktop/scripts/build_windows.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Windows Authenticode signing hook (disabled until a certificate is available)
-        if: ${{ false }}
-        run: |
-          throw 'Signing is not configured; implement signing and refresh the installer digest before enabling this hook.'
       - name: Prove frozen durable startup, check readiness, stop and uninstall
         run: |
           $installers = @(Get-ChildItem "$env:CARGO_TARGET_DIR\x86_64-pc-windows-msvc\release\bundle\nsis\*.exe")
@@ -70,6 +89,7 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+            ${{ env.CARGO_TARGET_DIR }}/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig
             ${{ env.EASYICU_DESKTOP_BUILD_DIR }}/build-inputs.json
       - name: Retain synthetic smoke diagnostics
         if: always()
@@ -100,20 +120,37 @@ jobs:
         with:
           python-version: '3.11'
           architecture: arm64
+          cache: pip
+          cache-dependency-path: desktop/requirements-macos-arm64-py311.lock
       # The official Node build links only macOS system libraries, so the app can bundle it.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22.19.0'
           architecture: arm64
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - name: Locate the Cargo cache target
+        id: cargo-target
+        shell: bash
+        run: |
+          echo "path=$(node -p 'require("node:path").relative("desktop/src-tauri", process.env.CARGO_TARGET_DIR)')" >> "$GITHUB_OUTPUT"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: desktop/src-tauri -> ${{ steps.cargo-target.outputs.path }}
+          cache-workspace-crates: false
+          cache-bin: false
       - name: Select macOS Rust target
         run: rustup default stable-aarch64-apple-darwin
+      - name: Enable updater artifacts when a signing key is configured
+        if: env.HAS_UPDATER_SIGNING_KEY == 'true'
+        env:
+          HAS_UPDATER_SIGNING_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: echo "EASYICU_TAURI_UPDATER=true" >> "$GITHUB_ENV"
       - name: Build app, DMG and receipt
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: python desktop/scripts/build_macos.py
-      - name: Apple Developer ID signing and notarization hook (disabled until credentials are available)
-        if: ${{ false }}
-        run: |
-          echo 'Signing is not configured; sign, notarize and refresh the DMG digest before enabling this hook.'
-          exit 1
       - name: Prove frozen durable startup and readiness from the installed DMG
         run: |
           shopt -s nullglob
@@ -129,6 +166,8 @@ jobs:
           if-no-files-found: error
           path: |
             ${{ env.CARGO_TARGET_DIR }}/release/bundle/dmg/*.dmg
+            ${{ env.CARGO_TARGET_DIR }}/release/bundle/macos/*.app.tar.gz
+            ${{ env.CARGO_TARGET_DIR }}/release/bundle/macos/*.app.tar.gz.sig
             ${{ env.EASYICU_DESKTOP_BUILD_DIR }}/build-inputs.json
       - name: Retain synthetic smoke diagnostics
         if: always()
@@ -143,7 +182,6 @@ jobs:
 
   acceptance:
     needs: installer
-    if: github.ref == 'refs/heads/codex/dev9-expansion-20260917'
     permissions:
       contents: read
       actions: read
@@ -194,7 +232,27 @@ jobs:
           $dmg = python -I desktop/scripts/verify_desktop_artifact.py macos "$env:RUNNER_TEMP\macos-dmg" --source-commit "$env:GITHUB_SHA" --release-dir "$releaseDir"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           # A 0.x version is a preview: GitHub labels it Pre-release, never Latest.
+          $updaterAssets = @()
+          $winSig = @(Get-ChildItem "$env:RUNNER_TEMP/windows-installer" -Recurse -Filter "*.exe.sig")
+          $macTar = @(Get-ChildItem "$env:RUNNER_TEMP/macos-dmg" -Recurse -Filter "*.app.tar.gz")
+          $macSig = @(Get-ChildItem "$env:RUNNER_TEMP/macos-dmg" -Recurse -Filter "*.app.tar.gz.sig")
+          if ($winSig.Count -or $macTar.Count -or $macSig.Count) {
+            if ($winSig.Count -ne 1 -or $macTar.Count -ne 1 -or $macSig.Count -ne 1 -or
+                $macSig[0].FullName -ne "$($macTar[0].FullName).sig") {
+              throw "Expected matching updater artifacts from both platform builds"
+            }
+            $macArchive = Join-Path $releaseDir "$([IO.Path]::GetFileNameWithoutExtension($dmg)).app.tar.gz"
+            Copy-Item $winSig[0].FullName "$installer.sig"
+            Copy-Item $macTar[0].FullName $macArchive
+            Copy-Item $macSig[0].FullName "$macArchive.sig"
+            python desktop/scripts/make_update_manifest.py $releaseDir --tag $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python desktop/scripts/verify_desktop_artifact.py updates $releaseDir --tag $env:RELEASE_TAG
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $updaterAssets = @("$installer.sig", $macArchive, "$macArchive.sig", "$releaseDir/latest.json")
+          }
+
           $stage = @()
           if ($env:RELEASE_TAG -like 'v0.*') { $stage = @('--prerelease') }
-          gh release create "$env:RELEASE_TAG" "$installer" "$dmg" "$releaseDir\SHA256SUMS.txt" --draft @stage --verify-tag --generate-notes
+          gh release create "$env:RELEASE_TAG" "$installer" "$dmg" "$releaseDir\SHA256SUMS.txt" @updaterAssets --draft @stage --verify-tag --generate-notes
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -91,7 +91,10 @@ def _build_backend(python: Path) -> Path:
 
 def _build_tauri() -> Path:
     _run(["npm", "ci"], cwd=DESKTOP_ROOT)
-    _run(["npm", "run", "tauri", "--", "build", "--bundles", "app", "--", "--locked"], cwd=DESKTOP_ROOT)
+    config = []
+    if os.environ.get("EASYICU_TAURI_UPDATER") == "true":
+        config = ["--config", '{"bundle":{"createUpdaterArtifacts":true}}']
+    _run(["npm", "run", "tauri", "--", "build", "--bundles", "app", *config, "--", "--locked"], cwd=DESKTOP_ROOT)
     target_root = Path(
         os.environ.get("CARGO_TARGET_DIR") or DESKTOP_ROOT / "src-tauri" / "target"
     ).expanduser().resolve()

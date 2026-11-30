@@ -337,7 +337,9 @@ def test_windows_packaging_and_smoke_workflow_are_per_user():
     workflow = yaml.safe_load((ROOT / ".github/workflows/desktop_windows_build.yml").read_text())
     # PyYAML's YAML 1.1 resolver reads GitHub's 'on' as boolean True.
     triggers = workflow.get("on") or workflow.get(True)
-    assert triggers["push"] == {"branches": ["codex/dev9-expansion-20260917"], "tags": ["v*"]}
+    # Builds use release tags and the nightly timer instead of dev9 branch pushes.
+    assert triggers["push"] == {"tags": ["v*"]}
+    assert triggers["schedule"] == [{"cron": "17 19 * * *"}]
     assert "workflow_dispatch" in triggers
     job = workflow["jobs"]["installer"]
     assert job["runs-on"] == "windows-latest"
