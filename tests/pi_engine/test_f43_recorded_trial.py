@@ -308,6 +308,37 @@ def test_fixed_horizon_status_agrees_with_admission_clock(synthetic_trial, clock
     assert (ctx.workspace / "results/specs/trial.json").exists() is accepted
 
 
+@pytest.mark.parametrize("clock, accepted", [("death_time", True), ("mort_28d", False)])
+def test_freeze_clone_censor_binds_hourly_clock_by_role(synthetic_trial, clock, accepted):
+    ctx, _ = synthetic_trial
+    spec = protocol()
+    spec["exposure"] = ONSET
+    spec["covariates"] = [OTHER_ONSET, AGE, {"key": "los_icu"}]
+    spec["method"] = {
+        "tool": "pe_methods_tte",
+        "arguments": {
+            "table_path": "tables/trial.parquet",
+            "model": {
+                "strategy": "clone_censor",
+                "stay_id": "stay_id",
+                "onset_hours": "vaso_ind_onset_time",
+                "death_hours": clock,
+                "icu_exit_hours": "los_icu",
+                "endpoint_observed": "mort_28d",
+                "covariates": ["age"],
+                "time_zero_hours": 6,
+                "grace_period_hours": 24,
+                "horizon_hours": 672,
+                "onset_window_hours": [0, 30],
+            },
+        },
+    }
+    assert build(ctx)["guard"] == "passed"
+    frozen = freeze(ctx, spec)
+    assert (frozen["status"] == "ok") is accepted
+    assert (ctx.workspace / "results/specs/trial.json").exists() is accepted
+
+
 @pytest.mark.parametrize(
     "clock",
     ["2020-01-01", 1600000000, {"dtype": "float64", "unscoped_value": 48}],

@@ -441,6 +441,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         model = spec.method.arguments["model"]
         columns = {column.key for column in table.concepts}
         bound = _endpoint(model) == spec.outcome.key
+        if spec.target_trial is not None and model.get("strategy") == "clone_censor":
+            bound = model["death_hours"] == "death_time"
         if (variables := _describe_variables(spec.method.tool, model)) is not None:
             described = {variable["column"] for variable in variables}
             bound = spec.outcome.key in described <= columns
