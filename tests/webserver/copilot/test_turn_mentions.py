@@ -290,10 +290,15 @@ def test_a_file_mention_uses_project_material_bytes_and_keeps_contents_turn_loca
     assert item["object"]["scientific_evidence"] is False
     send(service, sid, mentions=[item["reference"]])
     prompt = next(params for method, params, _ in service.gateway.calls if method == "session.prompt")
-    assert prompt["mentioned_objects"][0]["content"]["text"] == "Synthetic study note."
+    mentioned = prompt["mentioned_objects"][0]
+    assert mentioned["reference"] == item["reference"]
+    assert mentioned["content"]["text"] == "Synthetic study note."
     assert "Synthetic study note." not in json.dumps(REAL_GET_CONTEXT(study_id))
     replay = service.replay_store.snapshot(session_id=sid, project_id="synthetic-project")
     assert replay["turns"][0]["mentioned_objects"] == [item]
+    send(service, sid)
+    last_prompt = [params for method, params, _ in service.gateway.calls if method == "session.prompt"][-1]
+    assert "mentioned_objects" not in last_prompt
 
 
 def test_material_changes_refuse_an_old_reference_on_send_and_regeneration(host):

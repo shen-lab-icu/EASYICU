@@ -178,7 +178,8 @@ def test_queue_disk_failure_does_not_prevent_stopping_active_message(held, monke
     assert len(gateway.prompts) == 1
 
 
-def test_queue_cannot_defer_registered_source_confirmation(held):
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
+def test_queue_cannot_defer_registered_source_confirmation(research_engine, held):
     service, _, session_id, _ = held
     with pytest.raises(PiCopilotError) as error:
         enqueue(service, session_id, "Use the local prepared data")

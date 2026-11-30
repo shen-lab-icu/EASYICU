@@ -1444,13 +1444,10 @@ def test_explicit_prepared_source_reference_preserves_agent_default_scope(
         project_id="project-prepared-source-choice",
     )["session"]
     authorization = session["data_source_authorization"]
-    if research_engine == "legacy":
-        assert authorization["status"] == "confirmed"
-        assert authorization["confirmation_mode"] == "reuse_project_source"
-    else:
-        assert authorization["status"] == "pending"
-        assert authorization["reason"] == "project_source_confirmation_required"
-        assert authorization["confirmation_mode"] is None
+    assert authorization["status"] == "confirmed"
+    assert authorization["confirmation_mode"] == "reuse_project_source"
+    assert authorization.get("reason") is None
+    assert authorization["extraction_scope"] == "reuse_prepared_full"
     assert session["binding"]["study_revision"] == study_state["revision"]
 
 
@@ -1500,14 +1497,15 @@ def test_prepared_project_source_is_available_in_the_same_provider_turn(
     assert job is not None and job.status == "done"
     turn_context = gateway.tool_contexts[-1]
     authorization = turn_context.session.data_source_authorization
-    if research_engine == "legacy":
-        assert authorization.status == "confirmed"
-        assert authorization.confirmation_mode == "reuse_project_source"
-    else:
-        assert authorization.status == "pending"
-        assert authorization.reason == "project_source_confirmation_required"
-        assert authorization.confirmation_mode is None
-        assert turn_context.pi_engine_receipt.run.source == {}
+    assert authorization.status == "confirmed"
+    assert authorization.reason is None
+    assert authorization.confirmation_mode == "reuse_project_source"
+    if research_engine == "pi":
+        assert turn_context.pi_engine_receipt.run.source == {
+            "path": source_path,
+            "database": study_state["data_source"]["database"],
+            "format": study_state["data_source"].get("format") or "auto",
+        }
 
 
 def test_database_mention_in_question_does_not_confirm_a_source(

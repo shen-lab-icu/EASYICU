@@ -3244,11 +3244,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if record.session_id in self._busy_sessions:
                     # Admission records text only, before any source mutation or
                     # inference. A queued approval cannot acquire future scope.
-                    if not engine_pi and (
-                        prepared_input.registered_source is not None
-                        or explicitly_confirms_easyicu_registered_source(provider_text)
-                        or is_analyse_both_reply(provider_text)
-                        or infer_explicit_turn_actions(provider_text)
+                    if explicitly_confirms_easyicu_registered_source(provider_text) or (
+                        not engine_pi
+                        and (
+                            prepared_input.registered_source is not None
+                            or is_analyse_both_reply(provider_text)
+                            or infer_explicit_turn_actions(provider_text)
+                        )
                     ):
                         raise PiCopilotError(
                             "pi_followup_action_requires_idle",
@@ -3299,25 +3301,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 record,
                 source=prepared_input.registered_source,
             )
-        # A prepared source that is already bound to this project can be
-        # confirmed before the provider turn.  This lets one explicit user
-        # choice both unlock the data gate and advance to the requested data
-        # action, instead of forcing a second identical confirmation click.
-        # The helper still requires an exact validated registry-path match.
-        prior_authorization = record.data_source_authorization.model_dump(mode="json")
-        if not engine_pi and not resolve_question_source:
-            self._confirm_registered_source_selected_in_turn(
-                record, user_message=provider_text
-            )
-        self._end_selection_superseded_in_turn(
-            record,
-            source_before=source_before_turn,
-        )
-        if (
-            record.data_source_authorization.model_dump(mode="json")
-            != prior_authorization
-        ):
-            self._save_record(record)
         allowed_actions = () if engine_pi else allowed_actions
         requested_actions = frozenset(
             str(item).strip() for item in allowed_actions if str(item).strip()
@@ -3744,9 +3727,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     "message": provider_text,
                     "message_origin": message_origin or "unknown",
                 }
-                if loaded_skills and not engine_pi:
+                if loaded_skills:
                     params["attached_skill_context"] = loaded_skills
-                if turn_mentions and not engine_pi:
+                if turn_mentions:
                     params["mentioned_objects"] = mention_context
                 if idea_source and not engine_pi:
                     params["idea_source"] = dict(idea_source)
@@ -3848,7 +3831,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 refreshed.pi_session_file = (
                     str(state.get("session_file") or "") or refreshed.pi_session_file
                 )
-                if not engine_pi and not resolve_question_source:
+                if not resolve_question_source:
                     self._confirm_registered_source_selected_in_turn(
                         refreshed, user_message=provider_text
                     )
@@ -4013,6 +3996,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 propose as propose_multi_database,
             )
 
+            # Confirm an already bound export after turn validation and before
+            # taking the tool-authority snapshot used by the provider turn.
+            if not resolve_question_source:
+                self._confirm_registered_source_selected_in_turn(
+                    record, user_message=provider_text
+                )
+            self._end_selection_superseded_in_turn(
+                record,
+                source_before=source_before_turn,
+            )
             tool_context = ToolExecutionContext(
                 quick_answer_submit=lambda context, reading: self._submit_quick_answer(
                     context,

@@ -124,7 +124,8 @@ def test_an_explicit_choice_of_the_registered_export_still_confirms_it(
     tmp_path: Path, study_state: dict[str, Any], registry: None,
 ) -> None:
     study_state["data_source"] = {}
-    service = _service(tmp_path, BindingGateway(study_state, REGISTERED))
+    gateway = BindingGateway(study_state, REGISTERED)
+    service = _service(tmp_path, gateway)
     session_id = _selecting(service)
 
     authorization = _turn(
@@ -133,6 +134,46 @@ def test_an_explicit_choice_of_the_registered_export_still_confirms_it(
 
     assert authorization["status"] == "confirmed"
     assert authorization["confirmation_mode"] == "reuse_project_source"
+    assert gateway.authorization_during_turn == ["selection_in_progress"]
+
+
+@pytest.mark.parametrize("bound", ["/private/unvalidated", REGISTERED + "-other", None])
+def test_explicit_choice_requires_an_exact_validated_export(
+    tmp_path: Path, study_state: dict[str, Any], registry: None, bound: str | None,
+) -> None:
+    study_state["data_source"] = {}
+    gateway = BindingGateway(study_state, bound)
+    service = _service(tmp_path, gateway)
+    session_id = _selecting(service)
+
+    authorization = _turn(
+        service, session_id, "确认使用 EasyICU 中已准备好的 eICU v2.0 数据导出",
+    )
+
+    assert authorization["status"] == "selection_in_progress"
+    assert authorization["confirmed_at"] is None
+    assert gateway.authorization_during_turn == ["selection_in_progress"]
+
+
+def test_rejected_turn_cannot_confirm_a_bound_export(
+    tmp_path: Path, study_state: dict[str, Any], registry: None,
+) -> None:
+    study_state["data_source"] = {"database": "eicu", "label": "eICU v2.0", "path": REGISTERED}
+    gateway = BindingGateway(study_state, None)
+    service = _service(tmp_path, gateway)
+    session_id = _selecting(service)
+
+    with pytest.raises(PiCopilotError) as error:
+        service.send_message(
+            session_id,
+            project_id=PROJECT,
+            message="确认使用 EasyICU 中已准备好的 eICU v2.0 数据导出",
+            attached_skills=[{"source": "user", "id": "invalid", "digest": ""}],
+        )
+
+    assert error.value.code == "skill_attachment_invalid"
+    assert service._get_record(session_id).data_source_authorization.status == "selection_in_progress"
+    assert gateway.authorization_during_turn == []
 
 
 @pytest.mark.parametrize(
