@@ -67,8 +67,8 @@ function countFindings(text: string): number {
 	return count;
 }
 
-function updateReviewReceipt(mutator: (data: Record<string, unknown>) => void): void {
-	const receiptPath = process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : "");
+function updateReviewReceipt(mutator: (data: Record<string, unknown>) => void, boundPath = ""): void {
+	const receiptPath = boundPath || process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : "");
 	if (!receiptPath) return;
 	fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
 	let data: Record<string, unknown> = {};
@@ -504,8 +504,16 @@ async function runSingleAgent(
 	};
 
 	try {
-		if (agent.systemPrompt.trim()) {
-			const tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
+		let writerPrompt = agent.systemPrompt;
+		const lookup = (globalThis as any).__easyicuRunReceiptPath; const receiptPath = lookup ? lookup(dispatchDefaults.sessionId) : (process.env.EASYICU_RUN_RECEIPT_PATH || (process.env.EASYICU_WORKSPACE ? path.join(process.env.EASYICU_WORKSPACE, "receipts", "run_receipt.json") : ""));
+		if (agentName === "writer" && receiptPath && fs.existsSync(receiptPath)) { updateReviewReceipt((data) => {
+				const skills = data.publication_skills as any; if (skills?.guidance && typeof skills.guidance === "object") {
+					for (const [id, text] of Object.entries(skills.guidance)) if (typeof text === "string") writerPrompt += `\n\n[Publication skill: ${id}]\n${text.slice(0, 6000)}`;
+					skills.applied_skill_ids = Object.keys(skills.guidance); }
+			}, receiptPath);
+		}
+		if (writerPrompt.trim()) {
+			const tmp = await writePromptToTempFile(agent.name, writerPrompt);
 			tmpPromptDir = tmp.dir;
 			tmpPromptPath = tmp.filePath;
 			args.push("--append-system-prompt", tmpPromptPath);

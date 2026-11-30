@@ -130,6 +130,8 @@ class RunReceipt:
             saved = None
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
             self._receipt["confirmations"] = saved["confirmations"]
+        if isinstance(saved, dict) and "publication_skills" in saved:
+            self._receipt["publication_skills"] = saved["publication_skills"]
         self._receipt["deliverables"] = list(self._deliverables.values())
         self._receipt["validator_findings"] = [
             item for rows in self._findings.values() for item in rows

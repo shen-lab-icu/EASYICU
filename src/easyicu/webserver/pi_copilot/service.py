@@ -28,6 +28,7 @@ from easyicu.pi_engine import (
     registry as pi_engine_registry,
 )
 from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.publication_skills import bind_publication_skills
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
@@ -1787,12 +1788,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             workspace.create_run(record.session_id, run_id, source, config),
             pi_engine_registry.all_tools(config),
         )
-        return RunReceipt(
+        receipt = RunReceipt(
             run,
             model,
             {s.name for s in specs},
             {s.name for s in specs if s.group in {"validators", "numeric_audit"}},
         )
+        bind_publication_skills(receipt, settings.load_settings())
+        return receipt
 
     def create_session(
         self,
