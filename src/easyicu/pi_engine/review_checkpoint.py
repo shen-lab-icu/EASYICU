@@ -7,14 +7,17 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from math import lcm
+from pathlib import Path
 from time import time
 from uuid import uuid4
 
+from easyicu import export_publication as publication
+from easyicu.concept import definition_identity as definitions
 from easyicu.research_agent.authority.filesystem import (
     AnchoredDirectory,
     AuthorityFilesystemError,
 )
-from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
 
 from .contracts import ToolResult
 from .guard import _reject_constant, _unique_pairs, guard_output
@@ -33,6 +36,23 @@ _INVALID = (
     AttributeError,
     RecursionError,
 )
+
+
+class PlanLockIntegrityError(ValueError):
+    """The live frozen spec lacks matching private authority."""
+
+
+def plan_authority_available(ctx):
+    try:
+        private, workspace = ctx.private_dir.resolve(), ctx.workspace.resolve()
+        with AnchoredDirectory.open(ctx.private_dir):
+            return (
+                private == ctx.private_dir.absolute()
+                and not private.is_relative_to(workspace)
+                and not workspace.is_relative_to(private)
+            )
+    except _INVALID + (RuntimeError,):
+        return False
 
 
 def load(folder):
@@ -59,12 +79,42 @@ def load(folder):
     return state
 
 
+def _source_digest(path):
+    from .tools_data import _input_members
+    from .tools_results import _open_artifact
+    from .validators import _read
+
+    if not path:
+        return None
+    root = Path(path)
+    files = {}
+    for name, _, _ in _input_members(root):
+        with _open_artifact(root, name) as handle:
+            files[name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    manifests = {publication.NATIVE_MANIFEST, publication.LEGACY_MANIFEST}
+    manifests.update(publication.SOURCE_PREPARATION_MANIFESTS)
+    members = {key: files[key] for key in files.keys() - manifests}
+    for name in files.keys() & manifests:
+        raw = _read(root, name)
+        declaration = json.loads(raw, object_pairs_hook=_unique_pairs)
+        records = publication.manifest_member_records(declaration)
+        expected = {key: rec[0] if rec else None for key, rec in records.items()}
+        if sidecar := declaration.get("column_metadata"):
+            if files[sidecar["file"]] != sidecar["sha256"]:
+                raise ValueError
+            expected.setdefault(sidecar["file"], sidecar["sha256"])
+        if not records or files[name] != sha256_bytes(raw) or expected != members:
+            raise ValueError
+    return canonical_sha256(files)
+
+
 def _scope(ctx):
     config = ctx.config.model_dump_json()
     paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
-    return canonical_sha256(
-        [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
-    )
+    scope = [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
+    code = definitions._code_digest(definitions._package_root())
+    dictionary = definitions._packaged_dictionary_fingerprint.__wrapped__()
+    return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
 
 
 def offer(ctx, kind, tool, args, binding, display, files=None):
@@ -93,11 +143,21 @@ def _result(code):
     )
 
 
-def transact(ctx, tool=None, args=None, *, decision=None):
-    from .receipts import dispatch_unpaused as dispatch
-    from .tools_results import _open_artifact, _workspace_lock
+def _artifact_digest(workspace, path):
+    from .tools_results import _open_artifact
 
-    if ctx.review_mode == "off":
+    with _open_artifact(workspace, path) as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def transact(ctx, tool=None, args=None, *, decision=None):
+    from .discovery_safeguards import assert_plan_lock_byte_identity
+    from .receipts import dispatch_unpaused as dispatch
+    from .tools_results import _workspace_lock
+
+    if ctx.review_mode == "off" or (
+        tool == "pe_spec_freeze" and not plan_authority_available(ctx)
+    ):
         return dispatch(tool, args, ctx)
     try:
         ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
@@ -112,13 +172,15 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 action = decision["action"]
                 if (
                     not item
-                    or item["context"] != _scope(ctx)
                     or decision["digest"] != canonical_sha256(item)
                 ):
                     raise ValueError
-                if action != "cancel" and item["expires"] <= time():
-                    raise ValueError
                 tool, args, _ = item["call"]
+                if action != "cancel":
+                    retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
+                    assert_plan_lock_byte_identity(ctx, retry=retry)
+                    if item["expires"] <= time() or item["context"] != _scope(ctx):
+                        raise ValueError
                 if action == "edit" and len(decision) == 3:
                     edits = decision["changes"]
                     if item["kind"] == "cohort" and edits.keys() != {"population"}:
@@ -132,6 +194,19 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 return dict(
                     _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
                 )
+            if tool == "pe_export_package" and action != "cancel":
+                try:
+                    files = state["cohort"]["files"]
+                    if not files or files != {
+                        path: _artifact_digest(ctx.workspace, path) for path in files
+                    }:
+                        raise ValueError
+                except _INVALID:
+                    state.update(pending=None, export=None)
+                    directory.replace_bytes(
+                        STATE, json.dumps(state, allow_nan=False).encode()
+                    )
+                    raise
             approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:
@@ -150,12 +225,10 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                     result = dict(_result(REFUSED).model_dump(), guard="blocked")
             elif approved or action == "cancel":
                 if approved and result["status"] == "ok":
-                    if item["kind"] == "export":
-                        for path in result["files"]:
-                            with _open_artifact(ctx.workspace, path) as handle:
-                                item["files"][path] = hashlib.file_digest(
-                                    handle, "sha256"
-                                ).hexdigest()
+                    item["files"].update(
+                        (path, _artifact_digest(ctx.workspace, path))
+                        for path in result["files"]
+                    )
                     state[item["kind"]] = item
                 state["pending"] = None
             if item or state["pending"]:
@@ -168,11 +241,13 @@ def transact(ctx, tool=None, args=None, *, decision=None):
 
 
 def save_provider_context(folder, messages, call_id):
-    body = dict(messages=messages, tool_call_id=call_id)
-    digest = canonical_sha256(body)
-    payload = json.dumps(dict(body, digest=digest), ensure_ascii=False).encode()
     with suppress(*_INVALID):
-        if messages and len(payload) <= 262144:
+        if not (isinstance(messages, list) and messages and isinstance(call_id, str) and call_id.strip()):
+            return None
+        body = dict(messages=messages, tool_call_id=call_id)
+        digest = canonical_sha256(body)
+        payload = json.dumps(dict(body, digest=digest), ensure_ascii=False).encode()
+        if len(payload) <= 262144:
             with AnchoredDirectory.open(folder) as directory:
                 directory.replace_bytes(PROVIDER_CONTEXT, payload)
             return digest

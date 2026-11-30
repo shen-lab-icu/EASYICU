@@ -1759,6 +1759,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 or not review.valid_provider_context(folder, digest)
             ):
                 return refused
+            try:
+                writer.read_paused()
+            except ValueError:
+                return refused
             context.assert_authority_fresh()
             if decision is None or decision == {"action": "reopen"}:
                 return card
@@ -1768,9 +1772,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 cancelled = decision["action"] == "cancel"
                 if cancelled:
                     context.invalidate_authority("review_cancelled")
-                else:
-                    writer.record_tool(card["tool"], result)
                 writer.finish("cancelled" if cancelled else "running")
+                if not cancelled:
+                    writer.record_tool(card["tool"], result)
                 self._engine_reviews.pop(run_id)
                 release(review.CANCELLED if cancelled else result)
             return {"error_code": result.get("error_code")}
@@ -1853,6 +1857,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             model,
             {s.name for s in specs},
             {s.name for s in specs if s.group in {"validators", "numeric_audit"}},
+            reopen=reopen,
         )
         bind_publication_skills(receipt, settings.load_settings())
         return receipt
@@ -3828,30 +3833,39 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         def park_review(tool, call_id, live, release):
                             folder = engine_receipt.run.private_dir
                             card = review.pending(folder, after=review.time()) or {}
+                            if card.get("tool") != tool or "digest" not in card:
+                                return False
+
+                            def refuse():
+                                with self._lock:
+                                    if job.id not in self._engine_reviews:
+                                        review.transact(engine_receipt.run, decision={"action": "cancel", "digest": card["digest"]})
+                                return False
+
                             try:
                                 state = conversation_gateway.request(
                                     "session.state", {"session_id": record.session_id}, timeout=5,
                                 )
                                 messages = project_transcript(state.get("transcript"))
                                 _check_projection_privacy(messages)
-                            except PiCopilotError:
-                                return False
+                            except (OSError, PiCopilotError):
+                                return refuse()
                             with self._lock:
-                                if (
-                                    job.id in self._engine_reviews or card.get("tool") != tool
-                                    or job.cancel_requested
-                                ):
-                                    return False
+                                if job.id in self._engine_reviews or job.cancel_requested:
+                                    return refuse()
                                 digest = review.save_provider_context(
                                     folder, messages, call_id
                                 )
                                 if not digest:
-                                    return False
+                                    return refuse()
+                                try:
+                                    engine_receipt.finish("paused")
+                                except review._INVALID:
+                                    return refuse()
                                 self._engine_reviews[job.id] = (
                                     engine_receipt, active_tool_context, digest,
                                     lambda: live() and not job.cancel_requested, release,
                                 )
-                                engine_receipt.finish("paused")
                                 return True
 
                         active_tool_context.review_gate = park_review

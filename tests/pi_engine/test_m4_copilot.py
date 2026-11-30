@@ -343,19 +343,28 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
         assert not receipt.exists()
 
 
-@pytest.mark.parametrize("action", ["confirm", "edit", "cancel", "expired", "tampered"])
+@pytest.mark.parametrize("action", [
+    "confirm", "edit", "cancel", "expired", "tampered", "park_failure",
+    "receipt_tampered", "journal_added",
+])
 def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, action):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.pi_engine import review_checkpoint as review
+    from easyicu.pi_engine.receipts import RECEIPT_FILE, _ANALYSIS_FILE
     from easyicu.official_demo_sources import SOURCES
     from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
     from easyicu.webserver.routes import pi_copilot
     from tests.support.native_demo_export import _native_demo
     service, project = offline_sidecar, "synthetic-review-route"
-    demo, _ = _native_demo(tmp_path / "demo")
+    demo, manifest = _native_demo(tmp_path / "demo")
     (demo / "patient.csv").write_text("patientunitstayid,uniquepid,age\n1,1,40\n2,2,60\n")
+    raw = demo / "patient.csv"
+    manifest["exported_files"] = [{"file": raw.name, "sha256": sha256_file(raw), "bytes": raw.stat().st_size}]
+    (demo / "_manifest.json").write_text(json.dumps(manifest))
+    if action == "park_failure":
+        monkeypatch.setattr(review, "save_provider_context", lambda *_: None)
     source = next(item for item in SOURCES if item.database == "eicu_demo")
     monkeypatch.setattr("easyicu.pi_engine.tools_data.verified_public_demo_raw", lambda path: source if path == demo else None)
     service.project_store.bind(project, study_contexts.upsert_context({
@@ -388,6 +397,10 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         ))
         work, receipt = service.engine_run_resource(job_id)
         spec_path = work / "results/specs" / f"{spec['idea_id']}.json"
+        if action == "park_failure":
+            assert not spec_path.exists() and receipt["status"] != "paused"
+            assert review.pending(work.parent / ".private" / work.name) is None
+            return
         assert job.status == "running", job.error
         assert receipt["status"] == "paused"
         assert not spec_path.exists()
@@ -415,9 +428,19 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
             context.pop("digest")
             context["messages"].clear()
             saved.write_text(json.dumps(dict(context, digest=canonical_sha256(context))))
-        if action in {"expired", "tampered"}:
+        if action == "receipt_tampered":
+            (work / RECEIPT_FILE).write_text(
+                json.dumps(receipt | {"model": {"id": "changed-synthetic"}})
+            )
+        if action == "journal_added":
+            assert not (work / _ANALYSIS_FILE).exists()
+            (work / _ANALYSIS_FILE).write_text('{"tables": {}, "analyses": []}')
+        if action in {"expired", "tampered", "receipt_tampered", "journal_added"}:
+            paths = (work / RECEIPT_FILE, work / _ANALYSIS_FILE, folder / review.STATE, saved)
+            before = {path: path.read_bytes() for path in paths if path.exists()}
             assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
             assert client.post(url, json=decision, headers=headers).json() == refused
+            assert {path: path.read_bytes() for path in paths if path.exists()} == before
             assert job.status == "running" and not spec_path.exists()
             job.request_cancel()
             _wait_for(lambda: job.status != "running")

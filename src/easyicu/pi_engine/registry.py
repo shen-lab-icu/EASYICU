@@ -7,7 +7,7 @@ import logging
 import re
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
-from contextvars import ContextVar, copy_context
+from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from importlib import import_module
@@ -397,34 +397,18 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
                      and ("idea_id" in args or "spec_hash" in args or tests_outcome))
     tracks_build = name == "pe_data_build_table" and "data" not in ctx.config.disabled_tool_groups
     if ctx.config.engine == "pi" and "safeguards" not in ctx.config.disabled_tool_groups and (tracks_build or tracks_method):
-        observer = import_module(f"{__package__}.discovery_safeguards").observe
-        invoked = False
-
-        def run(*args, **kwargs):
-            nonlocal invoked
-            invoked = True
-            return _dispatch(*args, **kwargs)
-
+        safeguards = import_module(f"{__package__}.discovery_safeguards")
         try:
-            return observer(name, args, ctx, run)
+            return safeguards.observe(name, args, ctx, _dispatch)
+        except safeguards.PlanLockIntegrityError as exc:
+            return {**_err("plan_lock_mismatch", str(exc)), "guard": "blocked"}
         except (OSError, ValueError, KeyError):
-            if not invoked:
-                fallback = copy_context()
-                fallback.run(_RUNNING_TOOL.set, True)
-                fallback.run(
-                    _dispatch,
-                    name,
-                    {
-                        key: value
-                        for (key, value) in args.items()
-                        if key not in {'idea_id', 'spec_hash'}
-                    },
-                    ctx,
-                )
             return {**_err("discovery_audit_failed", "Could not record the discovery audit."), "guard": "blocked"}
     return _dispatch(name, args, ctx)
 
 def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=None) -> dict[str, Any]:
+    from .review_checkpoint import PlanLockIntegrityError
+
     tool, is_err, advisory = "unknown_tool", True, False
     try:
         spec = next((s for s in all_tools(ctx.config) if s.name == name), None)
@@ -432,6 +416,10 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
             tool, advisory = spec.name, spec.group in {"validators", "numeric_audit"} or name == "pe_validators_discovery"
+            if spec.group == "methods":
+                from .discovery_safeguards import assert_plan_lock_byte_identity
+
+                assert_plan_lock_byte_identity(ctx)
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
                 pdf = _MANUSCRIPT_ONLY.get(name)
@@ -458,9 +446,13 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
                               {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
+    except PlanLockIntegrityError as exc:
+        return {**_err("plan_lock_mismatch", str(exc)), "guard": "blocked"}
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
+        if public.get("error_code") == "plan_lock_authority_unavailable":
+            return public | {"guard": "blocked"}
         grid = not is_err and res.data.get("cif", False)
         if project is not None:
             public = project(public)

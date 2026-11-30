@@ -1,3 +1,4 @@
+from importlib import import_module
 from types import ModuleType
 import sys
 
@@ -16,6 +17,8 @@ class Parameters(BaseModel):
 def engine(tmp_path, monkeypatch):
     from easyicu.pi_engine import guard, registry
 
+    # Load the real plan verifier before replacing the tool modules with stubs.
+    import_module("easyicu.pi_engine.discovery_safeguards")
     calls = []
     logs = []
 

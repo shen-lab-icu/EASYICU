@@ -1560,11 +1560,13 @@ def _empty_bibliography(root: Path) -> bool:
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     from . import review_checkpoint as review
+    from .discovery_safeguards import assert_plan_lock_byte_identity
     files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
     from .validators import _finding
     from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
 
     with _workspace_lock(ctx.workspace):
+        assert_plan_lock_byte_identity(ctx)
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
