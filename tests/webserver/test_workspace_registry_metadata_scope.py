@@ -23,7 +23,9 @@ def test_registry_registered_and_autodiscovered_typed_exports_do_not_open_tables
     assert accesses == []
     assert response.status_code == 200
     rows = {item['path']: item for item in response.json()['sources']}
+    candidates = {item['path']: item for item in response.json()['candidates']}
     assert rows[str(registered)]['ok'] is True
-    assert rows[str(discovered)]['ok'] is True
+    assert candidates[str(discovered)]['ok'] is True
     assert rows[str(registered)]['file_count'] == 2
-    assert rows[str(discovered)]['file_count'] == 2
+    assert candidates[str(discovered)]['file_count'] == 2
+    assert response.json()['crossdb_paths'] == [str(registered)]

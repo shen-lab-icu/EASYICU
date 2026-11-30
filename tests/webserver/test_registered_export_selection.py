@@ -3,12 +3,56 @@
 from __future__ import annotations
 
 import inspect
+import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
 from easyicu.webserver import cohort_review, extraction_filters, sources
 from easyicu.webserver import patient_drilldown
+from easyicu.webserver.app import app
+
+
+def test_default_discovery_requires_confirmation(tmp_path, monkeypatch):
+    config = tmp_path / "sources.json"
+    monkeypatch.setattr(sources, "_CONFIG_PATH", config)
+    monkeypatch.setattr(sources.state_paths, "user_home", lambda: tmp_path)
+    monkeypatch.setattr(sources.settings_store, "load_settings", lambda: {})
+    export = tmp_path / "easyicu_export" / "easyicu_export_miiv"
+    export.mkdir(parents=True)
+    tables = ["demographics", "vitals", "labs", "sofa2_score"]
+    files = [{"module": table, "file": f"{table}.csv", "rows": 0} for table in tables]
+    for member in files:
+        (export / member["file"]).write_text("stay_id\n", encoding="utf-8")
+    (export / "_manifest.json").write_text(json.dumps({"database": "miiv", "files": files}))
+    path = str(export)
+    client = TestClient(app)
+    registry = sources.load_registry()
+    candidate, = registry["candidates"]
+    assert candidate["ok"] and candidate["path"] == path and candidate["file_count"] == 4
+    for view in (registry, client.get("/api/workspaces/registry").json()):
+        assert (view["sources"], view["active_path"], view["crossdb_paths"]) == ([], None, [])
+    for requested, code in ((path, "source_not_registered"), (None, "no_active_export")):
+        with pytest.raises(sources.RegisteredExportSelectionError, match=code):
+            sources.resolve_registered_export(requested)
+    with pytest.raises(sources.SourcePathLeaseError, match="source_not_registered"):
+        sources.acquire_path_lease([path])
+    assert sources.rename_source(path, "Candidate")["error"] == "source_not_registered"
+    assert sources.save_registry({"sources": [path]})["error"] == "source_not_registered"
+    assert not config.exists()
+
+    config.write_text("{")
+    saved = sources.save_registry({"active_path": f" {path} ", "crossdb_paths": [None, "", path, path]})
+    assert (saved["active_path"], saved["crossdb_paths"]) == (None, [])
+    assert json.loads(config.read_text())["sources"] == []
+
+    confirmed = client.post("/api/workspaces/register", json={"path": path})
+    assert confirmed.status_code == 200
+    assert confirmed.json()["candidates"] == []
+    assert confirmed.json()["crossdb_paths"] == [path]
+    assert sources.resolve_registered_export(f" {path}/ ").description["ok"]
+    assert sources.resolve_registered_export().source["path"] == path
 
 
 @pytest.mark.parametrize(
