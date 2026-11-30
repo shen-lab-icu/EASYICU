@@ -67,5 +67,5 @@ def _trial(params, ctx):
     return "Reconciled trial eligibility and audited time zero.", data
 
 
-TOOLS = (tool("target_trial", "Audit target trial eligibility and time zero with an optional fixed regime.",
+TOOLS = (tool("target_trial", "Target trial eligibility/time zero audit. Optional fixed regime.",
               TableParams[Trial], _trial),)

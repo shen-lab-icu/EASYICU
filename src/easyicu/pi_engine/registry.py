@@ -32,7 +32,7 @@ from .contracts import (
 )
 from .errors import _VALIDATION_TYPES
 
-_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
+_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards", "methods_ext")
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
@@ -176,7 +176,7 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     for spec in all_tools(config):
         parameters = spec.params.model_json_schema(schema_generator=_CatalogSchema)
         properties = parameters.get("properties", {})
-        if spec.name.startswith("pe_methods_"):
+        if spec.name.startswith("pe_methods_") and spec.name != "pe_methods_ext":
             properties.update(dict.fromkeys(ENDPOINT_LABELS, {"type": "string"}))
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Idea name."},
@@ -361,7 +361,8 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
-    if name.startswith("pe_methods_") and args.keys() & set(ENDPOINT_LABELS):
+    method_tool = name.startswith("pe_methods_") and name != "pe_methods_ext"
+    if method_tool and args.keys() & set(ENDPOINT_LABELS):
         from .receipts import endpoint_labels
 
         try:
@@ -373,7 +374,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
-    tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
+    tracks_method = (method_tool and "methods" not in ctx.config.disabled_tool_groups
                      and ("idea_id" in args or "spec_hash" in args or tests_outcome))
     tracks_build = name == "pe_data_build_table" and "data" not in ctx.config.disabled_tool_groups
     if ctx.config.engine == "pi" and "safeguards" not in ctx.config.disabled_tool_groups and (tracks_build or tracks_method):
@@ -476,6 +477,8 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             guarded["status"] = "error"
         elif digest is not None:
             guarded["data"]["sha256"] = digest
+        if tool == "pe_methods_ext" and not is_err and status == "passed" and params.introspection:
+            guarded["data"] = res.metadata
         guarded["guard"] = status
         json.dumps(guarded, allow_nan=False)
     except Exception:
