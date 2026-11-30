@@ -23,7 +23,7 @@ from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.webserver.hosted import require_instance_path
 
 from . import session_seal
-from .contracts import PiCopilotError
+from .contracts import PiCopilotError, utc_now
 
 
 DEFAULT_ORPHAN_GRACE_SECONDS = 7 * 24 * 60 * 60
@@ -358,9 +358,24 @@ def _recover(root, record, workspace_root, config, replay):
             for job in jobs | ({record.last_message_job_id} - {None}):
                 run = workspace.create_run(sid, job, {}, config, reopen=True)
                 assert_plan_lock_byte_identity(run)
-        # Sidecar output past the host commit is discarded, never trusted.
+        # Sidecar output past the host commit is discarded, never trusted; a typed
+        # host note (byte count only) records the cut, and the seal covers it.
         if size < len(raw):
-            _write_artifact(root, path.name, raw[:size])
+            note = dict(
+                type="custom",
+                customType="easyicu.recovered-discarded-tail/1",
+                parentId=rows[-1]["id"] if rows else None,
+                id=secrets.token_hex(16),
+                timestamp=utc_now(),
+                data={
+                    "code": "recovered_discarded_tail",
+                    "discarded_bytes": len(raw) - size,
+                },
+            )
+            _write_artifact(
+                root, path.name, raw[:size] + json.dumps(note).encode() + b"\n"
+            )
+            session_seal.seal(record.session_id, root, path.name)
     except PlanLockIntegrityError as exc:
         raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
     except _INVALID as exc:

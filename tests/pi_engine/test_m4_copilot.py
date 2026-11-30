@@ -317,7 +317,12 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     # Crash between sidecar settle and host commit: the uncommitted tail is discarded.
     journal.write_bytes(interrupted)
     reopened = service.get_session(sid, project_id=project)["session"]
-    assert journal.read_bytes() == committed
+    recovered = journal.read_bytes()
+    assert recovered.startswith(committed) and b"X208 interrupted" not in recovered
+    note = json.loads(recovered[len(committed):])
+    assert note["customType"] == "easyicu.recovered-discarded-tail/1"
+    assert note["data"] == {"code": "recovered_discarded_tail", "discarded_bytes": len(interrupted) - len(committed)}
+    assert json.loads(seal.read_bytes())["size"] == len(recovered)  # The host note is sealed.
     assert reopened["transcript"] == baseline
     assert "reflection-memory" not in json.dumps(reopened)
     assert str(journal) not in json.dumps(reopened)
