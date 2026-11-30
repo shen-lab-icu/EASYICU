@@ -23,6 +23,7 @@ from .contracts import ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import latest_protocol
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
+from .replication_absence import check_absence_semantics
 from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
 from .workspace import atomic_write
 
@@ -188,6 +189,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             return _DatabaseResult(
                 status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
             )
+        if issue := check_absence_semantics(pinned, built["data"], diffs):
+            return _DatabaseResult(status="not_estimable", concept_gaps=gaps, **issue)
         if spec:
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             primary_records = {r["key"]: r for r in (pinned or {}).get("definitions", ())}
