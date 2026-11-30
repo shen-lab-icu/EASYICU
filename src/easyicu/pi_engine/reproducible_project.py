@@ -103,30 +103,44 @@ def _definitions(build, database):
     return sorted(versions), "\n".join([heading, *notes]), levels
 
 
-def _population_notes(builds):
+def _population_notes(builds, start=1):
     def rounded(value):
-        return 10 * int((value + 5) // 10)
+        return (-1 if value < 0 else 1) * 10 * int((abs(value) + 5) // 10)
 
+    aliases = data.COMPOSITE_CONCEPT_OUTPUT_SOURCES | data.CONCEPT_OUTPUT_LOAD_SOURCES
     notes = []
-    for i, build in enumerate(builds, 1):
+    for i, build in enumerate(builds, start):
         if (context := population_context_from_build(build)) is None:
-            continue
+            raise Refusal("project_calls_incomplete")
         pop, zero = context["population"], context["time_zero"]
+        status = context["dialysis"]["status"]
+        if not (
+            pop["criteria"]
+            or any(v is not None for v in pop["bounds"].values())
+            or zero["anchor"] != "icu_admission"
+            or status != "disabled"
+        ):
+            continue
         note = dict(time_zero_hours=rounded(zero["time_zero_hours"]), criteria=[])
         for key in ("age_min_years", "age_max_years", "los_min_hours", "los_max_hours"):
             if (value := pop["bounds"].get(key)) is not None:
                 note[key] = rounded(value)
         note.update(anchor=zero["anchor"], binding_policy=zero["binding_policy"])
-        note["exclude_chronic_dialysis"] = context["dialysis"]["status"] != "disabled"
+        note["dialysis_status"] = status
+        if event := zero.get("event_concept"):
+            if not _resolve_public_definition_id(event, aliases.get(event)):
+                raise Refusal("project_privacy_blocked")
+            note["event_concept"] = event
         for rule in pop["criteria"]:
-            if not data.registered_definition(rule["key"]):
+            key = rule["key"]
+            if not _resolve_public_definition_id(key, aliases.get(key)):
                 raise Refusal("project_privacy_blocked")
             item = {key: rule[key] for key in ("key", "action", "missing_policy")}
             item.update({key: rounded(value) for key, value in rule["window"].items()})
             note["criteria"].append(item)
         title = f"\n\n### Population and time zero for `t{i}` (rounded bounds)"
         notes.append(title + "\n```json\n" + json.dumps(note, indent=2) + "\n```")
-    if guard.scan_text_lines(notes):
+    if guard.scan_text_lines("".join(notes).splitlines()):
         raise Refusal("project_privacy_blocked")
     return "".join(notes)
 
@@ -244,7 +258,7 @@ def _preflight(recipe, config, database):
         if spec.group == "methods" or spec.name == _BUILD
     }
     tables, pending, methods, versions, notes = {}, set(), set(), [], []
-    if set(recipe) != {"calls", "estimates", "tables"}:
+    if recipe.keys() - {"population_notes_digest"} != {"calls", "estimates", "tables"}:
         raise ValueError
     for i, (tool, args) in enumerate(recipe["calls"]):
         if tool == "pe_spec_freeze" or _PROTOCOL_FIELDS & args.keys():
@@ -358,8 +372,6 @@ def _export(ctx, params):
         raise Refusal(_FROZEN)
     projected = delivery._delivery_results(document, params, ctx)
     saved = _read(ctx.workspace, delivery._EXPORT_RESULTS)
-    if document.cohort_flow != delivery._builder_flow(ctx) or projected != saved:
-        raise Refusal("project_unattributed_numbers")
     extras = ("definition_keys", "intervals", "landmark_hours")
     if document.figures or any(projected.get(key) for key in extras):
         raise Refusal("project_delivery_projection")
@@ -376,7 +388,12 @@ def _export(ctx, params):
         concept_dict_audit.verify_recorded_dict_match(build, require_recorded=True)
         if build.get("source_binding") != binding:
             raise Refusal("project_cross_database")
-    notes += _population_notes(builds)
+    population_notes = _population_notes(builds)
+    if document.cohort_flow != delivery._builder_flow(ctx) or projected != saved:
+        raise Refusal("project_unattributed_numbers")
+    if population_notes:
+        recipe["population_notes_digest"] = sha256_bytes(population_notes.encode())
+    notes += population_notes
     fingerprint = digest(_manifest(Path(ctx.source["path"])))
     if binding:
         entry = data.bind_snapshot(ctx.source["snapshot_id"], db)
@@ -462,9 +479,18 @@ def _replay(root, work):
     if receipt.get("concept_definitions") != versions:
         raise Refusal(_VERSIONS)
     notes = _read(root, "definitions/used.md")
+    suffix = notes.removeprefix(expected_notes.encode())
+    if (
+        suffix == notes
+        or ("population_notes_digest" in recipe) != bool(suffix)
+        or recipe.get("population_notes_digest")
+        != (sha256_bytes(suffix) if suffix else None)
+        or guard.scan_text_lines(suffix.decode().splitlines())
+    ):
+        raise ValueError
     expected = dict(schema=_SCHEMA, recipe_digest=digest(recipe))
     expected["definitions_digest"] = sha256_bytes(notes)
-    if receipt | expected != receipt or not notes.startswith(expected_notes.encode()):
+    if receipt | expected != receipt:
         raise ValueError
     if any(receipt[k] != v for k, v in _runtime().items()):
         raise Refusal("project_environment_mismatch")
@@ -473,10 +499,14 @@ def _replay(root, work):
         "project", "project", work, source, config, work / "guard"
     )
     for tool, args in recipe["calls"]:
-        if receipts.dispatch_recorded(tool, args, ctx)["status"] != "ok":
+        if (result := receipts.dispatch_recorded(tool, args, ctx))["status"] != "ok":
             raise Refusal("project_replay_failed")
-    builds = receipts.read_builder_definitions(ctx)
-    if notes != (expected_notes + _population_notes(builds)).encode():
+        if tool == _BUILD:
+            block = _population_notes([result["data"]], int(args["name"][1:])).encode()
+            if not suffix.startswith(block):
+                raise ValueError
+            suffix = suffix[len(block) :]
+    if suffix:
         raise ValueError
     indices = (i for i, (tool, _) in enumerate(recipe["calls"]) if tool != _BUILD)
     outputs = dict(zip(indices, receipts.read_analysis(ctx)["analyses"], strict=True))

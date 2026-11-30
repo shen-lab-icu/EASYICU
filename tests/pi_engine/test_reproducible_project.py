@@ -8,12 +8,13 @@ import sys
 import tomllib
 from dataclasses import replace
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from easyicu.pi_engine import reproducible_project as portable
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import scan_text_lines
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
@@ -141,7 +142,13 @@ def native(tmp_path, monkeypatch, request):
     _source(
         path,
         chart=variant
-        in ("trajectory", "first_per_hospitalization", "aki_any", "criteria"),
+        in (
+            "trajectory",
+            "first_per_hospitalization",
+            "aki_any",
+            "criteria",
+            "aliased_criteria",
+        ),
         unit_levels=units.get(variant, ()),
         aki_any=variant == "aki_any",
     )
@@ -172,6 +179,12 @@ def native(tmp_path, monkeypatch, request):
     )
     concepts = [{"key": "age"}, {"key": "sex"}]
     population = {"age_min": 20, "exclude_chronic_dialysis": False}
+    if variant == "empty_population":
+        population = {}
+    if variant in ("dialysis_unavailable", "dialysis_empty"):
+        population["exclude_chronic_dialysis"] = True
+        if variant == "dialysis_empty":
+            population["age_min"] = 100
     model = dict(
         group_by="sex", group_levels=["Female", "Male"], variables=[{"column": "age"}]
     )
@@ -222,17 +235,24 @@ def native(tmp_path, monkeypatch, request):
         model = dict(features=["hr", "map"], clusters=2)
     name = PRIVATE_NAME if variant == "portable_names" else "analysis"
     args = dict(name=name, population=population, concepts=concepts)
-    if variant == "criteria":
+    if variant in ("criteria", "aliased_criteria"):
         population["criteria"] = [
             dict(
-                key="rrt",
+                key=key,
                 action="exclude",
                 missing_policy="treat_as_not_met",
                 window=dict(start_hours=-15.0, end_hours=0.0),
             )
+            for key in (
+                ("aki_reference", "aki_severe_reference", "aki_stage_reference")
+                if variant == "aliased_criteria"
+                else ("rrt",)
+            )
         ]
     build = dispatch_recorded("pe_data_build_table", args, ctx)
     assert build["status"] == "ok", build.get("error_code")
+    if variant == "dialysis_empty":
+        return ctx, path
     args = dict(table_path=f"tables/{name}.parquet", model=model)
     if variant == "protocol":
         args.update(endpoint_id="primary", variant_id="alternate")
@@ -639,7 +659,7 @@ def test_registered_definition_disclosures(tmp_path, native, request):
         assert "Column only" in notes and "(first)" in notes
         assert '"age_min_years": 30' in notes and "34.25" not in notes
         assert '"anchor": "icu_admission"' in notes
-        assert '"exclude_chronic_dialysis": false' in notes
+        assert '"dialysis_status": "disabled"' in notes
     elif variant == "first_per_hospitalization":
         assert f"({variant})" in notes and "crrt_mode_input@sha1-" in notes
         assert "kdigo_aki@" in notes
@@ -659,7 +679,7 @@ def test_registered_definition_disclosures(tmp_path, native, request):
 
 
 @pytest.mark.parametrize("native", ["criteria"], indirect=True)
-def test_portable_criteria_and_time_zero(tmp_path, native):
+def test_portable_criteria_and_time_zero(tmp_path, native, monkeypatch):
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
     path = project / "definitions/used.md"
@@ -670,13 +690,13 @@ def test_portable_criteria_and_time_zero(tmp_path, native):
         time_zero_hours=0,
         anchor="icu_admission",
         binding_policy="candidate",
-        exclude_chronic_dialysis=False,
+        dialysis_status="disabled",
         criteria=[
             dict(
                 key="rrt",
                 action="exclude",
                 missing_policy="treat_as_not_met",
-                start_hours=-10,
+                start_hours=-20,
                 end_hours=0,
             )
         ],
@@ -694,6 +714,139 @@ def test_portable_criteria_and_time_zero(tmp_path, native):
     replay = _rerun(project)
     assert replay.returncode and replay.stderr.splitlines()[-1] == "project_invalid"
     assert not (project / "aggregate.json").exists()
+
+    def unexpected_source(*args):
+        pytest.fail("Local source access preceded note validation")
+
+    monkeypatch.setattr(portable, "_local_source", unexpected_source)
+    for changed in (text.replace('"exclude"', '"include"'), text + "\n", text[:-4], ""):
+        path.write_text(changed)
+        receipt["definitions_digest"] = sha256_bytes(path.read_bytes())
+        receipt_path.write_text(json.dumps(receipt))
+        with pytest.raises(ValueError, match="^$"):
+            portable._replay(project, tmp_path / "replay")
+
+
+@pytest.mark.parametrize("native", ["aliased_criteria"], indirect=True)
+def test_registered_alias_criteria_export_and_replay(tmp_path, native):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    notes = (project / "definitions/used.md").read_text()
+    criteria = json.loads(notes.split("```json\n")[1].split("\n```")[0])["criteria"]
+    assert [row["key"] for row in criteria] == [
+        "aki_reference",
+        "aki_severe_reference",
+        "aki_stage_reference",
+    ]
+    (project / "config.toml").write_text(CONFIG)
+    assert _rerun(project).returncode == 0
+
+
+@pytest.mark.parametrize("native", ["empty_population"], indirect=True)
+def test_empty_population_matches_base_zip(native, monkeypatch):
+    ctx, _ = native
+
+    class FixedZip(ZipFile):
+        def writestr(self, name, data):
+            return super().writestr(ZipInfo(name), data)
+
+    # Golden hashes from 8b66f486b with the ZIP clock and runtime receipt fixed.
+    monkeypatch.setattr(portable, "ZipFile", FixedZip)
+    monkeypatch.setattr(portable, "_runtime", lambda: {"packages": {}})
+    result = _export(ctx)
+    assert ARCHIVE in result["files"], result["data"].get("project_error_code")
+    path = ctx.workspace / ARCHIVE
+    with ZipFile(path) as archive:
+        notes = archive.read("definitions/used.md")
+        definitions_digest = (
+            "475d27357ea74e5c7935247e5d26f44e83bc9801e7cc1c5f4d0481ae0e68ce78"
+        )
+        assert sha256_bytes(notes) == definitions_digest
+        assert (
+            json.loads(archive.read("receipt.json"))["definitions_digest"]
+            == definitions_digest
+        )
+    assert (
+        sha256_bytes(path.read_bytes())
+        == "36a79a1ffa8fb0170cdb90d7e7f4858aa5aa9769d1c0f37689a77b109a31b470"
+    )
+
+
+@pytest.mark.parametrize("native", ["dialysis_unavailable"], indirect=True)
+def test_portable_dialysis_status(tmp_path, native):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    notes = (project / "definitions/used.md").read_text()
+    assert '"dialysis_status": "unavailable"' in notes
+    assert "exclude_chronic_dialysis" not in notes
+    (project / "config.toml").write_text(CONFIG)
+    assert _rerun(project).returncode == 0
+
+
+def test_bound_only_population_keeps_the_age_note(tmp_path, native):
+    ctx, _ = native
+    project = _unpack(tmp_path, ctx)
+    notes = (project / "definitions/used.md").read_text()
+    assert '"criteria": []' in notes and '"age_min_years": 20' in notes
+
+
+@pytest.mark.parametrize("native", ["dialysis_empty"], indirect=True)
+def test_empty_cohort_dialysis_status(native):
+    ctx, _ = native
+    notes = portable._population_notes(read_analysis(ctx)["builder_definitions"])
+    assert '"dialysis_status": "empty_cohort"' in notes
+    assert "exclude_chronic_dialysis" not in notes
+
+
+@pytest.mark.parametrize("native", ["criteria"], indirect=True)
+def test_export_refuses_missing_corrupt_and_private_context(tmp_path, native):
+    ctx, _ = native
+    _unpack(tmp_path, ctx)
+    journal = ctx.workspace / "receipts/analysis_calls.json"
+    saved = _json(journal)
+    build = saved["builder_definitions"][0]
+    context = build.pop("population_context")
+    for bad in (
+        {},
+        *({"population_context": v} for v in (None, {}, {"time_zero": None})),
+    ):
+        saved["builder_definitions"][0] = build | bad
+        journal.write_text(json.dumps(saved))
+        result = _export(ctx)
+        assert result["data"]["project_error_code"] == "project_calls_incomplete"
+        assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+    build["population_context"] = context
+    saved["builder_definitions"][0] = build
+    rule = context["population"]["criteria"][0]
+    for key in ("", PRIVATE_LABEL, CANARIES[0], CANARIES[1], "unregistered_criterion"):
+        rule["key"] = key
+        journal.write_text(json.dumps(saved))
+        result = _export(ctx)
+        assert result["data"]["project_error_code"] == "project_privacy_blocked"
+        assert ARCHIVE not in result["files"]
+
+
+@pytest.mark.parametrize("native", ["criteria"], indirect=True)
+def test_population_projection_event_rounding_and_text_guard(native):
+    ctx, _ = native
+    build = read_analysis(ctx)["builder_definitions"][0]
+    context = build["population_context"]
+    context["time_zero"].update(
+        anchor="first_eligible_event",
+        binding_policy="first_time_all_criteria_hold",
+        event_concept="vaso",
+        time_zero_hours=15.0,
+    )
+    with pytest.raises(Refusal, match="^project_privacy_blocked$"):
+        portable._population_notes([build])
+    context["time_zero"]["event_concept"] = "vaso_ind"
+    notes = portable._population_notes([build])
+    note = json.loads(notes.split("```json\n")[1].split("\n```")[0])
+    assert note["event_concept"] == "vaso_ind" and note["time_zero_hours"] == 20
+    assert note["criteria"][0]["start_hours"] == -20
+    context["population"]["bounds"]["los_max_hours"] = 1000000.0
+    with pytest.raises(Refusal, match="^project_privacy_blocked$"):
+        portable._population_notes([build])
 
 
 @pytest.mark.parametrize("native", ["protocol"], indirect=True)
