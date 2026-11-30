@@ -20,6 +20,7 @@ DEVICE_CODE = "TEST-1234"
 MODEL = "gpt-5-easyicu-e2e"
 READY_TIMEOUT_S = 30.0
 ROOT = Path(__file__).resolve().parents[2]
+SERIAL_L2_ERROR = "tests/e2e must run serially (-n 0); pytest-xdist is disabled for L2"
 MISSING_CODEX = """import os, runpy
 from easyicu.research_agent.providers.codex_app_server import (
     CodexAppServerError, resolve_codex_app_server_executable,
@@ -39,18 +40,15 @@ def pytest_addoption(parser):
 
 
 def pytest_configure(config):
-    if config.getoption("--release-v018-artifacts", default=None) is None:
-        return
-    if getattr(config.option, "numprocesses", None) not in (None, 0, "0"):
-        config.option.numprocesses = 0
+    workers = getattr(config.option, "numprocesses", None)
+    if workers not in (None, 0, "0") or hasattr(config, "workerinput"):
+        raise pytest.UsageError(SERIAL_L2_ERROR)
 
 
 def ensure_serial_l2(env=None):
     source = os.environ if env is None else env
     if source.get("PYTEST_XDIST_WORKER"):
-        raise RuntimeError(
-            "tests/e2e must run serially (-n 0); pytest-xdist is disabled for L2"
-        )
+        raise RuntimeError(SERIAL_L2_ERROR)
 
 
 def _valid_hashseed(value):

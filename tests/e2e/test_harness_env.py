@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
-from tests.e2e.conftest import READY_TIMEOUT_S, build_web_env, ensure_serial_l2
+from tests.e2e.conftest import (
+    READY_TIMEOUT_S,
+    build_web_env,
+    ensure_serial_l2,
+    pytest_configure as configure_e2e,
+)
 
 
 def test_build_web_env_minimal_and_path_strip_only_for_missing_codex(tmp_path):
@@ -56,3 +63,25 @@ def test_ensure_serial_l2_rejects_xdist_worker():
     ensure_serial_l2({})
     with pytest.raises(RuntimeError, match="serially"):
         ensure_serial_l2({"PYTEST_XDIST_WORKER": "gw0"})
+
+
+@pytest.mark.parametrize("artifacts", [None, "synthetic-artifacts"])
+def test_configure_e2e_refuses_xdist_regardless_of_artifacts(artifacts):
+    config = SimpleNamespace(
+        option=SimpleNamespace(numprocesses=2),
+        getoption=lambda *_args, **_kwargs: artifacts,
+    )
+    with pytest.raises(pytest.UsageError, match=r"tests/e2e must run serially \(-n 0\)"):
+        configure_e2e(config)
+    assert config.option.numprocesses == 2
+
+
+@pytest.mark.parametrize("workers", [None, 0, "0"])
+def test_configure_e2e_accepts_serial(workers):
+    configure_e2e(SimpleNamespace(option=SimpleNamespace(numprocesses=workers)))
+
+
+def test_configure_e2e_refuses_worker_discovering_e2e_during_collection():
+    config = SimpleNamespace(option=SimpleNamespace(numprocesses=None), workerinput={})
+    with pytest.raises(pytest.UsageError, match="must run serially"):
+        configure_e2e(config)
