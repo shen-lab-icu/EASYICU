@@ -9,6 +9,17 @@ const USAGE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0
 
 export const textOf = (c) => typeof c === "string" ? c : Array.isArray(c) ? c.map((p) => p?.text ?? "").join("") : "";
 
+export function responseUsage(usage = {}) {
+  const { input, cacheRead = 0, cacheWrite = 0, output, totalTokens, reasoning = 0 } = usage;
+  return {
+    input_tokens: input === undefined ? null : input + cacheRead + cacheWrite,
+    input_tokens_details: { uncached_tokens: input, cached_tokens: cacheRead, cache_write_tokens: cacheWrite },
+    output_tokens: output,
+    total_tokens: totalTokens,
+    output_tokens_details: { reasoning_tokens: reasoning },
+  };
+}
+
 export function translate(req, model, now = Date.now()) {
   const callNames = new Map(), messages = [], system = [];
   if (typeof req.instructions === "string" && req.instructions) system.push(req.instructions);

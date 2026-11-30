@@ -64,7 +64,15 @@ def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path, monkeypatch) ->
     r1 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_cap), "--stub", "--synthetic"], env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"}, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
     assert r1.returncode == 124, r1.stderr
     m1, rec1 = json.loads((run_cap / "meter.json").read_text()), json.loads((run_cap / "work/receipts/run_receipt.json").read_text())
-    assert m1["cap_hit"] is True and m1["cap_kind"] == "budget_exhausted" and m1["launch_error"] == "budget_exhausted" and rec1.get("stop_reason") == "budget_exhausted"
+    reason = "provider_budget_exhausted"
+    assert m1["cap_hit"] is True and m1["cap_kind"] == reason and m1["launch_error"] == reason and rec1.get("stop_reason") == reason
+    stop = rec1["provider_stop"]
+    notices = [json.loads(line)["stop"] for line in r1.stderr.splitlines() if line.startswith('{"stop":')]
+    assert notices == [stop]
+    assert (stop["reason_code"], stop["used"], stop["limit"]) == (reason, 0, 100)
+    assert set(stop["message"]) == {"zh", "en"}
+    assert stop["continuation"]["proposed_limit"] > 100
+    assert rec0["provider_budget"]["usage"]["output_tokens"] > 0
     assert m1["usage"]["total_tokens"] == 0 and rec1["tools_called"] == {}
 
 
@@ -141,7 +149,9 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
                 statuses[index] = status
                 if status == 429:
                     assert not gateway.lock.locked()
-                    assert "insufficient_quota" in json.loads(body)["error"]
+                    reply = json.loads(body)
+                    assert reply["error"]["type"] == "insufficient_quota"
+                    assert reply["stop"]["reason_code"] == "provider_budget_exhausted"
 
             handler._send = send
             handler.do_POST()
@@ -170,7 +180,7 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
         limits = [json.loads(payload)["max_output_tokens"] for payload in delivered]
         assert limits == [16384] * (len(expected) - expected.count(429))
         if outcome:
-            reserved = len(delivered[0]) + 4096 + 16384
+            reserved = len(delivered[0]) + 4096 + 64 + 16384
             charged = {"refund": 200, "exceeded": 50000}.get(outcome, reserved)
             assert gateway.budget.remaining == cap - charged
         overage = gateway.failure == "provider_usage_exceeded_reservation"
