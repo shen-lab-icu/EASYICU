@@ -120,7 +120,7 @@
       provider: pick('provider', from('provider')),
       base_url: pick('base_url', from('base_url')),
       api_transport: pick('api_transport', from('api_transport')),
-      model: pick('model', (saved && !draft.preset ? config.model : '') || PRESETS[preset].model || ''),
+      model: pick('model', (saved && preset === providerPreset(config, runtime) ? config.model : '') || PRESETS[preset].model || ''),
     };
   }
 
@@ -185,7 +185,7 @@
           </div>
         </details>
         ${catalog || direct ? modelStep(options, values, catalog || { manual: true, preset: true }) : savedModel}
-        <div class="gpi-connection-notice">${tr('Connecting uses this credential to read the service’s model list. After saving, conversation text and files you choose may be sent to this service.', '连接时会用这个凭据读取该服务的模型列表。保存后，对话内容和你选择的文件可能发送至该服务。')}</div>
+        <div class="gpi-connection-notice">${tr('EasyICU uses this key to check your connection. After saving, your messages and any files you choose may be sent to this service.', 'EasyICU 会用此密钥检查连接。保存后，你的消息和选中的文件可能会发送给此服务。')}</div>
         <button class="btn ${options.connectionConfigured ? '' : 'primary'} gpi-provider-submit" type="submit" ${busy || options.staticPreview ? 'disabled' : ''}>${submitLabel}</button>
         ${(catalog || direct) && !busy ? `<button class="gpi-link gpi-provider-rediscover" type="button" data-gpi-provider-rediscover>${catalog ? tr('List models again', '重新读取模型') : tr('List models', '读取模型列表')}</button>` : ''}
         ${!options.neutral && !options.staticPreview && config.connection_verified === true && values.api_transport !== 'openai-completions' ? `<div class="gpi-config-note warn"><span class="gpi-dot"></span>${tr('Use the OpenAI Chat Completions protocol for full research assistance.', '完整研究协助需要 OpenAI Chat Completions 兼容协议。')}</div>` : ''}

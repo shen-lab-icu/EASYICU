@@ -35,6 +35,7 @@
     return true;
   }
 
+  let dataBusy = false;
   const demoChoices = (attribute, disabled) => `<details ${disabled ? 'open' : ''}><summary class="btn">${t('demo')}</summary>
     ${DEMOS.map(([id, label]) => `<button type="button" class="btn" ${attribute}="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}</details>`;
 
@@ -42,7 +43,8 @@
     const widget = root.querySelector('[data-official-demo-widget]');
     widget?.addEventListener('click', async event => {
       const choice = event.target.closest('[data-official-demo]');
-      if (!choice || choice.disabled) return;
+      if (!choice || choice.disabled || dataBusy) return;
+      dataBusy = true;
       const status = widget.querySelector('[role="status"]');
       const buttons = widget.querySelectorAll('[data-official-demo]');
       buttons.forEach(button => { button.disabled = true; });
@@ -51,21 +53,20 @@
         const result = await prepareDemo(window.EU_API, choice.dataset.officialDemo, phase => { status.textContent = t(phase); });
         status.textContent = result ? t('dataReady') : '';
       } catch (_) { status.textContent = t('dataError'); }
-      finally { buttons.forEach(button => { button.disabled = false; }); }
+      finally { dataBusy = false; buttons.forEach(button => { button.disabled = false; }); }
     });
   }
 
   function create({ state, api, render, configured, ready, verify, connectionBody, projectId, isStaticPreview, ask }) {
     let step = 0, skipped = false, busy = false, valid = false, notice = '', path = '', raw = '', waitingForExport = false;
-    const registered = registry => (registry?.sources || []).some(source => source?.ok === true);
+    const registered = registry => Array.isArray(registry?.sources) && registry.sources.some(source => source?.ok === true);
     const button = (action, label, disabled = false, style = '') =>
       `<button type="button" class="btn ${style}" data-first-run="${esc(action)}" ${disabled ? 'disabled' : ''}>${esc(label)}</button>`;
 
     async function open(host) {
-      if (isStaticPreview() || modules.optional('hosted')?.active()) return;
+      if (skipped || isStaticPreview() || modules.optional('hosted')?.active()) return;
       const registry = await api().hydrateWorkspaceRegistry().catch(() => null);
       if (state.host !== host || busy || window.EU_SETTINGS?.first_run_completed === true) return;
-      skipped = false;
       valid = registered(registry);
       step = ready() ? (valid ? 0 : 2) : 1;
       notice = ''; raw = '';
@@ -120,7 +121,7 @@
         </div>`;
       return `<div class="gpi-connect-backdrop" data-gpi-connection-page><section class="gpi-provider-shell gpi-connect-dialog" data-gpi-connect-dialog data-first-run-step="${step}" role="dialog" aria-modal="true" aria-labelledby="gpi-first-run-title" tabindex="-1">
         <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title">${step} / 3 · ${t(['model', 'data', 'examples'][step - 1])}</h2>
-          ${step === 2 ? '' : `<p>${t(step === 1 ? 'modelHint' : 'exampleHint')}</p>`}</div></header>
+          ${step === 2 ? '' : `<p>${t(step === 1 ? 'modelHint' : 'exampleHint')}</p>`}</div><button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${window.t('Switch language', '切换语言')}">${window.EU_LANG === 'zh' ? 'EN' : '中'}</button></header>
         ${body}
         ${state.firstQuestionDraft ? `<label class="gpi-model-field">${t('draft')}<textarea data-first-run-question rows="2" maxlength="12000">${esc(state.firstQuestionDraft)}</textarea></label>` : ''}
         <div class="gpi-setup-actions">
@@ -167,12 +168,13 @@
       host.addEventListener('click', event => {
         if (handleClick(event)) return;
         const card = event.target.closest('[data-gpi-starter-example]');
-        if (!card || (projectId() && !card.closest('[data-first-run-step]'))) return;
+        if (busy || !card || (projectId() && !card.closest('[data-first-run-step]'))) return;
         state.firstQuestionDraft = card.dataset.gpiStarterCompose;
         const input = host.querySelector('[data-gpi-first-question]');
         if (input) input.value = state.firstQuestionDraft;
         if (!ready() && (skipped || !step)) { ask(); return; }
         if (!ready()) step = 1;
+        else if (step === 3) skipped = true;
         render();
         host.querySelector('[data-gpi-connect-dialog], [data-gpi-first-question]')?.focus();
       });
