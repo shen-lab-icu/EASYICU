@@ -5,7 +5,9 @@
    The navigation rails own the place: each renders an empty
    `[data-update-slot]`, and this file fills every slot with an "Update" rail
    item whose popover menu holds the version, a note, Remind me later and
-   Download. Nothing floats over the page until the item is opened. */
+   Download. Once per launch, when no other dialog is open, a centred dialog
+   also announces the update (what's new, Download update, Remind me later =
+   snooze one day); the rail item stays as the reminder. */
 (function () {
   'use strict';
   const { esc } = window.EU_HTML;
@@ -18,6 +20,8 @@
   let shown = null;
   let unopened = false;
   let observer = null;
+  let announced = false;
+  const MODAL = 'dialog[open], [aria-modal="true"]:not(.eu-update-dialog), .modal.open, .modal.show';
 
   function panelHtml() {
     const version = String(shown.latest_version || '');
@@ -85,6 +89,64 @@
     }
   }
 
+  function dialogHtml() {
+    const version = String(shown.latest_version || '');
+    const lines = Array.isArray(shown.summary) ? shown.summary.slice(0, 3) : [];
+    return `<div class="eu-update-dialog-card"><h2 id="eu-update-dialog-title">${esc(tr(`EasyICU ${version} is available`, `EasyICU ${version} 可以更新了`))}</h2>`
+      + (lines.length ? `<ul>${lines.map(line => `<li>${esc(String(line))}</li>`).join('')}</ul>` : '')
+      + `<p>${esc(tr('Download the installer and install it over this version; projects and settings are kept.', '下载安装包覆盖安装即可，项目和设置会保留。'))}</p>`
+      + (unopened ? `<p class="eu-update-link">${esc(tr('The browser did not open. Copy this address:', '没能打开浏览器，请复制这个地址：'))} <span>${esc(String(shown.release_url || ''))}</span></p>` : '')
+      + `<footer><button type="button" class="btn sm" data-update-dialog="later">${esc(tr('Remind me later', '稍后提醒'))}</button>`
+      + `<button type="button" class="btn sm primary" data-update-dialog="download">${esc(tr('Download update', '下载更新'))}</button></footer></div>`;
+  }
+
+  function closeDialog() {
+    const open = document.querySelector && document.querySelector('.eu-update-dialog');
+    if (open && open.parentNode) open.parentNode.removeChild(open);
+  }
+
+  async function dialogAct(action, root) {
+    if (!shown) { closeDialog(); return; }
+    if (action === 'later') {
+      const version = shown.latest_version;
+      closeDialog();
+      try { await api().snoozeUpdate(version); } catch (_) { /* closed for this launch either way */ }
+      return;
+    }
+    if (action === 'download') {
+      let opened = false;
+      try { opened = (await api().openUpdatePage()).opened === true; } catch (_) {}
+      if (opened) { closeDialog(); return; }
+      unopened = true;
+      root.innerHTML = dialogHtml();
+    }
+  }
+
+  // Never stack on another dialog (sign-in, a first-run guide): wait until none is open.
+  function announce(tries) {
+    if (announced || !shown || typeof document.createElement !== 'function' || !document.body) return;
+    if (document.querySelector && document.querySelector(MODAL)) {
+      if (tries > 0) setTimeout(() => announce(tries - 1), 2000);
+      return;
+    }
+    announced = true;
+    const root = document.createElement('div');
+    root.className = 'eu-update-dialog';
+    root.setAttribute('role', 'dialog');
+    root.setAttribute('aria-modal', 'true');
+    root.setAttribute('aria-labelledby', 'eu-update-dialog-title');
+    root.innerHTML = dialogHtml();
+    root.addEventListener('click', event => {
+      if (event.target === root) { closeDialog(); return; }
+      const action = event.target.closest && event.target.closest('[data-update-dialog]');
+      if (action) void dialogAct(action.dataset.updateDialog, root);
+    });
+    root.addEventListener('keydown', event => { if (event.key === 'Escape') closeDialog(); });
+    document.body.appendChild(root);
+    const primary = root.querySelector && root.querySelector('[data-update-dialog="download"]');
+    if (primary && typeof primary.focus === 'function') primary.focus();
+  }
+
   async function check() {
     if (typeof api().loadUpdateCheck !== 'function') return;
     let payload;
@@ -92,6 +154,7 @@
     if (!payload || payload.status !== 'update_available' || !payload.latest_version) return;
     shown = payload;
     fill(document);
+    announce(150);
     // Screens rebuild their rails on every route change; refill new slots.
     if (!observer && typeof window.MutationObserver === 'function') {
       observer = new window.MutationObserver(() => fill(document));
@@ -99,7 +162,7 @@
     }
   }
 
-  window.EU_UPDATE_NOTICE = { check, fill };
+  window.EU_UPDATE_NOTICE = { check, fill, announce };
   if (typeof window.addEventListener === 'function') {
     window.addEventListener('load', () => { setTimeout(() => { void check(); }, 2500); });
   }

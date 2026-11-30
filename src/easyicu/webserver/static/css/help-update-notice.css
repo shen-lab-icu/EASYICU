@@ -1,4 +1,4 @@
-/* Owner: js/help-update-notice.js — the "Update" rail item and its popover menu.
+/* Owner: js/help-update-notice.js — the "Update" rail item, its popover menu and the launch dialog.
    The rails own the slot's place; this file sizes the item like its rail's own
    buttons and fixes the panel to the window beside it. */
 [data-update-slot]:empty{display:none}
@@ -22,3 +22,12 @@
 .eu-update-panel footer button{flex-direction:row;width:auto;min-height:30px;padding:5px 12px;font-size:12.5px;line-height:18px}
 @media(max-width:700px){.euh-rail .eu-update>summary{width:43px}}
 @media(min-width:1181px){.gpi-global-nav .eu-update>summary{width:38px;border-radius:6px}}
+/* Launch dialog: centred once per launch when an update is available. */
+.eu-update-dialog{position:fixed;inset:0;z-index:120;display:flex;align-items:center;justify-content:center;padding:16px;background:rgba(30,28,25,.32)}
+.eu-update-dialog-card{box-sizing:border-box;width:min(420px,100%);padding:20px 22px;border:1px solid var(--line,#deded8);border-radius:10px;background:var(--surface,#fff);color:var(--ink,#252622);box-shadow:0 16px 40px rgba(42,38,34,.22);font-size:13.5px;line-height:20px}
+.eu-update-dialog-card h2{margin:0 0 8px;font-size:16px;font-weight:600}
+.eu-update-dialog-card ul{margin:0 0 8px;padding-left:18px;color:var(--ink-2,#43443e)}
+.eu-update-dialog-card p{margin:0;color:var(--ink-2,#43443e)}
+.eu-update-dialog-card .eu-update-link{margin-top:8px;color:var(--ink-3,#73746c)}
+.eu-update-dialog-card .eu-update-link span{color:var(--ink,#252622);overflow-wrap:anywhere;user-select:all}
+.eu-update-dialog-card footer{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}

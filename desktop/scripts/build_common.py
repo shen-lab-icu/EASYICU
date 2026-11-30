@@ -44,6 +44,8 @@ _DESKTOP_ANALYSIS_IMPORTS = (
     "matplotlib.backends.backend_pdf", "PIL.TiffImagePlugin",
     "statsmodels.api", "statsmodels.formula.api",
     "sklearn", "pyarrow.parquet", "patsy", "psutil",
+    # Survival / competing-risk method tools (pi engine catalog).
+    "lifelines",
 )
 
 
@@ -829,6 +831,10 @@ def build_backend(python, *, build_root, desktop_root, run, windows=False):
         command += ["--hidden-import", module]
     if windows:
         command += ["--manifest", str(desktop_root / "windows-backend.manifest")]
+    else:
+        # urllib reads the macOS system proxy settings through _scproxy, which it
+        # imports lazily, so analysis does not see it (update check behind a proxy).
+        command += ["--hidden-import", "_scproxy"]
     command.append(str(desktop_root / "backend_entry.py"))
     run(command)
     backend_root = dist / "easyicu-backend"
