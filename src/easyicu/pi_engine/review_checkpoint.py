@@ -7,14 +7,17 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from math import lcm
+from pathlib import Path
 from time import time
 from uuid import uuid4
 
+from easyicu import export_publication as publication
+from easyicu.concept import definition_identity as definitions
 from easyicu.research_agent.authority.filesystem import (
     AnchoredDirectory,
     AuthorityFilesystemError,
 )
-from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
 
 from .contracts import ToolResult
 from .guard import _reject_constant, _unique_pairs, guard_output
@@ -59,12 +62,36 @@ def load(folder):
     return state
 
 
+def _source_digest(path):
+    from .tools_data import _input_members
+    from .tools_results import _open_artifact
+    from .validators import _read
+
+    if not path:
+        return None
+    root = Path(path)
+    files = {}
+    for name, _, _ in _input_members(root):
+        with _open_artifact(root, name) as handle:
+            files[name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    manifests = {publication.NATIVE_MANIFEST, publication.LEGACY_MANIFEST}
+    manifests.update(publication.SOURCE_PREPARATION_MANIFESTS)
+    members = {key: files[key] for key in files.keys() - manifests}
+    for name in files.keys() & manifests:
+        raw = _read(root, name)
+        records = publication.manifest_member_records(json.loads(raw, object_pairs_hook=_unique_pairs))
+        expected = {key: rec[0] if rec else None for key, rec in records.items()}
+        if not records or files[name] != sha256_bytes(raw) or expected != members:
+            raise ValueError
+    return canonical_sha256(files)
+
+
 def _scope(ctx):
     config = ctx.config.model_dump_json()
     paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
-    return canonical_sha256(
-        [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
-    )
+    scope = [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
+    return canonical_sha256([scope, _source_digest(ctx.source.get("path")),
+                             definitions.dictionary_files_fingerprint(None), definitions.concept_computation_identity()])
 
 
 def offer(ctx, kind, tool, args, binding, display, files=None):
@@ -94,6 +121,7 @@ def _result(code):
 
 
 def transact(ctx, tool=None, args=None, *, decision=None):
+    from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _open_artifact, _workspace_lock
 
@@ -112,12 +140,13 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 action = decision["action"]
                 if (
                     not item
-                    or item["context"] != _scope(ctx)
                     or decision["digest"] != canonical_sha256(item)
                 ):
                     raise ValueError
-                if action != "cancel" and item["expires"] <= time():
-                    raise ValueError
+                if action != "cancel":
+                    assert_plan_lock_byte_identity(ctx)
+                    if item["expires"] <= time() or item["context"] != _scope(ctx):
+                        raise ValueError
                 tool, args, _ = item["call"]
                 if action == "edit" and len(decision) == 3:
                     edits = decision["changes"]

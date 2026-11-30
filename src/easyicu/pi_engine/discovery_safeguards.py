@@ -30,7 +30,7 @@ from .guard import safe_file_part, _unsafe_text, _unique_pairs
 from .receipts import _utc_now
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_data import _output_names
-from .tools_results import _open_artifact, _workspace_lock
+from .tools_results import _open_artifact, _workspace_lock, _write_artifact
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
 
@@ -367,8 +367,6 @@ def _build_question_record(
 
 
 def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
-    from .tools_results import _write_artifact
-
     try:
         with AnchoredDirectory.open(ctx.private_dir):
             pass

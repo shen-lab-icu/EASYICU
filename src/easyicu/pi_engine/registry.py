@@ -417,7 +417,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
-        if public.get("error_code") in {"plan_lock_authority_unavailable", "plan_lock_mismatch"}:
+        if public.get("error_code") == "plan_lock_authority_unavailable":
             return public | {"guard": "blocked"}
         grid = not is_err and res.data.get("cif", False)
         if project is not None:
