@@ -346,15 +346,17 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
 
     finish_turn = service.replay_store.finish_turn
     monkeypatch.setattr(service.replay_store, "finish_turn", crash_at_replay_commit)
-    turn = service.send_message(sid, project_id=project, message="X208c sealed turn")
+    turn = service.send_message(sid, project_id=project, message="X208 recovered, sealed")
     while jobs.MANAGER.get(turn["job_id"]).status == "running":
         time.sleep(0.02)
     grown = journal.read_bytes()
     assert grown.startswith(sealed_turn) and len(grown) > len(sealed_turn)
+    service.gateway._process.kill()
+    service.gateway._process.wait(timeout=5)
     service = PiCopilotService(gateway=service.gateway, store_path=service.store_path)
     monkeypatch.setattr(service, "_provider_gate", lambda **_: {})
     kept = service.get_session(sid, project_id=project)["session"]["transcript"]
-    assert "X208c sealed turn" in json.dumps(kept) and journal.read_bytes() == grown  # Sealed rows kept.
+    assert "X208 recovered, sealed" in json.dumps(kept) and journal.read_bytes() == grown  # Sealed rows kept.
     service._dispose_gateway_session(service.gateway, session_id=sid, session_file=str(journal))
     assert not seal.exists()  # The seal retires with its journal.
 
