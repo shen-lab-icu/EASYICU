@@ -66,10 +66,7 @@ from .validators_time_anchor import normalize_anchor, time_anchor_findings
 
 
 class _Window(_NoParams):
-    origin: str = Field(
-        min_length=1,
-        description="Time anchor, using the declared study time-zero label.",
-    )
+    origin: str = Field(description="Time anchor, using the declared study time-zero label.")
     start_hours: FiniteFloat
     end_hours: FiniteFloat = Field(
         description="Measurement end and first availability (h from origin)."

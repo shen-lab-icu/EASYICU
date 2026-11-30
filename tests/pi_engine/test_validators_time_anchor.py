@@ -95,6 +95,17 @@ def test_unavailable_view_blocks(timing, windows, key, blank):
     }
 
 
+def test_empty_operational_origin_names_missing_view(timing, windows):
+    run, _, _ = timing
+    windows["time_anchor:operational_definition"]["origin"] = ""
+    result = run(windows)
+    assert _errors(result) == {
+        ("evidence_unavailable", "timing.windows.operational_definition")
+    }
+    [finding] = result["data"]["findings"]
+    assert "operational definition" in finding["message"]
+
+
 @pytest.mark.parametrize("from_records", [False, True], ids=["declared", "recorded"])
 @pytest.mark.parametrize(
     ("primary_origin", "primary_code"),
