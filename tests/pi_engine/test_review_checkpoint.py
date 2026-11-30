@@ -150,10 +150,14 @@ def test_explicit_protocol_freeze_uses_eligibility_preview(context):
         "kind": "descriptive",
         "question": "Age in the synthetic cohort",
         "method": {
-            "tool": "pe_methods_linear",
+            "tool": "pe_methods_describe",
             "arguments": {
                 "table_path": "tables/review.parquet",
-                "model": {"outcome": "age"},
+                "model": {
+                    "group_by": "age",
+                    "group_levels": [40, 60],
+                    "variables": [{"column": "age"}],
+                },
             },
         },
     }

@@ -1571,8 +1571,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             if review.active.get():
                 cohort = review.active.get()[0]["cohort"]
                 args = params.model_dump(mode="json", exclude_unset=True)
-                if gate := review.offer(ctx, "export", "pe_export_package", args, [cohort, entries],
-                                        cohort["display"] | {"outputs": review.OUTPUTS}):
+                if gate := review.offer(ctx, "export", "pe_export_package", args, [cohort, entries]):
                     return gate
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             feedback = _analysis_status(document, ctx)

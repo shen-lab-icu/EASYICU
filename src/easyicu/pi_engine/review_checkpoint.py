@@ -38,19 +38,23 @@ def load(folder):
         return {"pending": None, "cohort": None, "export": None}
 
 
-def offer(ctx, kind, tool, args, binding, display):
+def offer(ctx, kind, tool, args, binding, display=None):
     state, approved = active.get()
     call = [tool, args, canonical_sha256(binding)]
     if approved and approved["call"] == call:
         return None
-    config = ctx.config.model_copy(update={"round_to": lcm(10, ctx.config.round_to)})
-    guarded, status = guard_output({"data": display}, replace(ctx, config=config))
-    if status == "blocked":
-        return refusal()
+    if display is None:
+        display = state["cohort"]["display"]
+    else:
+        config = ctx.config.model_copy(update={"round_to": lcm(10, ctx.config.round_to)})
+        guarded, status = guard_output({"data": display}, replace(ctx, config=config))
+        if status == "blocked":
+            return refusal()
+        display = guarded["data"]
     state["pending"] = {
         "kind": kind,
         "call": call,
-        "display": guarded["data"],
+        "display": display,
         "context": _scope(ctx),
         "expires": int(time()) + 86400,
         "revision": uuid4().hex,
