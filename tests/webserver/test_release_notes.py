@@ -1,5 +1,6 @@
 import json
 
+import easyicu
 import pytest
 
 from easyicu.webserver.release_notes import parse_release_notes, whats_new
@@ -12,7 +13,8 @@ def source(*versions):
         ]} for version in versions]})
 
 
-def test_versions_compare_numerically_and_only_acknowledged_versions_are_seen():
+def test_versions_compare_numerically_and_only_acknowledged_versions_are_seen(monkeypatch):
+    monkeypatch.setattr(easyicu, "__version__", "1.10.0")
     entries = parse_release_notes(source("1.10.0", "1.9.0", "1.2.0"))
     result = whats_new("1.2.0", entries=entries)
     assert [entry["version"] for entry in result["entries"]] == ["1.10.0", "1.9.0"]
@@ -37,3 +39,26 @@ def test_invalid_last_seen_is_rejected_and_default_source_is_packaged():
     result = whats_new(None)
     assert result["entries"] and result["latest_version"]
     assert set(result["entries"][0]["changes"][0]) == {"code", "zh", "en"}
+
+
+def test_packaged_notes_are_filtered_through_the_installed_build(monkeypatch):
+    monkeypatch.setattr(easyicu, "__version__", "0.1.9")
+    catalog = whats_new(None)
+    assert catalog["latest_version"] == "0.1.10"
+    assert catalog["installed_version"] == "0.1.9"
+    assert "check_for_updates_button" in {change["code"] for change in catalog["entries"][0]["changes"]}
+
+    same = whats_new("0.1.9")
+    assert same["entries"] == [] and not same["show_after_update"]
+    upgraded = whats_new("0.1.8")
+    assert [entry["version"] for entry in upgraded["entries"]] == ["0.1.9"]
+    assert upgraded["show_after_update"]
+
+
+def test_unknown_installed_build_can_read_notes_without_an_announcement(monkeypatch):
+    monkeypatch.setattr(easyicu, "__version__", "0+unknown")
+    catalog = whats_new(None)
+    assert catalog["installed_version"] is None
+    assert catalog["entries"]
+    result = whats_new("0.1.8")
+    assert result["entries"] == [] and not result["show_after_update"]

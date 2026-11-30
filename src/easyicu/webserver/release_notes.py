@@ -48,12 +48,27 @@ def parse_release_notes(raw: str) -> list[dict[str, Any]]:
 
 
 def whats_new(last_seen_version: str | None, *, entries: list | None = None) -> dict[str, Any]:
+    """List all notes on request, or unacknowledged notes through the installed build."""
+    from easyicu import __version__
+
     try:
         seen = _version(last_seen_version) if last_seen_version is not None else None
     except ValueError as exc:
         raise ValueError("last_seen_version_invalid") from exc
     if entries is None:
         entries = parse_release_notes(files("easyicu.data").joinpath("release_notes.json").read_text(encoding="utf-8"))
-    newer = [entry for entry in entries if seen is None or _version(entry["version"]) > seen]
-    return {"schema_version": "easyicu.whats-new/1", "latest_version": entries[0]["version"],
-            "entries": newer, "show_after_update": bool(newer)}
+    try:
+        installed = _version(__version__)
+    except ValueError:
+        installed = None
+
+    newer = entries if seen is None else [
+        entry for entry in entries if installed is not None and seen < _version(entry["version"]) <= installed
+    ]
+    return {
+        "schema_version": "easyicu.whats-new/1",
+        "latest_version": entries[0]["version"],
+        "installed_version": __version__ if installed is not None else None,
+        "entries": newer,
+        "show_after_update": bool(newer),
+    }

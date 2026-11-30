@@ -126,7 +126,7 @@ function dialogHarness(load, { opened = true, modalOpen = () => false, lang = 'z
     __TAURI__: tauri,
     EU_LANG: lang,
     EU_API: {
-      loadUpdateCheck: async (refresh) => { calls.push(refresh ? 'refresh' : 'load'); return load(); },
+      loadUpdateCheck: async (refresh) => { calls.push(refresh ? 'refresh' : 'load'); return load(refresh); },
       snoozeUpdate: async version => { calls.push(`snooze:${version}`); return { status: 'snoozed' }; },
       openUpdatePage: async () => { calls.push('open'); return { opened }; },
     },
@@ -172,7 +172,7 @@ function dialogHarness(load, { opened = true, modalOpen = () => false, lang = 'z
   for (const file of ['html-escape.js', 'help-update-notice.js']) {
     vm.runInContext(fs.readFileSync(path.join(JS, file), 'utf8'), context, { filename: file });
   }
-  return { notice: window.EU_UPDATE_NOTICE, calls, appended, timers };
+  return { notice: window.EU_UPDATE_NOTICE, calls, appended, timers, window };
 }
 
 const WITH_NOTES = { ...UPDATE, summary: ['桌面版登录会直接打开系统浏览器', 'Codex is included'] };
@@ -362,8 +362,9 @@ test('manual update button reopens the launch dialog and populates the rail', as
   assert.match(slot.innerHTML, /eu-update-panel/);
 });
 
-test('manual update button recovers from an unavailable result or a rejected request', async () => {
-  const responses = [async () => ({ status: 'unavailable' }), async () => { throw new Error('offline'); }];
+test('manual update button recovers from unavailable, incomplete, or rejected responses', async () => {
+  const responses = [async () => ({ status: 'unavailable' }), async () => null,
+    async () => ({ status: 'current' }), async () => { throw new Error('offline'); }];
   for (const load of responses) {
     const { notice, appended } = dialogHarness(load, { lang: 'en' });
     assert.match(notice.buttonHtml(), /Check for updates/);
@@ -374,4 +375,64 @@ test('manual update button recovers from an unavailable result or a rejected req
     assert.equal(status.textContent, "Couldn't check for updates. Check your connection and try again.");
     assert.equal(appended.length, 0);
   }
+});
+
+test('a late launch response cannot replace the manual update in the dialog or rail', async () => {
+  let finishLaunch;
+  const slot = element();
+  const tauri = { core: { invoke: assert.fail }, event: { listen: assert.fail } };
+  const { notice, calls, appended } = dialogHarness(refresh => {
+    if (refresh) return { ...UPDATE, latest_version: '0.3.0' };
+    if (finishLaunch) return UPDATE;
+    return new Promise(resolve => { finishLaunch = resolve; });
+  }, { slots: [slot], tauri });
+
+  const launch = notice.check();
+  await manualButton(notice).press();
+  const [manualDialog] = appended;
+  finishLaunch(UPDATE);
+  await launch;
+  assert.equal(appended.length, 1);
+  assert.equal(appended[0], manualDialog);
+  assert.match(manualDialog.innerHTML, /EasyICU 0\.3\.0 可以更新了/);
+  assert.match(manualDialog.innerHTML, /data-update-dialog="install"/);
+  assert.match(slot.innerHTML, /EasyICU 0\.3\.0 可以更新了/);
+  await notice.check();
+  assert.deepEqual(calls, ['load', 'refresh']);
+});
+
+test('a deferred launch dialog does not appear while a manual check is pending', async () => {
+  let modal = true;
+  let finishManual;
+  const { notice, appended, timers } = dialogHarness(refresh => refresh
+    ? new Promise(resolve => { finishManual = resolve; })
+    : UPDATE, { modalOpen: () => modal });
+  await notice.check();
+  modal = false;
+  const manual = manualButton(notice).press();
+  timers.shift()();
+  assert.equal(appended.length, 0);
+  finishManual({ status: 'current', current_version: '0.1.9' });
+  await manual;
+});
+
+test('a language rerender preserves a pending check and its translated result', async () => {
+  let complete;
+  const { notice, calls, window } = dialogHarness(() => new Promise(resolve => { complete = resolve; }));
+  const pending = manualButton(notice).press();
+  window.EU_LANG = 'en';
+  const { button, status, press } = manualButton(notice);
+  assert.equal(button.disabled, true);
+  assert.equal(button.textContent, 'Checking…');
+  assert.equal(status.textContent, '');
+  const duplicate = press();
+  assert.deepEqual(calls, ['refresh']);
+  await duplicate;
+  complete({ status: 'current', current_version: '0.1.9' });
+  await pending;
+  assert.equal(button.disabled, false);
+  assert.equal(status.textContent, 'You have the latest version (0.1.9)');
+
+  window.EU_LANG = 'zh';
+  assert.equal(manualButton(notice).status.textContent, '已是最新版本 0.1.9');
 });

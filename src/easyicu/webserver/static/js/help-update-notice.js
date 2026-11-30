@@ -1,7 +1,7 @@
 /* Owner: the desktop app's "new version available" notice.
    webserver/update_check.py owns the check, the release link and the
-   per-version snooze; this file only presents its answer. Anything other than
-   update_available (offline, hosted, current, snoozed, failed) shows nothing.
+   per-version snooze. Launch checks surface only updates; manual checks also
+   report their status in Help.
    The navigation rails own the place: each renders an empty
    `[data-update-slot]`, and this file fills every slot with an "Update" rail
    item whose popover menu holds the version, a note, Remind me later and
@@ -21,6 +21,7 @@
   let unopened = false;
   let observer = null;
   let announced = false;
+  let manualStarted = false;
   const MODAL = 'dialog[open], [aria-modal="true"]:not(.eu-update-dialog), .modal.open, .modal.show';
 
   function panelHtml() {
@@ -189,7 +190,7 @@
 
   // Never stack on another dialog (sign-in, a first-run guide): wait until none is open.
   function announce(tries, manual = false) {
-    if ((!manual && announced) || !shown || typeof document.createElement !== 'function' || !document.body) return;
+    if ((!manual && (announced || manualStarted)) || !shown || typeof document.createElement !== 'function' || !document.body) return;
     if (document.querySelector?.('.eu-update-dialog')) return;
     if (document.querySelector && document.querySelector(MODAL)) {
       if (tries > 0) setTimeout(() => announce(tries - 1, manual), 2000);
@@ -216,10 +217,10 @@
   }
 
   async function check() {
-    if (typeof api().loadUpdateCheck !== 'function') return;
+    if (manualStarted || typeof api().loadUpdateCheck !== 'function') return;
     let payload;
     try { payload = await api().loadUpdateCheck(); } catch (_) { return; }
-    if (!payload || payload.status !== 'update_available' || !payload.latest_version) return;
+    if (manualStarted || payload?.status !== 'update_available' || !payload.latest_version) return;
     showUpdate(payload);
   }
 
@@ -239,6 +240,9 @@
   }
 
   const checkLabel = () => tr('Check for updates', '检查更新');
+  let helpRoot = null;
+  let checking = false;
+  let manualResult = null;
 
   function buttonHtml() {
     return `<div class="row gap-8 eu-update-check">
@@ -248,31 +252,47 @@
   }
 
   function bind(root) {
-    const button = root.querySelector?.('[data-update-check]');
-    const status = root.querySelector?.('[data-update-status]');
-    if (button && status) button.addEventListener('click', () => checkManually(button, status));
+    helpRoot = root;
+    root.querySelector?.('[data-update-check]')?.addEventListener('click', checkManually);
+    renderManualState();
   }
 
-  async function checkManually(button, status) {
-    if (button.disabled) return;
-    button.disabled = true;
-    button.textContent = tr('Checking…', '正在检查…');
-    status.textContent = '';
-    let payload;
-    try { payload = await api().loadUpdateCheck(true); } catch (_) {}
-    button.textContent = checkLabel();
-    button.disabled = false;
-    if (payload?.status === 'update_available' && payload.latest_version) {
-      showUpdate(payload, true);
-    } else if (payload?.status === 'current') {
-      closeDialog();
-      clear();
-      const version = payload.current_version;
+  function renderManualState() {
+    const button = helpRoot?.querySelector?.('[data-update-check]');
+    const status = helpRoot?.querySelector?.('[data-update-status]');
+    if (!button || !status) return;
+    button.disabled = checking;
+    button.textContent = checking ? tr('Checking…', '正在检查…') : checkLabel();
+    if (manualResult?.status === 'current') {
+      const { version } = manualResult;
       status.textContent = tr(`You have the latest version (${version})`, `已是最新版本 ${version}`);
-    } else if (payload?.status !== 'not_desktop' && payload?.status !== 'disabled') {
+    } else if (manualResult?.status === 'unavailable') {
       status.textContent = tr("Couldn't check for updates. Check your connection and try again.",
         '暂时无法检查更新，请检查网络后重试');
+    } else {
+      status.textContent = '';
     }
+  }
+
+  async function checkManually() {
+    if (checking) return;
+    manualStarted = true;
+    checking = true;
+    manualResult = null;
+    renderManualState();
+    let payload;
+    try { payload = await api().loadUpdateCheck(true); } catch (_) {}
+    checking = false;
+    if (payload?.status === 'update_available' && payload.latest_version) {
+      showUpdate(payload, true);
+    } else if (payload?.status === 'current' && typeof payload.current_version === 'string' && payload.current_version) {
+      closeDialog();
+      clear();
+      manualResult = { status: 'current', version: payload.current_version };
+    } else if (payload?.status !== 'not_desktop' && payload?.status !== 'disabled') {
+      manualResult = { status: 'unavailable' };
+    }
+    renderManualState();
   }
 
   window.EU_UPDATE_NOTICE = { check, fill, announce, buttonHtml, bind };
