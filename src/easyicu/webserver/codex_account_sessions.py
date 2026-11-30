@@ -375,7 +375,11 @@ def pi_conversation_environment_for_binding(
         current = _status_for_managed(managed, refresh_token=True)
         if not current["authentication_verified"]:
             raise CodexAccountSessionError(current["account_session_status"])
-    selected = _validated_model(model, _catalog_for(coordinates, managed))
+    # The conversation service admits the requested model against its live
+    # snapshot. This coordinate can hold the original binding after a switch.
+    selected = model.strip() if isinstance(model, str) else ""
+    if not _MODEL_RE.fullmatch(selected):
+        raise CodexAccountSessionError("codex_auth_model_unavailable")
     auth_file = _private_auth_file(coordinates)
     environment = environment_for_coordinates(coordinates)
     environment.update(
