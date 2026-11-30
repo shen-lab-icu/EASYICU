@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.methods.prediction_validation import (
     _recalibration,
@@ -133,6 +134,25 @@ def test_same_complement_in_every_roster_order(singleton, unequal):
         if baseline is None:
             baseline = disclosed
         assert disclosed == baseline
+
+
+def test_recorded_subgroup_values_are_omitted_from_both_argument_copies(singleton):
+    ctx, frame, labels = singleton
+    frame.to_parquet(ctx.workspace / TABLE, index=False)
+    model = {"validation": VALIDATION, "subgroups": [{"column": "group", "levels": list(labels)}]}
+    args = {"table_path": TABLE, "model": model}
+    direct = published((ctx, frame), dispatch(TOOL, args, ctx))
+    recorded = published((ctx, frame), dispatch_recorded(TOOL, args, ctx))
+    assert direct == recorded
+    assert model["subgroups"][0]["levels"] == list(labels)
+    raw = (ctx.workspace / "receipts" / "analysis_calls.json").read_text()
+    assert all(label not in raw for label in labels)
+    (call,) = json.loads(raw)["analyses"]
+    for key in ("arguments", "effective_arguments"):
+        assert call[key]["model"]["subgroups"] == [{"column": "group"}]
+        assert call[key]["table_path"] == TABLE
+    replay = dispatch(TOOL, call["effective_arguments"], ctx)
+    assert (replay["error_code"], replay["files"]) == ("pe_invalid_arguments", [])
 
 
 def test_labels_use_declared_positions_without_egress(case):

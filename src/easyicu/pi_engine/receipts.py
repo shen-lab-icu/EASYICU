@@ -393,6 +393,13 @@ def record_analysis(
                     )
             else:
                 table = journal["tables"].get(typed["table_path"])
+                if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
+                    subgroups = [{"column": axis["column"]} for axis in axes]
+                    typed["model"]["subgroups"] = subgroups
+                    model = arguments["model"]
+                    if not isinstance(model, Mapping):
+                        model = typed["model"]
+                    arguments["model"] = dict(model, subgroups=subgroups)
                 journal["analyses"].append(
                     {
                         "tool": name,
