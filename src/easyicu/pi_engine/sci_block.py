@@ -14,16 +14,20 @@ _ACTIONS = {
 
 
 def refusal(rule: str, stage: str) -> ToolResult:
-    code = "scientific_review_blocked"
-    if rule not in _ACTIONS or rule == "evidence_unavailable":
-        rule, code = "evidence_unavailable", "scientific_review_unavailable"
+    rule = rule if rule in _ACTIONS else "evidence_unavailable"
     return ToolResult(
         status="error",
-        error_code=code,
+        error_code=(
+            "scientific_review_unavailable"
+            if rule == "evidence_unavailable"
+            else "scientific_review_blocked"
+        ),
         summary="Scientific review withheld publication.",
         data={
             "rule": rule,
-            "section": stage if stage in {"manuscript", "export"} else "results",
+            "section": stage
+            if stage in ("manuscript", "export", "sandbox")
+            else "results",
             "action": _ACTIONS[rule],
         },
     )

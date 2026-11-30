@@ -175,7 +175,7 @@ def _read(workspace: Path, relative: str, limit: int = _MAX_TEXT_BYTES) -> bytes
         fd = directory.open(path.name, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            if not stat.S_ISREG(info.st_mode) or info.st_size > limit:
                 raise ValueError("Unsupported artifact")
             data = stream.read(limit + 1)
     if len(data) > limit:
