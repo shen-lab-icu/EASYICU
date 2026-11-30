@@ -24,6 +24,9 @@ Record the database, clinical concern, and supporting citation in `expert_commen
 
 ## Verify the release bundle
 
+From the repository root, run `python docs/release/check_concept_expert_review.py docs/release/CONCEPT_EXPERT_REVIEW.csv`.
+This standard-library check requires a nonblank `plain_language_definition` in every row. Use `TODO` for missing text.
+
 Run this metadata-only check from the repository root with EasyICU importable from the checkout. It checks exact versioned coverage, the two lock-only lookups, the antibiotic reason, and the evidence links in a standalone checkout.
 
 ```python
