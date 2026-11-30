@@ -26,6 +26,39 @@ def _node_binary() -> str | None:
     return str(candidates[-1]) if candidates else None
 
 
+def test_crossdb_browser_defaults_use_only_confirmed_paths() -> None:
+    from tests.support.node import run_node
+
+    node = _node_binary()
+    if not node:
+        pytest.skip("node is required for the Cross-DB browser default contract")
+    run_node(node, r"""
+      const assert = require('node:assert/strict');
+      global.window = global;
+      global.t = value => value;
+      global.icon = () => '';
+      global.EU_HTML = {};
+      global.VIZ_DEMO = {};
+      global.EU_VIZ_PATIENT = global.EU_VIZ_COHORT = { init() {} };
+      global.EU_WORKSPACE_REGISTRY = { sources: [] };
+      let saved = '["/synthetic/foreign", " /synthetic/current ", "/synthetic/current", "/synthetic/discovered", null, 7, ""]';
+      global.localStorage = { getItem: key => key === 'easyicu_crossdb_export_dirs' ? saved : null };
+      require(process.argv[1]);
+      const host = EU_CROSSDB_SOURCE_HOST;
+      assert.deepEqual(host.registeredPaths(), []);
+      EU_WORKSPACE_REGISTRY.sources.push(
+        { ok: true, path: '/synthetic/current', registration_nonce: 'synthetic-registration' },
+        { ok: true, path: '/synthetic/discovered' },
+        { ok: false, path: '/synthetic/foreign', registration_nonce: 'synthetic-registration' },
+      );
+      assert.deepEqual(host.registeredPaths(), ['/synthetic/current']);
+      saved = '["/synthetic/truncated"';
+      assert.deepEqual(host.registeredPaths(), []);
+      EU_WORKSPACE_REGISTRY.crossdb_paths = ['/synthetic/discovered', '/synthetic/unknown'];
+      assert.deepEqual(host.registeredPaths(), ['/synthetic/discovered']);
+    """, str(STATIC / "js" / "screens-viz.js"), check=True)
+
+
 def test_crossdb_source_choice_owner_is_explicitly_wired() -> None:
     index = _read("index.html")
     viz = _read("js/screens-viz.js")
