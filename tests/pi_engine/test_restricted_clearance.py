@@ -441,7 +441,7 @@ def test_unfrozen_table_eligibility_uses_every_frozen_trial(ctx, source_gate, en
 ])
 def test_survival_question_requires_frozen_followup(ctx, source_gate, question):
     _freeze(ctx, question, "mort_28d")
-    _denial(_build(ctx, ["age", "mort_28d", "followup_days_28d"]))
+    _denial(_build(ctx, ["age", "mort_28d"]))
     assert not source_gate
 
 
@@ -465,7 +465,7 @@ def test_corrupt_sibling_does_not_change_successful_build(ctx, monkeypatch):
     assert (result["status"], result["guard"]) == ("ok", "passed")
 
 
-@pytest.mark.parametrize("binding", ["blank_sibling", "unknown", "unlabelled", "corrupt", "control"])
+@pytest.mark.parametrize("binding", ["blank_sibling", "unknown", "unlabelled", "corrupt", "corrupt_newer", "control"])
 def test_cached_method_authority_is_the_table_freeze(ctx, monkeypatch, binding):
     import hashlib
 
@@ -480,6 +480,9 @@ def test_cached_method_authority_is_the_table_freeze(ctx, monkeypatch, binding):
         call = {"idea_id": "unknown"} if binding == "unknown" else {}
     elif binding == "corrupt":
         spec.write_text("{", encoding="utf-8")
+    elif binding == "corrupt_newer":
+        _freeze(ctx, None, "mort_28d", idea_id="newer").write_text("{", encoding="utf-8")
+        call = {"idea_id": "newer"}
     visited = []
 
     def read(*_, **__):
@@ -487,12 +490,12 @@ def test_cached_method_authority_is_the_table_freeze(ctx, monkeypatch, binding):
         raise tools_methods._MethodError("Synthetic read boundary.")
 
     monkeypatch.setattr(tools_methods, "_read", read)
-    endpoint = "mort_28d" if binding in ("control", "corrupt") else "mort_90d"
+    endpoint = "mort_28d" if binding in ("control", "corrupt", "corrupt_newer") else "mort_90d"
     model = {"outcome": endpoint, "covariates": ["age"]}
     result = dispatch("pe_methods_linear", {"table_path": "tables/study.parquet", "model": model} | call, ctx)
     assert bool(visited) is (binding == "control")
     if binding != "control":
-        _denial(result, "pe_outcome_authority_unavailable" if binding == "corrupt" else
+        _denial(result, "pe_outcome_authority_unavailable" if binding.startswith("corrupt") else
                 "pe_outcome_definition_mismatch")
 
 
@@ -535,7 +538,8 @@ def test_clone_censor_eligibility_reads_the_build_receipt(ctx, monkeypatch, case
         ctx = replace(ctx, config=config)
         (ctx.workspace / _BINDINGS).parent.mkdir(parents=True)
         (ctx.workspace / _BINDINGS).write_text("{\n", encoding="utf-8")
-    assert dispatch("pe_data_build_table", build, ctx)["status"] == "ok"
+    builder = dispatch if case == "unrecorded_late" else dispatch_recorded
+    assert builder("pe_data_build_table", build, ctx)["status"] == "ok"
     mask = tools_data._output_names(tools_data.BuildTableParams.model_validate(build).concepts)[-1]
     monkeypatch.setattr(tools_methods, "_read", lambda *_, **__: (pd.DataFrame(columns=[mask]), None))
     visited = []
