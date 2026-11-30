@@ -8,7 +8,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
-from easyicu.research_agent.canonical_json import sha256_file
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from pydantic import TypeAdapter
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
@@ -145,6 +145,11 @@ class RunReceipt:
         atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
+        if name == "pe_spec_freeze" and result["status"] == "ok":
+            run = self.run
+            sources = sorted((k, v) for k, v in run.source.items() if k != "path")
+            plan = [run.run_id, sources, result["data"]["sha256"]]
+            result["data"]["plan_digest"] = canonical_sha256(plan)
         with self._lock:
             guard = (
                 result.get("guard")
@@ -208,13 +213,11 @@ class RunReceipt:
             self._write()
 
     def finish(self, status: str) -> None:
-        from .review_checkpoint import pending
-
-        if status != "cancelled" and self.run.review_mode == "interactive" and pending(self.run.private_dir):
-            status = "paused"
         with self._lock:
+            if self._receipt["status"] == "cancelled":
+                return
             self._receipt.update(
-                ended=_utc_now(),
+                ended=None if status in {"paused", "running"} else _utc_now(),
                 status="failed"
                 if status == "done" and self._last_tool_failed
                 else status,

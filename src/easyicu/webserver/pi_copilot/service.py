@@ -118,6 +118,7 @@ from .registered_source_offer import (
 )
 from .source_recommendation import registered_sources_named_in_question
 from .projections import (
+    _check_projection_privacy,
     project_archived_job_stop,
     project_job_for_replay as project_job,
     project_pi_replay_event,
@@ -146,7 +147,7 @@ from .host_study_extraction import (
     submit_host_study_extraction,
     submit_host_turn_tool,
 )
-from .tools import extraction_workspace_resource
+from .tools import extraction_workspace_resource, require_copilot_data_clearance
 from .workspace import ProjectWorkspace
 from .workspace_csv_download import CSV_FILENAME, MAX_CSV_BYTES
 from .workflow import (
@@ -355,6 +356,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         )
         self._lock = threading.RLock()
+        self._engine_reviews = {}
         self._active_message_jobs: Dict[str, str] = {}
         self._busy_sessions: set[str] = set()
         self.followups = FollowupQueue(self.store_path.with_suffix(".followups.json"))
@@ -1727,26 +1729,34 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
 
     def engine_review(self, run_id, project_id, decision=None):
-        run, receipt = self.engine_run_resource(run_id)
-        record = self._scoped_record(receipt.get("review_session", ""), project_id=project_id)
-        workspace = self._engine_study_workspace(project_id)
-        if run.parent.parent != workspace.settings_file.parent:
-            return {"error_code": review.REFUSED}
+        refused = {"error_code": review.REFUSED}
         with self._lock:
-            if receipt["status"] != "paused" or record.session_id in self._busy_sessions:
-                return {"error_code": review.REFUSED}
-            config = pi_engine_config.load_config(workspace.settings_file) or self._engine_config_for_session(record)
-            writer = self._start_engine_run(record, run_id, config, {}, review_mode="interactive", reopen=True)
-            card = review.pending(writer.run.private_dir)
+            if not (paused := self._engine_reviews.get(run_id)):
+                return refused
+            writer, context, digest, live, release = paused
+            folder = writer.run.private_dir
+            card = review.pending(folder, after=review.time()) or {}
+            if (
+                project_id != context.session.project_id
+                or not live()
+                or not card.get("digest")
+                or not review.valid_provider_context(folder, digest)
+            ):
+                return refused
+            context.assert_authority_fresh()
             if decision is None or decision == {"action": "reopen"}:
-                return card or {"error_code": review.REFUSED}
+                return card
+            require_copilot_data_clearance(context)
             result = review.transact(writer.run, decision=decision)
-            if result["status"] == "ok":
-                if decision["action"] == "confirm":
+            if not review.pending(folder):
+                cancelled = decision["action"] == "cancel"
+                if cancelled:
+                    context.invalidate_authority("review_cancelled")
+                else:
                     writer.record_tool(card["tool"], result)
-                writer.finish("cancelled" if decision["action"] == "cancel" else "succeeded")
-            elif not review.pending(writer.run.private_dir):
-                writer.finish("failed")
+                writer.finish("cancelled" if cancelled else "running")
+                self._engine_reviews.pop(run_id)
+                release(review.CANCELLED if cancelled else result)
             return {"error_code": result.get("error_code")}
 
     @staticmethod
@@ -3764,6 +3774,38 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         review_mode=review_mode,
                     )
                     active_tool_context.pi_engine_receipt = engine_receipt
+                    if review_mode == "interactive":
+
+                        def park_review(tool, call_id, live, release):
+                            folder = engine_receipt.run.private_dir
+                            card = review.pending(folder, after=review.time()) or {}
+                            try:
+                                state = conversation_gateway.request(
+                                    "session.state", {"session_id": record.session_id}, timeout=5,
+                                )
+                                messages = project_transcript(state.get("transcript"))
+                                _check_projection_privacy(messages)
+                            except PiCopilotError:
+                                return False
+                            with self._lock:
+                                if (
+                                    job.id in self._engine_reviews or card.get("tool") != tool
+                                    or job.cancel_requested
+                                ):
+                                    return False
+                                digest = review.save_provider_context(
+                                    folder, messages, call_id
+                                )
+                                if not digest:
+                                    return False
+                                self._engine_reviews[job.id] = (
+                                    engine_receipt, active_tool_context, digest,
+                                    lambda: live() and not job.cancel_requested, release,
+                                )
+                                engine_receipt.finish("paused")
+                                return True
+
+                        active_tool_context.review_gate = park_review
                     params["run_pids_file"] = str(
                         pi_engine_cancel.pids_file(engine_receipt.run.workspace)
                     )
@@ -3774,6 +3816,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
+                        with self._lock:
+                            if paused := self._engine_reviews.pop(job.id, None):
+                                paused[-1](review.CANCELLED)
 
                         def _abort() -> None:
                             try:
@@ -3929,6 +3974,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     pass
                 pending_retirement = False
                 with self._lock:
+                    self._engine_reviews.pop(job.id, None)
                     if self._active_message_jobs.get(record.session_id) == job.id:
                         self._active_message_jobs.pop(record.session_id, None)
                     self._busy_sessions.discard(record.session_id)

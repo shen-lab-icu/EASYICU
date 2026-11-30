@@ -216,6 +216,34 @@ def test_bad_checkpoint_storage_refuses(context, mode):
     assert dispatch_recorded(BUILD, ARGS, replace(context, review_mode="off"))["status"] == "ok"
 
 
+@pytest.mark.parametrize("mode", ["blank", "partial", "duplicate", "missing", "symlink", "fifo", "hardlink", "mode"])
+def test_provider_checkpoint_requires_exact_private_storage(tmp_path, mode):
+    store = tmp_path / review_checkpoint.PROVIDER_CONTEXT
+    messages = [{"role": "user", "content": "Check a synthetic cohort."}]
+    assert review_checkpoint.save_provider_context(tmp_path, [], "call_fixture") is None
+    assert not store.exists()
+    digest = review_checkpoint.save_provider_context(tmp_path, messages, "call_fixture")
+    assert review_checkpoint.valid_provider_context(tmp_path, digest)
+    raw = store.read_bytes()
+    if mode == "mode":
+        store.chmod(0o644)
+    else:
+        store.unlink()
+        other = tmp_path / "other.json"
+        other.write_bytes(raw)
+        if mode == "symlink":
+            store.symlink_to(other)
+        elif mode == "hardlink":
+            os.link(other, store)
+        elif mode == "fifo":
+            os.mkfifo(store)
+        elif mode != "missing":
+            invalid = {"blank": b"", "partial": raw[:-1], "duplicate": raw[:-1] + b',"messages":[]}'}
+            store.write_bytes(invalid[mode])
+            store.chmod(0o600)
+    assert not review_checkpoint.valid_provider_context(tmp_path, digest)
+
+
 def test_export_pauses_before_files_are_published(context):
     assert dispatch_recorded(EXPORT, {}, context)["error_code"] == REFUSED
     assert confirm(context, pause(context)["digest"]) == {"code": None}
