@@ -56,4 +56,21 @@ for (const language of ['zh', 'en']) {
       'Your ChatGPT sign-in is missing or has expired. Sign in again to continue; completed records are kept.',
       'ChatGPT 账户未登录或登录已过期。请重新登录后继续；已完成的记录会保留。'));
   });
+
+  // X07 (2026-11-30): web-mode missing/broken Codex shows actionable copy, never raw code.
+  test(`${language}: missing or broken Codex maps to actionable copy in UI language`, () => {
+    const { jobErrorText } = modules.require('errorText').create({ tr });
+    for (const [code, pattern] of [
+      ['codex_auth_executable_missing', tr(/Reinstall.*npm i -g @openai\/codex.*API key/, /npm i -g @openai\/codex.*重新安装.*API key/)],
+      ['codex_auth_executable_override_invalid', tr(/EASYICU_CODEX_EXECUTABLE.*restart EasyICU/, /EASYICU_CODEX_EXECUTABLE.*重启 EasyICU/)],
+      ['codex_auth_app_server_start_failed', tr(/Reinstall.*API key/, /重新安装.*API key/)],
+    ]) {
+      for (const text of [errorText({ code }), jobErrorText(code)]) {
+        assert.match(text, pattern, code);
+        assert.doesNotMatch(text, new RegExp(code), code);
+        if (language === 'en') assert.doesNotMatch(text, /[\u3400-\u9fff]/, code);
+      }
+    }
+    assert.equal(errorText(null), '');
+  });
 }

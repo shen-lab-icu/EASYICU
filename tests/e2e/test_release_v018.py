@@ -14,7 +14,7 @@ def browser_check(assertion, web, locale, artifacts, model_url=""):
     command = [str(driver / "node"), str(script), str(driver / "package")]
     command += [assertion, locale, url, str(artifacts), model_url]
     command += [MODEL, AUTH_URL, DEVICE_URL, DEVICE_CODE]
-    subprocess.run(command, check=True, env=env, timeout=65)
+    subprocess.run(command, check=True, env=env, timeout=90)
 
 
 def test_a1_example_cards_before_login(web, locale, artifacts):

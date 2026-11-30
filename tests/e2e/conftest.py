@@ -18,6 +18,7 @@ AUTH_URL = "https://auth.openai.com/authorize?state=easyicu-e2e"
 DEVICE_URL = "https://auth.openai.com/codex/device"
 DEVICE_CODE = "TEST-1234"
 MODEL = "gpt-5-easyicu-e2e"
+READY_TIMEOUT_S = 30.0
 ROOT = Path(__file__).resolve().parents[2]
 MISSING_CODEX = """import os, runpy
 from easyicu.research_agent.providers.codex_app_server import (
@@ -37,11 +38,71 @@ def pytest_addoption(parser):
     parser.addoption("--release-v018-artifacts", type=Path)
 
 
+def pytest_configure(config):
+    if config.getoption("--release-v018-artifacts", default=None) is None:
+        return
+    if getattr(config.option, "numprocesses", None) not in (None, 0, "0"):
+        config.option.numprocesses = 0
+
+
+def ensure_serial_l2(env=None):
+    source = os.environ if env is None else env
+    if source.get("PYTEST_XDIST_WORKER"):
+        raise RuntimeError(
+            "tests/e2e must run serially (-n 0); pytest-xdist is disabled for L2"
+        )
+
+
+def _valid_hashseed(value):
+    text = str(value or "").strip()
+    if text == "random":
+        return text
+    if text.isdigit() and 0 <= int(text) <= 4294967295:
+        return text
+    return ""
+
+
+def build_web_env(home, tmp_dir, *, strip_path=False, base_env=None):
+    """Build a minimal Finder-like env; strip PATH only for the codex-missing case."""
+    source = os.environ if base_env is None else base_env
+    inherited = ("RUN_WW3_GUARD", "READ_GUARD_LOG", "PLAYWRIGHT_BROWSERS_PATH")
+    env = {key: source[key] for key in inherited if source.get(key)}
+    hashseed = _valid_hashseed(source.get("PYTHONHASHSEED"))
+    if hashseed:
+        env["PYTHONHASHSEED"] = hashseed
+    py_parts = [str(ROOT / "src")]
+    if env.get("RUN_WW3_GUARD"):
+        py_parts.append(env["RUN_WW3_GUARD"])
+    if source.get("PYTHONPATH"):
+        py_parts.append(source["PYTHONPATH"])
+    base_path = (
+        "/usr/bin:/bin" if strip_path else (source.get("PATH") or "/usr/bin:/bin")
+    )
+    env.update(
+        HOME=str(home),
+        EASYICU_HOME=str(home),
+        XDG_CACHE_HOME=str(home / ".cache"),
+        XDG_CONFIG_HOME=str(home / ".config"),
+        XDG_DATA_HOME=str(home / ".local" / "share"),
+        TMPDIR=str(tmp_dir),
+        LANG=str(source.get("LANG") or "").strip() or "C.UTF-8",
+        PATH=base_path,
+        OPENBLAS_NUM_THREADS="1",
+        PYTHONDONTWRITEBYTECODE="1",
+        PYTHONPATH=":".join(py_parts),
+    )
+    return env
+
+
 @pytest.fixture
 def artifacts(request):
     path = request.config.getoption("--release-v018-artifacts")
     if path is None:
         pytest.skip("Opt in with --release-v018-artifacts")
+    try:
+        ensure_serial_l2()
+    except RuntimeError as exc:
+        pytest.fail(str(exc))
     path = path.resolve()
     path.mkdir(parents=True, exist_ok=True)
     return path
@@ -138,22 +199,10 @@ def locale(request):
 def web(artifacts, request, tmp_path):
     home = tmp_path / "home"
     home.mkdir()
-    inherited = ("RUN_WW3_GUARD", "READ_GUARD_LOG", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
-    env = {key: os.environ[key] for key in inherited if key in os.environ}
-    env.update(
-        HOME=str(home),
-        EASYICU_HOME=str(home),
-        XDG_CACHE_HOME=str(home / ".cache"),
-        XDG_CONFIG_HOME=str(home / ".config"),
-        XDG_DATA_HOME=str(home / ".local" / "share"),
-        TMPDIR=str(tmp_path),
-        PATH="/usr/bin:/bin",
-        OPENBLAS_NUM_THREADS="1",
-        PYTHONDONTWRITEBYTECODE="1",
-        PYTHONPATH=f"{ROOT / 'src'}:{env['RUN_WW3_GUARD']}:{os.environ.get('PYTHONPATH', '')}",
-    )
+    missing_codex = request.node.originalname == "test_a4_missing_codex"
+    env = build_web_env(home, tmp_path, strip_path=missing_codex)
     command = [sys.executable, "-m", "uvicorn"]
-    if request.node.originalname != "test_a4_missing_codex":
+    if not missing_codex:
         write_codex(tmp_path / "bin")
         env["PATH"] = f"{tmp_path / 'bin'}:{env['PATH']}"
     else:
@@ -184,7 +233,7 @@ def web(artifacts, request, tmp_path):
         )
         try:
             print(f"Webserver PID {process.pid}", flush=True)
-            deadline = time.monotonic() + 75
+            deadline = time.monotonic() + READY_TIMEOUT_S
             while process.poll() is None and time.monotonic() < deadline:
                 try:
                     with urlopen(f"{url}/api/health", timeout=0.5):

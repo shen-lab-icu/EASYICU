@@ -12,9 +12,11 @@ const question = tr(
   'In HiRID, what are the median and quartiles of the highest lactate on the first ICU day?',
   '在 HiRID 中，入 ICU 第一天最高乳酸的中位数和四分位数是多少？'
 );
+const GOTO_TIMEOUT_MS = 30000;
+const READY_TIMEOUT_MS = 30000;
 const steps = {};
 
-const visible = locator => locator.waitFor({ state: 'visible' });
+const visible = (locator, timeout) => locator.waitFor(timeout ? { state: 'visible', timeout } : { state: 'visible' });
 
 async function screenshot(page, step) {
   await page.screenshot({ path: path.join(artifacts, `${assertion}-${locale}-${step}.png`), animations: 'disabled' });
@@ -120,22 +122,23 @@ steps.A4 = async page => {
   const error = page.locator('.gpi-error').filter({ visible: true }).first();
   await visible(error);
   const message = await error.innerText();
-  assert.match(message, /重新安装.*API key/);
-  assert.match(message, /Reinstall.*API key/);
+  assert.match(message, tr(/Reinstall.*API key/, /重新安装.*API key/));
+  assert.match(message, /npm i -g @openai\/codex/);
+  if (locale === 'en') assert.doesNotMatch(message, /[\u3400-\u9fff]/);
   assert.doesNotMatch(message, /codex_auth_executable_missing|Traceback|stack trace/i);
   await screenshot(page, 'actionable-error');
 };
 
 steps.A5 = async (page, errors) => {
-  await page.goto(base + '/#settings');
-  await visible(page.getByRole('heading', { name: tr('Storage locations', '存储位置'), exact: true }));
+  await page.goto(base + '/#settings', { timeout: GOTO_TIMEOUT_MS, waitUntil: 'domcontentloaded' });
+  await visible(page.getByRole('heading', { name: tr('Storage locations', '存储位置'), exact: true }), READY_TIMEOUT_MS);
   await screenshot(page, 'settings');
-  await page.goto(base + '/#extraction');
-  await visible(page.locator('.eudata-main'));
+  await page.goto(base + '/#extraction', { timeout: GOTO_TIMEOUT_MS, waitUntil: 'domcontentloaded' });
+  await visible(page.locator('.eudata-main'), READY_TIMEOUT_MS);
   await screenshot(page, 'data');
-  await page.goto(base + '/#help');
+  await page.goto(base + '/#help', { timeout: GOTO_TIMEOUT_MS, waitUntil: 'domcontentloaded' });
   const demo = page.getByRole('button', { name: tr('View the workflow demo', '查看流程演示'), exact: true });
-  await visible(demo);
+  await visible(demo, READY_TIMEOUT_MS);
   await screenshot(page, 'help');
   const [trace] = await Promise.all([
     page.waitForResponse(response => response.url() === base + tracePath),
@@ -174,6 +177,7 @@ async function main() {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(12000);
+    page.setDefaultNavigationTimeout(GOTO_TIMEOUT_MS);
     page.on('pageerror', error => errors.push(error.message));
     page.on('response', response => {
       if (response.status() < 400) return;
@@ -189,8 +193,8 @@ async function main() {
     });
     try {
       if (assertion !== 'A5') {
-        await page.goto(base + '/#guided', { timeout: 25000, waitUntil: 'domcontentloaded' });
-        await visible(page.locator('[data-gpi-connection-page], [data-gpi-first-question], [data-gpi-input]').first());
+        await page.goto(base + '/#guided', { timeout: GOTO_TIMEOUT_MS, waitUntil: 'domcontentloaded' });
+        await visible(page.locator('[data-gpi-connection-page], [data-gpi-first-question], [data-gpi-input]').first(), READY_TIMEOUT_MS);
         await screenshot(page, 'entry');
       }
       await steps[assertion](page, errors);
