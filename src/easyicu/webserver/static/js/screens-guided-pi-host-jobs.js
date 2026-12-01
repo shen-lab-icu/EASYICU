@@ -276,11 +276,11 @@
             database: source.database, source_label: source.label,
             study_context_id: String(saved && saved.id || ''),
             study_revision: Number(saved && saved.revision || 0),
-          });
+          }, { officialDemo: true });
         } else {
           await host.rebind();
           if (!current()) return stale();
-          await host.authorizeDataSource('use_study_required_data');
+          await host.authorizeDataSource('use_study_required_data', { officialDemo: true });
         }
         if (!current()) return stale();
         removeNotice(row.id);

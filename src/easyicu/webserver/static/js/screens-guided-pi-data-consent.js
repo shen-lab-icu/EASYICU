@@ -265,7 +265,7 @@
           <button class="btn" type="button" data-gpi-data-source-action="begin_local_selection">${ctx.tr('Choose another source', '选择其他数据源')}</button>
         </div>
         ${named.directoryRequired ? demoDirectoryHelp(ctx, named.id, named.directoryDestination) : ''}
-        <small>${ctx.tr('Official demo data only; EasyICU registers it and confirms it as this conversation’s source, then proposes the plan. Confirming a source does not approve analysis.', '仅官方 Demo 数据；EasyICU 注册后将其确认为本次会话的数据源，再拟定研究计划。确认数据源不等于批准分析。')}</small>
+        <small>${ctx.tr('EasyICU registers the official demo and confirms it as this conversation’s source. Planning continues when the study already has a research question.', 'EasyICU 将注册官方 Demo 并确认为本次会话的数据源。已有研究问题时会继续拟定计划。')}</small>
       </div></section>`;
     }
     const database = named && hostedServer

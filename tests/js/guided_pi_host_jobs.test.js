@@ -78,3 +78,44 @@ test('a short name cannot discard an explicitly requested version', async () => 
   assert.equal(ask('Use eICU demo v2.0.0 for synthetic counts.'), null);
   assert.equal(ask('Use eICU demo v2.0.1-beta for synthetic counts.'), null);
 });
+
+test('confirming an official demo continues a configured study only', async () => {
+  for (const selecting of [false, true]) {
+    for (const question of ['', 'Compare two synthetic groups']) {
+      const owners = {};
+      const current = { session_id: 'conversation', binding: { study_context_id: 'study' } };
+      const demo = { id: 'demo', path: 'synthetic-demo', database: 'eicu_demo' };
+      let receipts = [{ id: 'notice', role: 'host_notice' }];
+      let continued = 0;
+      const selectionInProgress = () => selecting;
+      const api = () => ({ authorizePiCopilotDataSource: async () => {
+        current.data_source_authorization = { status: 'confirmed' };
+        return { session: current };
+      } });
+      const window = { EU_HTML: { esc: String }, EasyICU: { guidedPi: {
+        declare: (name, owner) => { owners[name] = owner; }, optional: () => null,
+      } }, EU_SOURCES: { activeSource: () => demo }, EU_STUDY_CONTEXT: {
+        active: () => ({ id: 'study' }), update() {}, persist: async () => ({ id: 'study' }),
+      } };
+      const context = vm.createContext({ window, document: { dispatchEvent() {} },
+        CustomEvent: class {}, requestAnimationFrame() {} });
+      vm.runInContext(source, context);
+      vm.runInContext(fs.readFileSync(path.join(__dirname,
+        '../../src/easyicu/webserver/static/js/screens-guided-pi-data-binding.js'), 'utf8'), context);
+      const host = { api, tr: en => en, busy: () => false, session: () => current,
+        projectId: () => 'project', render() {}, setError(error) { if (error) assert.fail(error); }, errorText: String,
+        setSession() {}, rememberSession() {}, rebind: async () => {}, loadWorkflow: async () => {},
+        dataConsent: { selectionInProgress }, workflowReceipts: () => receipts,
+        setWorkflowReceipts: value => { receipts = value; },
+        workflow: () => ({ study_setup_receipt: { configuration: { question } } }),
+        continueAfterDataSourceConfirmation: async () => { continued++; return true; },
+      };
+      const binding = owners.dataBinding.create(host);
+      const jobs = owners.hostJobs.create({ ...host, ...binding });
+      await jobs.handleAction('use', 'notice');
+      assert.equal(current.data_source_authorization?.status, 'confirmed');
+      assert.equal(receipts.length, 0);
+      assert.equal(continued, question ? 1 : 0);
+    }
+  }
+});
