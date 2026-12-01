@@ -26,14 +26,12 @@ class Term(tm._Spec):
     )
     reference: Level | None = None
 
-    @model_validator(mode="after")
-    def _coding(self) -> Self:
+    def _coding(self, defer_reference=False) -> Self:
         if self.levels is None:
             if self.reference is not None:
                 raise ValueError("Numeric terms cannot declare a category reference.")
-        elif (
-            len(set(self.levels)) != len(self.levels)
-            or self.reference not in self.levels
+        elif len(set(self.levels)) != len(self.levels) or (
+            not defer_reference and self.reference not in self.levels
         ):
             raise ValueError("Declare distinct levels and a reference among them.")
         return self
@@ -57,6 +55,8 @@ class Review(tm._Spec):
 
     @model_validator(mode="after")
     def _review(self) -> Self:
+        for index, term in enumerate((self.exposure, *self.adjust)):
+            term._coding(index == 0 and isinstance(self, LandmarkCategorical))
         if not self.reviewed:
             raise ValueError(
                 "Review the coding, contrast, adjustment and analysis cohort first."
@@ -115,8 +115,8 @@ class LandmarkCategorical(Adjusted, Landmark):
     repeated_stay_policy: Literal["independent", "patient_cluster"] = "independent"
 
     @model_validator(mode="after")
-    def _categorical(self) -> Self:
-        if self.exposure.levels is None:
+    def _contrast(self) -> Self:
+        if None in (self.exposure.levels, self.exposure.reference, self.primary_level):
             raise ValueError("Landmark categorical analysis requires declared levels.")
         return self
 
@@ -468,6 +468,9 @@ def _analyze(params, ctx):
             term["reference"] = pd.to_numeric(term["reference"])
             review["primary_level"] = pd.to_numeric(review["primary_level"])
             params = LandmarkCategorical.model_validate(review)
+        contrasts = {params.exposure.reference, params.primary_level}
+        if len(contrasts) != 2 or not contrasts.issubset(params.exposure.levels):
+            raise tm._hf.Refused("pe_invalid_arguments")
     args = _design(ctx, params, frame, groups)
     if isinstance(params, Spline):
         y, design, exposure, _, counts = args

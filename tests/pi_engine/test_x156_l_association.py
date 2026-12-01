@@ -377,6 +377,22 @@ def test_landmark_absolute_risks_use_declared_order_and_report_unknown(cohort, l
         )
 
 
+@pytest.mark.parametrize("field", ("reference", "primary_level"))
+def test_landmark_normalizes_mixed_level_spelling(cohort, field):
+    ctx, _ = cohort
+    params = arguments(LANDMARK, build(cohort, landmark=True))
+    params["exposure"]["levels"] = [0, 1, 2]
+    control = run_landmark(ctx, params)
+    assert control["status"] == "ok", control.get("error_code")
+    target = params["exposure"] if field == "reference" else params
+    target[field] = str(int(target[field]))
+    mixed = run_landmark(ctx, params)
+    assert mixed["status"] == "ok", mixed.get("error_code")
+    for estimate in mixed["data"]["estimates"] + control["data"]["estimates"]:
+        estimate["id"] = estimate["id"].removeprefix(estimate.pop("model_id") + "_")
+    assert mixed["data"] == control["data"]
+
+
 @pytest.mark.parametrize(
     "condition",
     ("sparse", "empty", "sparse_nonevents", "sparse_patients", "independent_patients"),
@@ -470,6 +486,10 @@ def test_landmark_patient_policy_requires_supported_grouping(cohort, grouped):
         ({"repeated_stay_policy": None}, "pe_invalid_arguments"),
         ({"repeated_stay_policy": ""}, "pe_invalid_arguments"),
         ({"repeated_stay_policy": True}, "pe_invalid_arguments"),
+        ({"primary_level": None}, "pe_invalid_arguments"),
+        ({"primary_level": "1"}, "pe_invalid_arguments"),
+        ({"primary_level": "3"}, "pe_invalid_arguments"),
+        ({"exposure": {"column": "hr", "levels": [0, 1, 2]}}, "pe_invalid_arguments"),
         (
             {"exposure": {"column": "hr", "levels": [0, 1, 1.0], "reference": 0}},
             "pe_invalid_arguments",
