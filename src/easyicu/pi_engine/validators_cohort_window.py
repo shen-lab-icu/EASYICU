@@ -30,18 +30,22 @@ def _bounds(window):
     return None
 
 
-def _signature(row):
-    key, action = row.get("key"), row.get("action")
-    window = _mapping(row.get("window"))
+def _window_signature(window):
+    window = _mapping(window)
+    bounds = _bounds(window)
     clip = window.get("clip", {})
-    if not isinstance(clip, Mapping):
-        return key, action, None
+    if bounds is None or not isinstance(clip, Mapping):
+        return None
     basis = _token(window.get("basis", "hours")).removeprefix("hours_from_")
     origin = _token(window.get("origin")).removeprefix("hours_from_")
     origins = {origin, basis} - {"", "hours"}
     start, end = clip.get("start", "none"), clip.get("end")
     clipping = _token(start), "none" if end is None else _token(end)
-    return key, action, _bounds(window), origins or {"icu_admission"}, clipping
+    return bounds, origins or {"icu_admission"}, clipping
+
+
+def _signature(row):
+    return row.get("key"), row.get("action"), _window_signature(row.get("window"))
 
 
 def _issue(reason, index=""):
@@ -50,7 +54,7 @@ def _issue(reason, index=""):
     return _finding(code, code.replace("_", " "), "Use bounded hours.", pointer)
 
 
-def _predicate_issues(row, source, column, time_cols, bounds, defs, variables):
+def _predicate_issues(row, source, column, time_cols, declared, defs, variables):
     window = row.get("window")
     sources = (row.get("source_window"), row.get("column_window"), source.get("window"))
     applied = [item for item in sources if item is not None]
@@ -60,7 +64,7 @@ def _predicate_issues(row, source, column, time_cols, bounds, defs, variables):
     whole_stay = window is None or row.get("whole_stay") is True
     if whole_stay or any(_STAY.search(_token(v)) for v in (column, *labels, *windows)):
         yield "whole_stay_substitution"
-    elif bounds is None or any(_bounds(w) != bounds for w in applied):
+    elif declared is None or any(_window_signature(w) != declared for w in applied):
         yield "predicate_window_mismatch"
     units = [meta.get(k) for meta in (row, source) for k in _TIME]
     event = row.get("event_time_column") or column
@@ -98,7 +102,7 @@ def cohort_window_issues(build, rules, protocol):
     for i, criterion in enumerate(criteria or (), 1):
         row = _mapping(criterion)
         signature = _signature(row)
-        key, action, bounds = signature[:3]
+        key, action, declared = signature
         if not _token(key) or action not in ("include", "exclude"):
             yield _issue(mismatch, f"/{i}")
             continue
@@ -106,7 +110,7 @@ def cohort_window_issues(build, rules, protocol):
         column = row.get("source_column") or row.get("column")
         source = defs.get(column, {}) if isinstance(column, str) else {}
         for reason in _predicate_issues(
-            row, source, column, time_cols, bounds, defs, variables
+            row, source, column, time_cols, declared, defs, variables
         ):
             yield _issue(reason, f"/{i}")
     if protocol and actual != [

@@ -186,6 +186,46 @@ def test_x168_compares_frozen_origin_and_clip(ctx, monkeypatch, metadata, mismat
     assert (_timing_codes(ctx).get(_C_M) == "error") is mismatch
 
 
+@pytest.mark.parametrize(
+    "applied_field", ["source_window", "column_window", "definition"]
+)
+@pytest.mark.parametrize(
+    ("metadata", "mismatch"),
+    [
+        ({}, False),
+        ({"basis": " Hours-from-ICU-admission ", "clip": {"end": " None "}}, False),
+        ({"basis": "hours_from_hospital_admission"}, True),
+        ({"origin": "first eligible event"}, True),
+        ({"clip": {"start": "icu_admission"}}, True),
+        ({"clip": {"end": "icu_discharge"}}, True),
+        ({"clip": {"start": " "}}, True),
+        ({"clip": []}, True),
+        ({"start_hours": None}, True),
+    ],
+)
+def test_x168_compares_applied_window(
+    ctx, monkeypatch, applied_field, metadata, mismatch
+):
+    window = {"start_hours": -6, "end_hours": 6}
+    _freeze(
+        ctx,
+        monkeypatch,
+        "applied_window",
+        pop={"criteria": [_crit(window, missing_policy="exclude")]},
+    )
+    row = _crit(window, source_column="hr")
+    applied = window | metadata
+    defs = []
+    if applied_field == "definition":
+        defs.append({"key": "hr", "window": applied})
+    else:
+        row[applied_field] = applied
+    rules = {"criteria": {"c1": row}}
+    _record(ctx)
+    _write(ctx, {"path": _TABLE, "population_rules": rules, "definitions": defs})
+    assert (_timing_codes(ctx).get(_C_M) == "error") is mismatch
+
+
 @pytest.mark.parametrize("unit", ["days", " Hours "])
 @pytest.mark.parametrize("use_context", [False, True])
 def test_x168_reads_named_event_column_units(ctx, unit, use_context):
