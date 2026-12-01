@@ -34,6 +34,17 @@ def _schema_with(**field_kwargs):
         pytest.param(dict(description="Synthetic " + "word " * 420), id="over-length"),
         pytest.param(dict(description="12, 34, 56, 78"), id="numeric-fields-string"),
         pytest.param(dict(examples=["12; 34"]), id="numeric-fields-example-string"),
+        pytest.param(dict(examples=[{"maximum": 12345678}]), id="bound-key-inside-examples"),
+        pytest.param(dict(examples=[{"minimum": 1700000000}]), id="epoch-bound-key-inside-examples"),
+        pytest.param(dict(json_schema_extra={"default": {"maxItems": 12345678}}), id="bound-key-inside-default"),
+        pytest.param(dict(json_schema_extra={"enum": [{"multipleOf": 12345678}]}), id="bound-key-inside-enum"),
+        pytest.param(dict(json_schema_extra={"x-sample": {"maximum": 12345678}}), id="bound-key-inside-custom-key"),
+        pytest.param(dict(description="xKqPzRtLmWnBvCyHdGfJsQaE"), id="random-letters-24"),
+        pytest.param(dict(description="xKqPzRtLmWnBvCyHdGfJsQaExKqPzRtLmWnBvCyHdGfJsQaExKqPzRtLmWnBvCy"), id="random-letters-63"),
+        pytest.param(dict(json_schema_extra={"enum": ["xKqPzRtLmWnBvCyHdGfJsQaE"]}), id="random-letters-enum"),
+        pytest.param(dict(description="deadbeefcafebabefacedeadbeef"), id="letters-only-hex"),
+        pytest.param(dict(description="AbcdefAbcdefAbcdefAbcdef"), id="camelcase-hex-letters"),
+        pytest.param(dict(description="JohnMichaelSmithJohnsonDoe"), id="camelcase-five-word-concat"),
     ],
 )
 def test_describe_blocks_unsafe_metadata_leaf(ctx, modules, declaration, kwargs):

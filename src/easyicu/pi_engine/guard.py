@@ -455,7 +455,7 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
             if _time_val(leaf) or _secret_text(text) or _time_val(text) or "traceback" in text.lower():
                 raise ValueError("unsafe_text")
             numeric_text = isinstance(leaf, str) and _NUMERIC_FIELDS.fullmatch(text)  # typed numbers stay allowed
-            word = re.fullmatch(r"[A-Za-z_]{1,64}", text)  # letters-only names (enum class names) are not blobs
+            word = re.fullmatch(r"(?!.*[a-fA-F]{20})(?:[A-Z][a-z]+){2,4}", text)  # letters-only names (enum class names) are not blobs
             if numeric_text or _ID_TOKEN.search(text) or _INLINE_COUNT.search(text) or _blob(text) and not word or len(text) > 2000:
                 raise ValueError("unsafe_text")
             if any(ord(c) < 32 and c not in "\n\r\t" or ord(c) == 127 for c in text):
