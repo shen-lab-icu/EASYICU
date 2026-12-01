@@ -1535,7 +1535,6 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
   const modelRuntime = await getModelRuntime(params.account_models, params.model);
   const { runtime, config } = modelRuntime;
   const selected = conversationModel(modelRuntime, params.model);
-  sessionLifecycle.admit({ incoming: 1 });
   let manager;
   let createdSessionFile = "";
   if (params.session_file) {
