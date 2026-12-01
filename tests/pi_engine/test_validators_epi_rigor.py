@@ -364,6 +364,13 @@ def test_explicit_assumption_disclosures_are_recognized(run, text):
         ("We further assumed positivity.", False),
         ("We additionally assumed positivity.", False),
         ("We therefore never assumed positivity.", True),
+        pytest.param(
+            "We therefore assumed neither positivity nor exchangeability.",
+            True,
+            id="neither-nor",
+        ),
+        ("We assumed that neither positivity nor exchangeability held.", True),
+        ("We assumed positivity and discussed neither bias nor variance.", False),
     ],
 )
 def test_assumptions_belong_to_the_current_study(run, text, warns):

@@ -187,10 +187,14 @@ def causal_identification_findings(document, ctx):
                 if external and re.match(_AMBIGUOUS, sentence):
                     continue
                 external = bool(re.search(_EXTERNAL_STUDY, text))
-                if not re.search(_DISCLOSURE, sentence):
+                disclosure = re.search(_DISCLOSURE, sentence)
+                if not disclosure:
                     continue
                 disclosed = re.search(_ASSUMPTION, sentence)
-                if disclosed and not re.search(_OMISSION, sentence):
+                negated = re.match(
+                    r"\s+(?:that\s+)?neither\b.*\bnor\b", sentence[disclosure.end() :]
+                )
+                if disclosed and not negated and not re.search(_OMISSION, sentence):
                     return
         yield _finding(
             "causal_identification_disclosure_missing",
