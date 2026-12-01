@@ -31,7 +31,9 @@ async function fakeRuntime(root) {
   };
   await cp(join(copilot, "node_app/src"), join(root, "src"), { recursive: true });
   await cp(join(copilot, "tool_catalog.json"), join(root, "tool_catalog.json"));
-  await put("shared/screens-guided-pi-research-draft.cjs", "module.exports = {};");
+  await mkdir(join(root, "shared"));
+  await cp(join(copilot, "../static/js/screens-guided-pi-research-draft.js"),
+    join(root, "shared/screens-guided-pi-research-draft.cjs"));
   const ai = "node_modules/@earendil-works/pi-ai";
   await put(ai + "/package.json", '{"type":"module","exports":"./dist/index.js"}');
   await put(ai + "/dist/index.js", `
