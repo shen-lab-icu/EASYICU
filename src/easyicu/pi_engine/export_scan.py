@@ -2,17 +2,59 @@
 
 import json
 import os
+import re
 import stat
 from csv import Error as CSVError
 from pathlib import Path
 
 from . import guard, sandbox
-from .tools_results import _open_artifact
+from .tools_results import _open_artifact, _parse_bibtex
 
 _MAX, _MSG = 32 * 1024**2, "Export refused by workspace privacy scan."
 _TEXT, _FIGURES = {".bib", ".log", ".py"}, {".svg", ".png", ".pdf"}
-_LINEAGE = {"tool", "api", "concept", "window", "transform", "status", "check_ids"}
 _HOURS, _TYPED = {"start_hours", "end_hours"}, ("manuscript/", "receipts/", "results/")
+
+_PMID = r"\bPMID:[ \t]*([0-9]{1,8})(?![\w-]|\.[0-9])"
+_BIB_ID = re.compile(
+    r"\b(?i:pmid)\s*=\s*\{([0-9]{1,8})(?=\})|"
+    r"\b(?i:doi)\s*=\s*\{(10\.[0-9]{4,9}/[-\w./():;]+)(?=\})|"
+    r"\b(?i:url)\s*=\s*\{(https://pubmed\.ncbi\.nlm\.nih\.gov/[0-9]{1,8}/?)(?=\})|"
+    r"\b(?i:note)\s*=\s*\{" + _PMID
+)
+_RUN_TIMES = {"started", "ended", "started_at", "finished_at", "ended_at"}
+
+
+def _mask_citations(text, ext):
+    if ext != ".bib":
+        return re.sub(_PMID, "", text) if ext == ".md" else text
+    valid, entries = _parse_bibtex(text)
+    allowed = []
+    for _, _, data in entries:
+        for key in data.keys() & {"doi", "pmid", "url", "note"}:
+            allowed.extend(_BIB_ID.findall(f"{key}={{{data[key]}}}"))
+    valid = valid and sorted(allowed) == sorted(_BIB_ID.findall(text))
+    return _BIB_ID.sub("", text) if valid else text
+
+
+def _json_lines(data, floor, times):
+    if isinstance(data, dict):
+        if data.get("rows") and sandbox._scan_text(json.dumps(data), ".json", floor):
+            raise ValueError("row_like")
+        for key, item in data.items():
+            if key in times and (item is None or guard._DC_RE.fullmatch(str(item))):
+                continue
+            name = guard._normalize(key)
+            count = guard._is_count(name) or name in {"deaths", "events_treated"}
+            if count and guard._count(item, floor, 1) != item:
+                raise ValueError("small_cell")
+            yield f"{'timestamp' if name in _RUN_TIMES else name}="
+            calls = key == "tools_called" and times is _RUN_TIMES and type(item) is list
+            yield from _json_lines(item, floor, ("ts",) if calls else ())
+    elif isinstance(data, list):
+        for item in data:
+            yield from _json_lines(item, floor, times if isinstance(item, dict) else ())
+    else:
+        yield from str(data).splitlines()
 
 
 def _jsonl(text: str, _ext: str, min_cell: int) -> list[str]:
@@ -25,7 +67,7 @@ def _jsonl(text: str, _ext: str, min_cell: int) -> list[str]:
             labels += [v for t in r["transform"].values() for v in t.values()]
             pairs = [kv for w in r["window"].values() for kv in w.items()]
             ok = all(k in _HOURS and type(v) in (int, float) for k, v in pairs)
-            ok = ok and r.keys() == _LINEAGE and all(map(str.__instancecheck__, labels))
+            ok &= len(r) == 7 and all(map(guard._ARTIFACT_ID_VALUE.fullmatch, labels))
         except (TypeError, AttributeError, KeyError):
             ok = False
         hits += sandbox._scan_text(line, ".txt" if ok else ".json", min_cell)
@@ -37,15 +79,18 @@ def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
         return "export_scan_failed"
     try:  # ValueError propagates to the caller's typed refusal.
         for ext in {Path(name).suffix.lower() for name in names} - {""} or {""}:
-            hits, lenient = ["unsafe_artifact"], names[0].startswith(_TYPED)
+            hits = ["unsafe_artifact"]
             if ext in _FIGURES:  # Unparseable figure bytes fall back to the text scan.
                 hits = guard.scan_figure_file(f"f{ext}", min_cell=min_cell, payload=raw)
-            if hits == ["unsafe_artifact"]:
+            if ext == ".json" and names[0].startswith(_TYPED):
+                data = json.loads(raw, object_pairs_hook=guard._unique_pairs)
+                times = _RUN_TIMES if names[0] == "receipts/run_receipt.json" else ()
+                lines = _json_lines(data, min_cell, times if type(data) is dict else ())
+                hits = guard.scan_text_lines(lines, min_cell=min_cell)
+            elif hits == ["unsafe_artifact"]:
                 scan = _jsonl if ext == ".jsonl" else sandbox._scan_text
-                ext = ".txt" if lenient or ext in _TEXT | _FIGURES else ext
-                hits = scan(raw.decode("utf-8-sig"), ext, min_cell)
-            if lenient:  # Citations, receipts and typed records carry ids and times.
-                hits = [h for h in hits if h in ("small_cell", "unsafe_artifact")]
+                text = _mask_citations(raw.decode("utf-8-sig"), ext)
+                hits = scan(text, ".txt" if ext in _TEXT | _FIGURES else ext, min_cell)
             if hits:
                 return "export_small_cell_blocked"
     except (CSVError, IndexError, RecursionError):
