@@ -133,6 +133,7 @@ _INLINE_COUNT = re.compile(
 )
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _NUMERIC_FIELDS = re.compile(rf"^\s*{_NUMBER}(?:[\s,;|]+{_NUMBER})*\s*$")
+_FIGURE_METADATA_REJECT = re.compile(r".{65}|([,\t;|])[^\r\n]*[\r\n]+[^\r\n]*\1", re.S)
 _FILE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\Z")
 _COHORT_FLOW_FILE = re.compile(r"cohort_flow_([A-Za-z][A-Za-z0-9_-]{0,63})\.json\Z")
 _SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
@@ -969,6 +970,8 @@ def _png_text(raw: bytes) -> list[str]:
             la, tk, d = r[2:].split(b"\x00", 2) if ix else (b"", b"", r[z:])
             t = zlib.decompress(d) if z or (ix and r[0]) else d
             dec = t.decode("utf-8" if ix else "latin1", "replace")
+            if k == b"XML:com.adobe.xmp":
+                out += _svg_lines(dec, svg=False)
             ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
@@ -986,8 +989,8 @@ def _png_text(raw: bytes) -> list[str]:
             wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
             xs += wide
             rows = map(_NUMERIC_FIELDS.fullmatch, "\n".join(xs).splitlines())
-            table_rows = re.findall(r"(?m)^[^,;|\n]+[,;|][^\n]+$", "\n".join(xs))
-            if sum(map(bool, rows)) > 1 or len(table_rows) > 1:
+            invalid = any(_FIGURE_METADATA_REJECT.search(_decoded(s)) for s in xs)
+            if sum(map(bool, rows)) > 1 or invalid:
                 raise ValueError
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
@@ -1044,6 +1047,9 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        fields = (tx, (el.tail or "").strip(), *el.attrib.values()) if not svg else ()
+        if any(map(_FIGURE_METADATA_REJECT.search, map(_decoded, fields))):
+            raise ValueError
         css = "".join(el.itertext()) if svg and tg == "style" else ""
         css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         if not re.fullmatch(r"[\w\s*{}:;#.,%>-]*", css):
@@ -1088,7 +1094,16 @@ def _pdf_lines(doc: Any) -> list[str]:
     if doc.embfile_count() or doc.get_ocgs() or doc.version_count != 1:
         raise ValueError
     xrefs = range(1, doc.xref_length())
-    contents = {page.xref: sorted(page.get_contents()) for page in doc}
+    contents, probes = {}, []
+    for page in doc:
+        refs = sorted(page.get_contents())
+        if not all(map(doc.xref_is_stream, refs)):
+            raise ValueError
+        contents[page.xref] = refs
+        kind, value = doc.xref_get_key(page.xref, "Contents")
+        if kind == "xref" and (owner := int(value.split()[0])) not in refs:
+            contents[owner], contents[page.xref] = refs, [owner]
+        probes.extend((x, doc.xref_get_key(page.xref, "Resources")[1]) for x in refs)
     page_streams = set().union(*contents.values())
     allowed = {doc.xref_xml_metadata(), *page_streams}
     ref, literal = r"(\d+) \d+ R\b", r"\((?:\\.|[^\\()])*\)"
@@ -1120,12 +1135,17 @@ def _pdf_lines(doc: Any) -> list[str]:
             raise ValueError
         if re.search(blocked, obj):
             raise ValueError
+        if re.search(r"/Subtype/Form\b|/PatternType 1\b", obj):
+            probes.append((xref, doc.xref_get_key(xref, "Resources")[1]))
         if owners.get(xref) != doc.xref_get_key(xref, "Type")[1]:
             continue
         kind, glyphs = doc.xref_get_key(xref, "CharProcs")
         if kind == "xref":
             glyphs = doc.xref_object(int(glyphs.split()[0]), compressed=True)
-        allowed.update(map(int, re.findall(ref, glyphs) + re.findall(resources, obj)))
+        glyph_refs = list(map(int, re.findall(ref, glyphs)))
+        font_resources = doc.xref_get_key(xref, "Resources")[1]
+        probes.extend((x, font_resources) for x in glyph_refs)
+        allowed.update(glyph_refs, map(int, re.findall(resources, obj)))
     if any(doc.xref_is_stream(x) and x not in allowed for x in xrefs):
         raise ValueError
     lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
@@ -1133,6 +1153,8 @@ def _pdf_lines(doc: Any) -> list[str]:
     lines += [*doc.resolve_names()]  # named destinations
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
+        for span in p.get_texttrace():
+            lines.append("".join(chr(char[0]) for char in span["chars"]))
         for link in p.get_links() or ():
             for key in ("uri", "file", "nameddest"):
                 if isinstance(target := link.get(key), str) and target:
@@ -1149,6 +1171,14 @@ def _pdf_lines(doc: Any) -> list[str]:
     for k, v, pr in its:
         if type(v) is str and v and not (k in dk and _PDF_DT.fullmatch(v.strip())):
             lines.append(f"{k}: {v}" if pr else v)
+    probe = doc.new_page()
+    for xref, resources in probes:
+        doc.xref_set_key(probe.xref, "Resources", resources)
+        doc.xref_set_key(probe.xref, "Contents", f"{xref} 0 R")
+        probe = doc.reload_page(probe)
+        for span in probe.get_texttrace():
+            lines.append("".join(chr(char[0]) for char in span["chars"]))
+    doc.delete_page(-1)
     return lines + (_svg_lines(x, svg=False) if (x := doc.get_xml_metadata()) else [])
 
 

@@ -246,6 +246,46 @@ def test_publish_refuses_hidden_pdf_payload(tmp_path, kind):
     assert not workspace.exists()
 
 
+@pytest.mark.parametrize("kind", ["appearance", "pattern", "indirect"])
+def test_pdf_content_streams_and_indirect_ownership(tmp_path, kind):
+    import pymupdf
+
+    path = tmp_path / "synthetic.pdf"
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((40, 40), "Aggregate n=20")
+        _, resources = doc.xref_get_key(page.xref, "Resources")
+        xref = doc.get_new_xref()
+        if kind == "indirect":
+            doc.update_object(xref, f"[{page.get_contents()[0]} 0 R]")
+            doc.xref_set_key(page.xref, "Contents", f"{xref} 0 R")
+        else:
+            key = "XObject" if kind == "appearance" else "Pattern"
+            attrs = "/Subtype/Form" if kind == "appearance" else (
+                "/Type/Pattern/PatternType 1/PaintType 1/TilingType 1/XStep 1/YStep 1"
+            )
+            doc.update_object(xref, f"<<{attrs}/BBox[0 0 1 1]/Resources {resources}>>")
+            doc.update_stream(xref, b"BT /helv 0 Tf 1000 1000 Td <6e3d33> Tj ET")
+            doc.xref_set_key(int(resources.split()[0]), key, f"<</Unused {xref} 0 R>>")
+            if kind == "appearance":
+                annot = page.add_rect_annot(pymupdf.Rect(0, 0, 1, 1))
+                doc.xref_set_key(annot.xref, "AP", f"<</N {xref} 0 R>>")
+        doc.save(path, garbage=1)
+    assert guard.scan_figure_file(path) == ([] if kind == "indirect" else ["small_cell"])
+
+
+@pytest.mark.parametrize("text", ["a\tb\nc\td", "x " * 31 + "yes", "x " * 31 + "ok"])
+def test_png_exif_short_labels(tmp_path, text):
+    from PIL import Image
+
+    path = tmp_path / "synthetic.png"
+    image = Image.new("RGB", (1, 1))
+    exif = image.getexif()
+    exif[270] = text
+    image.save(path, exif=exif)
+    assert guard.scan_figure_file(path) == ([] if len(text) == 64 else ["unsafe_artifact"])
+
+
 @pytest.mark.parametrize("r", [10, 1])
 def test_complementary_suppression_all_shapes(tmp_path: Path, r: int) -> None:
     c = ToolContext("s", "r", tmp_path, {}, EngineConfig(round_to=r), tmp_path / "g")

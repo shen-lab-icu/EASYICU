@@ -1582,7 +1582,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     if relative in _OPTIONAL_DELIVERABLES:
                         continue
                     raise
-                if Path(relative).suffix.lower() in {".png", ".svg", ".pdf"}:
+                if Path(relative).suffix.lower() in _PDF_FIGURES | {".svg"}:
                     if scan_figure_file(relative, min_cell=ctx.config.min_cell, payload=payload):
                         raise ValueError("unsafe_artifact")
                 entries.append(_file_entry(relative, payload))

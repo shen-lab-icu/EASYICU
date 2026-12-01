@@ -244,6 +244,25 @@ def test_export_refuses_unsafe_figures(ctx, suffix):
     assert not (ctx.workspace / RECEIPT).exists()
 
 
+@pytest.mark.parametrize("content", ["PNG", "JPEG"])
+def test_export_refuses_declared_jpg(ctx, content):
+    from PIL import Image
+
+    relative = "figures/summary.jpg"
+    assert record(ctx, figures=[relative]).status == "ok"
+    stub_deliverables(ctx)
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
+    path = ctx.workspace / relative
+    path.parent.mkdir()
+    image = Image.new("RGB", (1, 1))
+    exif = image.getexif()
+    exif[270] = "n=3"
+    image.save(path, format=content, exif=exif)
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_package_failed"
+    assert not (ctx.workspace / RECEIPT).exists()
+    assert not (ctx.workspace / "deliverables/result_tables.json").exists()
+
+
 @pytest.mark.parametrize("estimates, completed", [([UNSUPPORTED], False), ([ESTIMATE], True)], ids=["unsupported", "supported"])
 def test_manuscript_without_supported_estimates_says_so(ctx, estimates, completed):
     if shutil.which("xelatex") is None and shutil.which("pdflatex") is None and shutil.which("tectonic") is None:

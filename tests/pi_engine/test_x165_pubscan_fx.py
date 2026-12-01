@@ -181,6 +181,15 @@ def test_xmp_packet_framing(tmp_path):
     assert _scan(tmp_path, "figures", "bom.pdf", pdf) is None
 
 
+@pytest.mark.parametrize("value", ["a&#9;b\nc&#9;d", "x " * 31 + "yes", "x " * 31 + "ok"])
+def test_xmp_short_labels(tmp_path, value):
+    xmp = XMP.format(f"<summary>{value}</summary>")
+    pdf = _pdf("Aggregate n=20", xmp=xmp)
+    assert _scan(tmp_path, "figures", "summary.pdf", pdf) == (
+        None if len(value) == 64 else "unsafe_artifact"
+    )
+
+
 @pytest.mark.parametrize("prefix", ["h", "m", "p", "C0_0_", "image"])
 def test_decimal_svg_tail_is_scanned(tmp_path, prefix):
     token = prefix + "0030001234"
