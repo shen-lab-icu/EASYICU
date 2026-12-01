@@ -18,14 +18,14 @@ const body = (overrides = {}) => ({ schema: 'easyicu.research-draft/1', title: '
 const block = data => '```easyicu-research-draft\n' + JSON.stringify(data) + '\n```';
 const answer = text => ({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text }] });
 
-async function fixture({ maxCalls = 4, response = answer(block(body())), onSend } = {}) {
+async function fixture({ piEngine = null, maxCalls = 4, response = answer(block(body())), onSend } = {}) {
   const [{ repairDraftOnce }, { ShellBudgetGuard }] = await imports;
   const guard = new ShellBudgetGuard({ tokenBudget: 100000, maxOutputTokens: 256,
     maxProviderCallsPerMessage: maxCalls, maxProviderCallsPerSession: 100, consumedTokens: () => 0 });
   guard.beginMessage(); guard.authorize({ systemPrompt: '', messages: [] });
   let tools = ['easyicu_list_source_concepts'];
   const calls = [];
-  const record = { agentMode: 'research', abortRevision: 0, budgetGuard: guard,
+  const record = { agentMode: 'research', piEngine, abortRevision: 0, budgetGuard: guard,
     session: { messages: [answer(block(body({ exposure: '旧的未核验声明' }))),
       { role: 'user', content: [{ type: 'text', text: request }] }, answer('已查到字典信息。')],
       agent: { state: { systemPrompt: '' } },
@@ -55,14 +55,20 @@ test('missing draft retries once with no tools and cumulative budget; shared par
 });
 
 test('valid schema, non-revision, cancelled turn, errors and exhausted budget never trigger retry', async () => {
-  for (const variant of ['valid', 'other', 'cancelled', 'error', 'exhausted', 'inactive', 'no_prior']) {
-    const f = await fixture({ maxCalls: variant === 'exhausted' ? 1 : 4 });
+  for (const variant of ['valid', 'other', 'blank', 'missing', 'cancelled', 'error',
+    'exhausted', 'inactive', 'no_prior', 'partial_prior', 'no_user', 'negated_en', 'negated_zh']) {
+    const f = await fixture({ piEngine: {}, maxCalls: variant === 'exhausted' ? 1 : 4 });
     if (variant === 'valid') f.record.session.messages.push(answer(block(body())));
     if (variant === 'cancelled') f.record.abortRevision = 1;
     if (variant === 'error') f.record.session.messages.push({ ...answer('x'), stopReason: 'aborted' });
     if (variant === 'inactive') f.guard.endMessage();
     if (variant === 'no_prior') f.record.session.messages.shift();
-    const result = await f.repairDraftOnce(f.record, variant === 'other' ? '解释字典' : request, 0);
+    if (variant === 'partial_prior') f.record.session.messages[0] = answer(block({ schema: 'easyicu.research-draft/1' }));
+    if (variant === 'no_user') f.record.session.messages.splice(1, 1);
+    const messages = { blank: '  ', missing: null, other: '解释字典',
+      negated_en: 'Don’t update the discussion draft.', negated_zh: '不要更新讨论稿。' };
+    const message = Object.hasOwn(messages, variant) ? messages[variant] : request;
+    const result = await f.repairDraftOnce(f.record, message, 0);
     assert.equal(result, variant === 'exhausted' ? 'budget_unavailable' : 'not_applicable', variant);
     assert.equal(f.calls.length, 0, variant);
     assert.equal(f.guard.messageProviderCalls, 1, variant);
@@ -70,8 +76,9 @@ test('valid schema, non-revision, cancelled turn, errors and exhausted budget ne
 });
 
 test('malformed output receives only one attempt and cancellation or failure never replays tools', async () => {
-  for (const variant of ['invalid', 'cancel', 'exception']) {
-    const f = await fixture({ response: variant === 'exception' ? new Error('provider error') : answer(block(body({ schema: 'bad' }))),
+  for (const variant of ['invalid', 'truncated', 'cancel', 'exception']) {
+    const malformed = variant === 'truncated' ? '```easyicu-research-draft\n{"schema":\n```' : block(body({ schema: 'bad' }));
+    const f = await fixture({ piEngine: {}, response: variant === 'exception' ? new Error('provider error') : answer(malformed),
       onSend: variant === 'cancel' ? record => { record.abortRevision += 1; } : null });
     const result = await f.repairDraftOnce(f.record, request, 0);
     assert.equal(result, variant === 'cancel' ? 'cancelled' : 'failed');
@@ -83,22 +90,28 @@ test('malformed output receives only one attempt and cancellation or failure nev
   }
 });
 
-test('real sidecar repairs an omitted draft once with no active tools', { timeout: 60000 }, async () => {
+for (const engine of ['legacy', 'pi']) test(`real ${engine} sidecar repairs an omitted draft once with no active tools`, { timeout: 60000 }, async t => {
   const app = path.join(root, 'src/easyicu/webserver/pi_copilot/node_app');
-  if (!fs.existsSync(path.join(app, 'node_modules/@earendil-works/pi-ai/package.json'))) return;
+  if (!fs.existsSync(path.join(app, 'node_modules/@earendil-works/pi-ai/package.json'))) return t.skip('requires the pinned Pi runtime');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyicu-draft-repair-'));
+  const toolName = engine === 'pi' ? 'pe_list_concepts' : 'easyicu_list_source_concepts';
+  const piEngine = engine === 'pi' ? { pi_engine: { skills: [], tools: [
+    { name: toolName, description: 'Read synthetic catalog metadata', parameters: { type: 'object' } },
+  ] } } : {};
   const requests = [];
+  let rejectedRepairAt = Infinity;
   const server = http.createServer(async (req, res) => {
     let data = ''; for await (const part of req) data += part;
     const payload = JSON.parse(data); requests.push(payload);
     const text = requests.length === 1 ? block(body({ exposure: '旧的未核验声明' }))
-      : requests.length === 3 ? '字典元数据已核对，但未生成草案。' : block(body({ exposure: '目录声明，待核验' }));
-    const toolCall = requests.length === 2;
+      : requests.length === 3 || requests.length === 6 || requests.length >= 8 || requests.length === rejectedRepairAt - 1
+        ? '字典元数据已核对，但未生成草案。' : block(body({ exposure: '目录声明，待核验' }));
+    const toolCall = requests.length === 2 || requests.length === rejectedRepairAt;
     const chunk = (delta, finish_reason) => JSON.stringify({ id: 'synthetic', object: 'chat.completion.chunk', created: 1,
       model: 'draft-test', choices: [{ index: 0, delta, finish_reason }] });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
     const delta = toolCall ? { role: 'assistant', tool_calls: [{ index: 0, id: 'catalog-1', type: 'function',
-      function: { name: 'easyicu_list_source_concepts', arguments: JSON.stringify({ source_id: 'synthetic-source', query: 'lactate', limit: 20 }) } }] }
+      function: { name: toolName, arguments: JSON.stringify({ source_id: 'synthetic-source', query: 'lactate', limit: 20 }) } }] }
       : { role: 'assistant', content: text };
     res.write('data: ' + chunk(delta, null) + '\n\n');
     res.write('data: ' + chunk({}, toolCall ? 'tool_calls' : 'stop') + '\n\n');
@@ -131,7 +144,7 @@ test('real sidecar repairs an omitted draft once with no active tools', { timeou
       child.stdin.write(JSON.stringify({ protocol_version: 'easyicu.pi-copilot/1', kind: 'request', request_id, method, params }) + '\n'); });
   }
   try {
-    await rpc('session.create', { session_id: 'draft-test', agent_mode: 'research', language: 'zh' });
+    await rpc('session.create', { session_id: 'draft-test', agent_mode: 'research', language: 'zh', ...piEngine });
     await rpc('session.prompt', { session_id: 'draft-test', message: '请形成一份研究讨论稿。' });
     const result = await rpc('session.prompt', { session_id: 'draft-test', message: request });
     assert.equal(requests.length, 4);
@@ -140,8 +153,54 @@ test('real sidecar repairs an omitted draft once with no active tools', { timeou
     assert.equal(result.shell_usage.provider_calls, 4);
     assert.equal(result.transcript.filter(item => item.role === 'user').length, 2);
     assert.ok(result.transcript.some(item => JSON.stringify(item.content).includes('目录声明，待核验')));
-    assert.equal(toolCalls.filter(name => name === 'easyicu_list_source_concepts').length, 1);
-    assert.ok(toolCalls.every(name => ['easyicu_inspect_workflow', 'easyicu_list_source_concepts'].includes(name)));
+    assert.equal(toolCalls.filter(name => name === toolName).length, 1);
+    assert.ok(toolCalls.every(name => ['easyicu_inspect_workflow', toolName].includes(name)));
+
+    if (engine === 'pi') {
+      const complete = await rpc('session.prompt', { session_id: 'draft-test', message: request });
+      assert.equal(requests.length, 5);
+      assert.equal(complete.shell_usage.message_provider_calls, 1);
+      assert.ok(requests[4].tools.some(tool => tool.function.name === toolName));
+      assert.ok(complete.transcript.at(-1).content[0].text.includes('目录声明，待核验'));
+
+      const target = result.transcript.filter(item => item.role === 'user').at(-1);
+      const regenerated = await rpc('session.regenerate', {
+        session_id: 'draft-test', user_entry_id: target.entry_id, message: request,
+      });
+      assert.equal(requests.length, 7);
+      assert.equal((requests[6].tools || []).length, 0);
+      assert.equal(regenerated.shell_usage.message_provider_calls, 2);
+      assert.equal(regenerated.replaced_turn_index, 1);
+      assert.equal(regenerated.transcript.filter(item => item.role === 'user').length, 2);
+      assert.ok(regenerated.transcript.at(-1).content[0].text.includes('目录声明，待核验'));
+
+      const typed = await rpc('session.prompt', {
+        session_id: 'draft-test', message: request, intent: 'confirm_formal_plan_generation',
+      });
+      assert.equal(requests.length, 8);
+      assert.equal(typed.shell_usage.message_provider_calls, 1);
+
+      const stillMissing = await rpc('session.prompt', { session_id: 'draft-test', message: request });
+      assert.equal(requests.length, 10);
+      assert.equal(stillMissing.shell_usage.message_provider_calls, 2);
+      assert.equal((requests[9].tools || []).length, 0);
+      assert.equal(stillMissing.transcript.at(-1).content[0].text, '字典元数据已核对，但未生成草案。');
+    }
+
+    const callsBefore = requests.length;
+    const catalogCallsBefore = toolCalls.filter(name => name === toolName).length;
+    rejectedRepairAt = callsBefore + 2;
+    const rejected = await rpc('session.prompt', { session_id: 'draft-test', message: request });
+    assert.equal(requests.length - callsBefore - 1, 1, 'tool use must not trigger a second repair request');
+    assert.deepEqual(requests.at(-1).tools || [], []);
+    assert.equal(rejected.shell_usage.message_provider_calls, 2);
+    assert.equal(toolCalls.filter(name => name === toolName).length, catalogCallsBefore);
+    assert.equal(rejected.transcript.at(-1).stop_reason, 'error');
+    assert.deepEqual(rejected.transcript.at(-1).content, []);
+
+    const next = await rpc('session.prompt', { session_id: 'draft-test', message: '请解释字典。' });
+    assert.equal(next.shell_usage.message_provider_calls, 1);
+    assert.ok(requests.at(-1).tools.some(tool => tool.function.name === toolName));
   } finally {
     if (child.exitCode === null) { const exited = new Promise(resolve => child.once('exit', resolve)); child.stdin.end(); await exited; }
     await new Promise(resolve => server.close(resolve));

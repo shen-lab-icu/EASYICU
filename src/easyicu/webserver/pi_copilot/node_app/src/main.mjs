@@ -1743,6 +1743,7 @@ async function promptSession(requestId, params) {
       record.boundDatabases = boundedText(params.bound_db, 1024).trim();
       appendPromptOrigin(record, params.message_origin);
       await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnAttachments));
+      if (!intent) await repairDraftOnce(record, message, cancellationRevision);
       return sessionState(record);
     }
     if (hostExtraction || hostReplan) {
@@ -1891,7 +1892,7 @@ async function regenerateSession(requestId, params) {
       record.piEngine ? undefined : params.idea_source,
       turnAttachments,
     ));
-    if (!record.piEngine && !turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
+    if (!turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
     return { ...sessionState(record), replaced_turn_index: target.turnIndex };
   } finally {
     record.researchContext.endTurn();
