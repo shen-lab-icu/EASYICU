@@ -16,7 +16,8 @@ from tests.support.desktop_bundle import DESKTOP
 
 def test_desktop_launch_filters_the_parent_for_both_docker_modes():
     shell = (DESKTOP / "src-tauri/src/lib.rs").read_text(encoding="utf-8")
-    start = shell.split("fn start_backend", 1)[1].split("fn stop_backend", 1)[0]
+    # backend_launch loads the runtime; spawn_backend builds the child env.
+    start = shell.split("fn backend_launch", 1)[1].split("fn stop_backend", 1)[0]
     flags = re.search(
         r'std::env::vars_os\(\)\.filter.*?matches!\(\s*key\.as_str\(\),'
         r'(?P<names>[\s"A-Z|]+)\)\s*\|\| key\.starts_with\("LC_"\)\s*\}\)',
@@ -36,8 +37,8 @@ def test_desktop_launch_filters_the_parent_for_both_docker_modes():
     install = re.sub(r"\s+", "", start)
     assert "letdocker_runtime=matchruntime_config::load(&runtime_dir)" in install
     assert (
-        "letcommand=command.env_clear().envs(matchdocker_runtime{"
-        "Some(runtime)=>runtime_config::child_environment(&runtime,child_environment),"
+        "letcommand=command.env_clear().envs(match&launch.docker_runtime{"
+        "Some(runtime)=>runtime_config::child_environment(runtime,child_environment),"
         "None=>child_environment.collect(),}).env(DESKTOP_TOKEN_ENV," in install
     )
     assert ".env(DESKTOP_TOKEN_ENV," in install.split("command.spawn()", 1)[0]
