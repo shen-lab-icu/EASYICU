@@ -622,6 +622,90 @@ def test_changed_delivery_summary_requires_fresh_export_approval(approved_export
     assert delivery.read_bytes() != original
 
 
+@pytest.mark.parametrize("write", ["prepared", "marker", "checkpoint"])
+@pytest.mark.parametrize("action", ["cancel", "confirm"])
+def test_prepared_export_preserves_prior_delivery_until_approval_commits(
+    approved_export, monkeypatch, write, action
+):
+    ctx = approved_export
+    paths = [
+        ctx.workspace / path
+        for path in ("deliverables/result_tables.json", "receipts/deliverables.json")
+    ]
+    original = [path.read_bytes() for path in paths]
+    changed = {"exposure_summaries": {"baseline_lab": {"denominator": 30}}}
+    digest = pause(ctx, EXPORT, changed)["digest"]
+    checkpoint = review_checkpoint
+    filename = {
+        "prepared": checkpoint.PREPARED_APPROVAL,
+        "marker": Path(checkpoint.INPUT_SEAL_MARKER).name,
+        "checkpoint": checkpoint.STATE,
+    }[write]
+    replace_bytes = checkpoint.AnchoredDirectory.replace_bytes
+
+    def fail_authority_write(directory, name, payload, **kwargs):
+        if name == filename:
+            raise OSError("Synthetic authority write failure")
+        return replace_bytes(directory, name, payload, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(checkpoint.AnchoredDirectory, "replace_bytes", fail_authority_write)
+        assert confirm(ctx, digest) == {"code": checkpoint.REFUSED}
+    assert [path.read_bytes() for path in paths] == original
+    assert decide(ctx, {"action": action, "digest": digest}) == {"code": None}
+    assert not (ctx.private_dir / checkpoint.PREPARED_APPROVAL).exists()
+    review_off = replace(ctx, review_mode="off")
+    if action == "cancel":
+        assert [path.read_bytes() for path in paths] == original
+        assert_input_refusal(dispatch_recorded(EXPORT, changed, review_off))
+        assert dispatch_recorded(EXPORT, {}, review_off)["status"] == "ok"
+    else:
+        assert all(path.read_bytes() != before for path, before in zip(paths, original, strict=True))
+        assert dispatch_recorded(EXPORT, changed, review_off)["status"] == "ok"
+
+
+def test_committed_export_can_resume_an_interrupted_delivery(approved_export, monkeypatch):
+    ctx = approved_export
+    args = {"exposure_summaries": {"baseline_lab": {"denominator": 30}}}
+    digest = pause(ctx, EXPORT, args)["digest"]
+    checkpoint = review_checkpoint
+    replace_bytes = checkpoint.AnchoredDirectory.replace_bytes
+
+    def fail_delivery_write(directory, name, payload, **kwargs):
+        if name == "deliverables.json":
+            raise OSError("Synthetic delivery write failure")
+        return replace_bytes(directory, name, payload, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(checkpoint.AnchoredDirectory, "replace_bytes", fail_delivery_write)
+        assert confirm(ctx, digest) == {"code": checkpoint.REFUSED}
+    assert checkpoint.load(ctx.private_dir)["pending"] is None
+    review_off = replace(ctx, review_mode="off")
+    assert_input_refusal(dispatch_recorded(EXPORT, args, review_off))
+    assert decide(ctx, {"action": "cancel", "digest": digest}) == {"code": checkpoint.REFUSED}
+    assert confirm(ctx, digest) == {"code": None}
+    assert not (ctx.private_dir / checkpoint.PREPARED_APPROVAL).exists()
+    assert dispatch_recorded(EXPORT, args, review_off)["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    "call", [None, {"tool": "pe_concepts_get", "ts": " ", "guard_status": "passed"}],
+    ids=["missing-call", "blank-timestamp"],
+)
+def test_run_receipt_keeps_last_valid_body_when_tool_metadata_is_invalid(context, call):
+    tool = "pe_concepts_get"
+    writer = RunReceipt(context, {}, {tool})
+    writer.record_tool(tool, dispatch_recorded(tool, {"key": "age"}, context))
+    path = context.workspace / "receipts/run_receipt.json"
+    original = path.read_bytes()
+    assert json.loads(original)["tools_called"][0]["guard_status"] == "passed"
+    writer._tools.append(call)
+    with pytest.raises(ValueError, match="Invalid native run receipt"):
+        writer.finish("paused")
+    assert path.read_bytes() == original
+    assert not (context.private_dir / "paused_receipts.json").exists()
+
+
 @pytest.mark.parametrize("group", ["exposure_summaries", "outcomes"])
 def test_reporting_a_previously_omitted_numerator_needs_fresh_export_approval(approved_export, group):
     ctx = approved_export

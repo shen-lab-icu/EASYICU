@@ -140,7 +140,7 @@ def _scope(ctx, *, replay=False, source_digest=...):
 
 
 def offer(ctx, kind, tool, args, binding, display, files=None, *, membership=None):
-    state, approved = active.get()
+    state, approved, _ = active.get()
     call = [tool, args, canonical_sha256(binding)]
     if approved and kind == "cohort":
         try:
@@ -193,9 +193,11 @@ def _result(code):
     )
 
 
-def _artifact_digest(workspace, path):
+def _artifact_digest(workspace, path, staged=None):
     from .tools_results import _open_artifact
 
+    if staged and path in staged:
+        return sha256_bytes(bytes.fromhex(staged[path]))
     with _open_artifact(workspace, path) as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
@@ -228,6 +230,14 @@ def _recorded_entry(field, entry, minimum, tools, historical=False):
     from .tools_results import _figure_path, _safe_files
 
     match field, entry:
+        case "run", {"tools_called": list(calls)}:
+            return all(_recorded_entry("call", call, minimum, tools) for call in calls)
+        case "call", {"tool": str(tool), "ts": str(stamp), "guard_status": str(status)}:
+            return (
+                (tool == "unknown_tool" or tool in tools)
+                and bool(stamp.strip())
+                and status in {"passed", "redacted", "blocked"}
+            )
         case "advisory_methods", str(tool):
             return tool in _ADVISORY_METHODS and tool in tools
         case "advisory_bindings", {"tool": str(tool), **labels}:
@@ -412,7 +422,7 @@ def _export_arguments_digest(args, legacy_delivery=None):
 
 
 def assert_run_input(
-    ctx, state=None, *, fresh_review=False, replay_reference=None, export_args=...
+    ctx, state=None, *, fresh_review=False, replay_reference=None, export_args=..., staged=None
 ):
     """Verify the run seal and return its verified source digest."""
     try:
@@ -484,7 +494,7 @@ def assert_run_input(
         if not fresh_review and export is not None:
             live = _analysis_generation(ctx, None if exporting else export["analysis"])
             if export["analysis"] != live or any(
-                _artifact_digest(ctx.workspace, path) != digest
+                _artifact_digest(ctx.workspace, path, staged) != digest
                 for path, digest in export["files"].items()
             ):
                 raise ValueError
@@ -615,12 +625,19 @@ def _record_membership(state, item):
 
 
 def _publish_approval(ctx, directory, prepared):
-    from .tools_results import _write_artifact
+    from .tools_results import _workspace_lock, _write_artifact
 
-    state, result, _ = prepared
+    state, result, _ = prepared[:3]
+    staged = prepared[3] if len(prepared) == 4 else {}
+    if staged and staged.keys() - state["input_seal"]["export"]["files"].keys():
+        raise ValueError
     _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, state["input_seal"]["digest"].encode())
-    assert_run_input(ctx, state)
+    assert_run_input(ctx, state, staged=staged)
     directory.replace_bytes(STATE, json.dumps(state, allow_nan=False).encode())
+    if staged:
+        with _workspace_lock(ctx.workspace):
+            for path, payload in staged.items():
+                _write_artifact(ctx.workspace, path, bytes.fromhex(payload))
     directory.unlink(PREPARED_APPROVAL)
     return result
 
@@ -664,11 +681,12 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             prepared = None
             if not directory.is_absent(PREPARED_APPROVAL):
                 prepared = _checkpoint_json(ctx.private_dir, PREPARED_APPROVAL)
-                candidate, _, confirmation = prepared
+                candidate, _, confirmation = prepared[:3]
+                staged = prepared[3] if len(prepared) == 4 else None
                 if state == candidate:
                     if decision != confirmation:
                         raise ValueError
-                    assert_run_input(ctx, state)
+                    assert_run_input(ctx, state, staged=staged)
                     return _publish_approval(ctx, directory, prepared)
                 elif not item or canonical_sha256(item) != confirmation["digest"]:
                     raise ValueError
@@ -704,7 +722,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     if decision != confirmation:
                         raise ValueError
                     try:
-                        assert_run_input(ctx, candidate)
+                        assert_run_input(ctx, candidate, staged=staged)
                     except RunInputIntegrityError:
                         assert_run_input(ctx, state, fresh_review=True)
                     return _publish_approval(ctx, directory, prepared)
@@ -745,7 +763,8 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             if action is not None and before_dispatch is not None:
                 before_dispatch()
             approved = item if action == "confirm" else None
-            token = active.set((state, approved))
+            delivery = {}
+            token = active.set((state, approved, delivery))
             try:
                 result = (
                     dict(status="ok")
@@ -767,13 +786,13 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             elif approved or action == "cancel":
                 if approved and result["status"] == "ok":
                     item["files"].update(
-                        (path, _artifact_digest(ctx.workspace, path))
+                        (path, _artifact_digest(ctx.workspace, path, delivery))
                         for path in result["files"]
                     )
                     _record_membership(state, item)
                     state[item["kind"]] = item
                     _seal_run_input(ctx, state, item, analysis)
-                    prepared = [dict(state, pending=None), result, decision]
+                    prepared = [dict(state, pending=None), result, decision, delivery]
                     directory.replace_bytes(PREPARED_APPROVAL, json.dumps(prepared, allow_nan=False).encode())
                     return _publish_approval(ctx, directory, prepared)
                 state["pending"] = None

@@ -1706,9 +1706,9 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 result = _error("disclosure_incomplete", "Disclosure is incomplete.")
                 result.data["findings"] = findings
                 return result
+            delivery = {_EXPORT_RESULTS: aggregate}
             if interactive and archive is not None:
-                _write_artifact(ctx.workspace, ARCHIVE, archive)
-            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+                delivery[ARCHIVE] = archive
             if feedback.get("protocol") == "missing":
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
                     feedback.update(
@@ -1728,11 +1728,12 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     | {"message": "Checklist item is open."}
                     for item in findings
                 }
-            _write_artifact(
-                ctx.workspace,
-                _EXPORT_RECEIPT,
-                _json_bytes({**feedback, "files": entries}),
-            )
+            delivery[_EXPORT_RECEIPT] = _json_bytes({**feedback, "files": entries})
+            for path, payload in delivery.items():
+                if interactive:
+                    interactive[2][path] = payload.hex()
+                else:
+                    _write_artifact(ctx.workspace, path, payload)
             if draft_export:
                 feedback.pop("disclosure_findings", None)
         except (*_IO_ERRORS, ValueError):

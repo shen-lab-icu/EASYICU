@@ -171,12 +171,16 @@ class RunReceipt:
         body = self._receipt | updates
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
             body["confirmations"] = saved["confirmations"]
-        if skills := body.get("publication_skills"):
-            merge_writer_ack(self._path, skills)
         body["deliverables"] = list(self._deliverables.values())
         body["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
         ]
+        from .review_checkpoint import _recorded_entry
+
+        if not _recorded_entry("run", body, self.run.config.min_cell, self.allowed_tools):
+            raise ValueError("Invalid native run receipt.")
+        if skills := body.get("publication_skills"):
+            merge_writer_ack(self._path, skills)
         if updates and "paused" in (updates["status"], self._receipt["status"]):
             with AnchoredDirectory.open(self.run.private_dir) as directory:
                 if updates["status"] == "paused":
