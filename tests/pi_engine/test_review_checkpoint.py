@@ -356,42 +356,68 @@ def test_small_and_empty_preview(context, age_min):
     assert all(value % 10 == 0 for value in flow_totals(card))
 
 
-def test_hosted_download_requires_current_export(context, monkeypatch):
+@pytest.mark.parametrize(
+    "without_provenance", [False, True], ids=["pi", "missing-provenance"]
+)
+def test_hosted_download_requires_current_export(
+    context, monkeypatch, tmp_path, without_provenance
+):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
 
-    from easyicu.pi_engine.receipts import RunReceipt, read_receipt
+    from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, read_receipt
+    from easyicu.pi_engine.workspace import RUN_ENGINE_FILE, EngineWorkspace
     from easyicu.webserver.pi_copilot.service import PiCopilotService
     from easyicu.webserver.routes import pi_copilot
 
-    runs = context.workspace.parent / "runs"
-    runs.mkdir()
-    work, private = runs / context.run_id, runs / ".private" / context.run_id
-    private.parent.mkdir()
-    context.workspace.rename(work)
-    context.private_dir.rename(private)
-    context = replace(context, workspace=work, private_dir=private, guard_log=work / "guard_log.jsonl")
+    service = PiCopilotService(store_path=tmp_path / "copilot.json")
+    service.workspace_root = tmp_path / "workspaces"
+    workspace = EngineWorkspace(service.workspace_root, "project", "study")
+    run = workspace.create_run(context.session_id, context.run_id, {}, context.config)
+    work, private = run.workspace, run.private_dir
+    context = replace(context, workspace=work, private_dir=private, guard_log=run.guard_log)
     receipt = RunReceipt(context, {}, {"pe_results_record", EXPORT})
     assert confirm(context, pause(context)["digest"]) == {"code": None}
     record = dispatch_recorded("pe_results_record", {"question": "Synthetic", "database": "eicu"}, context)
     assert record["status"] == "ok"
     receipt.record_tool("pe_results_record", record)
-    (manuscript := work / "manuscript").mkdir()
+    manuscript = work / "manuscript"
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
         (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic.")
-    service = PiCopilotService(store_path=runs / "copilot.json")
-    monkeypatch.setattr(service, "engine_run_resource", lambda _: (work, read_receipt(work)))
     monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
     name = "results/result_tables.json"
     with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
         url = f"/api/copilot/pi/engine-runs/{context.run_id}/files/{name}"
         assert client.get(url).status_code == 404
+        document = read_receipt(work)
+        document["engine_config"]["engine"] = "legacy"
+        (work / RECEIPT_FILE).write_text(json.dumps(document), encoding="utf-8")
+        assert client.get(url).status_code == 404
+        if without_provenance:
+            provenance = private / RUN_ENGINE_FILE
+            for invalid in (b"", b"unknown", b"legac", b"legacylegacy", b"pilegacy"):
+                provenance.write_bytes(invalid)
+                assert client.get(url).status_code == 404
+            provenance.unlink()
+            legacy_engine = tmp_path / "legacy-engine"
+            legacy_engine.write_bytes(b"legacy")
+            for link in (os.link, os.symlink):
+                link(legacy_engine, provenance)
+                assert client.get(url).status_code == 404
+                provenance.unlink()
+            if hasattr(os, "mkfifo"):
+                os.mkfifo(provenance)
+                assert client.get(url).status_code == 404
+                provenance.unlink()
+            assert client.get(url).status_code == 404
         card = pause(context, EXPORT, {})
         assert client.get(url).status_code == 404
         result = transact(context, decision={"action": "confirm", "digest": card["digest"]})
         assert result["status"] == "ok"
         receipt.record_tool(EXPORT, result)
-        assert client.get(url).status_code == 200
+        response = client.get(url)
+        assert response.status_code == 200
+        assert response.content == (work / name).read_bytes()
         (work / name).write_text('{"question":"Changed synthetic results"}')
         receipt.record_tool("pe_results_record", record)
         assert client.get(url).status_code == 404
