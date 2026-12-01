@@ -608,6 +608,10 @@ def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
                 count = receipt.get(f"{code}_n")
                 if type(count) is int and count > 0:
                     codes.add(code)
+                elif not explicit and isinstance(count, str) and re.fullmatch(
+                    r"<[1-9][0-9]*", count
+                ):
+                    codes.add("event_timing_indeterminate")
     codes.update(finding["code"] for finding in findings)
     if (
         any(metric.before_origin_n for metric in summary.metrics)

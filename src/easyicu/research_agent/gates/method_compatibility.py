@@ -82,7 +82,9 @@ _ORDINAL_FORBIDDEN_PATTERNS = (
     "k-means",
     "k_means",
     "k_neighbors",
+    "euclidean",
     "euclidean_distance",
+    "euclidean_distances",
     "manhattan_distance",
     "tsne",
     "t-sne",
@@ -146,6 +148,9 @@ FORBIDDEN_METHOD_BY_KIND: Dict[str, Dict[str, object]] = {
     },
     "right_skewed_continuous": {
         "forbidden_patterns": (
+            "pearsonr",
+            "corrcoef",
+            "corr",
             "report mean",
             "report mean and sd",
             ".mean()",
@@ -2002,6 +2007,12 @@ def _call_matches_forbidden_pattern(
     # `.mean()` matched a helper called `weighted_mean`.
     segments = {_normalized_pattern(part) for part in raw_path.split(".")}
     segments.discard("")
+    if token == "corr" and token in segments:
+        method = next((kw.value for kw in call.keywords if kw.arg == "method"), None)
+        if method is None and not call.args:
+            return all(kw.arg is not None for kw in call.keywords)
+        method = method if method is not None else call.args[0]
+        return isinstance(method, ast.Constant) and method.value == "pearson"
     return token in segments or token == path
 
 

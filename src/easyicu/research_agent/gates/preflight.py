@@ -6305,7 +6305,12 @@ def _single_imputation_findings(
                 for keyword in node.keywords
                 if keyword.arg == "value"
             )
-            if any(_is_aggregate_call(value) for value in values):
+            fills = [value.func.attr for value in values if _is_aggregate_call(value)]
+            if fills and not (
+                step.planned_analysis_role == "sensitivity"
+                and "quantile" not in fills
+                and all(step.method == f"{fill}_imputation" for fill in fills)
+            ):
                 _add(
                     node,
                     "single_imputation_aggregate_fill",
