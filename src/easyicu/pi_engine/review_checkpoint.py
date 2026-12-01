@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping
 from contextlib import suppress
 from contextvars import ContextVar
@@ -213,6 +214,10 @@ def _extension_table_paths(ctx, args):
                 yield path
 
 
+def _valid_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
 def _analysis_handoff(ctx, state, tool, args):
     latest_files = (state["cohort"] or {}).get("files", {})
     approvals = state["memberships"]
@@ -232,8 +237,8 @@ def _analysis_handoff(ctx, state, tool, args):
             membership = approval["membership"]
             if not (
                 membership["path"] == path
-                and membership["selector"]
-                and membership["digest"]
+                and _valid_digest(membership["selector"])
+                and _valid_digest(membership["digest"])
                 and approval["artifact"]
             ):
                 break
