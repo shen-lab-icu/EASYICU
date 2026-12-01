@@ -170,6 +170,33 @@ def test_pin_is_confirmed_before_freeze_and_rebound_on_regeneration(
                 regenerate_user_entry_id=target,
             )
     assert stale.value.code == "skill_attachment_stale"
+
+    request = service.gateway.request
+
+    def stale_snapshot(method, *args, **kwargs):
+        response = request(method, *args, **kwargs)
+        if method == "session.regenerate.inspect":
+            refs = response["study_context_snapshot"]["configuration"][
+                "attached_skills"
+            ]
+            refs[0]["digest"] = "0" * 64
+        return response
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service.gateway, "request", stale_snapshot)
+        patch.setattr(
+            service,
+            "_restore_regenerate_study_context",
+            lambda *_: pytest.fail("A stale method pin reached study restoration"),
+        )
+        with pytest.raises(PiCopilotError) as stale:
+            service.send_message(
+                sid,
+                project_id=_PROJECT,
+                message=_MESSAGE,
+                regenerate_user_entry_id=target,
+            )
+    assert stale.value.code == "skill_attachment_stale"
     assert service.gateway.request("session.state", {"session_id": sid}) == state
     regenerated = _complete_review(service, sid, regenerate_user_entry_id=target)
     assert [c["payload"]["method_pin"] for c in regenerated["confirmations"]] == [
