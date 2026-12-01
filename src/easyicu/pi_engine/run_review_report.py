@@ -173,6 +173,8 @@ def project_run_review_report(
         return {k: v for k, v in src.items() if type(v) is int and 0 <= v < 10**9}
 
     def count(value):
+        if value == "<10":
+            return f"<{floor}"
         return int(value) if type(value) is float and value.is_integer() else value
 
     def span(d):  # shown count -> attacker interval (rounding edges)
@@ -351,10 +353,11 @@ def project_run_review_report(
             row[key], status = "suppressed", "redacted"
 
     def possible_totals(raw):
-        if not all(type(v) is int or v == "<10" for v in raw):
+        literal = f"<{floor}"
+        if not all(type(v) is int or v == literal for v in raw):
             return ()
         low = sum(v for v in raw if type(v) is int)
-        return range(low, low + 9 * raw.count("<10") + 1)
+        return range(low, low + (floor - 1) * raw.count(literal) + 1)
 
     # 1-D intervals: no block adding up to a flow n narrows its "<" cells or exclusion.
     box, info, es, bounds = {}, [], evidence["subgroups"], [(0, 1e18)]
@@ -367,7 +370,8 @@ def project_run_review_report(
             if es[i]["n"] == "suppressed" and copies[v] and raw.count(v) == 1:
                 sp[j] = span(guard._count(v, floor, step))
         lo, hi = map(sum, zip(*sp))
-        for t in totals.intersection(possible_totals(raw)):
+        candidates = possible_totals(raw)
+        for t in (t for t in totals if t in candidates):
             box[t] = max(box.get(t, (0,))[0], lo), min(box.get(t, (0, 1e18))[1], hi)
             info.append((b, sp, t, lo, hi))  # box: a flow n with raw total t
     flow = evidence["cohort_flow"]

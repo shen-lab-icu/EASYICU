@@ -4,7 +4,7 @@ import numpy as np
 from scipy.optimize import Bounds, LinearConstraint, milp
 
 
-def hidden_intervals(evidence, relations, targets):
+def hidden_intervals(evidence, relations, targets, *, floor=10):
     bounds, columns = [], {}
     for section in ("cohort_flow", "estimates", "subgroups"):
         for i, row in enumerate(evidence[section]):
@@ -14,12 +14,12 @@ def hidden_intervals(evidence, relations, targets):
                     continue
                 columns[name] = len(bounds)
                 if type(displayed) is int:
-                    bounds.append((max(10, displayed - 5), displayed + 4))
+                    bounds.append((max(floor, displayed - 5), displayed + 4))
                 else:
                     a = int(targets.get(name) == "positive")
                     b = (
-                        9
-                        if displayed == "<10" or targets.get(name) == "literal"
+                        floor - 1
+                        if displayed == f"<{floor}" or targets.get(name) == "literal"
                         else 10**6
                     )
                     bounds.append((a, b))

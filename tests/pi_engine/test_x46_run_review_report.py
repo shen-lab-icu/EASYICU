@@ -1002,8 +1002,14 @@ def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
     assert not (tmp_path / "o2").exists()
 
 
-def _doc_run(tmp_path, flow, subgroups=(), *, round_to=10, **doc):
-    run = _make_run(tmp_path / "x46", cohort_flow=flow, estimates=[], round_to=round_to)
+def _doc_run(tmp_path, flow, subgroups=(), *, round_to=10, min_cell=10, **doc):
+    run = _make_run(
+        tmp_path / "x46",
+        cohort_flow=flow,
+        estimates=[],
+        round_to=round_to,
+        min_cell=min_cell,
+    )
     path = run / "work/results/result_tables.json"
     _jwrite(path, {**json.loads(path.read_text()), "subgroups": list(subgroups), **doc})
     return project_run_review_report(run)
@@ -1186,10 +1192,15 @@ def test_x46_vector_interval_width(tmp_path, vector):
         return
     assert report.status != "guard_blocked"
     ev = report.evidence_counts
-    limits = hidden_intervals(ev, **fixture["constraints"])
+    limits = hidden_intervals(
+        ev, **fixture["constraints"], floor=inputs.get("min_cell", 10)
+    )
     if "status" in fixture["expected"]:
         assert report.status == fixture["expected"]["status"]
         assert limits.keys() == fixture["constraints"]["targets"].keys()
+    for cell, value in fixture["expected"].get("shown", {}).items():
+        section, i, key = cell.split(".")
+        assert ev[section][int(i)][key] == value
     width = min((hi - lo + 1 for lo, hi in limits.values()), default=None)
     shown = [
         r[k] for r in ev["subgroups"] for k in ("n", "events") if r.get(k) is not None
