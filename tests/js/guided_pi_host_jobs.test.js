@@ -81,7 +81,10 @@ test('a short name cannot discard an explicitly requested version', async () => 
 
 test('confirming an official demo continues a configured study only', async () => {
   for (const selecting of [false, true]) {
-    for (const question of ['', 'Compare two synthetic groups']) {
+    for (const [studyId, question, expected] of [
+      ['study', '', 0], ['study', '   ', 0], ['other', 'Compare two synthetic groups', 0],
+      ['study', 'Compare two synthetic groups', 1],
+    ]) {
       const owners = {};
       const current = { session_id: 'conversation', binding: { study_context_id: 'study' } };
       const demo = { id: 'demo', path: 'synthetic-demo', database: 'eicu_demo' };
@@ -107,7 +110,7 @@ test('confirming an official demo continues a configured study only', async () =
         setSession() {}, rememberSession() {}, rebind: async () => {}, loadWorkflow: async () => {},
         dataConsent: { selectionInProgress }, workflowReceipts: () => receipts,
         setWorkflowReceipts: value => { receipts = value; },
-        workflow: () => ({ study_setup_receipt: { configuration: { question } } }),
+        workflow: () => ({ study_setup_receipt: { study_context_id: studyId, configuration: { question } } }),
         continueAfterDataSourceConfirmation: async () => { continued++; return true; },
       };
       const binding = owners.dataBinding.create(host);
@@ -115,7 +118,7 @@ test('confirming an official demo continues a configured study only', async () =
       await jobs.handleAction('use', 'notice');
       assert.equal(current.data_source_authorization?.status, 'confirmed');
       assert.equal(receipts.length, 0);
-      assert.equal(continued, question ? 1 : 0);
+      assert.equal(continued, expected);
     }
   }
 });

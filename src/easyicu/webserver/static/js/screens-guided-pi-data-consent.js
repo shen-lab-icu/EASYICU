@@ -124,7 +124,7 @@
   }
 
   function useExportButton(database, row, ctx, label, className, accessibleName) {
-    return `<button class="${className}" type="button" data-gpi-data-source-action="use_registered_source" data-gpi-data-source-database="${ctx.esc(database.key)}" data-gpi-data-source-id="${ctx.esc(row.source_id)}"${accessibleName ? ` aria-label="${ctx.esc(accessibleName)}"` : ''}>${label}</button>`;
+    return `<button class="${className}" type="button" data-gpi-data-source-action="use_registered_source" data-gpi-data-source-database="${ctx.esc(database.key)}" data-gpi-data-source-id="${ctx.esc(row.source_id)}"${database.officialDemo ? ' data-gpi-official-demo' : ''}${accessibleName ? ` aria-label="${ctx.esc(accessibleName)}"` : ''}>${label}</button>`;
   }
 
   function appendDistinctFact(choices, fact) {
@@ -265,11 +265,11 @@
           <button class="btn" type="button" data-gpi-data-source-action="begin_local_selection">${ctx.tr('Choose another source', '选择其他数据源')}</button>
         </div>
         ${named.directoryRequired ? demoDirectoryHelp(ctx, named.id, named.directoryDestination) : ''}
-        <small>${ctx.tr('EasyICU registers the official demo and confirms it as this conversation’s source. Planning continues when the study already has a research question.', 'EasyICU 将注册官方 Demo 并确认为本次会话的数据源。已有研究问题时会继续拟定计划。')}</small>
+        <small>${ctx.tr('Official demo data only. EasyICU registers the demo and confirms it as this conversation’s source. Planning continues when the study already has a research question. Confirming a source does not approve analysis.', '仅官方 Demo 数据。EasyICU 注册后将其确认为本次会话的数据源。已有研究问题时会继续拟定计划。确认数据源不等于批准分析。')}</small>
       </div></section>`;
     }
     const database = named && hostedServer
-      ? { key: named.database, label: named.label, offer: named.offer }
+      ? { key: named.database, label: named.label, offer: named.offer, officialDemo: true }
       : current.status === 'pending' && ctx.namedDatabase && ctx.namedDatabase.key ? ctx.namedDatabase : null;
     const offer = database && database.offer ? database.offer : null;
     if (offer && offer.state === 'loading') {

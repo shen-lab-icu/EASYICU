@@ -26,8 +26,10 @@
       // already configured with a question, before the continuation can
       // carry the opening chat into the study setup.
       if (options?.officialDemo) {
-        const question = host.workflow?.()?.study_setup_receipt?.configuration?.question;
-        if (typeof question !== 'string' || !question.trim()) return false;
+        const receipt = host.workflow?.()?.study_setup_receipt;
+        const studyId = host.session()?.binding?.study_context_id;
+        const question = receipt?.configuration?.question;
+        if (!studyId || receipt?.study_context_id !== studyId || typeof question !== 'string' || !question.trim()) return false;
       }
       return continueAfterDataSourceConfirmation();
     }

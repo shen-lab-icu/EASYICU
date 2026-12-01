@@ -627,7 +627,9 @@
         if (dataSourceAction) {
           const database = typeof DATA_CONSENT.databaseFromEvent === 'function' ? DATA_CONSENT.databaseFromEvent(event) : '';
           const sourceId = typeof DATA_CONSENT.sourceIdFromEvent === 'function' ? DATA_CONSENT.sourceIdFromEvent(event) : '';
-          authorizeDataSource(dataSourceAction, database || sourceId ? { database, sourceId } : undefined);
+          const officialDemo = event.target.closest('[data-gpi-official-demo]');
+          authorizeDataSource(dataSourceAction, database || sourceId || officialDemo
+            ? { database, sourceId, ...(officialDemo ? { officialDemo: true } : {}) } : undefined);
           return;
         }
         if (MESSAGE_ACTIONS.handleClick(event)) return;
@@ -840,7 +842,7 @@
       slash?.restore();
       if (state.creating || !state.host?.querySelector('[data-gpi-input]')) return;
       const project = projectId(), session = state.session, revision = state.sessionSelectionRevision;
-      const question = STUDY_WORKSPACE.takeHubQuestion?.(project, session);
+      const question = STUDY_WORKSPACE?.takeHubQuestion?.(project, session);
       if (!question) return;
       const edits = composerEdits;
       const restore = () => {
