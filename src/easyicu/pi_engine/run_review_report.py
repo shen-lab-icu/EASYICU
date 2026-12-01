@@ -326,7 +326,12 @@ def project_run_review_report(
             part = parts.setdefault((sec, tags[i] if sec == "subgroups" else 0), [])
             part += [(r[k], s, k) for k in _COUNT_LABELS if k in r]
     cells = [cell for part in parts.values() for cell in part]
-    hidden_values = {v for v, row, k in cells if isinstance(row[k], str)}
+    hidden_values = {  # equal displays: hidden counts other than complements
+        v
+        for v, row, k in cells
+        if isinstance(row[k], str)
+        if (id(row), k) in seeds or (id(row), k) not in comp and k != "excluded"
+    }
     hidden_rounded = {guard._count(n, floor, step) for n in hidden_values}
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:

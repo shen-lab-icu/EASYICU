@@ -495,7 +495,9 @@ def test_real_guard_small_cell_complementary_and_empty_cohort(tmp_path: Path) ->
     assert res.guard_status == "redacted"
     assert res.evidence_counts["cohort_status"] == "suppressed"
     flow_ns = [r["n"] for r in res.evidence_counts["cohort_flow"]]
-    assert flow_ns == ["suppressed", "suppressed", "<10"]
+    # One complement (35, the smallest other cell); 40 stays: it shares only the
+    # rounded value of a complement, never an exact small count.
+    assert flow_ns == [40, "suppressed", "<10"]
     assert res.evidence_counts["estimates"][0]["events"] == "<10"
     html_txt = Path(res.html_path or "").read_text(encoding="utf-8")
     assert "size | 35" not in html_txt
