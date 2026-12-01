@@ -18,6 +18,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import ssl
 import threading
 import time
@@ -26,6 +27,7 @@ from urllib.parse import unquote, urlsplit
 import urllib.request
 import webbrowser
 
+import easyicu
 from easyicu import state_paths
 from easyicu.webserver.hosted import deployment_kind
 
@@ -75,6 +77,9 @@ def newest_release(releases: Any) -> dict[str, Any] | None:
         return None
     best = None
     for row in releases:
+        if isinstance(row, dict):
+            str(row.get("html_url") or "").encode("utf-8")
+            str(row.get("body") or "").encode("utf-8")
         if not isinstance(row, dict) or row.get("draft") is not False:
             continue
         match = _TAG.fullmatch(str(row.get("tag_name") or ""))
@@ -84,10 +89,6 @@ def newest_release(releases: Any) -> dict[str, Any] | None:
         version = parse_version(match.group(1))
         if best is None or version > best[0]:
             summary = release_summary(row.get("body"))
-            try:
-                "\n".join(summary).encode("utf-8")
-            except UnicodeError:
-                continue
             best = (version, {"version": match.group(1), "release_url": link,
                               "prerelease": row.get("prerelease") is True,
                               "summary": summary})
@@ -168,7 +169,7 @@ def fetch_releases(url: str) -> Any:
         body = response.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
         raise ValueError("feed_too_large")
-    return json.loads(body)
+    return json.loads(body.decode("utf-8"))
 
 
 def _snooze_path():
@@ -212,12 +213,14 @@ def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | N
         if refreshed or (not refresh and cached is None):
             try:
                 releases = (fetch or fetch_releases)(url)
+                cached = compare(current, newest_release(releases))
             except Exception as exc:  # offline, proxy, TLS, HTTP or JSON failure: quiet in the UI
                 _log.warning("update check failed: %s", type(exc).__name__)
                 _schedule_retry(current, url, fetch)
                 cached = _cached = None
             else:
-                cached = compare(current, newest_release(releases))
+                if cached["status"] == "update_available":
+                    cached["offer_token"] = secrets.token_urlsafe()
                 _cached = key, cached
         payload = dict(cached) if cached is not None else compare(current, None)
     if refresh:
@@ -257,12 +260,16 @@ def snooze(version: str, *, now: datetime | None = None) -> dict[str, Any]:
     return {"schema_version": SCHEMA, "status": "snoozed", "latest_version": version, "until": until.isoformat()}
 
 
-def open_release_page(*, opener: Callable[[str], bool] = webbrowser.open) -> dict[str, Any]:
-    """Open the checked release page in the system browser; never a client URL."""
-    snapshot = _cached
-    cached = snapshot[1] if snapshot and snapshot[0][1] == feed_url() else {}
-    if deployment_kind() != "desktop" or cached.get("status") != "update_available":
-        raise PermissionError("no_update")
+def open_release_page(
+    token: str | None = None, *, opener: Callable[[str], bool] | None = webbrowser.open
+) -> dict[str, Any]:
+    """Use the active offer for Download or return its pinned updater version."""
+    key, cached = _cached or (None, {})
+    active = key == (easyicu.__version__, feed_url()) and deployment_kind() == "desktop"
+    if not active or not token or token != cached.get("offer_token"):
+        raise PermissionError("offer_changed")
+    if opener is None:
+        return {"version": cached["latest_version"]}
     url = cached["release_url"]
     try:
         opened = bool(opener(url))

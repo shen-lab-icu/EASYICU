@@ -19,6 +19,7 @@
   const SLOT = '[data-update-slot]';
   let shown = null;
   let unopened = false;
+  let opening = false;
   let observer = null;
   let announced = false;
   let manualStarted = false;
@@ -73,7 +74,7 @@
     document.querySelectorAll(SLOT).forEach(slot => { slot.innerHTML = ''; });
   }
 
-  async function act(action, details) {
+  async function act(action, details, root) {
     if (!shown) return;
     if (action === 'later') {
       const version = shown.latest_version;
@@ -81,11 +82,17 @@
       try { await api().snoozeUpdate(version); } catch (_) { /* hidden for this launch either way */ }
       return;
     }
-    if (action === 'download') {
+    if (action === 'download' && !opening) {
+      const offer = shown;
+      opening = true;
       let opened = false;
-      try { opened = (await api().openUpdatePage()).opened === true; } catch (_) {}
-      if (opened) { clear(); return; }
+      try { opened = (await api().openUpdatePage(offer.offer_token)).opened === true; }
+      catch (error) { if (error?.status === 409 && shown?.offer_token === offer.offer_token) return closeDialog(true); }
+      finally { opening = false; }
+      if (shown?.offer_token !== offer.offer_token) return;
+      if (opened) { if (root) closeDialog(); else clear(); return; }
       unopened = true;
+      if (root) { root.innerHTML = dialogHtml(); return; }
       document.querySelectorAll('.eu-update-panel').forEach(panel => { panel.innerHTML = panelHtml(); });
       if (details && details.open) place(details);
     }
@@ -128,6 +135,7 @@
     percent.textContent = "";
     let unlisten;
     try {
+      const args = await api().openUpdatePage(shown.offer_token, true);
       unlisten = await tauri.event.listen("easyicu-update-progress", ({ payload }) => {
         const [downloaded, total] = payload;
         if (total > 0) {
@@ -136,8 +144,8 @@
           percent.textContent = `${value}%`;
         }
       });
-      await tauri.core.invoke("install_update", { version: String(shown.latest_version) });
-    } catch (_) {
+      await tauri.core.invoke("install_update", args);
+    } catch (failure) {
       status.hidden = true;
       error.textContent = tr(
         "The update did not finish; this version is unchanged. Try again later or open the download page.",
@@ -146,6 +154,7 @@
       error.hidden = later.hidden = download.hidden = false;
       button.disabled = false;
       installing.delete(root);
+      if (failure?.status === 409 && root.parentNode) closeDialog(true);
     } finally {
       if (unlisten) {
         try { await unlisten(); } catch (_) { /* The webview can exit during cleanup. */ }
@@ -154,6 +163,7 @@
   }
 
   function dialogHtml() {
+    if (manualResult?.message) return `<div class="eu-update-dialog-card"><p id="eu-update-dialog-title" role="alert">${esc(manualResult.message)}</p><button type="button" class="btn sm primary" data-update-dialog="check">${esc(tr('Check again', '重新检查'))}</button></div>`;
     const desktop = desktopUpdater();
     const version = String(shown.latest_version || '');
     const lines = Array.isArray(shown.summary) ? shown.summary.slice(0, 3) : [];
@@ -165,12 +175,18 @@
       + `<button type="button" class="btn sm${desktop ? "" : " primary"}" data-update-dialog="download"${desktop ? " hidden" : ""}>${esc(tr('Download update', '下载更新'))}</button>${desktop ? `<button type="button" class="btn sm primary" data-update-dialog="install">${esc(tr("Update now", "立即更新"))}</button>` : ""}</footer></div>`;
   }
 
-  function closeDialog() {
+  function closeDialog(offerChanged = false) {
     const open = document.querySelector && document.querySelector('.eu-update-dialog');
     if (open && open.parentNode) open.parentNode.removeChild(open);
+    if (offerChanged) {
+      manualResult = { message: tr('Update offer changed, check again.', '更新信息已变化，请重新检查') };
+      announce(150, true);
+    }
+    renderManualState();
   }
 
   async function dialogAct(action, root) {
+    if (action === 'check') { closeDialog(); return checkManually(); }
     if (action === "install") return installDesktopUpdate(root);
     if (!shown) { closeDialog(); return; }
     if (action === 'later') {
@@ -179,13 +195,7 @@
       try { await api().snoozeUpdate(version); } catch (_) { /* closed for this launch either way */ }
       return;
     }
-    if (action === 'download') {
-      let opened = false;
-      try { opened = (await api().openUpdatePage()).opened === true; } catch (_) {}
-      if (opened) { closeDialog(); return; }
-      unopened = true;
-      root.innerHTML = dialogHtml();
-    }
+    return act(action, null, root);
   }
 
   // Never stack on another dialog (sign-in, a first-run guide): wait until none is open.
@@ -211,8 +221,7 @@
     });
     root.addEventListener('keydown', event => { if (event.key === 'Escape' && !installing.has(root)) closeDialog(); });
     document.body.appendChild(root);
-    const action = desktopUpdater() ? "install" : "download";
-    const primary = root.querySelector && root.querySelector(`[data-update-dialog="${action}"]`);
+    const primary = root.querySelector?.('[data-update-dialog].primary');
     if (primary && typeof primary.focus === 'function') primary.focus();
   }
 
@@ -225,7 +234,7 @@
   }
 
   function showUpdate(payload, manual = false) {
-    if (shown && shown.latest_version !== payload.latest_version) {
+    if (shown && (shown.offer_token !== payload.offer_token || shown.latest_version !== payload.latest_version)) {
       closeDialog();
       clear();
     }
@@ -277,7 +286,7 @@
       status.textContent = tr("Couldn't check for updates. Check your connection and try again.",
         '暂时无法检查更新，请检查网络后重试');
     } else {
-      status.textContent = '';
+      status.textContent = manualResult?.message || '';
     }
   }
 
