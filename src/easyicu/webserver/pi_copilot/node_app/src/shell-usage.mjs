@@ -94,8 +94,7 @@ export class ShellUsageLedger {
 
   runUsage(model, { sessionProviderCalls, messageProviderCalls }) {
     const calls = [...this.rows.values()].filter(row => row.call_id > sessionProviderCalls - messageProviderCalls && row.call_id <= sessionProviderCalls);
-    const measured = calls.filter(row => row.state === "completed" && row.accounted_tokens > 0
-      && row.accounted_tokens === row.input_tokens + row.output_tokens
+    const measured = calls.filter(row => row.state === "completed" && row.accounted_tokens > 0 && row.accounted_tokens === row.input_tokens + row.output_tokens
       && [row.input_tokens, row.output_tokens, row.cached_input_tokens].every(validCount) && row.cached_input_tokens <= row.input_tokens);
     const complete = this.valid && measured.length > 0 && measured.length === messageProviderCalls;
     const sum = key => measured.reduce((total, row) => total + row[key], 0);

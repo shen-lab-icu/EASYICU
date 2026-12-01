@@ -284,7 +284,8 @@ class RunReceipt:
         with self._lock:
             usage = {}
             if model_usage is not ...:
-                usage["model_usage"] = project_usage(model_usage, self._receipt["model"])
+                model = self._receipt["model"]
+                usage["model_usage"] = project_usage(model_usage, model)
             if self._receipt["status"] == "cancelled":
                 if usage and "model_usage" not in self._receipt:
                     self._write(status="cancelled", **usage)
