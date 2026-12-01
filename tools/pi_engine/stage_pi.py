@@ -11,9 +11,11 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import zipfile
 from easyicu.pi_engine.config import skill_files
+from easyicu.research_agent.contracts.product_files import DeliveryRequest, delivery_requests
 from sandbox_pi import REPO_ROOT, check_packet, import_s2432, private_root, s2432_harness_dir
 
 PI_ENGINE_PROMPT_APPENDIX = "\n\nEngine=pi workspace rules: use only registered pe_* tools; write manuscript/manuscript.pdf, manuscript/references.bib, results/result_tables.json, and code/*.py with aggregate-only counts (>=10, rounded to 10).\n"
+REQUESTED_DELIVERABLES_FILE = "requested_deliverables.json"
 WORKSPACE_SUBDIRS = ("tables", "results", "figures", "manuscript", "code", "receipts", "deliverables", "tmp", "home")
 
 
@@ -30,6 +32,15 @@ def stage_pi_skills(root: Path, skills_dir: Path | None = None) -> list[str]:
     rules = source.parent / "rules" if skills_dir is None else source / "rules"
     shutil.copytree(rules, target / "rules")
     return staged
+
+
+def write_requested_deliverables(root: Path, prompt: str) -> None:
+    """Write keys-only {include, exclude} beside PROMPT.md from the user request (workspace rules stripped); none -> no file."""
+    asked = delivery_requests(prompt.removesuffix(PI_ENGINE_PROMPT_APPENDIX))
+    keys = {name: [k for k, v in asked.items() if v is verdict] for name, verdict in (("include", DeliveryRequest.REQUESTED), ("exclude", DeliveryRequest.NOT_REQUESTED))}
+    if keys["include"] or keys["exclude"]:
+        (path := root / REQUESTED_DELIVERABLES_FILE).write_text(json.dumps(keys), encoding="utf-8")
+        path.chmod(0o400)
 
 
 def stage_pi_run(qid: str, seed: int, root: Path, *, arm: str = "pi") -> dict:
@@ -57,6 +68,7 @@ def stage_pi_run(qid: str, seed: int, root: Path, *, arm: str = "pi") -> dict:
     prompt_path.chmod(0o600)
     prompt_path.write_text(prompt_path.read_text(encoding="utf-8") + PI_ENGINE_PROMPT_APPENDIX, encoding="utf-8")
     prompt_path.chmod(0o400)
+    write_requested_deliverables(root, prompt_path.read_text(encoding="utf-8"))
     meta = {**json.loads(meta_path.read_text(encoding="utf-8")), "arm": arm, "engine": "pi", "pi_skills": staged_skills}
     for key, folder in (("raw", "data"), ("docs", "docs"), ("skills", "skills")):
         manifest = root / folder / "SHA256SUMS"

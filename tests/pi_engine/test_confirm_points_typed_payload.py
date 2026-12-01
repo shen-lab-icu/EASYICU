@@ -429,71 +429,75 @@ def test_x214_no_choices_payload_byte_identical(tmp_path: Path) -> None:
 
 
 
-_KEYS = ("article_preview", "manuscript_pdf", "result_tables", "figures", "references")
-_ALL = ",".join(_KEYS)
+_FULL, _NO_PDF = "article_preview,manuscript_pdf,references,result_tables,figures", "article_preview,references,result_tables"
 
 
-def _derive(tmp_path: Path, *texts: str | None) -> list:
+def _load(tmp_path: Path, *files: Path) -> list:
+    """The runner's loader on host-written files (pi_runner.mjs, as staged under /pi_engine)."""
+    tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "node_modules").symlink_to(pi_node_modules(), target_is_directory=True)
     (tmp_path / "pi_runner.mjs").write_bytes((_TOOLS / "pi_runner.mjs").read_bytes())
-    (tmp_path / "derive.mjs").write_text('import { requestedDeliverables } from "./pi_runner.mjs";\n'
-                                         "console.log(JSON.stringify(JSON.parse(process.argv[2]).map((t) => requestedDeliverables(t) ?? null)));\n", encoding="utf-8")
-    proc = run_node("node", str(tmp_path / "derive.mjs"), json.dumps(texts), script_file=True, check=True)
-    return json.loads(proc.stdout.strip().splitlines()[-1])
+    (tmp_path / "load.mjs").write_text('import { loadRequestedDeliverables as l } from "./pi_runner.mjs";\n'
+                                       "console.log(JSON.stringify(process.argv.slice(2).map((f) => { const r = l(f); return r && [Object.isFrozen(r), r]; })));\n", encoding="utf-8")
+    return json.loads(run_node("node", str(tmp_path / "load.mjs"), *map(str, files), script_file=True, check=True).stdout.strip().splitlines()[-1])
 
 
-def test_x213_runner_maps_request_to_deliverable_keys(tmp_path: Path) -> None:
-    cases = {
-        "Please write a manuscript.": (["article_preview"], []), "Provide a PDF.": (["manuscript_pdf"], []),
-        "Give me result tables.": (["result_tables"], []), "I need figures.": (["figures"], []),
-        "Export the BibTeX references.": (["references"], []),
-        "Provide tables and figures but no PDF.": (["result_tables", "figures"], ["manuscript_pdf"]),
-        "I don't want a PDF, just tables.": (["result_tables"], ["manuscript_pdf"]),
-        "Do not include the PDF or the figures; provide tables.": (["result_tables"], ["manuscript_pdf", "figures"]),
-        "Write the results without p-values in a table.": (["result_tables"], []),
-        "请撰写论文并给出参考文献。": (["article_preview", "references"], []),
-        "请提供表格和图，不要PDF。": (["result_tables", "figures"], ["manuscript_pdf"]),
-    }
-    benign = ["Does early vasopressor use change mortality versus the reference group in the paper by Smith?",
-              "试图评估意图治疗的效果。", "Q?" + stage_pi.PI_ENGINE_PROMPT_APPENDIX, "", None]
-    got = _derive(tmp_path, *cases, *benign)
-    assert [(g["include"], g["exclude"]) for g in got[: len(cases)]] == list(cases.values())
-    assert got[len(cases):] == [None] * len(benign)
+def test_x213b_host_keys_from_delivery_requests(tmp_path: Path) -> None:
+    cases = {"Write a paper on early norepinephrine and mortality.": None, "Replicate the analysis from a 2019 paper.": None,
+             "Include stays from the icustays table only.": None, "Use chart review style variables.": None, "需要心电图相关变量": None,
+             "请参考某论文的方法进行分析": None, "No need for a PDF.": None, "A PDF is not required.": None, "请给我结果，图和表都不要。": None,
+             "Q?" + stage_pi.PI_ENGINE_PROMPT_APPENDIX: None, "Write a manuscript without a PDF.": {"include": [], "exclude": ["manuscript_pdf"]},
+             "Provide a PDF. CANARY-x213b" + stage_pi.PI_ENGINE_PROMPT_APPENDIX: {"include": ["manuscript_pdf"], "exclude": []},
+             "请撰写论文并给出参考文献。": {"include": ["references"], "exclude": []}}
+    files = []
+    for i, text in enumerate(cases):
+        (root := tmp_path / f"r{i}").mkdir()
+        stage_pi.write_requested_deliverables(root, text)
+        files.append(root / stage_pi.REQUESTED_DELIVERABLES_FILE)
+    assert [f.exists() for f in files] == [v is not None for v in cases.values()]
+    assert files[11].read_text(encoding="utf-8") == '{"include": ["manuscript_pdf"], "exclude": []}' and files[11].stat().st_mode & 0o777 == 0o400
+    assert _load(tmp_path / "n", *files) == [v and [True, v] for v in cases.values()]
+
+
+def test_x213b_bad_keys_file_is_ignored_whole(tmp_path: Path) -> None:
+    bad = ["not json", "null", "[]", '{"include":[],"exclude":[]}', '{"include":["figures"],"exclude":[]}', '{"include":["manuscript_pdf"]}',
+           '{"include":["manuscript_pdf"],"exclude":[],"text":"Provide a PDF."}', '{"include":["manuscript_pdf"],"exclude":["manuscript_pdf"]}', '{"include":"manuscript_pdf","exclude":[]}']
+    for i, text in enumerate(bad):
+        (tmp_path / f"{i}.json").write_text(text, encoding="utf-8")
+    assert _load(tmp_path, tmp_path / "absent.json", *(tmp_path / f"{i}.json" for i in range(len(bad)))) == [None] * (len(bad) + 1)
+    seen = [_export(tmp_path / f"e{i}", [_FULL, _NO_PDF], r)[1] for i, r in enumerate([None, {"include": "references"}, ["manuscript_pdf"]])]
+    assert all({k: v for k, v in s.items() if k != "ts"} == {k: v for k, v in seen[0].items() if k != "ts"} for s in seen)
+
+
+def test_x213b_keys_file_bound_read_only_beside_prompt(tmp_path: Path) -> None:
+    cmd = lambda: launch_pi.agent_command(tmp_path, tmp_path, tmp_path, tmp_path, system_prompt_file=tmp_path, tool_catalog_file=tmp_path)  # noqa: E731
+    assert "/pi_engine/requested_deliverables.json" not in cmd()
+    stage_pi.write_requested_deliverables(tmp_path, "Provide a PDF.")
+    c = cmd()
+    assert c[c.index("/pi_engine/requested_deliverables.json") - 2:][:2] == ["--ro-bind", str(tmp_path / "requested_deliverables.json")]
 
 
 def _export(tmp_path: Path, options: list[str], requested: object, qid: str = "deliverables", extra: dict | None = None, **kw) -> tuple[dict, dict | None]:
-    q = {"id": qid, "prompt": "Files?", "options": [{"value": v, "label": v} for v in options], "recommended": options[-1]}
+    q = {"id": qid, "prompt": "Files?", "options": [{"value": v, "label": v} for v in options], "recommended": options[0]}
     out, receipt = _exec_node(tmp_path, {"confirm_point": "export", "questions": [q], "payload": {"plan_digest": _PLAN_DIGEST, **(extra or {})}}, requested=requested, **kw)
     return out, (json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1] if receipt.exists() else None)
 
 
-@pytest.mark.parametrize("key", _KEYS)
-def test_x213_named_deliverable_wins_headless(tmp_path: Path, key: str) -> None:
-    _, rec = _export(tmp_path, [*_KEYS, _ALL], {"include": [key], "exclude": []})
-    assert rec["auto_accepted"] is True and rec["answers"][0]["value"] == key and rec["payload"]["deliverables"] == [key]
+@pytest.mark.parametrize(("options", "requested", "picked"), [
+    ([_FULL, "article_preview"], {"include": ["article_preview"], "exclude": []}, _FULL),  # lower bound: never narrows a fitting recommendation
+    (["article_preview", "article_preview,manuscript_pdf"], {"include": ["manuscript_pdf"], "exclude": []}, "article_preview,manuscript_pdf"),
+    ([_FULL, _NO_PDF], {"include": [], "exclude": ["manuscript_pdf"]}, _NO_PDF),  # excluded PDF never forced in
+    (["full_package", "manuscript_only"], {"include": ["references"], "exclude": []}, "full_package"),  # model vocabulary: no fit, no refusal
+    ([_FULL, "article_preview"], {"include": ["references"], "exclude": ["manuscript_pdf"]}, _FULL),  # no option fits: recommendation unchanged
+])
+def test_x213b_request_keys_are_a_soft_default(tmp_path: Path, options: list[str], requested: dict, picked: str) -> None:
+    out, rec = _export(tmp_path, options, requested)
+    assert not out["isError"] and rec["auto_accepted"] is True and rec["answers"][0]["value"] == picked
 
 
-def test_x213_negation_only_and_unoffered_default(tmp_path: Path) -> None:
-    no_pdf = "article_preview,result_tables,figures,references"
-    _, rec = _export(tmp_path / "neg", [no_pdf, _ALL], {"include": [], "exclude": ["manuscript_pdf"]})
-    assert rec["payload"]["deliverables"] == no_pdf.split(",")
-    out, rec = _export(tmp_path / "unoffered", ["result_tables", _ALL], {"include": ["figures"], "exclude": []})
-    assert out["isError"] and "deliverables [figures]" in out["text"] and rec is None
-
-
-def test_x213_nothing_named_unchanged_and_ui_may_override(tmp_path: Path) -> None:
-    seen = []
-    for i, requested in enumerate([None, {"include": [], "exclude": []}, {"include": "figures"}, ["figures"]]):
-        _, rec = _export(tmp_path / str(i), ["result_tables", _ALL], requested)
-        seen.append({k: v for k, v in rec.items() if k != "ts"})
-    assert all(s == seen[0] for s in seen) and seen[0]["payload"]["deliverables"] == list(_KEYS)
-    _, rec = _export(tmp_path / "ui", ["figures", _ALL], {"include": ["figures"], "exclude": []}, has_ui=True, picks=[1])
-    assert rec["confirmed_by"] == "user" and rec["payload"]["deliverables"] == list(_KEYS)
-
-
-def test_x213_explicit_payload_without_question_must_fit(tmp_path: Path) -> None:
-    req = {"include": ["result_tables"], "exclude": []}
-    out, rec = _export(tmp_path / "bad", ["zip"], req, qid="format", extra={"deliverables": ["figures"]})
-    assert out["isError"] and rec is None
-    out, rec = _export(tmp_path / "ok", ["zip"], req, qid="format", extra={"deliverables": ["result_tables"]})
-    assert not out["isError"] and rec["payload"]["deliverables"] == ["result_tables"]
+def test_x213b_ui_sees_all_options_and_explicit_payload_not_refused(tmp_path: Path) -> None:
+    req = {"include": ["manuscript_pdf"], "exclude": ["references"]}
+    out, rec = _export(tmp_path / "ui", ["references", _FULL], req, has_ui=True, picks=[0])
+    assert out["prompts"] == ["Files?"] and rec["confirmed_by"] == "user" and rec["payload"]["deliverables"] == ["references"]
+    out, rec = _export(tmp_path / "explicit", ["zip"], req, qid="format", extra={"deliverables": ["references"]})
+    assert not out["isError"] and rec["payload"]["deliverables"] == ["references"]

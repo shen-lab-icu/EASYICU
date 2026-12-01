@@ -57,11 +57,10 @@ function cleanSummary(v: unknown): DesignSummary | null {
 	return out;
 }
 const summaryText = (s?: DesignSummary): string => (s ? `Design summary:\n${Object.entries(s).map(([k, v]) => `- ${k.replace(/_/g, " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join("\n")}\n\n` : "");
-// X213: deliverable keys the runner derived host-side from the user's request; the request text never reaches here.
-function requestDefault(): { inc: string[]; exc: string[]; fits: (o: string[]) => boolean } | undefined {
+// X213b: deliverable keys the host derived from the user's request (soft lower bound: every include, no exclude); never a refusal.
+function requestFits(): ((o: string[]) => boolean) | undefined {
 	const r = Object(Reflect.get(globalThis, Symbol.for("easyicu.pi.requestedDeliverables"))), inc = cleanList(r.include), exc = cleanList(r.exclude);
-	if (!inc || !exc || !(inc.length + exc.length)) return undefined;
-	return { inc, exc, fits: (o) => (!inc.length || (o.length === inc.length && inc.every((k) => o.includes(k)))) && !o.some((k) => exc.includes(k)) };
+	return inc && exc && inc.length + exc.length ? (o) => inc.every((k) => o.includes(k)) && !o.some((k) => exc.includes(k)) : undefined;
 }
 const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[],summary?:{time_zero|grace_period|eligibility:string<=200,treatment_strategies|confounders|limitations:string[]<=12}} with optional definition_scope|sensitivity_pair|phenotyping_scope questions answered from their options, export={deliverables?:string[],plan_digest:string}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
 
@@ -85,8 +84,6 @@ function buildTypedPayload(
     }
 		const raw = isDb ? p?.databases : p?.deliverables, explicit = raw === undefined ? undefined : cleanList(raw), vals = q ? splitValues(answers?.find((a) => a.id === q.id)?.value) : (explicit ?? []);
 		if (raw !== undefined && (!explicit?.length || (q && !offered.some((o) => o.length === explicit.length && o.every((x) => explicit.includes(x)))) || (isDb && (bound.length ? !explicit.every((d) => bound.includes(d)) : !q && !explicit.every((d) => ["miiv", "mimic", "eicu", "hirid", "aumc", "sic", "miiv_demo", "mimic_demo", "eicu_demo", "sic_demo"].includes(d)))))) return { error: `invalid ${isDb ? "databases" : "deliverables"}` };
-		const d = isDb ? undefined : requestDefault();
-		if (d && !(q ? offered : explicit ? [explicit] : []).some(d.fits)) return { error: `the user's request sets deliverables [${d.inc.join(",")}] excluding [${d.exc.join(",")}]; offer exactly that set as a deliverables option` };
     if (answers && !vals.length) return { error: `missing ${key}` };
 			return isDb && answers && bound.length && vals.some((d) => !bound.includes(d)) ? { error: "unbound database" } : { payload: isDb ? { databases: vals } : { deliverables: vals, plan_digest: planDigest } };
 	}
@@ -168,9 +165,9 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 
 			for (const q of params.questions) {
 				const first = (q.recommended ? q.options.find((o) => o.value === q.recommended) : undefined) ?? q.options[0];
-				// X213: the request-derived default wins as the recommended option; the UI user may still pick another.
-				const d = point === "export" && q.id === "deliverables" ? requestDefault() : undefined;
-				const rec = (d && [first, ...q.options].find((o) => d.fits(splitValues(o.value)))) || first;
+				// X213b: keep the recommendation if it fits the request, else the first offered option that does, else unchanged; the UI user sees all options.
+				const fits = point === "export" && q.id === "deliverables" ? requestFits() : undefined;
+				const rec = (fits && [first, ...q.options].find((o) => fits(splitValues(o.value)))) || first;
 				if (headless) {
 					answers.push({ id: q.id, value: rec.value, label: rec.label });
 					continue;
