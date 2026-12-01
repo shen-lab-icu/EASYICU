@@ -79,32 +79,29 @@ async function exercise(browser, lang) {
   page.on('response', response => {
     if (response.url().includes('/api/copilot/pi/provider-config')) publicResponses.push(response.text());
   });
-  const steps = n => page.locator(`[data-first-run-step="${n}"]`);
+  const provider = page.locator('[data-gpi-home-provider]');
   const button = action => page.locator(`[data-first-run="${action}"]`);
   const first = page.locator('[data-gpi-first-question]');
   const setup = page.locator('#gpi-connect-title');
-  const shot = n => screenshots && steps(n).screenshot({ path: path.join(screenshots, `wizard-${lang}-step${n}.png`) });
+  const shot = () => screenshots && provider.screenshot({ path: path.join(screenshots, `provider-${lang}.png`) });
   await page.request.post(api('settings'), { data: { first_run_completed: false } });
   await page.goto(base + '/#guided');
-  await steps(1).waitFor();
-  assert.match(await steps(1).innerText(), lang === 'zh' ? /连接模型/ : /Connect a model/);
-  await shot(1);
-  await button('skip-model').click();
-  for (const n of [2, 3, 4]) {
-    await steps(n).waitFor();
-    await button('skip').click();
-  }
-  await steps(5).waitFor();
-  await button('next').click();
-  await first.waitFor();
+  await provider.waitFor();
+  assert.match(await provider.innerText(), lang === 'zh' ? /连接模型/ : /Connect a model/);
+  await shot();
   await page.reload();
-  await first.waitFor();
-  assert.equal(await page.locator('[data-first-run-step]').count(), 0);
-  await first.fill(question);
-  await first.press('Enter');
+  await provider.waitFor();
+  assert.equal(await first.count(), 0);
+  await page.evaluate(prompt => {
+    const shell = window.EasyICU.guidedPi.require('shell');
+    shell.requireModel(() => {
+      document.querySelector('[data-gpi-first-question]').value = prompt;
+      document.querySelector('[data-project-from-question]').click();
+    });
+  }, question);
   await setup.waitFor();
   assert.equal(await setup.innerText(), lang === 'zh' ? '连接模型后继续' : 'Connect a model to continue');
-  assert.equal(await first.inputValue(), question);
+  assert.equal(await first.count(), 0);
   assert.equal(requests, 0);
 
   await page.locator('[data-gpi-research-provider="api"]').click();
@@ -117,6 +114,8 @@ async function exercise(browser, lang) {
   await submit.click();
   await page.locator('.gpi-connect-dialog .gpi-error').waitFor();
   assert.equal(requests, 0);
+  assert.equal(await input.inputValue(), '');
+  await input.fill(key);
   await submit.click();
   const created = page.waitForResponse(response => response.url() === api('guided/drafts'));
   await page.locator('[data-gpi-connect-continue]').click();
@@ -128,20 +127,19 @@ async function exercise(browser, lang) {
 
   await page.goto(base + '/#settings');
   await page.locator('[data-setup-reset]').click();
-  await steps(1).waitFor();
-  await button('model').click();
-  await steps(2).waitFor();
-  await shot(2);
-  await button('skip').click();
-  await steps(3).waitFor();
+  await first.waitFor();
+  await page.locator('.gpi-home-empty').waitFor();
+  const data = page.locator('.gpi-home-data');
+  const folderTab = data.locator('[data-gpi-home-tab="folder"]');
+  await folderTab.click();
   const folder = page.locator('[data-setup-source]');
   await folder.fill('');
   await button('folder').click();
-  await steps(3).getByRole('alert').waitFor();
+  await data.getByRole('alert').waitFor();
   assert.equal(scans, 0);
   await folder.fill('/wrong-db');
   await button('folder').click();
-  await steps(3).getByRole('alert').waitFor();
+  await data.getByRole('alert').waitFor();
   assert.equal(registered, false);
   await folder.fill('/raw');
   await button('folder').click();
@@ -151,22 +149,16 @@ async function exercise(browser, lang) {
     await folder.fill(source.path);
     await button('folder').click();
   } else {
-    await steps(3).locator('summary').click();
+    await data.locator('[data-gpi-home-tab="demo"]').click();
+    await data.locator('[data-official-demo-widget] summary').click();
     await page.locator('[data-official-demo="eicu_demo_v2_0_1"]').click();
   }
-  await steps(3).getByText(/validated and registered|已验证并登记/).waitFor();
+  await data.getByText(/validated and registered|已验证并登记/).waitFor();
   assert.equal(demoJobs, lang === 'zh' ? 1 : 0);
-  await shot(3);
-  await button('skip').click();
-  await steps(4).waitFor();
-  await button('skip').click();
-  await steps(5).waitFor();
-  assert.equal(await steps(5).locator('[data-gpi-starter-example]').count(), 8);
-  await steps(5).locator('[data-gpi-starter-example="example-eicu-demo"]').click();
-  await button('next').click();
+  await page.locator('.gpi-home-empty').waitFor({ state: 'hidden' });
   await first.waitFor();
-  assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
-  assert.match(await first.inputValue(), /eICU demo/);
+  await page.locator('[data-gpi-starter-example="example-eicu-demo"]:visible').click();
+  assert.equal(await data.locator('[data-gpi-home-tab="demo"]').getAttribute('aria-pressed'), 'true');
   await page.goto(base + '/#settings');
   const status = page.locator('[data-settings-model-status]');
   await status.filter({ hasText: model }).waitFor();
@@ -176,30 +168,25 @@ async function exercise(browser, lang) {
   await page.locator('[data-gpi-connect-dismiss]').first().click();
   await page.reload();
   await first.waitFor();
-  assert.equal(await page.locator('[data-first-run-step]').count(), 0);
+  assert.equal(await page.locator('[data-gpi-home-provider]').count(), 0);
   if (lang === 'en') {
     registered = false;
     await page.goto(base + '/#settings');
     await page.locator('[data-setup-reset]').click();
-    await button('model').click();
-    await button('skip').click();
-    await steps(3).waitFor();
+    await first.waitFor();
+    await folderTab.click();
     await folder.fill('/raw');
     await button('folder').click();
     await button('extract').click();
     await page.waitForURL('**/#extraction');
     registered = true; // The extraction owner's completed export is now registered.
     await page.goto(base + '/#guided');
-    await steps(3).waitFor();
+    await folder.waitFor();
     assert.equal(await folder.inputValue(), '/raw');
-    await button('skip').click();
-    await button('skip').click();
-    await button('next').click();
     await first.waitFor();
-    assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
   }
   await context.close();
-  console.log(`PASS ${lang} wizard, deferred send, data validation, settings, reload, masking`);
+  console.log(`PASS ${lang} home, deferred send, data validation, settings, reload, masking`);
 }
 
 (async () => {

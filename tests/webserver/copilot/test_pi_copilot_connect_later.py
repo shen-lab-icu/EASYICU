@@ -1,11 +1,4 @@
-"""A researcher can explore EasyICU before connecting a model.
-
-The connection page offers to explore first; the workspace then opens without
-a model, and only a step that needs one (starting a research conversation,
-sending a message) asks for the connection in a dialog and resumes after it.
-Provider authority stays on the server: deferring the connection grants
-nothing, it only moves where the connection is asked for.
-"""
+"""Model-dependent actions resume once their connection is verified."""
 
 from __future__ import annotations
 
@@ -24,11 +17,10 @@ from tests.webserver.copilot.pi_copilot_static_fixtures import (
 
 
 _GATE_SCRIPT = r"""
-const store = {};
-const storage = process.argv[2] === 'blocked'
-  ? { getItem() { throw new Error('blocked'); }, setItem() { throw new Error('blocked'); } }
-  : { getItem: key => (key in store ? store[key] : null), setItem: (key, value) => { store[key] = String(value); } };
-global.window = { EU_LANG: 'zh', localStorage: storage };
+global.window = { EU_LANG: 'zh', localStorage: {
+  getItem() { throw new Error('Provider gate must ignore old browser state'); },
+  setItem() { throw new Error('Provider gate must not persist a bypass'); },
+} };
 global.document = { activeElement: null };
 require(process.argv[1]);
 const state = { showSetup: false, setupSaving: false, codexBusy: false, error: 'old' };
@@ -45,13 +37,10 @@ const gate = window.EasyICU.guidedPi.require('connect').create({
   body: () => '<form data-gpi-provider-form></form>',
 });
 const out = {};
-out.firstVisitPage = gate.pageRequired();
-gate.deferConnection();
-out.afterDefer = { page: gate.pageRequired(), stored: store['easyicu.copilot.connectionDeferred'] || null, showSetup: state.showSetup };
-state.showSetup = true;
-out.settingsReopenPage = gate.pageRequired();
-state.showSetup = false;
-
+out.hasBypass = typeof gate.deferConnection !== 'undefined';
+out.handlesLegacyBypass = gate.handleClick({
+  target: { closest: selector => selector === '[data-gpi-connect-later]', matches: () => false },
+});
 out.askWhileOffline = gate.ask('start_conversation', () => resumed.push('conversation'));
 const offlineDialog = gate.dialogHtml();
 out.offlineDialog = {
@@ -93,25 +82,22 @@ state.setupSaving = false;
 """
 
 
-def _run_gate(mode: str = "storage") -> dict:
+def _run_gate() -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("Node is not installed")
     completed = run_node(
-        node, _GATE_SCRIPT, str(STATIC / "js" / "screens-guided-pi-connect.js"), mode, check=True
+        node, _GATE_SCRIPT, str(STATIC / "js" / "screens-guided-pi-connect.js"), check=True
     )
     return json.loads(completed.stdout)
 
 
 @pytest.mark.requires_node
-def test_exploring_first_defers_the_page_and_a_model_step_asks_then_resumes() -> None:
+def test_model_step_has_no_bypass_and_resumes_only_after_connection() -> None:
     out = _run_gate()
 
-    assert out["firstVisitPage"] is True
-    assert out["afterDefer"] == {"page": False, "stored": "1", "showSetup": False}
-    # Opening connection settings still shows the full page.
-    assert out["settingsReopenPage"] is True
-
+    assert out["hasBypass"] is False
+    assert out["handlesLegacyBypass"] is False
     assert out["askWhileOffline"] is False
     assert out["offlineDialog"] == {
         "modal": True, "title": True, "reason": True, "form": True,
@@ -131,15 +117,6 @@ def test_exploring_first_defers_the_page_and_a_model_step_asks_then_resumes() ->
     assert out["unknownReasonIsManual"] is True
 
 
-@pytest.mark.requires_node
-def test_blocked_browser_storage_falls_back_to_the_connection_page() -> None:
-    out = _run_gate("blocked")
-
-    assert out["firstVisitPage"] is True
-    # Deferring still works for this visit; it just is not remembered.
-    assert out["afterDefer"] == {"page": False, "stored": None, "showSetup": False}
-
-
 def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     owner = _read("js/screens-guided-pi.js")
     events = _read("js/screens-guided-pi-events.js")
@@ -150,13 +127,10 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     assert "state.showSetup = true" not in create_session
     send_text = owner.split("async function sendText(", 1)[1].split("text = String(text || '').trim();", 1)[0]
     assert "CONNECT.ask('send_message'" in send_text
-    load_status = owner.split("async function loadStatus()", 1)[1].split("async function createSession()", 1)[0]
-    # The first-run wizard owns new startup. A shell without it still has the same connection-page gate.
-    assert "if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;" in load_status
-    # Decide setup before the loading state can expose the workspace on either entry.
-    assert load_status.index("await FIRST_RUN?.open(state.host)") < load_status.index("state.loading = false;", load_status.index("} finally {"))
-    assert "const markup = wizard ||" in owner
-    # The dialog sits over the workspace, never over the connection page.
+    assert "onSettled: () => {\n        if (state.host) FIRST_RUN?.open(" in owner
+    assert "onSettled();\n          state.loading = false;" in _read("js/screens-guided-pi-provider-control.js")
+    assert "providerRequired || !projectId() ? projectRequiredPanel()" in owner
+    assert "renderSetup(setupOptions())" not in owner
     assert "(setupFocused ? '' : CONNECT.dialogHtml())" in owner
     assert "CONNECT.focusDialog(state.host)" in owner
 
@@ -164,16 +138,11 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     assert click.lstrip().startswith("if (CONNECT && CONNECT.handleClick(event)) return;")
     assert "if (CONNECT && CONNECT.handleKeydown(event)) return;" in events
 
-    setup = provider.split("function renderSetup(options)", 1)[1].split("function renderBindingSummary", 1)[0]
-    assert "data-gpi-connect-later" in setup
-    assert "先进去看看，用到模型时再连接" in setup
-    assert "data-gpi-demo" in setup
-    assert "renderConnectionBody(options)" in setup
     summary = provider.split("function renderBindingSummary(options)", 1)[1]
     assert "if (!options.connectionReady)" in summary
     assert "data-gpi-connect-open" in summary
     assert "未连接模型" in summary
-    assert "guidedPi.declare('provider', { renderSetup, renderConnectionBody, renderBindingSummary," in provider
+    assert "guidedPi.declare('provider', { renderConnectionBody, renderBindingSummary," in provider
     # The protocol note speaks about a saved connection, never before one exists.
     assert "config.connection_verified === true && values.api_transport !== 'openai-completions'" in provider
     assert "!options.apiResearchReady ? `<div class=\"gpi-config-note warn\">" not in provider

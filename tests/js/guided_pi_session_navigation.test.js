@@ -23,7 +23,7 @@ function row(id, extra = {}) { return { session_id: id, language: 'zh', messages
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(overrides = {}) {
+function harness(overrides = {}, address) {
   const state = {
     project: { id: 'project-a', title: 'Project A' }, host: {},
     session: row('session-a'), sessions: [row('session-a')], messages: [],
@@ -43,7 +43,7 @@ function harness(overrides = {}) {
     removeGuidedDraft: async body => ({ ok: true, draft_id: body.draft_id, project_folder_trashed: Boolean(body.trash_confirmation) }),
   };
   const context = vm.createContext({
-    state, URLSearchParams, document: {}, window: { EU_LANG: 'zh', location: { search: '' }, prompt: () => '  Renamed\nconversation  ' },
+    state, URL, URLSearchParams, document: {}, window: { EU_LANG: 'zh', location: { search: '', href: address }, prompt: () => '  Renamed\nconversation  ' },
     projectId: () => state.project?.id || '', api: () => api,
     tr: (_en, zh) => zh, displayProjectTitle: (title, fallback) => title || fallback,
     connectionReady: () => true, CONNECT: { ask: () => true },
@@ -67,7 +67,8 @@ function harness(overrides = {}) {
   });
   vm.runInContext(fs.readFileSync(path.join(JS, 'screens-guided-pi-modules.js'), 'utf8'), context);
   const modules = context.window.EasyICU.guidedPi;
-  modules.declare('project', {
+  if (address) vm.runInContext(fs.readFileSync(path.join(JS, 'screens-guided-pi-project.js'), 'utf8'), context);
+  else modules.declare('project', {
     requestedSessionId: () => '',
     syncLocation: (project, id) => calls.sync.push({ project, id }),
   });
@@ -100,6 +101,89 @@ function harness(overrides = {}) {
   }
   return { state, calls, api, context, nav, modules, switchProject };
 }
+
+test('inline verification restores saved tasks on a project-only URL', async () => {
+  const h = harness({ session: null, sessions: [] }, 'https://example.invalid/?pi_project=project-a#guided');
+  const { context, modules, state } = h;
+  Object.assign(context, { loadProjectSessions: h.nav.loadProjectSessions,
+    isStaticPreview: () => false, restoreConfiguredResearchProvider() {},
+    PROVIDER_CONTROL: { refreshStatus: async ({ onSettled }) => onSettled() } });
+  context.window.EU_HTML = { esc: String };
+  vm.runInContext(fs.readFileSync(path.join(JS, 'screens-guided-pi-first-run.js'), 'utf8'), context);
+  let ready = false;
+  h.api.saveSettings = async settings => settings;
+  h.api.loadPiCopilotSessions = async () => ({ sessions: [row('saved-task')] });
+  context.FIRST_RUN = modules.require('firstRun').create({ state, api: context.api, render() {},
+    configured: () => true, ready: () => ready, verify: async () => (ready = true) });
+  vm.runInContext(section('  async function loadStatus()', '  const SESSION_NAVIGATION'), context);
+  await context.loadStatus();
+  assert.equal(context.FIRST_RUN.required(), true);
+  assert.equal(await context.FIRST_RUN.complete(), true);
+  assert.deepEqual(state.sessions.map(task => task.session_id), ['saved-task']);
+  assert.equal(state.session.session_id, 'saved-task');
+});
+
+function boundTask(provider, model, researchProvider) {
+  const auth = { authentication_verified: true };
+  const session = row('bound-task', { model_connection: { provider, model } });
+  const { context, state, modules, api } = harness({ session, researchProvider, researchModel: 'default-model',
+    codexAuth: auth, codexModels: [{ id: 'default-model' }, { id: model }],
+    codexVerification: researchProvider === 'codex' ? { auth, model: 'default-model' } : null,
+    runtime: { status: 'ready', configuration: { model: 'default-model',
+      connection_verified: true, credential_present: true, api_transport: 'openai-completions' } } });
+  const checks = [], posts = [], prepared = [];
+  Object.assign(context.window, { EU_HTML: { esc: String }, EU_FIRST_RUN_TEXT: String });
+  for (const owner of ['provider-control', 'first-run']) {
+    vm.runInContext(fs.readFileSync(path.join(JS, `screens-guided-pi-${owner}.js`), 'utf8'), context);
+  }
+  vm.runInContext(section('  function runtimeReady()', '  function projectId()'), context);
+  const controller = modules.require('providerControl').create(context);
+  const firstRun = modules.require('firstRun');
+  const gate = firstRun.create({ ...context, configured: context.connectionConfigured, ready: context.connectionReady,
+    verify: controller.finishProviderSetup, connectionBody: () => {
+      const form = firstRun.providerState(state, state.runtime.configuration);
+      return [form.researchProvider, form.researchModel].join(':');
+    } });
+  Object.assign(api, { saveSettings: async settings => settings,
+    verifyPiCopilotCodexModel: async model => { checks.push(model); return { ok: true }; },
+    sendPiCopilotMessage: async id => { posts.push(id); return { job_id: 'synthetic' }; } });
+  Object.assign(context, { FIRST_RUN: gate, sessionIsStale: () => false,
+    IDEA_SOURCE: { async prepareForMessage() { prepared.push(true); } }, ensureActivity() {}, upsertActivityStep() {} });
+  vm.runInContext(section('  async function sendText(', '  async function continueReplyExplanation('), context);
+  return { gate, checks, posts, state, context, prepared, send: () => context.sendText('Synthetic question', [], '', false) };
+}
+
+for (const [label, provider, model, selection] of [
+  ['an API proof cannot enable a ChatGPT task', 'codex', 'pinned-model', 'api'],
+  ['a default ChatGPT proof cannot enable a differently pinned model', 'codex', 'pinned-model', 'codex'],
+  ['a matching API proof enables the saved task', 'openai', 'default-model', 'codex'],
+]) {
+  test(label, async () => {
+    const task = boundTask(provider, model, selection);
+    if (provider === 'codex') {
+      assert.equal(task.gate.required(), true);
+      assert.match(task.gate.html(), /codex:pinned-model/);
+      await task.send();
+      assert.deepEqual([task.prepared.length, task.posts.length, task.checks.length], [0, 0, 0]);
+      assert.equal(await task.gate.complete(), true);
+      assert.deepEqual(task.checks, [model]);
+    }
+    assert.equal(task.gate.required(), false);
+    await task.send();
+    await task.send();
+    assert.deepEqual(task.posts, ['bound-task']);
+  });
+}
+
+test('a binding change during message preparation prevents the POST', async () => {
+  const task = boundTask('openai', 'default-model', 'api');
+  task.context.IDEA_SOURCE.prepareForMessage = async () => {
+    task.state.session.model_connection = { provider: 'openai', model: 'different-model' };
+  };
+  await task.send();
+  assert.deepEqual(task.posts, []);
+  assert.equal(task.gate.required(), true);
+});
 
 test('a delayed create response cannot select its conversation in another project', async () => {
   const h = harness();

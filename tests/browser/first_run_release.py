@@ -10,13 +10,108 @@ MIMIC = "mimic_iv_demo_v2_2"
 EICU = "eicu_demo_v2_0_1"
 
 
+def check_connection_regressions(page, context, base, state, runtime):
+    project, task = "synthetic-home-project", "synthetic-home-task"
+    copilot = base + "/api/copilot/pi/"
+    codex = copilot + "research-provider/codex/"
+    held_status, probes, message_posts = [], [], []
+    hold_status, refuse_probe = False, True
+    session = {"session_id": task, "title": "Synthetic task", "language": "en",
+               "project_id": project, "agent_mode": "research", "transcript": []}
+    draft = {"id": project, "title": "Synthetic project"}
+
+    def status(route):
+        if hold_status:
+            held_status.append(route)
+        else:
+            route.fulfill(json={"runtime": runtime()})
+
+    def verify(route):
+        probes.append(True)
+        route.fulfill(status=400 if refuse_probe else 200, json={"ok": not refuse_probe and state["account"]})
+
+    def login(route):
+        state["account"] = True
+        route.fulfill(json={"auth": {"authentication_verified": True}})
+
+    def reply(url, payload):
+        context.route(url, lambda route: route.fulfill(json=payload))
+
+    context.route(copilot + "status", status)
+    context.route(codex + "verify", verify)
+    context.route(codex + "login", login)
+    message_url = copilot + "sessions/" + task + "/message"
+    context.route(message_url, lambda route: route.fulfill(status=409))
+    page.on("request", lambda req: message_posts.append(True) if req.url == message_url else None)
+    reply(codex + "models", {"models": [{"id": "synthetic-codex"}]})
+    reply(base + "/api/guided/drafts/list**", {"drafts": [draft]})
+    reply(base + "/api/guided/project/open", {"ok": True, "session": {"draft_id": project, "project_title": draft["title"]}})
+    reply(copilot + "projects/initialize", {"status": "ready"})
+    reply(copilot + "projects/" + project + "/workflow", {"workflow": {}})
+    reply(copilot + "sessions?**", {"sessions": [session]})
+    reply(copilot + "sessions/" + task + "?**", {"session": session})
+    provider = page.locator("[data-gpi-home-provider]")
+    verify_button = provider.locator("[data-first-run=model]")
+    composer = page.locator("[data-gpi-first-question], [data-gpi-input]:not([disabled])")
+    target = base + f"/?pi_project={project}&pi_session={task}#guided"
+    assert page.request.post(base + "/api/settings", data={"inference_location": "online", "first_run_completed": True}).ok
+    state.update(api=False, account=False)
+    page.goto(base + "/?fixture=verification#guided")
+    page.locator("[data-gpi-codex-login]").click()
+    verify_button.click()
+    expect(provider.locator(".gpi-error")).to_be_visible()
+    page.reload()
+    expect(provider).to_be_visible(timeout=5000)
+    expect(composer).to_have_count(0)
+    assert len(probes) == 1 and not message_posts
+    state["account"] = False
+    page.goto(target)
+    page.evaluate("window.inlineFixture = true")
+    page.locator("[data-gpi-research-provider=api]").click()
+    page.locator("[name=api_key]").fill(TEST_KEY)
+    page.locator("[data-gpi-provider-form] [type=submit]").click()
+    with page.expect_request(copilot + "sessions/" + task + "?**", timeout=5000):
+        verify_button.click()
+    expect(page.locator("[data-gpi-input]")).to_be_enabled(timeout=5000)
+    assert page.evaluate("window.inlineFixture") and page.url == target and not message_posts
+
+    page.locator("[data-gpi-home-settings]").click()
+    expect(page.locator("[data-settings-model-status]")).to_contain_text("deepseek-chat")
+    hold_status = True
+    with page.expect_request(copilot + "status"):
+        page.locator(".euh-rail [data-nav=guided]").click()
+    assert page.evaluate("EasyICU.guidedPi.require('shell').requireModel()") is False
+    expect(composer).to_have_count(0)
+    hold_status = False
+    while held_status:
+        held_status.pop().fulfill(json={"runtime": runtime()})
+
+    state.update(api=False, account=True)
+    refuse_probe = False
+    page.reload()
+    verify_button.click()
+    expect(page.locator("[data-gpi-input]")).to_be_enabled()
+    page.locator("[data-gpi-home-settings]").click()
+    page.locator("[data-settings-model-logout]").click()
+    expect(page.locator("[data-settings-model-logout]")).to_be_hidden()
+    hold_status = True
+    with page.expect_request(copilot + "status"):
+        page.locator(".euh-rail [data-nav=guided]").click()
+    expect(composer).to_have_count(0)
+    hold_status = False
+    while held_status:
+        held_status.pop().fulfill(json={"runtime": runtime()})
+    expect(provider).to_be_visible()
+    assert not state["account"] and not message_posts
+    print("PASS refused Codex reload, inline task restoration, pending status and Settings sign-out")
+
+
 def exercise(browser, base, language, out, token=""):
     context = browser.new_context(viewport={"width": 1280, "height": 920})
     context.add_init_script(f"if (!localStorage.getItem('easyicu_lang')) localStorage.setItem('easyicu_lang', '{language}')")
     context.add_init_script("""window.projectBeforeConnect = false;
       new MutationObserver(() => {
-        if (!document.querySelector('[data-first-run-step]') &&
-          document.querySelector('.gpi-first-question, .gpi-panel:not(.gpi-restoring)')) {
+        if (document.querySelector('[data-gpi-first-question], .gpi-panel:not(.gpi-restoring)')) {
           window.projectBeforeConnect = true;
         }
       }).observe(document, {childList:true, subtree:true});""")
@@ -66,12 +161,17 @@ def exercise(browser, base, language, out, token=""):
         assert sent["api_key"] == TEST_KEY
         assert (sent["provider"], sent["base_url"], sent["model"]) == (
             "deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+        if not state.get("refused_key"):
+            state["refused_key"] = True
+            r.fulfill(status=400, json={"detail": {"error": "pi_provider_auth_failed"}})
+            return
         state["api"] = True
         r.fulfill(json={"runtime": runtime()})
 
     route("copilot/pi/provider-config", configure)
     route("workspaces/registry", lambda r: r.fulfill(json={"sources": [
-        {"ok": True, "path": f"/synthetic/{source}", "label": label}
+        {"ok": True, "path": f"/synthetic/{source}", "label": label,
+         "database": "miiv_demo" if source == MIMIC else "eicu_demo"}
         for source, label in ((MIMIC, "MIMIC-IV demo"), (EICU, "eICU demo")) if source in state["registered"]
     ]}))
     route("demo-sources", lambda r: r.fulfill(json={"sources": [
@@ -86,8 +186,10 @@ def exercise(browser, base, language, out, token=""):
 
     def poll(r):
         state["polls"] += 1
-        if state["polls"] == 1:
-            r.fulfill(json={"status": "running", "events": [{"phase": "download"}]})
+        if state.get("demo_phase") == "failed":
+            r.fulfill(json={"status": "failed"})
+        elif state["polls"] == 1 or state.get("demo_phase"):
+            r.fulfill(json={"status": "running", "events": [{"phase": state.get("demo_phase", "download")}]})
         else:
             state["registered"].append(state["jobs"][-1])
             r.fulfill(json={"status": "done", "result": {"registered_source": {"ok": True}}})
@@ -115,67 +217,87 @@ def exercise(browser, base, language, out, token=""):
         page.locator("[data-storage-cancel]").click()
     change_export.click()
     browse_once("export_dir")
-    page.evaluate("location.hash = '#guided'")
+    assert page.request.post(base + "/api/settings", data={"first_run_completed": True}).ok
+    page.evaluate("localStorage.setItem('easyicu.copilot.connectionDeferred', '1')")
+    page.goto(base + "/#guided")
     first = page.locator("[data-gpi-first-question]")
-    cards = page.locator("[data-gpi-starter-example]")
 
-    def step(n):
-        return page.locator(f'[data-first-run-step="{n}"]')
+    provider = page.locator("[data-gpi-home-provider]")
+    data = page.locator(".gpi-home-data")
+    empty = page.locator(".gpi-home-empty")
+
+    def shots(stage):
+        for width, height in ((1440, 900), (1280, 800), (1024, 700)):
+            page.set_viewport_size({"width": width, "height": height})
+            assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert not data.is_visible() or data.locator("[data-gpi-home-data]:visible").count() == 1
+            assert page.evaluate('''() => [...document.querySelectorAll(
+              ".gpi-entry-home, .gpi-compose-card, .gpi-home-data, .gpi-starter-card, [data-gpi-home-provider]"
+            )].filter(el => el.offsetWidth).every(el => el.scrollWidth <= el.clientWidth + 1)''')
+            page.screenshot(path=str(out / f"{stage}-{language}-{width}x{height}.png"))
 
     def button(action):
         return page.locator(f'[data-first-run="{action}"]')
 
-    expect(step(1)).to_be_visible()
+    expect(provider).to_be_visible()
     expect(first).to_have_count(0)
+    expect(page.get_by_role("button", name="Skip setup" if language == "en" else "跳过设置")).to_have_count(0)
+    expect(page.locator("[data-gpi-connect-later], [data-first-run=skip-model]")).to_have_count(0)
+    expect(page.locator(".gpi-entry-compose > [data-gpi-home-provider]")).to_be_visible()
+    expect(button("model")).to_have_count(0)
     assert not page.evaluate("window.projectBeforeConnect")
     assert "desktop_token" not in page.url
-    expect(cards).to_have_count(8)
-    expect(cards.nth(0)).to_contain_text("MIMIC-IV demo")
-    expect(cards.nth(1)).to_contain_text("eICU demo")
-    expect(cards.nth(2)).to_contain_text("需要自己的数据库" if language == "zh" else "Needs your own database")
-    expect(page.locator("[data-gpi-starter-browse]")).to_be_visible()
+    shots("a-provider")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    slot = provider.bounding_box()
     page.locator("[data-gpi-codex-login]").click()
-    expect(step(1).locator(".gpi-error")).to_be_visible()
-    expect(cards).to_have_count(8)
-    prompt = cards.nth(0).get_attribute("data-gpi-starter-compose")
-    cards.nth(0).click()
-    expect(page.locator("[data-first-run-question]")).to_have_value(prompt)
-    expect(step(1)).to_be_visible()
-    button("skip-model").click()
-    expect(step(2)).to_be_visible()
-    browse_once("project_dir")
-    button("skip").click()
-    expect(step(3)).to_be_visible()
-    toggle = step(3).locator("[data-lang-toggle]")
-    title = step(3).locator("#gpi-first-run-title")
-    toggle.click()
-    expect(title).to_contain_text("Choose data" if language == "zh" else "选择数据")
-    toggle.click()
-    expect(title).to_contain_text("选择数据" if language == "zh" else "Choose data")
-    expect(first).to_have_count(0)
-    step(3).locator("summary").click()
-    page.locator(f'[data-official-demo="{MIMIC}"]').click()
-    expect(step(3).locator("[data-official-demo-widget] [role=status]")).to_contain_text(
+    expect(provider.locator(".gpi-error")).to_be_visible()
+    expect(empty).to_be_visible()
+    expect(page.locator(".gpi-entry-home .gpi-home-empty")).to_have_count(0)
+    visible = page.locator("[data-gpi-starter-example]:visible")
+    expect(visible).to_have_count(3)
+    expect(visible.nth(0)).to_contain_text("MIMIC-IV demo")
+    expect(visible.nth(1)).to_contain_text("eICU demo")
+    expect(visible.nth(2).locator(".gpi-starter-data")).to_contain_text(
+        "需要自己的数据库" if language == "zh" else "Needs your own database")
+    page.locator(".gd-rail-collapse").click()
+    visible.nth(2).click()
+    expect(data.locator('[data-gpi-home-tab="folder"]')).to_be_focused()
+    visible.nth(0).click()
+    expect(data.locator('[data-gpi-home-tab="demo"]')).to_be_focused()
+    expect(visible.nth(0).locator(".gpi-starter-data")).to_be_visible()
+    expect(visible.nth(0).locator(".gpi-starter-badge")).to_have_text("技能" if language == "zh" else "Skill")
+    expect(page.locator("[data-gpi-starter-browse]")).to_be_visible()
+    assert not state["jobs"]
+    if language == "en":
+        state["demo_phase"] = "download"
+        demo = data.locator("[data-official-demo-widget]")
+        demo.locator("summary").click()
+        demo.locator(f'[data-official-demo="{MIMIC}"]').click()
+        expect(demo.get_by_role("status")).to_contain_text("Downloading")
+        toggle = page.locator(".gpi-global-nav [data-lang-toggle]")
+        toggle.click()
+        expect(demo.get_by_role("status")).to_contain_text("正在下载")
+        state["demo_phase"] = "register"
+        expect(demo.get_by_role("status")).to_contain_text("正在登记")
+        state["demo_phase"] = "failed"
+        expect(demo.get_by_role("status")).to_contain_text("数据设置未完成")
+        expect(demo.locator("[data-official-demo]:enabled")).to_have_count(2)
+        toggle.click()
+        expect(demo.locator("summary")).to_have_text("Download demo data")
+        del state["demo_phase"]
+        state["jobs"].clear()
+    data.locator("[data-official-demo-widget] summary").click()
+    data.locator(f'[data-official-demo="{MIMIC}"]').click()
+    expect(data.locator("[data-official-demo-widget] [role=status]")).to_contain_text(
         "正在下载" if language == "zh" else "Downloading")
-    expect(step(3).locator("[data-official-demo-widget] [role=status]")).to_contain_text(
+    expect(data.locator("[data-official-demo-widget] [role=status]")).to_contain_text(
         "已验证并登记" if language == "zh" else "validated and registered")
-    button("skip").click()
-    expect(step(4)).to_be_visible()
-    button("skip").click()
-    expect(step(5)).to_be_visible()
-    expect(first).to_have_count(0)
-    assert not page.evaluate("window.projectBeforeConnect")
-    button("next").click()
-    expect(first).to_have_value(prompt)
-    expect(cards).to_have_count(8)
-    first.press("Enter")
-    expect(page.locator("#gpi-connect-title")).to_have_text(
-        "连接模型后继续" if language == "zh" else "Connect a model to continue")
-    page.locator("[data-gpi-connect-dismiss]").first.click()
-    cards.nth(1).click()
-    expect(page.locator("#gpi-connect-title")).to_have_text("连接模型" if language == "zh" else "Connect a model")
-    expect(first).to_have_value(cards.nth(1).get_attribute("data-gpi-starter-compose"))
-    page.locator("[data-gpi-connect-dismiss]").first.click()
+    expect(empty).to_be_hidden()
+    expect(visible.nth(0).locator(".gpi-starter-data")).to_be_hidden()
+    expect(visible.nth(1).locator(".gpi-starter-data")).to_be_visible()
+    expect(visible.nth(2).locator(".gpi-starter-data")).to_be_visible()
+    shots("d-data")
     page.goto(base + "/#extraction")
     widget = page.locator("[data-official-demo-widget]")
     registered = page.locator("[data-ex-registered]")
@@ -192,11 +314,13 @@ def exercise(browser, base, language, out, token=""):
     assert state["jobs"] == [MIMIC, EICU]
     page.goto(base + "/#guided")
     page.reload()
-    expect(first).to_be_visible()
-    expect(page.locator("[data-first-run-step]")).to_have_count(0)
+    expect(provider).to_be_visible()
+    expect(first).to_have_count(0)
+    prompt = visible.nth(0).get_attribute("data-gpi-starter-compose")
     page.goto(base + "/#settings")
+    state["registered"].clear()
     page.locator("[data-setup-reset]").click()
-    expect(step(1)).to_be_visible()
+    expect(provider).to_be_visible(timeout=15000)
     page.locator('[data-gpi-research-provider="api"]').click()
     form = page.locator("[data-gpi-provider-form]")
     expect(form.locator("[data-gpi-provider-preset]")).to_have_value("deepseek")
@@ -206,92 +330,132 @@ def exercise(browser, base, language, out, token=""):
         "ollama", "lmstudio", "cliproxyapi"]
     key = form.locator("[name=api_key]")
     expect(key).to_have_attribute("type", "password")
-    page.screenshot(path=str(out / f"wizard-{language}-step1.png"))
+    key.fill(TEST_KEY)
+    form.locator('[type="submit"]').click()
+    expect(provider.locator(".gpi-error")).to_be_visible()
+    expect(key).to_have_value("")
+    expect(form.locator("[name=model]")).to_have_value("deepseek-chat")
     key.fill(TEST_KEY)
     form.locator('[type="submit"]').click()
     expect(key).to_have_value("")
-    button("model").click()
-    expect(step(2)).to_be_visible()
-    def field(name):
-        return page.locator(f'[data-setup-key="{name}"]')
-
-    synthetic_root = Path(page.evaluate("window.EU_SETTINGS.project_dir")).resolve().parent
-    project = str(synthetic_root / "Synthetic workspace")
-    export = str(synthetic_root / "Synthetic export")
-    field("project_dir").fill(project)
-    page.screenshot(path=str(out / f"wizard-{language}-step2.png"))
-    button("next").click()
-    expect(step(3)).to_be_visible()
-    demo_cache = field("data_dir").input_value()
-    source = step(3).locator("[data-setup-source]")
+    with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as saved:
+        button("model").click()
+    assert saved.value.status == 200
+    assert saved.value.request.post_data_json == {"first_run_completed": True}
+    demo_cache = saved.value.json()["data_dir"]
+    expect(empty).to_be_visible()
+    shots("b-connected")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    composer = page.locator(".gpi-entry-compose .gpi-compose-card").bounding_box()
+    assert all(abs(slot[axis] - composer[axis]) <= 1 for axis in ("x", "y", "width"))
+    assert page.evaluate("""() => {
+      const get = selector => getComputedStyle(document.querySelector(selector));
+      const line = 'rgb(219, 215, 206)';
+      return ['.gpi-capability-head strong', '.gpi-home-apps strong', '.gpi-starter-category',
+              '.gd-project-picker summary small', '.gpi-home-data .gpi-conversations-heading strong']
+        .every(sel => get(sel).fontFamily.includes('ui-monospace') && get(sel).textTransform === 'uppercase'
+          && get(sel).color === 'rgb(98, 89, 80)' && [10, 11].includes(parseInt(get(sel).fontSize)))
+        && ['.gd-project-picker summary span', '.gpi-entry-title h2']
+          .every(sel => get(sel).fontFamily.includes('Georgia') && get(sel).fontWeight === '500')
+        && ['.gpi-starter-card', '.gpi-home-apps button', '.gpi-global-nav', '.gd-rail-top', '.gpi-home-data']
+          .every(sel => [get(sel).borderTopColor, get(sel).borderBottomColor, get(sel).borderRightColor].includes(line))
+        && get('.gpi-compose-card').borderTopColor === 'rgb(42, 38, 34)'
+        && get('[data-project-from-question]').backgroundColor === 'rgb(163, 219, 214)';
+    }""")
+    assert page.evaluate("""() => {
+      const measure = sel => document.querySelector(sel).getBoundingClientRect().width;
+      const area = document.querySelector('.gpi-home-layout');
+      const cards = [...document.querySelectorAll('.gpi-starter-card:not([hidden])')];
+      return measure('.gpi-global-nav') === 64 && measure('.gd-rail') === 384
+        && measure('.gpi-entry-home') === 768 && area.scrollHeight <= area.clientHeight + 1
+        && cards.length === 3 && new Set(cards.map(card => card.offsetTop)).size === 1
+        && getComputedStyle(cards[0].querySelector('small')).webkitLineClamp === '2';
+    }""")
+    expect(page.locator(".gpi-home-privacy")).to_contain_text(
+        "在本机运行" if language == "zh" else "run on your machine")
+    first.fill(prompt)
+    page.locator("[data-gpi-starter-shuffle]").click()
+    expect(visible).to_have_count(3)
+    expect(visible.nth(0)).not_to_have_attribute("data-gpi-starter-compose", prompt)
+    search = page.locator("[data-gpi-home-search]")
+    search.fill("eICU demo")
+    expect(visible).to_have_count(1)
+    search.fill("")
+    expect(first).to_have_value(prompt)
+    first.press("Control+k")
+    expect(page.locator("[data-gpi-search-input]")).to_be_focused()
+    page.locator("[data-gpi-search-close]").click()
+    tab = data.locator('[data-gpi-home-tab="folder"]')
+    tab.click()
+    toggle = page.locator(".gpi-global-nav [data-lang-toggle]")
+    toggle.click()
+    expect(tab).to_have_text("我的数据库文件夹" if language == "en" else "My database folder")
+    toggle.click()
+    expect(tab).to_have_text("我的数据库文件夹" if language == "zh" else "My database folder")
+    source = data.locator("[data-setup-source]")
+    browse_once("source")
     source.fill(" ")
     button("folder").click()
-    expect(step(3).get_by_role("alert")).to_be_visible()
-    source.fill(str(synthetic_root / "unknown-database"))
+    expect(data.get_by_role("alert")).to_be_visible()
+    source.fill("/synthetic/unknown-database")
     button("folder").click()
-    expect(step(3).get_by_role("alert")).to_be_visible()
+    expect(data.get_by_role("alert")).to_be_visible()
     with page.expect_response(lambda response: response.url.endswith("/api/data/setup-candidates")) as detected:
         button("detect").click()
     assert detected.value.status == 200
-    candidate = step(3).locator("[data-setup-candidate]")
+    candidate = data.locator("[data-setup-candidate]")
     expect(candidate).to_have_count(1)
     expect(candidate).to_contain_text("MIMIC-IV")
-    data = str(Path(candidate.get_attribute("data-setup-candidate")).resolve())
+    raw_path = str(Path(candidate.get_attribute("data-setup-candidate")).resolve())
     candidate.click()
-    expect(source).to_have_value(data)
-    expect(field("data_dir")).to_have_value(demo_cache)
+    expect(source).to_have_value(raw_path)
     expect(button("extract")).to_be_visible()
     button("extract").click()
     page.wait_for_url("**/#extraction")
     page.goto(base + "/#guided")
-    expect(step(3)).to_be_visible()
-    expect(source).to_have_value(data)
-    expect(field("data_dir")).to_have_value(demo_cache)
-    page.screenshot(path=str(out / f"wizard-{language}-step3.png"))
-    button("next").click()
-    expect(step(4)).to_be_visible()
-    expect(field("inference_location")).to_have_value("online")
-    expect(field("language")).to_have_value(language)
-    field("export_dir").fill(export)
-    field("discover_legacy_exports").check()
-    page.screenshot(path=str(out / f"wizard-{language}-step4.png"))
-    button("next").click()
-    expect(step(5)).to_contain_text("deepseek-chat")
-    expect(step(5)).to_contain_text(project)
-    expect(step(5)).to_contain_text(demo_cache)
-    expect(step(5)).to_contain_text(export)
-    expect(step(5)).to_contain_text("在线" if language == "zh" else "Online")
-    page.screenshot(path=str(out / f"wizard-{language}-step5.png"))
-    with page.expect_response(lambda response: response.url.endswith("/api/settings") and response.request.method == "POST") as saved:
-        button("next").click()
-    assert saved.value.status == 200
-    assert {"data_dir", "data_dir_confirmed"}.isdisjoint(saved.value.request.post_data_json)
-    assert saved.value.json()["data_dir"] == demo_cache
+    expect(source).to_have_value(raw_path)
+
+    def field(name):
+        return page.locator(f'[data-setup-key="{name}"]')
+
     for key in ("project_dir", "export_dir"):
-        refused = page.request.post(base + "/api/settings", data={key: data})
+        refused = page.request.post(base + "/api/settings", data={key: raw_path})
         assert refused.status == 400
         assert "storage_path_not_writable" in refused.text()
     expect(first).to_be_visible()
     assert page.evaluate("window.EU_SETTINGS.first_run_completed") is True
     page.reload()
     expect(first).to_be_visible()
-    expect(cards).to_have_count(8)
-    expect(page.locator("[data-first-run-step]")).to_have_count(0)
+    expect(visible).to_have_count(3)
+    expect(page.locator("[data-gpi-home-provider]")).to_have_count(0)
     page.goto(base + "/#settings")
     page.locator('[data-settings-jump="set-model"]').click()
     expect(page.locator("#set-model")).to_be_visible()
     expect(page.locator("[data-settings-model-status]")).to_contain_text("deepseek-chat")
     expect(page.locator("[data-settings-model-key]")).to_contain_text("••••••••")
     expect(field("language")).to_have_value(language)
-    assert page.evaluate("window.EU_SETTINGS.discover_legacy_exports") is True
-    for name, value in (("project_dir", project), ("data_dir", demo_cache), ("export_dir", export)):
+    expect(field("inference_location")).to_have_value("online")
+    with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as discover:
+        field("discover_legacy_exports").check()
+    assert discover.value.json()["discover_legacy_exports"] is True
+    synthetic_root = Path(page.evaluate("window.EU_SETTINGS.project_dir")).resolve().parent
+    project, export = (str(synthetic_root / name) for name in ("Synthetic workspace", "Synthetic export"))
+    for name, value in (("project_dir", project), ("export_dir", export)):
         page.locator(f'[data-storage-change="{name}"]').click()
-        expect(field(name)).to_have_value(value)
-        page.locator("[data-storage-cancel]").click()
+        browse_once(name)
+        field(name).fill(value)
+        with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as update:
+            page.locator(f'[data-storage-form="{name}"] button[type=submit]').click()
+        assert update.value.json()[name] == value
+        expect(page.locator(f'[data-storage-form="{name}"]')).to_have_count(0)
+    page.locator('[data-storage-change="data_dir"]').click()
+    expect(field("data_dir")).to_have_value(demo_cache)
+    page.locator("[data-storage-cancel]").click()
     page.locator('[data-storage-change="project_dir"]').click()
     edited = project + " edited"
     field("project_dir").fill(edited)
     page.locator('[data-storage-form="project_dir"] button[type=submit]').click()
+    expect(field("project_dir")).to_have_count(0)
     expect(page.locator("[data-settings-notice]")).to_be_visible()
     with page.expect_response(lambda response: response.url.endswith("/api/settings") and response.request.method == "POST") as saved:
         field("inference_location").select_option("local")
@@ -317,8 +481,10 @@ def exercise(browser, base, language, out, token=""):
     expect(page.locator(".guide-step").nth(1)).to_contain_text("下载官方演示数据" if language == "zh" else "Download official demo data")
     assert not failures, failures
     assert checked_responses and all(checked_responses)
+    if language == "en":
+        check_connection_regressions(page, context, base, state, runtime)
     context.close()
-    print(f"PASS {language} {'desktop-token' if token else 'web'} setup, data-step language toggle, cards, "
+    print(f"PASS {language} {'desktop-token' if token else 'web'} home, data-tab language toggle, cards, "
           "inaccessible child skipped, read-only source Save and writable destination checks, "
           "one request per folder click after rerenders and route changes, demo registration, defaults, "
           "settings edits, reset, help, key masking")

@@ -446,12 +446,13 @@
     function syncNavigation(ctx) {
       const rail = document.getElementById('gdConversationRail');
       if (!rail) return;
-      rail.hidden = !ctx.visible || !ctx.projectId;
+      rail.hidden = !ctx.visible || (!ctx.projectId && !ctx.homeData);
       const locked = ctx.loading || ctx.disabled;
       const materials = (Array.isArray(ctx.resources) ? ctx.resources : []).filter(canReference).slice(0, 12);
       const materialsInteractive = ctx.materialsInteractive !== false;
-      const newConversationLabel = tr('New conversation in this project', '在当前项目新建对话');
-      const markup = `<div class="gpi-conversations-main"><div class="gpi-conversations-heading"><strong>${tr('Conversations', '对话')}</strong><span class="gpi-conversations-heading-actions"><button type="button" data-gpi-rail-task-search-toggle aria-label="${tr('Search all projects', '搜索全部项目')}" title="${tr('Search', '搜索')}">${iconHtml('search', 15)}</button>${typeof ctx.openAll === 'function' ? `<button type="button" data-gpi-rail-all aria-label="${tr('All conversations in this project', '当前项目的全部对话')}" title="${tr('View all', '查看全部')}">${iconHtml('grid', 15)}</button>` : ''}<button type="button" data-gpi-rail-new ${locked ? 'disabled' : ''} aria-label="${newConversationLabel}" title="${newConversationLabel}">${iconHtml('plus', 14)}<span>${tr('Conversation', '对话')}</span></button></span></div>
+      const newConversationLabel = ctx.homeData ? tr('New task', '新建任务') : tr('New conversation in this project', '在当前项目新建对话');
+      const taskSearch = ctx.homeData ? `<button class="gpi-home-task-search" type="button" data-gpi-rail-task-search-toggle aria-keyshortcuts="Meta+K Control+K">${iconHtml('search', 15)}<span>${tr('Search', '搜索')}</span><kbd>⌘K</kbd></button>` : '';
+      const markup = `${taskSearch}<div class="gpi-conversations-main"><div class="gpi-conversations-heading"><strong>${ctx.homeData ? tr('Tasks', '任务') : tr('Conversations', '对话')}</strong><span class="gpi-conversations-heading-actions">${ctx.homeData ? '' : `<button type="button" data-gpi-rail-task-search-toggle aria-label="${tr('Search all projects', '搜索全部项目')}" title="${tr('Search', '搜索')}">${iconHtml('search', 15)}</button>`}${ctx.projectId && typeof ctx.openAll === 'function' ? `<button type="button" data-gpi-rail-all aria-label="${tr('All conversations in this project', '当前项目的全部对话')}" title="${tr('View all', '查看全部')}">${iconHtml('grid', 15)}</button>` : ''}<button type="button" data-gpi-rail-new ${locked ? 'disabled' : ''} ${ctx.homeData && !ctx.projectId ? 'data-gpi-home-new' : ''} aria-label="${newConversationLabel}" title="${newConversationLabel}">${iconHtml('plus', 14)}<span>${ctx.homeData ? newConversationLabel : tr('Conversation', '对话')}</span></button></span></div>
         <nav aria-label="${tr('Conversations in this project', '当前项目中的对话')}">${ctx.loading
           ? `<p role="status">${tr('Loading conversations…', '正在读取对话…')}</p>`
           : ctx.sessions.length ? (() => {
@@ -514,6 +515,10 @@
           return;
         }
         if (locked) return;
+        if (event.target.closest('[data-gpi-home-new]')) {
+          (document.querySelector('[data-gpi-first-question]') || document.getElementById('gpi-first-run-title'))?.focus();
+          return;
+        }
         // Delete asks in place first: the item turns into 确认删除 and the
         // menu stays open; a second click deletes.
         const removeItem = event.target.closest('[data-gpi-rail-remove]');

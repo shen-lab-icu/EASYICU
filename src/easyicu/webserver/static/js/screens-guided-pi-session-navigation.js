@@ -191,8 +191,8 @@
       const selectionRevision = state.sessionSelectionRevision;
       if (!connectionReady() || !expectedProjectId) return;
       const listed = await api().loadPiCopilotSessions(100, expectedProjectId);
-      if (expectedProjectId !== projectId() || selectionRevision !== state.sessionSelectionRevision) return;
-      state.sessions = (listed && listed.sessions) || [];
+      if (!connectionReady() || expectedProjectId !== projectId() || selectionRevision !== state.sessionSelectionRevision) return;
+      state.sessions = Array.isArray(listed?.sessions) ? listed.sessions : [];
       const projectOwner = MODULES.require('project');
       const requested = projectOwner && typeof projectOwner.requestedSessionId === 'function'
         ? projectOwner.requestedSessionId(expectedProjectId)
