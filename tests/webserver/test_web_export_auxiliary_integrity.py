@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -112,13 +113,14 @@ def test_member_refusal_never_exposes_an_absolute_coordinate(tmp_path, coordinat
         publication.require_listed_members_present(root, {"files": [{"file": str(member)}]})
     assert caught.value.reason == publication.REASON_MEMBER_PATH_UNSAFE
     refusal = dataio._member_refusal(caught.value, None if coordinate == "unknown_root" else root)
-    text = json.dumps(refusal)
-    assert str(tmp_path) not in text
-    assert str(member) not in text
+    for value in refusal.values():
+        assert str(tmp_path) not in str(value)
+        assert tmp_path.as_posix() not in str(value)
     assert not Path(refusal["member"]).is_absolute()
     assert not Path(refusal["export_path"]).is_absolute()
-    if coordinate == "inside":
-        assert refusal["member"] == "nested/data.csv"
-        assert refusal["export_path"] == "export/nested/data.csv"
-    else:
-        assert refusal["member"] == "member-" + hashlib.sha256(str(member).encode()).hexdigest()[:12]
+    safe_member = (
+        "nested/data.csv" if coordinate == "inside" and os.name != "nt"
+        else "member-" + hashlib.sha256(member.as_posix().encode()).hexdigest()[:12]
+    )
+    assert refusal["member"] == safe_member
+    assert refusal["export_path"] == (safe_member if coordinate == "unknown_root" else f"export/{safe_member}")

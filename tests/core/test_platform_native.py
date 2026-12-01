@@ -99,3 +99,26 @@ def test_windows_native_directory_cannot_be_replaced_while_pinned(tmp_path):
             selected.rename(tmp_path / "moved")
     selected.rename(tmp_path / "moved")
     assert Path(tmp_path / "moved").is_dir()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 filename aliases")
+@pytest.mark.parametrize("alias", ["NUL.txt", "COM1", "file:stream", "file.", "file "])
+def test_windows_native_directory_rejects_file_aliases(tmp_path, alias):
+    (tmp_path / "file").write_bytes(b"original")
+    with compat.SecureDirectory(tmp_path) as directory:
+        with pytest.raises(compat.PlatformCapabilityError) as refused:
+            directory.open(alias, os.O_WRONLY | os.O_CREAT | os.O_TRUNC)
+    assert refused.value.reason == "windows_path_alias_refused"
+    assert (tmp_path / "file").read_bytes() == b"original"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Win32 file handle identity")
+def test_windows_native_descriptor_identity_matches_the_selected_file(tmp_path):
+    selected, other = tmp_path / "file", tmp_path / "other"
+    selected.touch()
+    other.touch()
+    with selected.open("rb") as first, selected.open("rb") as second, other.open("rb") as third:
+        identity = compat.descriptor_identity(first.fileno())
+        assert identity == compat._identity(selected.stat())
+        assert identity == compat.descriptor_identity(second.fileno())
+        assert identity != compat.descriptor_identity(third.fileno())

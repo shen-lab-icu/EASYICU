@@ -1,0 +1,15 @@
+tests/core/test_conversion_manifest_posix_paths.py
+tests/core/test_converter_symlinked_sources.py
+tests/core/test_export_member_integrity.py
+tests/core/test_platform_native.py
+tests/core/test_windows_laptop_acceptance_synthetic.py
+tests/research_agent/core/test_resolved_input_path_root_preflight.py
+tests/research_agent/core/test_typed_input_binding.py
+tests/webserver/copilot/test_pi_copilot_workspace.py
+tests/webserver/copilot/test_pi_host_lifecycle_and_projection.py
+tests/webserver/copilot/test_workspace_read_projection.py
+tests/webserver/test_a_cancelled_conversion_stays_partial_after_rescan.py
+tests/webserver/test_data_root_resolver.py
+tests/webserver/test_hosted_instance_paths.py
+tests/webserver/test_web_export_auxiliary_integrity.py::test_member_refusal_never_exposes_an_absolute_coordinate
+tests/webserver/test_webserver_export_download.py::test_registered_export_bundle_rejects_manifest_traversal

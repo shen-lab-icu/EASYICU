@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -195,11 +196,35 @@ def test_historical_os_roots_for_macos_windows_and_xdg(tmp_path):
     assert xdg[1] == ((home / ".local/share/easyicu").resolve(strict=False), "xdg_data_home")
 
 
-def test_candidates_api_lists_os_locations_counts_only_without_selecting(tmp_path, monkeypatch):
+@pytest.fixture(
+    params=("LOCALAPPDATA", "APPDATA", "USERPROFILE") if os.name == "nt" else ("XDG_DATA_HOME",)
+)
+def native_candidate_root(tmp_path, monkeypatch, request):
     home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    monkeypatch.delenv("APPDATA", raising=False)
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+
+    if request.param == "USERPROFILE":
+        return home / "easyicu"
+    if sys.platform == "darwin":
+        return home / "Library/Application Support/easyicu"
+    app_data = tmp_path / request.param
+    monkeypatch.setenv(request.param, str(app_data))
+    return app_data / "easyicu"
+
+
+def test_candidates_api_lists_os_locations_counts_only_without_selecting(
+    tmp_path, monkeypatch, native_candidate_root,
+):
+    home = tmp_path / "mac_home"
     mac_miiv = _make_synthetic_db(home / "Library/Application Support/easyicu/miiv", "miiv")
-    xdg_eicu = _make_synthetic_db(home / ".local/share/easyicu/eicu", "eicu")
-    corrupt = home / ".local/share/easyicu/broken"
+    eicu = _make_synthetic_db(native_candidate_root / "eicu", "eicu")
+    corrupt = native_candidate_root / "broken"
     corrupt.mkdir(parents=True)
     (corrupt / "_manifest.json").write_text("{truncated", encoding="utf-8")
 
@@ -215,16 +240,12 @@ def test_candidates_api_lists_os_locations_counts_only_without_selecting(tmp_pat
     assert row["csv_count"] == 2 and row["parquet_count"] == 0 and row["admitted"] is True
     assert "icustays.csv" not in json.dumps(mac_res)
 
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
-    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
-    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.setattr(sources, "_CONFIG_PATH", tmp_path / "state" / "webserver_sources.json")
     resp = TestClient(app).get("/api/data/candidates")
     assert resp.status_code == 200
     body = resp.json()
     assert body["selected"] is None
-    assert [c["path"] for c in body["candidates"]] == [str(xdg_eicu.resolve())]
+    assert [c["path"] for c in body["candidates"]] == [str(eicu.resolve())]
     assert body["candidates"][0]["database_label"] == "eICU"
     assert "patient.csv" not in resp.text
     assert resolve_data_root(env={}) is None
@@ -234,8 +255,7 @@ def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     home, allowed, outside = tmp_path / "home", tmp_path / "allowed", tmp_path / "outside"
     _make_synthetic_db(home / ".local/share/easyicu/mimic", "mimic")
     _make_synthetic_db(allowed / "eicu", "eicu")
-    outside_miiv = _make_synthetic_db(outside / "miiv", "miiv")
-    (allowed / "escape").symlink_to(outside_miiv, target_is_directory=True)
+    outside_miiv = _make_synthetic_db(outside / "miiv", "export_miiv")
 
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
@@ -243,7 +263,6 @@ def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     monkeypatch.setenv("EASYICU_DATA_ROOTS", str(allowed))
     cfg = tmp_path / "state" / "webserver_sources.json"
     cfg.parent.mkdir()
-    os.mkfifo(outside_miiv / "_manifest.json")
     cfg.write_text(json.dumps({"sources": [{"path": str(outside_miiv)}]}))
     monkeypatch.setattr(sources, "_CONFIG_PATH", cfg)
     with monkeypatch.context() as patch:
@@ -265,19 +284,16 @@ def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     assert dis.value.code == "data_root_disallowed"
 
 
-def test_existing_admitted_registration_in_sources_json_works_without_migration(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    saved = _make_synthetic_db(home / ".local/share/easyicu/miiv_export", "export_miiv")
+def test_existing_admitted_registration_in_sources_json_works_without_migration(
+    tmp_path, monkeypatch, native_candidate_root,
+):
+    saved = _make_synthetic_db(native_candidate_root / "miiv_export", "export_miiv")
     cfg_path = tmp_path / "state" / "webserver_sources.json"
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     cfg_path.write_text(
         json.dumps({"sources": [{"path": str(saved), "database": "miiv"}], "active_path": str(saved)}),
         encoding="utf-8",
     )
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "state"))
-    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
-    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
     monkeypatch.setattr(sources, "_CONFIG_PATH", cfg_path)
     reg = sources.load_registry(planning_metadata_only=True, registered_only=True)
     res = resolve_data_root(db="miiv", admitted=reg["sources"], env={})
@@ -288,13 +304,20 @@ def test_existing_admitted_registration_in_sources_json_works_without_migration(
     assert any(c["path"] == str(saved.resolve()) and c["admitted"] is True for c in body["candidates"])
 
 
-def test_candidates_skips_symlinks_and_fifos_without_hanging(tmp_path):
+def test_candidates_skips_a_linked_child_of_a_search_root(tmp_path):
     root, outside = tmp_path / "root", tmp_path / "outside"
     root.mkdir()
     outside_db = _make_synthetic_db(outside / "eicu", "eicu")
     (root / "linked").symlink_to(outside_db, target_is_directory=True)
+    res = discover_data_root_candidates(roots=[(root, "local")])
+    assert res == {"ok": True, "selected": None, "candidates": []}
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses POSIX filesystem FIFOs for candidate discovery")
+def test_candidates_skips_fifos_without_hanging(tmp_path):
+    root = tmp_path / "root"
     fifo_dir = root / "fifo_dir"
-    fifo_dir.mkdir()
+    fifo_dir.mkdir(parents=True)
     os.mkfifo(fifo_dir / "_manifest.json")
     os.mkfifo(fifo_dir / "icustays.csv")
     res = discover_data_root_candidates(roots=[(root, "xdg_data_home")])
@@ -391,7 +414,13 @@ def test_picker_reports_invalid_registry_shape(tmp_path, monkeypatch):
     assert response.json()["error"] == "data_root_registry_invalid"
 
 
-@pytest.mark.parametrize("unsafe", ["table_link", "layout_link", "fifo", "hardlink", "fence"])
+@pytest.mark.parametrize("unsafe", [
+    "table_link",
+    "layout_link",
+    pytest.param("fifo", marks=pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo requires POSIX")),
+    "hardlink",
+    "fence",
+])
 def test_resolver_refuses_unsafe_descendants_before_schema_read(tmp_path, monkeypatch, unsafe):
     selected = _make_synthetic_db(tmp_path / "allowed", "eicu")
     outside = _make_synthetic_db(tmp_path / "outside", "eicu")

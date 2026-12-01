@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -126,13 +128,33 @@ def test_a_freshly_changed_member_is_never_memoised(published, tmp_path):
         publication.verify_member_integrity(export, member)
 
 
-def test_the_memo_reuses_a_digest_and_rekeys_on_ctime(published, tmp_path, monkeypatch):
+@pytest.mark.parametrize("fixed_ctime", [False, True], ids=["native", "windows-creation-time"])
+def test_the_digest_check_detects_a_rewrite_with_preserved_mtime(
+    published, tmp_path, monkeypatch, fixed_ctime,
+):
     import shutil
     import time
 
     export = tmp_path / "memo"
     shutil.copytree(published, export)
     member = export / member_file(published)
+    if fixed_ctime:
+        real_stat = Path.stat
+        creation_ns = member.stat().st_ctime_ns
+
+        def stat_with_creation_time(path, **kwargs):
+            info = real_stat(path, **kwargs)
+            if path != member:
+                return info
+            return os.stat_result(info, {
+                "st_atime_ns": info.st_atime_ns,
+                "st_mtime_ns": info.st_mtime_ns,
+                "st_ctime_ns": creation_ns,
+            })
+
+        monkeypatch.setattr(Path, "stat", stat_with_creation_time)
+        monkeypatch.setattr(publication, "os", SimpleNamespace(**(vars(os) | {"name": "nt"})))
+
     monkeypatch.setattr(publication, "_RACY_WINDOW_NS", -(10**18))  # memoise at once
     hashed = []
     real_hash = publication._hash_file
@@ -140,12 +162,13 @@ def test_the_memo_reuses_a_digest_and_rekeys_on_ctime(published, tmp_path, monke
                         lambda path: hashed.append(path) or real_hash(path))
     publication.clear_integrity_memo()
     for _ in range(3):
-        publication.verify_member_integrity(export, member)
-    assert len(hashed) == 1  # hashed once per stat identity, not per read
+        assert publication.verify_member_integrity(export, member) == publication.INTEGRITY_VERIFIED
     time.sleep(0.05)  # past a coarse ctime tick
     _flip_in_place_keeping_mtime(member)
-    with pytest.raises(publication.ExportMemberIntegrityError):
+    with pytest.raises(publication.ExportMemberIntegrityError) as changed:
         publication.verify_member_integrity(export, member)
+    assert changed.value.reason == publication.REASON_SHA256_MISMATCH
+    assert len(hashed) == (4 if fixed_ctime or os.name == "nt" else 2)
     publication.clear_integrity_memo()
 
 
@@ -555,7 +578,10 @@ def test_a_member_changed_during_its_hash_is_refused_and_not_memoised(
             byte = writer.read(1)
             writer.seek(-1, os.SEEK_CUR)
             writer.write(bytes([byte[0] ^ 0x01]))
-        os.utime(member, ns=(before.st_atime_ns, before.st_mtime_ns))
+        # Windows creation time stays fixed, so signal the in-hash write
+        # through mtime there. POSIX still exercises a forged mtime.
+        mtime_ns = before.st_mtime_ns + (2_000_000_000 if os.name == "nt" else 0)
+        os.utime(member, ns=(before.st_atime_ns, mtime_ns))
         yield from chunks
 
     monkeypatch.setattr(publication, "_digest_chunks", racing)

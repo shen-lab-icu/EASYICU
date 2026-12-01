@@ -1,0 +1,78 @@
+name: Windows path tests
+
+"on":
+  push:
+    branches: ["trial/**"]
+  pull_request:
+    branches: ["main", "s732/**", "train*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  path-tests:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    runs-on: windows-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUTF8: "1"
+      LAPTOP_ACCEPTANCE_TEST: tests/core/test_windows_laptop_acceptance_synthetic.py
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install EasyICU and test dependencies
+        id: install
+        run: python -m pip install -e ".[dev,webapp]"
+
+      - name: Run filesystem portability tests
+        run: |
+          $suite = Get-Content -LiteralPath tests/windows_path_suite.txt | Where-Object { $_ -match '\S' }
+          $suite = @($suite | Where-Object { $_ -cne $env:LAPTOP_ACCEPTANCE_TEST })
+          if (-not $suite) { throw 'Windows path suite is empty' }
+          $baseTemp = Join-Path $env:RUNNER_TEMP bt_windows_path
+          python -m pytest -q -rs --basetemp $baseTemp @suite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path -LiteralPath $baseTemp) { Remove-Item -LiteralPath $baseTemp -Recurse -Force }
+
+      - name: Run synthetic Windows laptop acceptance
+        id: laptop-acceptance
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        run: |
+          $suite = @(Get-Content -LiteralPath tests/windows_path_suite.txt | Where-Object { $_ -ceq $env:LAPTOP_ACCEPTANCE_TEST })
+          if ($suite.Count -ne 1) { throw 'Expected one synthetic laptop acceptance entry' }
+          $baseTemp = Join-Path $env:RUNNER_TEMP bt_windows_laptop_acceptance
+          $junit = Join-Path $env:RUNNER_TEMP windows-laptop-acceptance.xml
+          # An empty marker expression overrides pytest.ini for this file only.
+          python -m pytest -q -rs -m= --basetemp $baseTemp --junitxml $junit @suite
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload synthetic Windows laptop acceptance results
+        if: ${{ !cancelled() && steps.laptop-acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-laptop-acceptance-synthetic
+          path: |
+            ${{ runner.temp }}/windows-laptop-acceptance.xml
+            ${{ runner.temp }}/bt_windows_laptop_acceptance/test_*[0-9]/EasyICU 数据/owners.log
+            ${{ runner.temp }}/bt_windows_laptop_acceptance/test_*[0-9]/receipts/acceptance.json
+            ${{ runner.temp }}/bt_windows_laptop_acceptance/test_*[0-9]/receipts/summary.md
+          if-no-files-found: error
+
+      - name: Clean successful laptop acceptance scratch
+        if: ${{ !cancelled() && steps.laptop-acceptance.outcome == 'success' }}
+        run: |
+          $baseTemp = Join-Path $env:RUNNER_TEMP bt_windows_laptop_acceptance
+          if (Test-Path -LiteralPath $baseTemp) { Remove-Item -LiteralPath $baseTemp -Recurse -Force }

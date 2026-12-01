@@ -11,7 +11,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 from pathlib import Path
 
 import pytest
@@ -43,7 +42,7 @@ def test_csvs_under_a_symlinked_folder_are_found_and_converted(tmp_path):
     _csv(elsewhere / "patients.csv")
     root = tmp_path / "miiv"
     root.mkdir()
-    os.symlink(elsewhere, root / "hosp")
+    (root / "hosp").symlink_to(elsewhere, target_is_directory=True)
 
     converter = _converter(root)
     names = sorted(p.name for p in converter._get_csv_files())
@@ -60,8 +59,8 @@ def test_csvs_under_a_symlinked_folder_are_found_and_converted(tmp_path):
 def test_a_symlink_cycle_terminates_and_lists_each_csv_once(tmp_path):
     root = tmp_path / "miiv"
     _csv(root / "a" / "admissions.csv")
-    os.symlink(root, root / "a" / "loop")  # a/loop -> root -> a -> loop ...
-    os.symlink(root / "a", root / "a" / "self")
+    (root / "a" / "loop").symlink_to(root, target_is_directory=True)
+    (root / "a" / "self").symlink_to(root / "a", target_is_directory=True)
 
     files = _converter(root)._get_csv_files()
     assert [p.name for p in files] == ["admissions.csv"]
@@ -72,8 +71,8 @@ def test_two_links_to_one_folder_do_not_duplicate_files(tmp_path):
     _csv(shared / "icustays.csv")
     root = tmp_path / "miiv"
     root.mkdir()
-    os.symlink(shared, root / "icu")
-    os.symlink(shared, root / "icu_again")
+    (root / "icu").symlink_to(shared, target_is_directory=True)
+    (root / "icu_again").symlink_to(shared, target_is_directory=True)
 
     files = _converter(root)._get_csv_files()
     assert [p.name for p in files] == ["icustays.csv"]
@@ -92,7 +91,7 @@ def test_an_empty_folder_refuses_conversion(tmp_path):
 def test_a_dangling_source_link_refuses_conversion(tmp_path):
     root = tmp_path / "miiv"
     root.mkdir()
-    os.symlink(tmp_path / "unmounted" / "hosp", root / "hosp")
+    (root / "hosp").symlink_to(tmp_path / "unmounted" / "hosp", target_is_directory=True)
     with pytest.raises(ConversionNoSourceFiles):
         _converter(root).convert_all()
 
