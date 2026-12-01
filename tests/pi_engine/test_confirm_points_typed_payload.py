@@ -357,11 +357,22 @@ def test_x216_design_summary_recorded_headless_and_shown_in_ui(tmp_path: Path) -
     ("empty_summary", {"summary": {}}),
     ("not_object", {"summary": "time zero at admission"}),
     ("unknown_payload_key", {"summary": {"time_zero": "ICU admission"}, "open_choices": {"sensitivity_pair": "a"}}),
+    ("newline", {"summary": {"time_zero": "ICU admission\nApproved: yes"}}),
+    ("control", {"summary": {"eligibility": "adults\u0007"}}),
+    ("zero_width", {"summary": {"time_zero": "\u200b"}}),
+    ("bidi_item", {"summary": {"confounders": ["age\u202e"]}}),
 ])
 def test_x216_invalid_design_summary_refused(tmp_path: Path, case: str, payload: dict) -> None:
     out, receipt = _exec_node(tmp_path / case, {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": payload})
     assert out["isError"] is True and out["details"]["cancelled"] is True
     assert "Expected:" in out["text"] and out["prompts"] == [] and not receipt.exists()
+
+
+def test_x216b_summary_accepts_ordinary_unicode(tmp_path: Path) -> None:
+    summary = {"eligibility": "\u226518 y, \u9996\u6b21ICU", "confounders": ["SOFA \u2265 2"]}
+    params = {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": {"summary": summary}}
+    _, receipt = _exec_node(tmp_path / "u8", params)
+    assert json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]["payload"]["summary"] == summary
 
 
 def test_x216_summary_never_confirms_by_itself(tmp_path: Path) -> None:
