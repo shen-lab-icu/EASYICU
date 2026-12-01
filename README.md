@@ -100,10 +100,16 @@ EasyICU has two layers that answer the two halves of one question — *how trust
 
 [Installation guide](docs/installation.md) covers desktop builds, Python wheels, and source checkouts. Desktop installers include their runtime; the source launchers below require Python.
 
-On an Apple Silicon Mac, replace `vX.Y.Z` with a [release tag](https://github.com/shen-lab-icu/EASYICU/releases) that includes `install_macos.sh`, then run this in Terminal:
+On macOS, run this in Terminal to install the latest stable EasyICU release for your Mac.
 
 ```bash
-curl -fsSL https://github.com/shen-lab-icu/EASYICU/releases/download/vX.Y.Z/install_macos.sh | bash
+curl -fsSL https://github.com/shen-lab-icu/EASYICU/releases/latest/download/install_macos.sh | bash
+```
+
+To install a preview while stable releases are unavailable, replace both instances of `vX.Y.Z` with a published preview tag that includes `install_macos.sh`. [EasyICU releases](https://github.com/shen-lab-icu/EASYICU/releases)
+
+```bash
+curl -fsSL https://github.com/shen-lab-icu/EASYICU/releases/download/vX.Y.Z/install_macos.sh | bash -s -- --version vX.Y.Z
 ```
 
 > **One rule before any API call:** every extraction API expects a **prepared (converted)** dataset, not a raw download. If you have never converted this database, run the **Convert step first** (Web UI *Validate Data Path → Convert & Setup*, or `DataConverter(...).convert_all()` — see [Python API](#-python-api)). `data_path` in every snippet below means *the prepared directory*.

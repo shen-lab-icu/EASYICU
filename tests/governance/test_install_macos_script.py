@@ -15,6 +15,10 @@ import yaml
 from tests.support.desktop_bundle import load_script
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "install_macos.sh"
+LATEST_RELEASE_URL = "https://api.github.com/repos/shen-lab-icu/EASYICU/releases/latest"
+STABLE_RELEASE = {"tag_name": "v1.4.7", "draft": False, "prerelease": False}
+RELEASE_VERSION = STABLE_RELEASE["tag_name"][1:]
+RELEASE_DOWNLOAD_URL = f"https://github.com/shen-lab-icu/EASYICU/releases/download/{STABLE_RELEASE['tag_name']}"
 STUB = r'''
 import fcntl
 import json
@@ -33,14 +37,20 @@ with open(env["CALLS"], "a") as log:
 if name == "uname":
     print(env["OS"] if args == ["-s"] else env["ARCH"])
 elif name == "sysctl":
-    assert args == ["-n", "hw.optional.arm64"]
-    print(env.get("APPLE_SILICON", "0"))
+    assert args == ["-n", "sysctl.proc_translated"]
+    if "TRANSLATED" not in env:
+        sys.exit(1)
+    print(env["TRANSLATED"])
 elif name == "pgrep":
     sys.exit(0 if env.get("RUNNING") else 1)
 elif name == "defaults":
     assert args[0] == "read" and args[2] == "CFBundleShortVersionString"
     print((Path(args[1]).parent.parent / "version").read_text())
 elif name == "curl":
+    if args[0] == "-fsSL":
+        assert args == ["-fsSL", "--retry", "3", env["LATEST_RELEASE_URL"]]
+        print(env["RELEASE_JSON"])
+        sys.exit(0)
     assert args[:4] == ["-fL", "--retry", "3", "-o"]
     destination, url = args[4:]
     assert url.endswith("/" + Path(destination).name)
@@ -54,11 +64,13 @@ elif name == "shasum":
     assert args[:2] == ["-a", "256"] and Path(args[2]).is_file()
     print("a" * 64 + "  " + args[2])
 elif name == "hdiutil":
+    # Make the former fallback available so the upgrade test detects a retry.
+    fallback_mount = Path(env["TMPDIR"]) / "Mounted Volume"
     if args[0] == "attach":
         assert args[:3] == ["attach", "-nobrowse", "-readonly"] and Path(args[-1]).is_file()
-        if "-mountpoint" in args and env.get("FALLBACK"):
+        if "-mountpoint" in args and env.get("FAIL_ATTACH"):
             sys.exit(1)
-        mount = Path(args[4]) if "-mountpoint" in args else Path(env["TMPDIR"]) / "Mounted Volume"
+        mount = Path(args[4]) if "-mountpoint" in args else fallback_mount
         source = mount / "EasyICU.app"
         source.mkdir(parents=True)
         (source / "version").write_text(Path(args[-1]).name.split("_")[1])
@@ -66,9 +78,13 @@ elif name == "hdiutil":
             (source / "external").symlink_to(env["EXTERNAL_QUARANTINE"])
         print(f"/dev/disk9\tGUID_partition_scheme\t\n/dev/disk9s1\tApple_HFS\t{mount}")
     else:
-        assert args == ["detach", "/dev/disk9"]
-        if env.get("FALLBACK"):
-            shutil.rmtree(Path(env["TMPDIR"]) / "Mounted Volume")
+        target = Path(args[1])
+        assert len(args) == 2
+        if target == Path("/dev/disk9"):
+            if fallback_mount.exists():
+                shutil.rmtree(fallback_mount)
+        else:
+            assert target.name == "mount" and target.parent.parent == Path(env["TMPDIR"])
         print("Disk ejected.")
 elif name == "ditto":
     source, destination = map(Path, args)
@@ -77,6 +93,8 @@ elif name == "ditto":
         sys.exit(1)
     shutil.copytree(source, destination, symlinks=True)
 elif name == "ruby":
+    if args[0] == "-rjson":
+        os.execv(env["SYSTEM_RUBY"], [env["SYSTEM_RUBY"], *args])
     if args[0] == "-e":
         assert args[1] == 'exit(File.for_fd(9).flock(File::LOCK_EX | File::LOCK_NB) ? 0 : 1)'
         try:
@@ -133,20 +151,21 @@ def installer(tmp_path):
     for name in "awk grep ln mkdir mktemp mv readlink rm rmdir".split():
         (bin_dir / name).symlink_to(shutil.which(name))
 
-    def run(installed=None, *, retains_pending=False, **overrides):
+    def run(*args, installed=None, retains_pending=False, **overrides):
         if installed:
             app.mkdir(parents=True)
             (app / "version").write_text(installed)
         env = {
             "PATH": str(bin_dir), "TMPDIR": str(temp), "HOME": str(tmp_path),
             "PYTHONPATH": os.environ.get("PYTHONPATH", ""),
-            "EASYICU_INSTALL_DIR": str(app.parent), "EASYICU_RELEASE_BASE": "file:///stub-release",
+            "EASYICU_INSTALL_DIR": str(app.parent), "SYSTEM_RUBY": shutil.which("ruby"),
+            "LATEST_RELEASE_URL": LATEST_RELEASE_URL, "RELEASE_JSON": json.dumps(STABLE_RELEASE),
             "CALLS": str(calls), "OS": "Darwin", "ARCH": "arm64",
             **overrides,
         }
         existing_temp = set(temp.iterdir())
         calls.write_text("")
-        result = subprocess.run(["/bin/bash", SCRIPT], env=env, capture_output=True, text=True, timeout=20)
+        result = subprocess.run(["/bin/bash", SCRIPT, *args], env=env, capture_output=True, text=True, timeout=20)
         records = [json.loads(line) for line in calls.read_text().splitlines()]
         assert not {"sudo", "kill", "open"}.intersection(record[0] for record in records)
         if not retains_pending:
@@ -159,39 +178,66 @@ def installer(tmp_path):
     return run
 
 
-@pytest.mark.parametrize(("os_name", "arch"), [("Linux", "arm64"), ("Darwin", "x86_64")])
-def test_rejects_unsupported_platform(installer, os_name, arch):
-    result, calls, app = installer(OS=os_name, ARCH=arch)
+def test_rejects_unsupported_platform(installer):
+    result, calls, app = installer(OS="Linux")
     assert result.returncode != 0
     assert "docs/installation.md" in result.stderr
     assert not any(command[0] == "curl" for command in calls)
     assert not app.exists()
 
 
+def test_installs_native_intel_dmg(installer):
+    result, calls, app = installer(ARCH="x86_64")
+    assert result.returncode == 0, result.stderr
+    assert [call[-1] for call in calls if call[0] == "curl"] == [
+        LATEST_RELEASE_URL,
+        f"{RELEASE_DOWNLOAD_URL}/EasyICU_{RELEASE_VERSION}_x86_64.dmg",
+        f"{RELEASE_DOWNLOAD_URL}/SHA256SUMS.txt",
+    ]
+    assert (app / "version").read_text() == RELEASE_VERSION
+
+
 @pytest.mark.parametrize("failure", ["BAD_HASH", "MISSING_HASH"])
 def test_rejects_invalid_checksum(installer, failure):
     result, calls, app = installer(**{failure: "1"})
     assert result.returncode != 0
-    assert "checksum" in result.stderr
+    error = "DMG checksum mismatch" if failure == "BAD_HASH" else "Missing or invalid DMG checksum"
+    assert error in result.stderr
     assert not {"hdiutil", "ditto", "xattr"}.intersection(command[0] for command in calls)
     assert not app.exists()
 
 
 @pytest.mark.parametrize("upgrade", [False, True])
-def test_install_and_upgrade(installer, upgrade):
-    options = {"ARCH": "x86_64", "APPLE_SILICON": "1", "FALLBACK": "1"} if upgrade else {}
-    version = "0.2.0" if upgrade else re.search(r"^EASYICU_VERSION=(.+)$", SCRIPT.read_text(), re.M)[1]
+def test_install_and_upgrade(installer, tmp_path, upgrade):
+    args = ("--version", STABLE_RELEASE["tag_name"]) if upgrade else ()
+    options = {"ARCH": "x86_64", "TRANSLATED": "1"} if upgrade else {}
     if upgrade:
-        options["EASYICU_VERSION"] = version
-    result, calls, app = installer(installed="0.1.0" if upgrade else None, **options)
+        blocked, calls, app = installer(*args, installed="0.1.0", FAIL_ATTACH="1", **options)
+        mounts = [call[1:] for call in calls if call[0] == "hdiutil"]
+        assert [call[0] for call in mounts] == ["attach", "detach"]
+        assert mounts[0][:4] == ["attach", "-nobrowse", "-readonly", "-mountpoint"]
+        assert mounts[1] == ["detach", mounts[0][4]]
+        assert blocked.returncode != 0
+        assert "Cannot mount the DMG" in blocked.stderr
+        assert (app / "version").read_text() == "0.1.0"
+        assert not {"ditto", "xattr"}.intersection(call[0] for call in calls)
+
+    result, calls, app = installer(*args, **options)
     assert result.returncode == 0, result.stderr
-    assert (app / "version").read_text() == version
+    assert (app / "version").read_text() == RELEASE_VERSION
+    discovery = [] if upgrade else [LATEST_RELEASE_URL]
     assert [call[-1] for call in calls if call[0] == "curl"] == [
-        f"file:///stub-release/EasyICU_{version}_aarch64.dmg", "file:///stub-release/SHA256SUMS.txt",
+        *discovery,
+        f"{RELEASE_DOWNLOAD_URL}/EasyICU_{RELEASE_VERSION}_aarch64.dmg",
+        f"{RELEASE_DOWNLOAD_URL}/SHA256SUMS.txt",
     ]
-    mounts = [call[1:] for call in calls if call[0] == "hdiutil"]
-    assert [call[0] for call in mounts] == (["attach", "attach", "detach"] if upgrade else ["attach", "detach"])
-    assert "-mountpoint" in mounts[0] and "-mountpoint" not in mounts[1]
+    attach, detach = [call for call in calls if call[0] == "hdiutil"]
+    assert attach[:5] == ["hdiutil", "attach", "-nobrowse", "-readonly", "-mountpoint"]
+    mount, dmg = map(Path, attach[5:])
+    assert mount == dmg.parent / "mount"
+    assert dmg.parent.parent == tmp_path / "temp"
+    assert detach == ["hdiutil", "detach", "/dev/disk9"]
+    assert calls.index(["shasum", "-a", "256", str(dmg)]) < calls.index(attach)
     copies = [call for call in calls if call[0] == "ditto"]
     assert len(copies) == 1 and copies[0][-1] == str(app) + ".new"
     exchanges = [call[-2:] for call in calls if call[:2] == ["ruby", "-rfiddle/import"]]
@@ -199,8 +245,7 @@ def test_install_and_upgrade(installer, upgrade):
     clears = [call for call in calls if call[0] == "xattr"]
     assert clears == [["xattr", "-drs", "com.apple.quarantine", str(app) + ".new"]]
     final_line = result.stdout.splitlines()[-1]
-    assert shlex.split(final_line.split("open -a ", 1)[1])[0] == str(app)
-    assert "Unsigned clinician preview" in final_line
+    assert shlex.split(final_line.split("open -a ", 1)[1]) == [str(app)]
 
 
 def test_same_version_skips_download(installer):
@@ -215,7 +260,10 @@ def test_running_app_blocks_install(installer):
     result, calls, app = installer(RUNNING="1")
     assert result.returncode != 0
     assert "Quit EasyICU" in result.stderr
-    assert [command[0] for command in calls] == ["uname", "uname", "pgrep"]
+    assert [command[0] for command in calls[:2]] == ["uname", "uname"]
+    assert sorted(command[0] for command in calls[2:4]) == ["curl", "ruby"]
+    assert [command[:2] for command in calls[4:]] == [["ruby", "-e"], ["pgrep", "-ixq"]]
+    assert [call[-1] for call in calls if call[0] == "curl"] == [LATEST_RELEASE_URL]
     assert not app.exists()
 
 
@@ -223,6 +271,8 @@ def test_running_app_blocks_install(installer):
 def test_failed_upgrade_preserves_original(installer, failure):
     result, calls, app = installer(installed="0.1.0", **{failure: "1"})
     assert result.returncode != 0
+    error = "App copy failed" if failure == "FAIL_COPY" else "Cannot clear app quarantine"
+    assert error in result.stderr
     assert (app / "version").read_text() == "0.1.0"
     assert calls[-1] == ["hdiutil", "detach", "/dev/disk9"]
 
