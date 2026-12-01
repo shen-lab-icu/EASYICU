@@ -1749,8 +1749,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
 
     def engine_review(self, run_id, project_id, decision=None, *, restored=None):
+        from easyicu.pi_engine.finding_review import stop_selected
+
         from . import review_recovery
 
+        if stop_selected(decision):
+            decision = dict(decision, action="cancel")
         refused = {"error_code": review.REFUSED}
         if restored is None and run_id not in self._engine_reviews:
             return review_recovery.resume(self, run_id, project_id, decision) or refused

@@ -1,6 +1,7 @@
 """Compile guarded Pi findings into amendments to the exact paused draft."""
 
 import re
+from math import inf
 
 _FIELD = re.compile(
     r"(covariates|endpoints)\[(\d+)\]\.(?:key|outcome\.key|method_tool): .+"
@@ -46,8 +47,11 @@ def choices(tool, args, result):
             return family, {}
     if tool == "pe_data_build_table":
         if code == "pe_landmark_los" and args.get("outcomes"):
-            population = args["population"] | {"los_min_hours": args["landmark_hours"]}
-            return "survival", {"align_minimum_stay": {"population": population}}
+            hours = args.get("landmark_hours")
+            if type(hours) in (int, float) and 0 < hours < inf:
+                population = args["population"] | {"los_min_hours": hours}
+                return "survival", {"align_minimum_stay": {"population": population}}
+            return "survival", {}
         if code in {"pe_landmark_horizon", "pe_landmark_window", "pe_landmark_source"}:
             return "survival", {}
     if tool != "pe_spec_freeze":
@@ -123,6 +127,15 @@ def offer(ctx, tool, args, result, state):
         required = review.offer(ctx, "finding", tool, args, display, display)
         state["pending"]["amendments"] = amendments
         return dict(required.model_dump(), guard="passed")
+
+
+def stop_selected(decision):
+    return (
+        isinstance(decision, dict)
+        and decision.keys() == {"action", "digest", "changes"}
+        and decision["action"] in ("edit", "cancel")
+        and decision["changes"] == {"option_id": "stop_and_review"}
+    )
 
 
 def amend(item, decision):

@@ -3,33 +3,21 @@
 import json
 
 import pytest
-from test_review_checkpoint import ARGS, BUILD, pause
-from test_review_checkpoint import context as context
-from test_w2b_validators import _code, _context
 
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, pending, transact
 
+from tests.support.pi_review_fixtures import (
+    ARGS,
+    BUILD,
+    DRAFT,
+    pause,
+    synthetic_research_context,
+    write_analysis_script,
+)
+from tests.support.pi_review_fixtures import native_review_context as context
+
 FREEZE = "pe_spec_freeze"
-DRAFT = {
-    "idea_id": "finding",
-    "discovery_db": "eicu",
-    "population": {"age_min": 40},
-    "outcome": {"key": "age"},
-    "covariates": [],
-    "kind": "descriptive",
-    "method": {
-        "tool": "pe_methods_describe",
-        "arguments": {
-            "table_path": "tables/finding.parquet",
-            "model": {
-                "group_by": "age",
-                "group_levels": [40, 60],
-                "variables": ["age"],
-            },
-        },
-    },
-}
 
 
 def edit(ctx, card, choice):
@@ -71,6 +59,23 @@ def test_capability_stop_has_no_generic_confirmation(context):
         == "ok"
     )
     assert pending(context.private_dir) is None
+    assert not (context.workspace / "results/specs/finding.json").exists()
+
+
+def test_issued_stop_choice_cancels_the_exact_finding(context):
+    args = DRAFT | {"method": DRAFT["method"] | {"tool": "pe_methods_unregistered"}}
+    card = pause(context, FREEZE, args)
+    option = card["options"][0]["option_id"]
+    assert option == "stop_and_review"
+    assert edit(context, card | {"digest": "0" * 64}, option)["error_code"] == REFUSED
+    assert pending(context.private_dir) == card
+    assert edit(context, card, option)["status"] == "ok"
+    assert pending(context.private_dir) is None
+    assert edit(context, card, option)["error_code"] == REFUSED
+    next_card = pause(context, FREEZE, DRAFT)
+    assert next_card["kind"] == "cohort"
+    assert edit(context, next_card, option)["error_code"] == REFUSED
+    assert pending(context.private_dir) == next_card
     assert not (context.workspace / "results/specs/finding.json").exists()
 
 
@@ -188,13 +193,30 @@ def test_survival_finding_does_not_accept_a_free_form_timing_change(context):
     assert seen == [{"los_min_hours": 24}]
 
 
+@pytest.mark.parametrize("landmark", [{}, {"landmark_hours": None}])
+def test_survival_without_a_landmark_offers_only_stop(context, landmark):
+    args = (
+        ARGS
+        | landmark
+        | {
+            "outcomes": ["aki"],
+            "population": {"los_min_hours": 48},
+        }
+    )
+    card = pause(context, BUILD, args)
+    assert card["finding"] == "survival"
+    assert [row["option_id"] for row in card["options"]] == ["stop_and_review"]
+    assert edit(context, card, "align_minimum_stay")["error_code"] == REFUSED
+    assert pending(context.private_dir) == card
+
+
 def test_valid_draft_uses_native_cohort_review(context):
     assert dispatch_recorded(FREEZE, DRAFT, context)["error_code"] == REQUIRED
     assert pending(context.private_dir)["kind"] == "cohort"
 
 
 def test_trajectory_producer_issues_stop_only(context):
-    scientific = _context(
+    scientific = synthetic_research_context(
         {
             "name": "marker_h0_6",
             "fixed_window_trajectory": {
@@ -207,7 +229,7 @@ def test_trajectory_producer_issues_stop_only(context):
         }
     )
     tool = "pe_validators_trajectory"
-    args = _code(context, 'data[["marker_h0_6"]].bfill()', scientific)
+    args = write_analysis_script(context, 'data[["marker_h0_6"]].bfill()', scientific)
     card = pause(context, tool, args)
     assert card["finding"] == "trajectory"
     assert [item["option_id"] for item in card["options"]] == ["stop_and_review"]
@@ -218,6 +240,6 @@ def test_trajectory_producer_issues_stop_only(context):
         ]
         == "ok"
     )
-    args = _code(context, 'data[["marker_h0_6"]].dropna()', scientific)
+    args = write_analysis_script(context, 'data[["marker_h0_6"]].dropna()', scientific)
     assert dispatch_recorded(tool, args, context)["data"]["findings"] == []
     assert pending(context.private_dir) is None

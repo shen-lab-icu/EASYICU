@@ -180,6 +180,11 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     or decision["digest"] != canonical_sha256(item)
                 ):
                     raise ValueError
+                if finding_review.stop_selected(decision):
+                    if item["kind"] != "finding":
+                        raise ValueError
+                    decision = {"action": "cancel", "digest": decision["digest"]}
+                    action = "cancel"
                 tool, args, _ = item["call"]
                 if action != "cancel":
                     retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
