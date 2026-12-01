@@ -587,8 +587,6 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         if spec.revision and (denied := plan_revision.prepare(ctx, spec, methods)):
             return denied
         if review.active.get() and not spec.revision:
-            if spec.amends and plan_revision.completed(ctx, spec.amends):
-                return plan_revision.refusal("stale_receipt")
             if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
                 return gated
         if spec.idea_id not in index:

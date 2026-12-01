@@ -217,12 +217,20 @@ def test_revision_refuses_a_receipt_from_another_run(completed_study, tmp_path):
     assert not (workspace / AMENDMENT).exists()
 
 
-def test_completed_predecessor_requires_the_revision_receipt(completed_study):
+def test_interactive_amendment_offers_review_and_preserves_completed_analysis(completed_study):
     ctx, amendment = proposed_amendment(completed_study)
     del amendment["revision"]
-    result = dispatch_recorded(FREEZE, amendment, ctx)
-    assert result.get("error_code") == "revision_stale_receipt"
+    journal = ctx.workspace / JOURNAL
+    completed = journal.read_bytes()
+    card = pause(ctx, FREEZE, amendment)
     assert not (ctx.workspace / AMENDMENT).exists()
+    assert journal.read_bytes() == completed
+    result = review.transact(ctx, decision={"action": "confirm", "digest": card["digest"]})
+    assert result["status"] == "ok"
+    assert result["guard"] == "passed"
+    assert "remaining_work" not in result["data"]
+    assert (ctx.workspace / AMENDMENT).is_file()
+    assert journal.read_bytes() == completed
 
 
 @pytest.mark.parametrize("change", ["seal", "journal", "truncated_journal"])
