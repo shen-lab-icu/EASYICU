@@ -312,7 +312,9 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             base_receipt = stored | ({"replication": projection} if url == scoped else {})
             expected = attach_run_trust(ctx.workspace, base_receipt)
             config = expected.pop("engine_config")
+            del expected["model"]
             expected.update(engine=config["engine"], min_cell=config["min_cell"],
+                            unavailable_deliverables=0,
                             replication=projection if url == scoped else empty,
                             deliverables=[dict(path=item["path"], bytes=item["bytes"],
                                                review_state="unreviewed", available=False) for item in valid_items])

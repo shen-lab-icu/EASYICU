@@ -5,6 +5,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const test = require('node:test');
 require(path.resolve('tests/js/guided_pi_module_harness.cjs'));
 
 const listeners = {};
@@ -227,6 +228,42 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   html = engine.render({ projectId: 'piProject' });
   assert.match(html, /0 files · 1 validator findings/);
   assert.match(html, /Fix: Recount eligible flow\./);
+
+  await test('finished card refreshes previews and rechecks a reopened card', async () => {
+    const fresh = server.receipts['run-2'];
+    const result = fresh.deliverables[0];
+    const file = 'run-2/' + result.path;
+    server.files[file] = JSON.stringify({ ...RESULTS, question: 'Revised aggregate'.padEnd(RESULTS.question.length) });
+    await engine.refresh('piProject');
+    assert.match(engine.render({ projectId: 'piProject' }), /Revised aggregate/);
+    fresh.deliverables.shift();
+    fresh.unavailable_deliverables = 1;
+    await engine.refresh('piProject');
+    html = engine.render({ projectId: 'piProject' });
+    assert.match(html, /1 unavailable/);
+    assert.doesNotMatch(html, /Revised aggregate|href="[^"]*result_tables\.json/);
+    const target = { open: false, dataset: { gpiEngineOpen: 'deliverables:run-2' } };
+    listeners.toggle({ target });
+    fresh.deliverables.unshift(result);
+    delete fresh.unavailable_deliverables;
+    target.open = true;
+    listeners.toggle({ target });
+    await flush();
+    assert.match(engine.render({ projectId: 'piProject' }), /Revised aggregate/);
+  });
+
+  await test('malformed run-list timestamps are ignored during sort and duration', async () => {
+    const [older, newer] = server.runs.piProject;
+    const fresh = server.receipts['run-2'];
+    server.runs.piProject = [newer, { ...older, started: uncoercible }];
+    await engine.refresh('piProject');
+    assert.match(engine.render({ projectId: 'piProject' }), /new-model/);
+    server.runs.piProject = [{ ...newer, started: uncoercible, ended: uncoercible }];
+    delete fresh.started;
+    delete fresh.ended;
+    await engine.refresh('piProject');
+    assert.match(engine.render({ projectId: 'piProject' }), /<time><\/time>/);
+  });
 
   // 5. Settings toggles round-trip through GET/PUT engine-config.
   assert.equal(engine.currentProject(), 'piProject');

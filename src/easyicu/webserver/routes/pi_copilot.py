@@ -9,7 +9,6 @@ from html import escape as html_escape
 import logging
 import json
 from mimetypes import guess_type
-from os import fstat
 import re
 from typing import Annotated, Literal, get_args
 from urllib.parse import quote
@@ -56,9 +55,11 @@ from easyicu.webserver.pi_copilot.provider_config import (
     PiProviderDeclarationState,
     declaration_error,
 )
+from easyicu.webserver.pi_copilot.service import RUN_MODEL_FILE
 from easyicu.webserver import codex_account_sessions
 from easyicu.webserver.pi_copilot import openrouter_login
 from easyicu.webserver.pi_copilot.workspace_csv_download import (
+    MAX_CSV_BYTES,
     csv_preview_bridge,
     is_same_origin,
     read_csv_download_form,
@@ -757,7 +758,10 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
 _RECEIPT_MIN_CELL_MAX = 2**53 - 1
 _RUN_STATUS = ("running", "paused", "done", "failed", "cancelled", "refused")
 _GUARD_STATUS = get_args(GuardStatus)
-_PROVIDER_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"
+_RECEIPT_PROVIDERS = (
+    f"{DEFAULT_PROVIDER} openai openrouter anthropic openai-codex codex ollama "
+    "deepseek qwen google gemini mock replay local custom claude"
+).split()
 _MODEL_ID = r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}"
 _ADVISORY_CATALOGUE = """\
 Recount eligible flow.|flow_mismatch flow_arithmetic_mismatch flow_missing flow_count_unavailable analysis_n_unavailable analysis_n_mismatch
@@ -812,11 +816,18 @@ def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None
     if started := timestamp(receipt.get("started")):
         public["started"] = started
     public["ended"] = timestamp(receipt.get("ended"))
-    if isinstance(model := receipt.get("model"), dict):
-        public["model"] = {}
-        for key, pattern in (("provider", _PROVIDER_ID), ("id", _MODEL_ID)):
-            if matches(model.get(key), pattern):
-                public["model"][key] = model[key]
+    folder = run.parent / ".private" / run.name
+    with suppress(OSError, ValueError, RecursionError):
+        with _open_artifact(folder, RUN_MODEL_FILE) as handle:
+            launch = json.loads(handle.read(4096))
+        if isinstance(launch, dict):
+            model = {}
+            if (provider := launch.get("provider")) in _RECEIPT_PROVIDERS:
+                model["provider"] = provider
+            if matches(launch.get("id"), _MODEL_ID):
+                model["id"] = launch["id"]
+            if model:
+                public["model"] = model
     if "database_progress" in receipt:
         public["database_progress"] = receipt["database_progress"]
     names = {spec.name for spec in all_tools(EngineConfig())} | {"unknown_tool"}
@@ -829,20 +840,21 @@ def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None
         if stamp := timestamp(row.get("ts")):
             call["ts"] = stamp
         public["tools_called"].append(call)
-    files = {}
-    folder = run.parent / ".private" / run.name
+    files, registrations = {}, {}
     for item in records(receipt.get("deliverables")):
         path, digest = item.get("path"), item.get("sha256")
+        if _safe_files([path]) and path != RECEIPT_FILE and matches(digest, r"[a-f0-9]{64}"):
+            registrations.setdefault(path, set()).add(digest)
+    for path, digests in registrations.items():
         with suppress(OSError, ValueError, RuntimeError, KeyError, TypeError):
-            if not _safe_files([path]) or path == RECEIPT_FILE:
-                continue
-            if path in files or not matches(digest, r"[a-f0-9]{64}"):
-                continue
             if not (file := public_file(run, path)):
                 continue
             with _open_artifact(run, path) as handle:
-                size = fstat(handle.fileno()).st_size
-            entry = files[path] = dict(path=path, bytes=size, available=False)
+                raw = handle.read(MAX_CSV_BYTES + 1)
+            digest = sha256(raw).hexdigest()
+            if len(raw) > MAX_CSV_BYTES or digest not in digests:
+                continue
+            entry = files[path] = dict(path=path, bytes=len(raw), available=False)
             entry["review_state"] = "unreviewed"
             served, body = service.engine_run_file(run.name, path)
             if served == file and sha256(body).hexdigest() == digest:
@@ -850,6 +862,7 @@ def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None
                 if permits(folder, path, digest):
                     entry["review_state"] = "approved"
     public["deliverables"] = list(files.values())
+    public["unavailable_deliverables"] = len(registrations) - len(files)
     public["validator_findings"] = []
     for row in records(receipt.get("validator_findings")):
         code, severity = row.get("code"), row.get("severity")

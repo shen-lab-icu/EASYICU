@@ -69,8 +69,9 @@
   function currentProject() { return state.project; }
   function configFor(projectId) { return state.configs.get(projectId || '') || null; }
   function setConfig(projectId, config) { state.configs.set(projectId || '', onlyConfig(config)); paint(); }
+  const timeString = value => typeof value === 'string' ? value : '';
   function latestRun() {
-    return rows(state.runs).slice().sort((a, b) => String(b.started || '').localeCompare(String(a.started || '')))[0] || null;
+    return rows(state.runs).slice().sort((a, b) => timeString(b.started).localeCompare(timeString(a.started)))[0] || null;
   }
   function running(run) { return Boolean(run) && run.status === 'running'; }
 
@@ -88,12 +89,12 @@
       if (ticket !== state.project) return;
       state.runs = rows(runs).filter(run => run && run.run_id && run.engine !== 'legacy');
       const run = latestRun();
-      const cached = run && state.receipts.get(run.run_id);
-      // A receipt read while the run was running is re-read once it ends.
-      if (run && (running(run) || !cached || cached.status !== run.status)) {
+      if (run) {
+        // A replacement can have the same name and size.
+        state.receipts.delete(run.run_id);
+        state.files.delete(run.run_id);
         const receipt = await transport.loadReceipt(run.run_id, projectId);
         if (ticket !== state.project) return;
-        if (cached?.status !== receipt?.status) state.files.delete(run.run_id);
         state.receipts.set(run.run_id, receipt);
         if (state.open.has('deliverables:' + run.run_id) && !running(run)) await loadDeliverables(run.run_id);
       }
@@ -138,9 +139,9 @@
   }
 
   function durationText(started, ended) {
-    const start = Date.parse(started || '');
+    const start = Date.parse(timeString(started));
     if (!Number.isFinite(start)) return '';
-    const end = Date.parse(ended || '');
+    const end = Date.parse(timeString(ended));
     const seconds = Math.max(0, Math.round(((Number.isFinite(end) ? end : Date.now()) - start) / 1000));
     const minutes = Math.floor(seconds / 60);
     return minutes ? tr(`${minutes} min ${seconds % 60} s`, `${minutes} 分 ${seconds % 60} 秒`) : tr(`${seconds} s`, `${seconds} 秒`);
@@ -229,7 +230,8 @@
     const key = 'deliverables:' + run.run_id;
     const items = rows(receipt && receipt.deliverables).filter(item => item && readable(item.path));
     const findings = rows(receipt && receipt.validator_findings);
-    if (!items.length && !findings.length) return '';
+    const unavailable = Number.isSafeInteger(receipt?.unavailable_deliverables) ? receipt.unavailable_deliverables : 0;
+    if (!items.length && !findings.length && !unavailable) return '';
     const isOpen = state.open.has(key);
     const files = state.files.get(run.run_id);
     const minCell = minimum(receipt?.min_cell);
@@ -257,7 +259,8 @@
       ${figures ? `<section class="gpi-engine-figures"><h4>${tr('Figures', '图')}</h4>${figures}</section>` : ''}
       ${findingsHtml(findings)}
       ${list ? `<details class="gpi-run-extra"><summary>${tr('All files', '全部文件')}</summary><table class="gpi-run-file-list"><tbody>${list}</tbody></table></details>` : ''}` : '';
-    return `<details class="gpi-run-files gpi-engine-files" data-gpi-engine-open="${esc(key)}" ${isOpen ? 'open' : ''}><summary><span>${tr('Run deliverables', '本次运行交付')}</span><small>${esc(tr(`${items.length} files · ${findings.length} validator findings`, `${items.length} 个文件 · ${findings.length} 条校验发现`))}</small></summary>${body}</details>`;
+    const missing = unavailable > 0 ? tr(` · ${unavailable} unavailable`, ` · ${unavailable} 个不可用`) : '';
+    return `<details class="gpi-run-files gpi-engine-files" data-gpi-engine-open="${esc(key)}" ${isOpen ? 'open' : ''}><summary><span>${tr('Run deliverables', '本次运行交付')}</span><small>${esc(tr(`${items.length} files · ${findings.length} validator findings`, `${items.length} 个文件 · ${findings.length} 条校验发现`) + missing)}</small></summary>${body}</details>`;
   }
 
   function innerHtml() {
@@ -319,11 +322,9 @@
     const node = event && event.target;
     const key = node && node.dataset && node.dataset.gpiEngineOpen;
     if (!key) return;
+    const reopening = node.open && !state.open.has(key);
     if (node.open) state.open.add(key); else state.open.delete(key);
-    if (node.open && key.startsWith('deliverables:')) {
-      const runId = key.slice('deliverables:'.length);
-      if (!state.files.has(runId)) loadDeliverables(runId).then(paint);
-    }
+    if (reopening && key.startsWith('deliverables:')) load(state.project);
   }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('click', handleClick);

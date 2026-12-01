@@ -28,6 +28,7 @@ from easyicu.pi_engine import (
     registry as pi_engine_registry,
     review_checkpoint as review,
     tools_data,
+    workspace as engine_workspace,
 )
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.publication_skills import bind_publication_skills
@@ -204,6 +205,7 @@ def resolve_thinking_level(value: Any) -> str:
 # state (a model clamp or an explicit request) and is preserved.
 STORE_SCHEMA_VERSION = "easyicu.pi-copilot-store/2"
 _PRE_EFFORT_MENU_STORE_SCHEMA_VERSION = "easyicu.pi-copilot-store/1"
+RUN_MODEL_FILE = "run_model.json"
 
 
 def _with_menu_era_thinking_level(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1692,7 +1694,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 for run in run_directories(self.workspace_root, project_id=pid)
                 if (r := read_receipt(run))
             ],
-            key=lambda item: item["started"],
+            key=lambda item: item["started"] if isinstance(item["started"], str) else "",
             reverse=True,
         )
 
@@ -1857,6 +1859,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             tools_data.local_source_binding(run, write=not reopen, optional=True)
         except tools_data._LOCAL_ERRORS:
             raise PiCopilotError("pe_local_source_refused", "Confirmed local source unavailable.", status_code=409) from None
+        if not reopen:
+            identity = {"provider": model.get("provider"), "id": model.get("id")}
+            engine_workspace.atomic_write(run.private_dir / RUN_MODEL_FILE, json.dumps(identity))
         receipt = RunReceipt(
             run,
             model,
