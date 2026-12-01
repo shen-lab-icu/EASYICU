@@ -194,11 +194,36 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _analysis_digest(ctx):
+def _analysis_generation(ctx, prefix=None):
     from .receipts import _ANALYSIS_FILE
+    from .tools_results import _open_artifact
 
+    raw = b'{"tables": {}, "analyses": []}\n'
     with suppress(FileNotFoundError):
-        return _artifact_digest(ctx.workspace, _ANALYSIS_FILE)
+        with _open_artifact(ctx.workspace, _ANALYSIS_FILE) as handle:
+            raw = handle.read()
+    digest = sha256_bytes(raw)
+    if prefix is not None and digest == prefix["digest"]:
+        return prefix
+    journal = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+    fields = {"analyses", "advisory_bindings", "advisory_methods"} & journal.keys()
+    if prefix is None:
+        limits = {key: len(journal[key]) for key in fields - {"advisory_methods"}}
+        if "advisory_methods" in fields:
+            limits["advisory_methods"] = journal["advisory_methods"]
+        return dict(digest=digest, limits=limits)
+    if raw != (json.dumps(journal, allow_nan=False) + "\n").encode():
+        raise ValueError
+    for key in fields:
+        retained = prefix["limits"].get(key)
+        if retained is None:
+            del journal[key]
+        elif key == "advisory_methods":
+            journal[key] = [method for method in journal[key] if method in retained]
+        else:
+            journal[key] = journal[key][:retained]
+    approved = (json.dumps(journal, allow_nan=False) + "\n").encode()
+    return dict(prefix, digest=sha256_bytes(approved))
 
 
 def _receipt_evidence(ctx, evidence):
@@ -231,7 +256,7 @@ def _receipt_evidence(ctx, evidence):
     return canonical_sha256(receipts)
 
 
-def _seal_run_input(ctx, state, item):
+def _seal_run_input(ctx, state, item, analysis):
     from .validators import _read
 
     prior = state.get("input_seal", {})
@@ -254,21 +279,24 @@ def _seal_run_input(ctx, state, item):
                         raise RunInputIntegrityError
                     evidence[source] = digest
     else:
-        export = {"files": item["files"], "analysis": _analysis_digest(ctx)}
+        export = {"files": item["files"], "analysis": analysis}
     body = {
         "scope": item["context"],
         "replay_scope": _scope(ctx, replay=True),
-        "recipe": canonical_sha256([prior.get("recipe"), item["revision"], item["call"]]),
+        "generation": item["revision"],
+        "recipe": canonical_sha256([prior.get("recipe"), item["call"]]),
         "cohorts": canonical_sha256(state["memberships"]),
         "evidence": evidence,
         "private_evidence": private,
         "receipts": _receipt_evidence(ctx, evidence),
         "export": export,
     }
-    state["input_seal"] = dict(body, digest=canonical_sha256(body))
+    digest = canonical_sha256(body)
+    state["input_seal"] = dict(body, digest=digest)
+    return digest
 
 
-def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=None):
+def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=None, exporting=False):
     try:
         try:
             marker = _artifact_digest(ctx.workspace, INPUT_SEAL_MARKER)
@@ -277,7 +305,8 @@ def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=No
                 # Pre-seal runs in review-off mode do not consume review state.
                 with suppress(*_INVALID):
                     state = load(ctx.private_dir)
-            if replay_reference is None and (state is None or "input_seal" not in state):
+            unsealed = state is None or "input_seal" not in state
+            if unsealed and replay_reference is None:
                 return
             raise
         if state is None:
@@ -286,10 +315,10 @@ def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=No
         digest = seal.pop("digest")
         if digest != canonical_sha256(seal) or marker != sha256_bytes(digest.encode()):
             raise ValueError
-        if replay_reference is not None:
-            if marker != replay_reference or seal["replay_scope"] != _scope(ctx, replay=True):
-                raise ValueError
-        elif seal["scope"] != _scope(ctx):
+        if replay_reference not in (None, marker):
+            raise ValueError
+        key = "scope" if replay_reference is None else "replay_scope"
+        if seal[key] != _scope(ctx, replay=key == "replay_scope"):
             raise ValueError
         if ctx.source.get("binding") == "evaluator_snapshot":
             from .tools_data import _profile, bind_snapshot
@@ -320,8 +349,11 @@ def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=No
                 raise ValueError
         if seal["receipts"] != _receipt_evidence(ctx, seal["evidence"]):
             raise ValueError
+        if exporting and seal["export"] is None:
+            raise ValueError
         if not fresh_review and (export := seal["export"]) is not None:
-            if export["analysis"] != _analysis_digest(ctx) or any(
+            live = _analysis_generation(ctx, None if exporting else export["analysis"])
+            if export["analysis"] != live or any(
                 _artifact_digest(ctx.workspace, path) != digest
                 for path, digest in export["files"].items()
             ):
@@ -345,7 +377,9 @@ def verify_replay_approval(script, reference, ctx, staged):
     origin = Path(script).resolve().parent.parent
     if origin.name == "work":
         origin = origin.parent
-    source = ctx.source if staged is None else dict(ctx.source, path=str(origin / "data" / staged))
+    source = dict(ctx.source)
+    if staged is not None:
+        source["path"] = str(origin / "data" / staged)
     original = replace(ctx, workspace=origin / "work", private_dir=origin / "private", source=source)
     try:
         assert_run_input(original, replay_reference=reference)
@@ -446,7 +480,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
         tool == "pe_spec_freeze" and not plan_authority_available(ctx)
     ):
         try:
-            assert_run_input(ctx)
+            assert_run_input(ctx, exporting=tool == "pe_export_package")
         except RunInputIntegrityError:
             return dict(_result(INPUT_MISMATCH).model_dump(), guard="blocked")
         return dispatch(tool, args, ctx)
@@ -514,6 +548,9 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                         if prior and prior["frozen"]:
                             return dict(cohort_membership.refusal().model_dump(), guard="blocked")
                     raise
+            analysis = None
+            if action == "confirm" and tool == "pe_export_package":
+                analysis = _analysis_generation(ctx)
             if action is not None and before_dispatch is not None:
                 before_dispatch()
             approved = item if action == "confirm" else None
@@ -544,10 +581,8 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     )
                     _record_membership(state, item)
                     state[item["kind"]] = item
-                    _seal_run_input(ctx, state, item)
-                    _write_artifact(
-                        ctx.workspace, INPUT_SEAL_MARKER, state["input_seal"]["digest"].encode()
-                    )
+                    digest = _seal_run_input(ctx, state, item, analysis)
+                    _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, digest.encode())
                 state["pending"] = None
             if item or state["pending"]:
                 directory.replace_bytes(

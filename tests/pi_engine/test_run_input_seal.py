@@ -27,6 +27,10 @@ RESULTS = "pe_results_record"
 RESULTS_ARGS = {"question": "Synthetic cohort measurements", "database": "eicu"}
 FLOW = "results/cohort_flow_review.json"
 MISMATCH = "pi_run_input_mismatch"
+MISSINGNESS = {
+    "method": "missingness_audit",
+    "params": {"table_path": "tables/review.parquet", "columns": ["age"]},
+}
 
 
 @pytest.fixture
@@ -192,18 +196,11 @@ def test_recorded_replay_checks_the_original_evidence_even_with_review_off(
     assert_input_refusal(
         dispatch_recorded(RESULTS, RESULTS_ARGS, replace(ctx, private_dir=None))
     )
-    arguments = {
-        "method": "missingness_audit",
-        "params": {
-            "table_path": "tables/review.parquet",
-            "columns": ["age"],
-        },
-    }
-    assert dispatch("pe_methods_ext", arguments, ctx)["status"] == "ok"
+    assert dispatch("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
     (ctx.workspace / FLOW).unlink()
     assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
     assert (
-        dispatch("pe_methods_ext", arguments, ctx)["error_code"] == "plan_lock_mismatch"
+        dispatch("pe_methods_ext", MISSINGNESS, ctx)["error_code"] == "plan_lock_mismatch"
     )
 
 
@@ -271,10 +268,8 @@ def test_frozen_run_keeps_the_handoff_evidence_that_supplied_its_plan(context):
     assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, context))
 
 
-@pytest.mark.parametrize(
-    "path", ["receipts/analysis_calls.json", "manuscript/manuscript.md"]
-)
-def test_approved_export_reuse_checks_its_recorded_evidence(approved_run, path):
+@pytest.fixture
+def approved_export(approved_run):
     ctx = approved_run
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
     manuscript = ctx.workspace / "manuscript"
@@ -283,9 +278,46 @@ def test_approved_export_reuse_checks_its_recorded_evidence(approved_run, path):
     (manuscript / "manuscript.pdf").write_text("Synthetic manuscript.")
     (manuscript / "references.bib").write_text("")
     assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
+    return ctx
+
+
+@pytest.mark.parametrize(
+    "path", ["receipts/analysis_calls.json", "manuscript/manuscript.md"]
+)
+def test_approved_export_reuse_checks_its_recorded_evidence(approved_export, path):
+    ctx = approved_export
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
     evidence = ctx.workspace / path
     evidence.write_bytes(evidence.read_bytes() + b" ")
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+
+
+def test_later_recorded_analyses_preserve_reuse_and_need_export_approval(approved_export):
+    ctx = approved_export
+    assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+    assert_input_refusal(dispatch_recorded(EXPORT, {}, replace(ctx, review_mode="off")))
+    assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+
+
+@pytest.mark.parametrize("change", ["truncated", "reordered", "edited"])
+def test_recorded_results_require_the_approved_journal_prefix(approved_export, change):
+    ctx = approved_export
+    for _ in range(2):
+        assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
+    assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    path = ctx.workspace / "receipts/analysis_calls.json"
+    journal = json.loads(path.read_bytes())
+    entries = journal["analyses"]
+    if change == "truncated":
+        del entries[1:]
+    elif change == "reordered":
+        entries[0], entries[1] = entries[1], entries[0]
+    else:
+        entries[0]["recorded_at"] = entries[-1]["recorded_at"]
+    path.write_text(json.dumps(journal, allow_nan=False) + "\n")
     assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
 
 
