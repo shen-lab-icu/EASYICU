@@ -256,7 +256,7 @@ def test_native_guided_and_single_copilot_entry_are_bilingual() -> None:
         "js/screens-guided-idea-provider.js?v=20260627-ideas-feasibility-plan"
         in index_html
     )
-    assert "js/screens-guided.js?v=20261201-fe4d50f435bc" in index_html
+    assert "js/screens-guided.js?v=20261201-699f6189c9a1" in index_html
     assert "js/copilot-dock.js?v=20261027-old1" in index_html
 
 
@@ -563,7 +563,7 @@ def test_native_guided_copilot_runs_extraction_inline_and_answers_catalog_questi
     assert ".gdi-plan-details" in guided_plan_css
     assert ".gdi-feature-row.one" in guided_plan_css
     assert ".gdi-plan-details" not in redesign_css
-    assert "js/screens-guided.js?v=20261201-fe4d50f435bc" in index_html
+    assert "js/screens-guided.js?v=20261201-699f6189c9a1" in index_html
 
     assert "function startGuidedIdeaFlow" in idea_js
     assert "function renderGuidedIdeaApiSetupCard" in idea_js
@@ -2345,7 +2345,7 @@ def test_native_guided_local_rail_shows_only_real_local_context() -> None:
         "screens-guided-idea-provider.js?v=20260627-ideas-feasibility-plan"
         in index_html
     )
-    assert "screens-guided.js?v=20261201-fe4d50f435bc" in index_html
+    assert "screens-guided.js?v=20261201-699f6189c9a1" in index_html
     assert "guided.css?v=20261027-old1" in index_html
     assert "guided-projects.css?v=20261027-proj1" in index_html
     assert "gd-rail-heading" in projects_js

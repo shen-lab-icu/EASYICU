@@ -69,6 +69,8 @@
   }
 
   let guidedDrafts = { loading: false, error: null, data: null };
+  let guidedDraftsRequest = null;
+  let hostedLandingRequest = null;
   let guidedCopilot = { loading: false, error: null, session: null, last: null };
   // In-flight session open/create request, keyed to its project/draft identity.
   // Only callers targeting the same identity may share it.
@@ -76,6 +78,7 @@
   let selectedGuidedDraft = null;
   let guidedRestoreNeedsChoice = false;
   let guidedRestoreRefused = false;
+  let guidedRestorePickerOpen = false;
   let pendingGuidedGoal = null;
   let guidedFrontdoorSeedText = null;
   let guidedDraftRemoval = null;
@@ -1947,10 +1950,13 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
   }
   function loadGuidedDrafts(force) {
     if (!window.EU_API || !window.EU_API.loadGuidedDrafts) return Promise.resolve(null);
-    if (!force && (guidedDrafts.loading || guidedDrafts.data || guidedDrafts.error)) return Promise.resolve(guidedDrafts.data);
+    if (guidedDraftsRequest) {
+      return force ? guidedDraftsRequest.then(() => loadGuidedDrafts(true)) : guidedDraftsRequest;
+    }
+    if (!force && (guidedDrafts.data || guidedDrafts.error)) return Promise.resolve(guidedDrafts.data);
     guidedDrafts = { loading: true, error: null, data: guidedDrafts.data || null };
     renderSessions();
-    return window.EU_API.loadGuidedDrafts({ limit: 100 }).then(async data => {
+    guidedDraftsRequest = window.EU_API.loadGuidedDrafts({ limit: 100 }).then(async data => {
       if (!Array.isArray(data?.drafts)) throw new Error('guided_project_list_invalid');
       guidedDrafts = { loading: false, error: null, data: data };
       renderSessions();
@@ -1973,7 +1979,8 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
       return null;
-    });
+    }).finally(() => { guidedDraftsRequest = null; });
+    return guidedDraftsRequest;
   }
   document.addEventListener('easyicu:guided-projects-refresh', () => {
     loadGuidedDrafts(true);
@@ -3012,7 +3019,11 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
   // A hosted instance (screens-guided-pi-hosted.js) opens the clinician's own
   // project when the address names none, creating 「我的研究」 on first use in
   // the instance's default study folder. No folder choice, no dialog.
-  async function openHostedLandingProject(piOwner) {
+  function openHostedLandingProject(piOwner) {
+    hostedLandingRequest ||= restoreHostedLandingProject(piOwner).finally(() => { hostedLandingRequest = null; });
+    return hostedLandingRequest;
+  }
+  async function restoreHostedLandingProject(piOwner) {
     const hosted = window.EasyICU.guidedPi.optional('hosted');
     if (!hosted || !hosted.active()) return;
     // The rail rendered before /api/capabilities answered; show its hosted form.
@@ -3020,19 +3031,17 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     if (selectedGuidedDraft || guidedRestoreNeedsChoice
         || window.EasyICU.guidedPi.require('project').requestedProjectId()) return;
     const bound = piOwner && piOwner.historyContext ? piOwner.historyContext().projectId : '';
-    if (bound || !window.EU_API || !window.EU_API.createGuidedDraft) return;
+    if (bound || !guidedDrafts.data || !window.EU_API?.createGuidedDraft) return;
     try {
-      const row = hosted.landingProject(localDraftRows());
-      if (row) {
-        if (await restoreGuidedProject(row.id) === false) showGuidedRestoreRefusal();
-        return;
+      let row = hosted.landingProject(localDraftRows());
+      if (!row) {
+        const expectedGen = gen;
+        const result = await window.EU_API.createGuidedDraft(blankGuidedDraftPayload(hosted.DEFAULT_PROJECT_TITLE));
+        if (result?.ok !== true || !result.draft || expectedGen !== gen || selectedGuidedDraft || guidedRestoreNeedsChoice) return;
+        row = result.draft;
+        if (!localDraftRows().some(draft => draft?.id === row.id)) localDraftRows().unshift(row);
       }
-      const result = await window.EU_API.createGuidedDraft(blankGuidedDraftPayload(hosted.DEFAULT_PROJECT_TITLE));
-      if (!result || result.ok === false || !result.draft) return;
-      selectedGuidedDraft = result.draft;
-      guidedDrafts.data.drafts.unshift(result.draft);
-      const opened = await bindGuidedDraftMemory(selectedGuidedDraft, true);
-      if (opened && opened.ok && piProjectShellActive()) await bindProjectToPi(opened, selectedGuidedDraft);
+      if (await restoreGuidedProject(row.id) === false) showGuidedRestoreRefusal();
     } catch (_) {
       // The project panel stays, and the rail's New research project still works.
     }
@@ -3340,6 +3349,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
   S.guided = {
     section: 'guided', full: true,
     render() {
+      guidedRestorePickerOpen = guidedRestoreRefused && document.querySelector('#gdSessions .gd-project-picker')?.open;
       guidedInitialRender = initializeGuidedState();
       return `
       <div class="gd-shell">
@@ -3410,6 +3420,8 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
         sourceView.mount(root.querySelector('#gdSourceAside'));
       }
       renderSessions();
+      const picker = root.querySelector('#gdSessions .gd-project-picker');
+      if (guidedRestoreRefused && guidedRestorePickerOpen && picker) picker.open = true;
       const piOwner = window.EasyICU.guidedPi.require('shell');
       let piReady = Promise.resolve();
       if (piOwner && piOwner.mount) {

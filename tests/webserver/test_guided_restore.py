@@ -16,10 +16,12 @@ KEY = "easyicu_guided_active_project:v1"
 TIMEOUT = "[data-guided-startup-failed=guided_startup_timeout]"
 FAILED = "[data-guided-startup-failed=guided_startup_request_failed]"
 NOTICE = "[data-gpi-restore-notice]"
+PICKER = "#gdResearchProjectRail .gd-project-picker"
 COMPOSER = "[data-gpi-input]"
 OPEN_FAILURES = {"malformed-open", "missing-folder", "open-503", "open-timeout"}
+HOSTED_FIRST_OPEN_FAILURES = {"hosted-refusal-shows-picker": 403, "hosted-failure-shows-retry": 503}
 ROWS = [{"id": "saved", "title": "Synthetic study", "project_dir": "/synthetic/saved"},
-        {"id": "other", "title": "Other study", "project_dir": "/synthetic/other"}]
+        {"id": "other", "title": "Other study", "project_dir": "/synthetic/other", "updated_at": "2026-12-01"}]
 
 
 def test_exact_registry_authority_and_server_timing(tmp_path, monkeypatch, caplog):
@@ -137,6 +139,8 @@ def test_workflow_demo_loads_without_forbidden_resources(restore_server):
     ("open-503", "en"), ("open-503", "zh"), ("open-timeout", "en"), ("open-timeout", "zh"),
     ("artifact", "en"), ("evidence", "en"), ("registry", "en"),
     ("hosted", "en"), ("retry-budget", "en"),
+    ("hosted-refusal-shows-picker", "en"), ("hosted-failure-shows-retry", "en"),
+    ("hosted-rerender-waits-for-remembered-open", "en"),
 ])
 def test_guided_restore_browser(restore_server, scenario, lang, tmp_path, monkeypatch):
     playwright = pytest.importorskip("playwright.async_api")
@@ -152,7 +156,10 @@ async def _browser(playwright, url, scenario, lang):
         browser = await pw.chromium.launch(args=["--disable-dev-shm-usage"])
         page = await browser.new_page()
         missing = scenario in {"missing", "sessions-only"}
-        remembered = "" if scenario == "hosted" else "ghost" if missing else "saved"
+        first_open_status = HOSTED_FIRST_OPEN_FAILURES.get(scenario)
+        first_hosted_project = scenario == "hosted" or first_open_status is not None
+        hosted_rerender = scenario == "hosted-rerender-waits-for-remembered-open"
+        remembered = "" if first_hosted_project else "ghost" if missing else "saved"
         await page.add_init_script(f"""
             localStorage.setItem('easyicu_lang', {lang!r});
             if (!sessionStorage.seeded && {remembered!r}) localStorage.setItem({KEY!r}, {remembered!r});
@@ -161,6 +168,7 @@ async def _browser(playwright, url, scenario, lang):
         project_lists = session_lists = 0
         retry = False
         hang = asyncio.Event()
+        remembered_open, finish_remembered_open = asyncio.Event(), asyncio.Event()
         console = []
         page.on("console", lambda msg: console.append(msg.text) if msg.text.startswith("[guided-startup]") else None)
         session = {"session_id": "conversation", "agent_mode": "research", "language": lang, "transcript": []}
@@ -178,10 +186,16 @@ async def _browser(playwright, url, scenario, lang):
                     await asyncio.sleep(6.5 if scenario == "slow" else 0)
                     rows = [dict(ROWS[1], id=f"p-{i}") for i in range(100)]
                     return await route.fulfill(json={"drafts": [ROWS[0], *rows[1:]] if scenario == "slow" else rows, "count": 101})
-                rows = [] if scenario == "hosted" else ROWS
+                rows = [] if first_hosted_project else ROWS
                 return await route.fulfill(json={"drafts": rows})
             if path == "/api/guided/project/open":
                 project = route.request.post_data_json["draft_id"]
+                if hosted_rerender and project == remembered:
+                    remembered_open.set()
+                    await finish_remembered_open.wait()
+                    return await route.fulfill(status=503, json={"detail": "transient"})
+                if first_open_status:
+                    return await route.fulfill(status=first_open_status, json={"detail": {"error": "guided_project_restore_unavailable"} if first_open_status == 403 else "transient"})
                 if missing and project == "ghost":
                     return await route.continue_()
                 if project == "saved" and scenario in OPEN_FAILURES:
@@ -218,12 +232,12 @@ async def _browser(playwright, url, scenario, lang):
                     return await route.fulfill(status=404, json={"detail": {"error": "pi_session_not_found"}})
                 if (retry or scenario != "detail") and scenario != "retry-budget":
                     return await route.fulfill(json={"session": session})
-            elif (scenario, path) in {("registry", "/api/workspaces/registry"), ("hosted", "/api/guided/drafts")}:
-                if retry:
+            elif (scenario, path) == ("registry", "/api/workspaces/registry") or (first_hosted_project and path == "/api/guided/drafts"):
+                if retry or first_open_status:
                     return await route.fulfill(json={"sources": []} if scenario == "registry" else {"ok": True, "draft": ROWS[0]})
             elif not (scenario in {"artifact", "evidence"} and ("/artifacts/" if scenario == "artifact" else "/evidence/") in path):
                 body = {
-                    "/api/capabilities": {"deployment": {"hosted": scenario == "hosted"}},
+                    "/api/capabilities": {"deployment": {"hosted": first_hosted_project or hosted_rerender}},
                     "/api/settings": {"first_run_completed": True, "language": lang},
                     "/api/workspaces/registry": {"sources": []},
                     "/api/copilot/pi/status": {"runtime": runtime},
@@ -237,11 +251,29 @@ async def _browser(playwright, url, scenario, lang):
             digest = "a" * 64
             query = f"?pi_project=saved&pi_session=conversation&pi_view={scenario}&pi_view_run=run&pi_view_artifact=article_report.json&pi_view_sha={digest}&pi_view_evidence=item&pi_view_evidence_sha={digest}"
         await page.goto(url + "/" + query + "#guided")
-        if missing or scenario in {"invalid-url", "slow", "capped", "stale"}:
+        if first_open_status or hosted_rerender:
+            if hosted_rerender:
+                await asyncio.wait_for(remembered_open.wait(), timeout=7)
+                await page.evaluate("window.__euRender()")
+                await page.evaluate("EasyICU.guidedPi.require('shell').mount(document.querySelector('#gdPiShell'))")
+                finish_remembered_open.set()
+            if first_open_status == 403:
+                await page.locator(NOTICE).wait_for()
+                assert await page.locator(PICKER).evaluate("picker => picker.open")
+            else:
+                await page.locator(FAILED).get_by_text("Retry").wait_for()
+            assert await page.locator(PICKER).get_attribute("data-project-id") == ""
+            assert await page.evaluate(f"localStorage.getItem({KEY!r})") == (remembered or None)
+        elif missing or scenario in {"invalid-url", "slow", "capped", "stale"}:
             await page.locator(NOTICE if missing or scenario == "invalid-url" else "[data-gpi-create]" if scenario == "stale" else COMPOSER).wait_for(timeout=9500)
             await page.locator("[data-guided-startup-shield]").wait_for(state="detached")
             assert await page.evaluate(f"localStorage.getItem({KEY!r})") == (None if missing else "saved")
             if scenario == "missing":
+                assert await page.locator(PICKER).evaluate("picker => picker.open")
+                await page.evaluate("lang => setLang(lang)", "zh" if lang == "en" else "en")
+                translated = "无法在已确认的工作区中恢复此项目" if lang == "en" else "could not be restored from the confirmed workspace"
+                await page.locator(NOTICE).get_by_text(translated).wait_for()
+                assert await page.locator(PICKER).evaluate("picker => picker.open")
                 await page.reload()
                 assert await page.locator(NOTICE).count() == 0
             if scenario == "sessions-only":

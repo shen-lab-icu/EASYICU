@@ -183,6 +183,8 @@ def test_automatic_project_restore_uses_the_confirmed_real_workspace(tmp_path, m
         return client.post(endpoint, json={"automatic_restore": True, "draft_id": draft_id, **extra}).json()
     blocked = {"ok": False, "blocked": True, "error": "guided_project_restore_unavailable", "storage": "metadata_only"}
     before = registry.read_bytes()
+    assert client.post(endpoint, json={"automatic_restore": False, "draft_id": foreign["id"]}).json() == blocked
+    assert not (Path(foreign["project_dir"]) / "guided_copilot_session.json").exists()
     for bad_id in (None, "", "bad/path", foreign["id"]):
         assert restore(bad_id, project_dir=str(project)) == blocked
     assert restore(automatic_restore="true", project_dir=str(project)) == blocked

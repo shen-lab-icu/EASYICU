@@ -142,7 +142,7 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     assert "js/screens-guided-pi-childjob.js?v=20261026-recovered1" in index
     assert "js/screens-guided-pi-error-text.js?v=20261119-b9c" in index
     assert "js/screens-guided-pi.js?v=20261130-s3079" in index
-    assert "js/screens-guided.js?v=20261201-fe4d50f435bc" in index
+    assert "js/screens-guided.js?v=20261201-699f6189c9a1" in index
     assert (
         "js/screens-guided-project-continuity.js?v=20261201-d9573a81b000"
         in index
@@ -462,7 +462,7 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "state.projectLoading = !!next" in shell
     assert "state.projectLoading = false" in shell
     assert "function setProjectDiscoveryLoading(active)" in shell
-    assert "return window.EU_API.loadGuidedDrafts" in guided
+    assert "guidedDraftsRequest = window.EU_API.loadGuidedDrafts" in guided and "return guidedDraftsRequest;" in guided
     assert "await restoreGuidedProject" in guided
     assert "automatic_restore: true, draft_id: id" in guided
     assert "const draftsReady = loadGuidedDrafts()" in guided
@@ -2220,6 +2220,8 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     "refused_hosted_remembered", "refused_hosted_landing", "refused_url_notice",
     "hosted_remembered_workspace_refused", "hosted_open_failure_preserves_selection",
     "off_page_project_uses_workspace_authorization", "transient_open_keeps_pointer", "unregistered_url_opens_picker",
+    "hosted_first_open_refusal_leaves_project_unbound", "hosted_first_open_retry_leaves_project_unbound",
+    "hosted_rerender_waits_for_remembered_open",
 ])
 def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) -> None:
     node = shutil.which("node")
@@ -2235,6 +2237,7 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
       const owner = { init: noop, restoreSlot: noop, handleClick: noop };
       async function startup(query, pointer, checked, opened, hosted = false, refresh = false, options = {}) {
         const drafts = [{ id: 'foreign' }, { id: 'inside', project_dir: '/synthetic/workspace/nested/project' }];
+        if (options.firstProject) drafts.length = 0;
         if (options.offPage) drafts.pop();
         if (hosted && (query || options.newer)) drafts[1].updated_at = '2026-11-30';
         const storage = new Map(pointer ? [[key, pointer]] : []);
@@ -2276,12 +2279,15 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
           fetch: async (path, init) => {
             if (path === '/api/guided/drafts/list') return { ok: true, json: async () => ({ drafts }) };
+            if (path === '/api/guided/drafts' && options.firstProject) return {
+              ok: true, json: async () => ({ ok: true, draft: { id: 'foreign', project_dir: '/synthetic/workspace/first' } }),
+            };
             assert.equal(path, '/api/guided/project/open');
             const body = JSON.parse(init.body);
             requests.push(body);
             if (options.networkError) throw new TypeError('Network unavailable');
             if (options.openStatus && body.draft_id !== 'inside') {
-              if (options.chooseDuringOpen) await pendingOpen;
+              if (options.chooseDuringOpen || options.rerenderDuringOpen) await pendingOpen;
               return { ok: false, status: options.openStatus, json: async () => ({ detail: 'Unavailable project' }) };
             }
             const session = { draft_id: 'inside', project_dir: '/synthetic/workspace/nested/project' };
@@ -2298,14 +2304,22 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           binds.push(id);
           project.syncLocation(id, project.requestedSessionId(id));
         } });
-        context.SCREENS.guided.afterRender({ querySelector: selector => ({
+        const renderGuided = () => context.SCREENS.guided.afterRender({ querySelector: selector => ({
           addEventListener: (event, fn) => { if (selector === '.gd-shell' && event === 'click') select = fn; },
         }) });
+        renderGuided();
         assert.deepEqual(binds, []);
         const chooseInside = () => {
           const row = { dataset: { localdraft: '1' } };
           select({ target: { closest: selector => selector === '[data-localdraft]' ? row : null } });
         };
+        if (options.rerenderDuringOpen) {
+          await new Promise(resolve => setImmediate(resolve));
+          renderGuided();
+          await new Promise(resolve => setImmediate(resolve));
+          assert.deepEqual(requests.map(body => body.draft_id), ['foreign']);
+          releaseFailedOpen();
+        }
         if (options.chooseDuringOpen) {
           await new Promise(resolve => setImmediate(resolve));
           assert.deepEqual(requests.map(body => body.draft_id), ['foreign']);
@@ -2332,7 +2346,7 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
         assert.deepEqual(failures, options.transient ? ['guided_startup_request_failed'] : []);
         if (options.collapsed) assert.equal(storage.get(railKey), '0');
         const remembered = [...storage].filter(([name]) => name !== railKey);
-        assert.deepEqual(remembered, opened ? [[key, opened]] : pointer === 'inside' || options.transient ? [[key, pointer]] : []);
+        assert.deepEqual(remembered, opened ? [[key, opened]] : pointer && (pointer === 'inside' || options.transient) ? [[key, pointer]] : []);
         if (process.argv[2] === 'foreign_url_shows_project_list' || options.collapsed) {
           assert.match(rail.innerHTML, /data-project-id="inside"/);
           assert.equal(picker.open, true);
@@ -2366,6 +2380,13 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           case 'hosted_open_failure_preserves_selection':
             return startup('', 'foreign', [], null, true, false,
               { collapsed: true, newer: true, openStatus: 500, chooseDuringOpen: true });
+          case 'hosted_first_open_refusal_leaves_project_unbound':
+            return startup('', null, ['foreign'], null, true, false, { firstProject: true, openStatus: 403 });
+          case 'hosted_first_open_retry_leaves_project_unbound':
+            return startup('', null, ['foreign'], null, true, false, { firstProject: true, openStatus: 503, transient: true });
+          case 'hosted_rerender_waits_for_remembered_open':
+            return startup('', 'foreign', ['foreign'], null, true, false,
+              { newer: true, openStatus: 503, transient: true, rerenderDuringOpen: true });
           case 'refused_hosted_landing':
             return startup('', null, ['foreign'], null, true, true, { collapsed: true, notice: true });
           case 'refused_url_notice':
