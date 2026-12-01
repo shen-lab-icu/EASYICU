@@ -2170,7 +2170,9 @@ def _run_build_table_in_scope(params, ctx, stack, *, freeze):
         return _error(summary, "pe_source" if hospital else _LOCAL_REFUSED)
     if hospital:
         try:
-            run, hf = _hf.authorize(ctx.source, database, params.include_patient_key)
+            run, hf = _hf.authorize(
+                ctx.source, database, params.include_patient_key, view=source if local else None
+            )
         except _hf.Refused as exc:
             data = {"cause": exc.cause} if exc.cause else {}  # value-free lower code
             return _error(str(exc), str(exc)).model_copy(update={"data": data})
@@ -2665,6 +2667,8 @@ def _run_build_table_in_scope(params, ctx, stack, *, freeze):
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
+            if local and hospital:
+                local_source_binding(ctx)
             if review.active.get():
                 records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
                 versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})

@@ -10,14 +10,15 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 from zipfile import ZipFile
 
+import pandas as pd
 import pytest
 
 from easyicu.io.data_converter import DataConverter
-from easyicu.pi_engine import review_checkpoint, sandbox, tools_data
+from easyicu.pi_engine import hospital_followup, review_checkpoint, sandbox, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.storage_layout import validate_conversion_manifest
-from easyicu.webserver import sources, study_contexts
+from easyicu.webserver import raw_source_authority, sources, study_contexts
 from easyicu.webserver.pi_copilot import contracts as pc, service as pc_svc, tools as pc_tools
 from tests.pi_engine.test_c204_snapshot_registry import _observe_io
 from tests.pi_engine.test_reproducible_project import _source
@@ -411,3 +412,61 @@ def test_local_build_uses_verified_bytes_after_file_swap(env, monkeypatch):
     assert pc_tools.execute_tool("pe_data_build_table", BUILD, ctx)["status"] == "ok"
     (view,) = views
     assert not view.exists()
+
+
+@pytest.mark.parametrize("case", ["foreign_export", "republished", "unchanged"])
+def test_grouped_followup_binds_captured_export(env, monkeypatch, case):
+    root, src, svc = env
+
+    def prepare(source, offset):
+        admissions = source / "admissions.parquet"
+        frame = pd.read_parquet(admissions)
+        frame.assign(
+            dischtime=frame.dischtime + pd.Timedelta(hours=offset),
+            deathtime=pd.NaT,
+            hospital_expire_flag=0,
+        ).to_parquet(admissions)
+        _manifest(source)
+
+    prepare(src, 0)
+    _source(other := root / "second_export")
+    prepare(other, 1)
+    manifest = src / DataConverter.CONVERSION_MANIFEST_FILE
+    grant = dict(EXPORT_ROOT=src, EXPORT_MANIFEST=manifest.name, DATABASE="MIMIC-IV",
+                 EXPORT_MANIFEST_SHA256=sha256(manifest.read_bytes()).hexdigest(),
+                 AUTHORITY_REF="synthetic-followup")
+    monkeypatch.setattr(raw_source_authority, "_DEFAULT_CONFIG_PATH", root / "absent.env")
+
+    def configure(source):
+        grant.update(SOURCE_ROOT=source)
+        for name in ("icustays", "admissions"):
+            path = source / f"{name}.parquet"
+            grant[name.upper() + "_FILE"] = path.name
+            grant[name.upper() + "_SHA256"] = sha256(path.read_bytes()).hexdigest()
+        for key, value in grant.items():
+            monkeypatch.setenv("EASYICU_RAW_SOURCE_" + key, str(value))
+
+    configure(src)
+    receipt, ctx = _run(svc, src)
+    capture, select = tools_data.local_source_view, tools_data._select_stays
+
+    def capture_then_switch(*args):
+        view = capture(*args)
+        if case == "foreign_export":
+            configure(other)
+        return view
+
+    def select_then_publish(*args):
+        _manifest(src)
+        return select(*args)
+
+    monkeypatch.setattr(tools_data, "local_source_view", capture_then_switch)
+    if case == "republished":
+        monkeypatch.setattr(tools_data, "_select_stays", select_then_publish)
+    args = BUILD | {"outcomes": sorted(hospital_followup.KEYS), "include_patient_key": True}
+    result = pc_tools.execute_tool("pe_data_build_table", args, ctx)
+    if case == "unchanged":
+        assert result["status"] == "ok" and result["guard"] == "passed"
+    else:
+        assert result["status"] == "error" and result["files"] == []
+        assert not (receipt.run.workspace / "tables/j6.parquet").exists()
