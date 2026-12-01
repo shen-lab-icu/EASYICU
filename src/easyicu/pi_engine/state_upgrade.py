@@ -6,8 +6,8 @@ from contextlib import suppress
 from hashlib import sha256
 
 from .builder_definitions import is_definition_record
-from .contracts import EngineConfig, Estimate, ResultTable
-from .guard import _safe_files
+from .contracts import ENDPOINT_LABELS, EngineConfig, Estimate, ResultTable
+from .guard import _count, _safe_files
 from .receipts import RECEIPT_FILE, _ANALYSIS_FILE, _checkpoint_json, read_receipt
 from .receipts import endpoint_labels
 from .registry import all_tools
@@ -98,6 +98,30 @@ def _release_build(path, build):
     _require(path == f"tables/{BuildTableParams.model_validate(build).name}.parquet")
 
 
+def _release_estimate(estimate, config):
+    minimum = config.min_cell
+    count_fields = ("n", "events")
+    markers = (f"<{minimum}", "suppressed")
+    suppressed = {key: None for key in count_fields if estimate.get(key) in markers}
+    if suppressed:
+        # The guard removes the statistics and method metadata from suppressed estimates.
+        _fields(estimate, "id model_id")
+        fields = "id label model_id n events supported unsupported_reason"
+        _require(estimate.keys() <= {*fields.split(), *ENDPOINT_LABELS})
+        _require(estimate["supported"] is False)
+        _require(estimate["unsupported_reason"] == "small_cell")
+        estimate = dict(estimate, measure="", method="") | suppressed
+    elif estimate.get("status") == "delivered" and config.round_to > 0:
+        # A disclosable count at the threshold can round below it.
+        rounded = _count(minimum, minimum, config.round_to)
+        if rounded < minimum:
+            estimate = estimate.copy()
+            for key in count_fields:
+                if type(value := estimate.get(key)) is int and value == rounded:
+                    estimate[key] = minimum
+    Estimate.model_validate(estimate, context={"min_cell": minimum})
+
+
 def _release_journal(journal, config):
     optional = "advisory_methods advisory_bindings builder_definitions concept_definitions failed_builds"
     _require(journal.keys() <= {"tables", "analyses", *optional.split()})
@@ -149,7 +173,7 @@ def _release_journal(journal, config):
         count = row["builder_definition_count"]
         _require(type(count) is int and count >= 0)
         for estimate in _rows(row["estimates"]):
-            Estimate.model_validate(estimate, context={"min_cell": config.min_cell})
+            _release_estimate(estimate, config)
         if row["tool"] == "pe_methods_describe":
             for table in _rows(row["tables"]):
                 _require(ResultTable.model_validate(table).id == "table_one")

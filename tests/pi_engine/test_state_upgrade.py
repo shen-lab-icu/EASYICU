@@ -6,12 +6,14 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from hashlib import sha256
 
+import pandas as pd
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from easyicu.pi_engine import state_upgrade
-from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.contracts import EngineConfig, Estimate
+from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
@@ -470,6 +472,60 @@ def test_archive_accepts_writer_descriptive_arguments_without_inference_fields(
     assert "p_values_required" not in effective
     assert "test" not in effective["variables"][0]
     assert client.get(REVIEW_URL, params=PROJECT).json()["error_code"] == REQUIRED
+
+
+def test_archive_lists_linear_fit_with_guarded_counts(archived_run):
+    run, client = archived_run
+    run = replace(run, config=EngineConfig(engine="pi", min_cell=13, round_to=10))
+    marker = run.private_dir / RUN_ENGINE_FILE
+    marker.write_text("pi")
+    table = "tables/synthetic.parquet"
+    treatment = list(range(13))
+    pd.DataFrame(
+        dict(treatment=treatment, response=[x + x % 3 for x in treatment])
+    ).to_parquet(run.workspace / table)
+    RunReceipt(run, {}, ()).finish("done")
+    arguments = dict(
+        table_path=table, model=dict(outcome="response", covariates=["treatment"])
+    )
+    result = dispatch_recorded("pe_methods_linear", arguments, run)
+    assert result["data"]["estimates"][0]["n"] == "<13"
+    marker.unlink()
+    assert client.get(LIST_URL, params=PROJECT).json()[0]["upgrade_state"] == REQUIRED
+    assert client.get(REVIEW_URL, params=PROJECT).json()["error_code"] == REQUIRED
+
+
+@pytest.mark.parametrize(
+    ("events", "counts"), [(12, ("suppressed", "<13")), (13, (20, 10))]
+)
+def test_archive_validates_guarded_estimate_without_rewriting_counts(
+    archived_run, events, counts
+):
+    run, client = archived_run
+    run = replace(run, config=EngineConfig(engine="pi", min_cell=13, round_to=10))
+    RunReceipt(run, {}, ()).finish("done")
+    estimate = Estimate(
+        id="fit_response", label="Response", measure="OR", method="Logistic"
+    )
+    estimate = estimate.model_dump() | dict(
+        model_id="fit", status="delivered", n=20, events=events
+    )
+    data = dict(n=40, estimates=[estimate], tables=[])
+    safe, guard = guard_output({"status": "ok", "data": data}, run)
+    assert tuple(safe["data"]["estimates"][0][key] for key in ("n", "events")) == counts
+    arguments = dict(
+        table_path="tables/synthetic.parquet",
+        model=dict(outcome="response", covariates=["treatment"]),
+    )
+    record_analysis(run, "pe_methods_logistic", arguments, safe | {"guard": guard})
+    path = run.workspace / JOURNAL
+    original = path.read_bytes()
+    if events == 12:
+        path.write_bytes(original.replace(b'"<13"', b'"<12"'))
+        assert state_upgrade.inspect(run.workspace) == {"error_code": INVALID}
+        path.write_bytes(original)
+    assert client.get(REVIEW_URL, params=PROJECT).json()["error_code"] == REQUIRED
+    assert path.read_bytes() == original
 
 
 @pytest.mark.parametrize(
