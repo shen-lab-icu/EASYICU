@@ -48,7 +48,7 @@ from .contracts import (
     ToolSpec,
 )
 from .receipts import read_analysis
-from .receipts import read_builder_definitions
+from .receipts import read_receipt
 from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
@@ -275,7 +275,8 @@ def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_F
 def _timing_records(ctx: ToolContext):
     from .discovery_safeguards import latest_protocol
 
-    calls = read_analysis(ctx).get("analyses", ())
+    journal = read_analysis(ctx)
+    calls = journal.get("analyses", ())
     args = [c.get("effective_arguments") or c.get("arguments", {}) for c in calls]
     pairs = list(zip(calls, args))
     with_table = ((c, a) for c, a in reversed(pairs) if a.get("table_path"))
@@ -283,8 +284,20 @@ def _timing_records(ctx: ToolContext):
     path = active.get("table_path")
     protocol = latest_protocol(ctx, path=path, call=call)
     path = protocol.method.arguments["table_path"] if protocol else path
-    builds = read_builder_definitions(ctx)[:call.get("builder_definition_count")]
+    count = call.get("builder_definition_count")
+    builds = (journal.get("builder_definitions") or ())[:count]
     build = next((b for b in reversed(builds) if path in (None, b.get("path"))), {})
+    if not build:
+        lifecycle = (read_receipt(ctx.workspace) or {}).get("tools_called", ())
+        recorded_at = call.get("recorded_at") or "\uffff"
+        for row in reversed(lifecycle):
+            if not isinstance(row, dict) or row.get("tool") != "pe_data_build_table":
+                continue
+            if "definitions" not in row or path not in (None, row.get("path")):
+                continue
+            if (row.get("ts") or "") <= recorded_at:
+                build = row
+                break
     rows = [build, *build.get("definitions", ())]
     rules = next(filter(None, (d.get("population_rules") for d in rows)), {})
     hours = (rules.get("landmark") or {}).get("hours")

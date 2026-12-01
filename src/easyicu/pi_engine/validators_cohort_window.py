@@ -31,7 +31,17 @@ def _bounds(window):
 
 
 def _signature(row):
-    return row.get("key"), row.get("action"), _bounds(row.get("window"))
+    key, action = row.get("key"), row.get("action")
+    window = _mapping(row.get("window"))
+    clip = window.get("clip", {})
+    if not isinstance(clip, Mapping):
+        return key, action, None
+    basis = _token(window.get("basis", "hours")).removeprefix("hours_from_")
+    origin = _token(window.get("origin")).removeprefix("hours_from_")
+    origins = {origin, basis} - {"", "hours"}
+    start, end = clip.get("start", "none"), clip.get("end")
+    clipping = _token(start), "none" if end is None else _token(end)
+    return key, action, _bounds(window), origins or {"icu_admission"}, clipping
 
 
 def _issue(reason, index=""):
@@ -40,7 +50,7 @@ def _issue(reason, index=""):
     return _finding(code, code.replace("_", " "), "Use bounded hours.", pointer)
 
 
-def _predicate_issues(row, source, column, time_cols, bounds):
+def _predicate_issues(row, source, column, time_cols, bounds, defs, variables):
     window = row.get("window")
     sources = (row.get("source_window"), row.get("column_window"), source.get("window"))
     applied = [item for item in sources if item is not None]
@@ -55,7 +65,12 @@ def _predicate_issues(row, source, column, time_cols, bounds):
     units = [meta.get(k) for meta in (row, source) for k in _TIME]
     event = row.get("event_time_column") or column
     if isinstance(event, str):
-        units.append(time_cols.get(event))
+        unit = time_cols.get(event)
+        units.append(unit)
+        if unit is None and row.get("event_time_column"):
+            for record in (defs.get(event, {}), _mapping(variables.get(event))):
+                units.extend(record.get(k) for k in (*_TIME, "unit", "units"))
+                metadata.append(_mapping(record.get("timing")))
     for meta in metadata:
         basis = meta.get("basis")
         if basis is not None and not _BASIS.fullmatch(_token(basis)):
@@ -78,17 +93,21 @@ def cohort_window_issues(build, rules, protocol):
         if isinstance(key := _mapping(definition).get("key"), str):
             defs[key] = definition
     time_cols = _mapping(_mapping(rules.get("landmark")).get("time_columns"))
+    variables = _mapping(context.get("variables"))
     actual = []
     for i, criterion in enumerate(criteria or (), 1):
         row = _mapping(criterion)
-        key, action, bounds = _signature(row)
+        signature = _signature(row)
+        key, action, bounds = signature[:3]
         if not _token(key) or action not in ("include", "exclude"):
             yield _issue(mismatch, f"/{i}")
             continue
-        actual.append((key, action, bounds))
+        actual.append(signature)
         column = row.get("source_column") or row.get("column")
         source = defs.get(column, {}) if isinstance(column, str) else {}
-        for reason in _predicate_issues(row, source, column, time_cols, bounds):
+        for reason in _predicate_issues(
+            row, source, column, time_cols, bounds, defs, variables
+        ):
             yield _issue(reason, f"/{i}")
     if protocol and actual != [
         _signature(c.model_dump()) for c in protocol.population.criteria

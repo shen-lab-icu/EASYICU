@@ -18,6 +18,8 @@ Suppressed = Annotated[str, Field(pattern=r"^<(?:[1-9][0-9]+)$")]
 class CriterionWindow(TypedDict):
     start_hours: float
     end_hours: float
+    basis: NotRequired[Literal["hours_from_icu_admission"]]
+    clip: NotRequired[dict[str, str | None]]
 
 
 class EligibilityCriterion(TypedDict):
@@ -126,7 +128,8 @@ def builder_context_fields(database, params, data, generation, event):
         remaining = counts["n"]
         if step in predicates:
             rule = predicates[step]
-            window = {k: rule["window"][k] for k in CriterionWindow.__annotations__}
+            window = {**rule["window"], "basis": "hours_from_icu_admission"}
+            window.pop("pre_icu", None)
             cells = dict(
                 n_before=before, n_excluded=counts["excluded"], n_remaining=remaining
             )

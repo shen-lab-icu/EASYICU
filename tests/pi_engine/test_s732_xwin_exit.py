@@ -8,7 +8,6 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from test_g4bb1_population_context import build as build_population
 from test_g4bb1_population_context import criterion
 
 from easyicu.pi_engine import tools_data
@@ -163,6 +162,82 @@ def test_x168_accepts_valid_legacy_metadata(ctx, monkeypatch):
     assert not (_timing_codes(ctx).keys() & {_C_W, _C_M, _C_U})
 
 
+@pytest.mark.parametrize(
+    ("metadata", "mismatch"),
+    [
+        ({"basis": " hours-from-ICU-admission ", "clip": {"end": "none"}}, False),
+        ({"basis": "hours_from_hospital_admission"}, True),
+        ({"origin": "hospital admission"}, True),
+        ({"clip": {"start": "icu_admission"}}, True),
+        ({"clip": {"end": "icu_discharge"}}, True),
+    ],
+)
+def test_x168_compares_frozen_origin_and_clip(ctx, monkeypatch, metadata, mismatch):
+    window = {"start_hours": -6, "end_hours": 6}
+    _freeze(
+        ctx,
+        monkeypatch,
+        "window_identity",
+        pop={"criteria": [_crit(window, missing_policy="exclude")]},
+    )
+    rules = {"criteria": {"c1": _crit(window | metadata)}}
+    _record(ctx)
+    _write(ctx, {"path": _TABLE, "population_rules": rules, "definitions": []})
+    assert (_timing_codes(ctx).get(_C_M) == "error") is mismatch
+
+
+@pytest.mark.parametrize("unit", ["days", " Hours "])
+@pytest.mark.parametrize("use_context", [False, True])
+def test_x168_reads_named_event_column_units(ctx, unit, use_context):
+    row = _crit(source_column="hr", event_time_column="event_at")
+    defs = [{"key": "hr", "units": "bpm", "window": _W0_24}]
+    build = {
+        "path": _TABLE,
+        "definitions": defs,
+        "population_rules": {"criteria": {"c1": row}},
+    }
+    if use_context:
+        build["population_context"] = {
+            "variables": {"event_at": {"timing": "first_positive", "unit": unit}}
+        }
+    else:
+        defs.append({"key": "event_at", "timing": "first_positive", "units": unit})
+    _record(ctx)
+    _write(ctx, build)
+    assert (_timing_codes(ctx).get(_C_U) == "error") is (unit == "days")
+
+
+@pytest.mark.parametrize("journal_defs", [{}, {"builder_definitions": []}])
+def test_x168_legacy_build_matches_method_path_and_time(ctx, journal_defs):
+    _record(ctx)
+    receipts = ctx.workspace / "receipts"
+    receipts.mkdir(exist_ok=True)
+    call = {
+        "arguments": {"table_path": _TABLE},
+        "builder_definition_count": 0,
+        "recorded_at": "2026-01-01T00:01:00+00:00",
+    }
+    (receipts / "analysis_calls.json").write_text(
+        json.dumps(journal_defs | {"analyses": [call]})
+    )
+    selected = {
+        "tool": "pe_data_build_table",
+        "path": _TABLE,
+        "definitions": [],
+        "ts": "2026-01-01T00:00:00+00:00",
+        "population_rules": {"criteria": {"c1": _crit(event_time_unit="days")}},
+    }
+    control = {"population_rules": {"criteria": {"c1": _crit(event_time_unit="hours")}}}
+    later = selected | control | {"ts": "2026-01-01T00:02:00+00:00"}
+    other = selected | control | {"path": "tables/other.parquet"}
+    (receipts / "run_receipt.json").write_text(
+        json.dumps({"tools_called": [selected, other, later]})
+    )
+    codes = _timing_codes(ctx)
+    assert "definition_window_unavailable" not in codes
+    assert codes.get(_C_U) == "error"
+
+
 def test_x168_checks_the_native_population_receipt(synthetic, monkeypatch):
     ctx = synthetic
     load = tools_data._load_column
@@ -175,16 +250,32 @@ def test_x168_checks_the_native_population_receipt(synthetic, monkeypatch):
 
     monkeypatch.setattr(tools_data, "_load_column", load_balanced)
     criteria = [criterion("sep3", "include", 6), criterion("rrt", "exclude", 6)]
+    criteria[0]["window"].update(start_hours=-6, pre_icu="user_specified")
     _freeze(ctx, monkeypatch, "native", pop={"criteria": criteria})
     _record(ctx)
-    for end in (6, 3):
-        assert build_population(ctx, name="panel", end=end)["status"] == "ok"
-        assert _C_M not in _timing_codes(ctx)
+    active_mismatch = False
+    for end, clip in [(6, {}), (3, {}), (6, {"start": "icu_admission"})]:
+        window = criteria[0]["window"] | {"end_hours": end, "clip": clip}
+        first = criteria[0] | {"window": window}
+        args = {
+            "name": "panel",
+            "concepts": [{"key": "age"}],
+            "landmark_hours": 6,
+            "population": {"criteria": [first, criteria[1]]},
+        }
+        result = dispatch_recorded("pe_data_build_table", args, ctx)
+        assert result["status"] == "ok", result.get("error_code")
+        receipt = read_builder_definitions(ctx)[-1]["population_context"]
+        assert receipt["population"]["criteria"][0]["window"]["clip"][
+            "start"
+        ] == clip.get("start", "none")
+        assert (_timing_codes(ctx).get(_C_M) == "error") is active_mismatch
         model = {"strategy": "prevalence", "variables": [{"column": "age"}]}
         args = {"table_path": _TABLE, "model": model}
         result = dispatch_recorded("pe_methods_describe", args, ctx)
         assert result["status"] == "ok", result.get("error_code")
-        assert (_timing_codes(ctx).get(_C_M) == "error") is (end == 3)
+        active_mismatch = end == 3 or bool(clip)
+        assert (_timing_codes(ctx).get(_C_M) == "error") is active_mismatch
 
 
 @pytest.mark.parametrize("peek", [None, "outcome", "covariate"])
