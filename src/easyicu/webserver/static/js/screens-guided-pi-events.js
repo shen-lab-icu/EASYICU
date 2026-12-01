@@ -627,9 +627,11 @@
         if (dataSourceAction) {
           const database = typeof DATA_CONSENT.databaseFromEvent === 'function' ? DATA_CONSENT.databaseFromEvent(event) : '';
           const sourceId = typeof DATA_CONSENT.sourceIdFromEvent === 'function' ? DATA_CONSENT.sourceIdFromEvent(event) : '';
-          const officialDemo = event.target.closest('[data-gpi-official-demo]');
-          authorizeDataSource(dataSourceAction, database || sourceId || officialDemo
-            ? { database, sourceId, ...(officialDemo ? { officialDemo: true } : {}) } : undefined);
+          if (event.target.closest('[data-gpi-official-demo]')) {
+            authorizeDataSource(dataSourceAction, { database, sourceId, officialDemo: true });
+          } else {
+            authorizeDataSource(dataSourceAction, database || sourceId ? { database, sourceId } : undefined);
+          }
           return;
         }
         if (MESSAGE_ACTIONS.handleClick(event)) return;

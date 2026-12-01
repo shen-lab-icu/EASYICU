@@ -35,6 +35,12 @@
       ? `${name} · ${stays.toLocaleString('en-US')} ICU stays` : name;
   }
 
+  function isDemoSource(source) {
+    // The host omits the full database's reference release for legacy demos.
+    return /_demo$/i.test(String(source?.database || '').trim())
+      || (!source?.reference_release && /\bdemo v\d+(?:\.\d+)+$/i.test(String(source?.label || '').trim()));
+  }
+
   function matchesSourceSelection(session, text) {
     const current = authorization(session);
     if (current.status !== 'confirmed' || !CHOSEN_SOURCE_MODES.has(current.confirmation_mode)) {
@@ -124,7 +130,8 @@
   }
 
   function useExportButton(database, row, ctx, label, className, accessibleName) {
-    return `<button class="${className}" type="button" data-gpi-data-source-action="use_registered_source" data-gpi-data-source-database="${ctx.esc(database.key)}" data-gpi-data-source-id="${ctx.esc(row.source_id)}"${database.officialDemo ? ' data-gpi-official-demo' : ''}${accessibleName ? ` aria-label="${ctx.esc(accessibleName)}"` : ''}>${label}</button>`;
+    const demo = database.officialDemo || isDemoSource(row);
+    return `<button class="${className}" type="button" data-gpi-data-source-action="use_registered_source" data-gpi-data-source-database="${ctx.esc(database.key)}" data-gpi-data-source-id="${ctx.esc(row.source_id)}"${demo ? ' data-gpi-official-demo' : ''}${accessibleName ? ` aria-label="${ctx.esc(accessibleName)}"` : ''}>${label}</button>`;
   }
 
   function appendDistinctFact(choices, fact) {
@@ -229,13 +236,14 @@
     const current = authorization(session);
     if (current.status === 'pending' && current.reason === 'project_source_confirmation_required') {
       const label = sourceLabel(current);
+      const demo = isDemoSource(current.source);
       return `<section class="gpi-data-consent" aria-label="${ctx.tr('Confirm data source', '确认数据源')}">
         <span class="gpi-data-consent-icon">${ctx.icon('shield', 16)}</span>
         <div class="gpi-data-consent-body">
           <strong>${ctx.tr('Which data should this study use?', '这项研究使用哪份数据？')}</strong>
           <p>${ctx.esc(label || ctx.tr('Validated project source', '已验证的项目数据源'))}</p>
           <div class="gpi-data-consent-actions">
-            <button class="btn primary" type="button" data-gpi-data-source-action="use_study_required_data">${ctx.tr('Confirm this source', '确认使用这份数据')}</button>
+            <button class="btn primary" type="button" data-gpi-data-source-action="use_study_required_data"${demo ? ' data-gpi-official-demo' : ''}>${ctx.tr('Confirm this source', '确认使用这份数据')}</button>
             <button class="btn" type="button" data-gpi-data-source-action="begin_local_selection">${ctx.tr('Choose another source', '选择其他数据源')}</button>
           </div>
           <small>${ctx.tr('After you confirm the source, EasyICU will propose a plan and prepare only its required data. Source selection does not approve analysis.', '确认数据源后，EasyICU 会拟定计划，只准备计划所需的数据。选择数据源不等于批准分析。')}</small>
