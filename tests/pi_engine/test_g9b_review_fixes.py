@@ -3,7 +3,7 @@ import pytest
 from easyicu.pi_engine import validators_w2b
 from easyicu.pi_engine.registry import dispatch
 from test_g2_endpoint_coverage import freeze as freeze_endpoints
-from test_g9_review import JOURNAL, MANUSCRIPT, RESULTS, codes, freeze, results, write
+from test_g9_review import JOURNAL, MANUSCRIPT, RESULTS, freeze, results, write
 from test_g9_review import ctx as ctx
 from test_g9_review import record_inputs as record_inputs
 
@@ -67,7 +67,12 @@ def test_effect_measure_uses_frozen_spec_location_and_handles_its_absence(ctx, m
     spec = "results/specs/synthetic.json"
     if missing:
         (ctx.workspace / spec).unlink()
-        assert codes(ctx, "effect_measure") == ["effect_measure_unspecified"]
+    response = dispatch("pe_validators_effect_measure", {}, ctx)
+    assert response["status"] == "ok" and response["guard"] == "passed"
+    findings = response["data"]["findings"]
+    if missing:
+        assert [(f["code"], f["severity"], f["finding_class"], f["location"]) for f in findings] == [
+            ("results_unreadable", "error", "integrity", RESULTS)
+        ]
     else:
-        response = dispatch("pe_validators_effect_measure", {}, ctx)
-        assert response["data"]["findings"][0]["location"] == f"{spec}#/endpoints/0"
+        assert findings[0]["location"] == f"{spec}#/endpoints/0"

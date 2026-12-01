@@ -418,8 +418,11 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         assert saved.stat().st_mode & 0o777 == 0o600
         context = json.loads(saved.read_text())
         assert context["tool_call_id"] == "call_freeze"
-        assert context["messages"][-1]["role"] == "assistant"
-        assert any(block.get("tool_call_id") == "call_freeze" for block in context["messages"][-1]["content"])
+        assistant = context["messages"][-1]
+        assert assistant["role"] == "assistant"
+        assert [block for block in assistant["content"] if block["type"] == "tool_call"] == [
+            {"type": "tool_call", "tool_name": "pe_spec_freeze"}
+        ]
         refused = {"error_code": review.REFUSED}
         if action == "expired":
             expires = review.load(folder)["pending"]["expires"]
@@ -465,16 +468,21 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         assert [row["run_id"] for row in service.list_engine_runs(project)] == [job_id]
         assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
         events, _ = job.events_since(0)
-        streamed = "".join(event.get("event", {}).get("delta", "") for event in events)
+        completed_text = [
+            "".join(event["text_blocks"])
+            for item in events
+            if (event := item.get("event", {})).get("type") == "message_end"
+            and event.get("text_blocks")
+        ]
         if action == "cancel":
             assert final["status"] == "cancelled" and not spec_path.exists()
-            assert "Synthetic review cancelled." in streamed
+            assert completed_text[-1:] == ["Synthetic review cancelled."]
         else:
             assert final["status"] == "done" and spec_path.is_file()
             assert json.loads(spec_path.read_text())["population"]["age_min"] == (50 if action == "edit" else 40)
             digest = canonical_sha256([job_id, [["database", "eicu_demo"], ["format", "auto"]], sha256_file(spec_path)])
             assert [c["payload"]["plan_digest"] for c in final["confirmations"]] == [digest]
-            assert "Synthetic confirmation turn ended." in streamed
+            assert completed_text[-1:] == ["Synthetic confirmation turn ended."]
 
 
 def _wait_for(condition):

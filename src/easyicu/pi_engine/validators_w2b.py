@@ -1859,9 +1859,9 @@ def _tagged_rows(ctx, protocol, context, build, variants):
     exact = {}
     axes = {v.axis for v in protocol.sensitivity_variants}
     if ctx.private_dir and "missingness" in axes:
-        with suppress(OSError, ValueError, AuthorityFilesystemError):
+        with suppress(OSError, ValueError, RecursionError, AuthorityFilesystemError):
             flow = private_flow(ctx.private_dir, Path(build["path"]).stem)
-            if isinstance(flow, dict):
+            if isinstance(flow, dict) and isinstance(flow.get("non_missing"), dict):
                 exact = flow
     n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
     counts = [non_missing.get(c.key) for c in columns if c]

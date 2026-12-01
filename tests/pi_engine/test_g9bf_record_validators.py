@@ -19,9 +19,16 @@ def findings(ctx, tool, code):
     ]
 
 
-@pytest.mark.parametrize("axis", AXES)
-@pytest.mark.parametrize("duplicate", [True, False])
-def test_record_independence(ctx, record_inputs, axis, duplicate):
+@pytest.mark.parametrize(
+    "axis, duplicate, private_receipt",
+    [
+        *(pytest.param(axis, duplicate, "valid", id=f"{axis}-{duplicate}")
+          for duplicate in (True, False) for axis in AXES),
+        *(pytest.param("missingness", False, receipt, id=f"private-flow-{receipt}")
+          for receipt in ("missing", "null", "incomplete", "truncated", "deep")),
+    ],
+)
+def test_record_independence(ctx, record_inputs, axis, duplicate, private_receipt):
     protocol, journal = record_inputs
     protocol["population"] = {
         "icu_stays": "first",
@@ -47,12 +54,20 @@ def test_record_independence(ctx, record_inputs, axis, duplicate):
         }
     if axis == "missingness":
         path = build["path"].rsplit("/", 1)[-1].removesuffix(".parquet")
-        (ctx.private_dir / f"cohort_flow_{path}.json").write_text(
-            json.dumps(dict(
+        private_path = ctx.private_dir / f"cohort_flow_{path}.json"
+        if private_receipt == "valid":
+            private_path.write_text(json.dumps(dict(
                 n_rows=100 if duplicate else 104,
                 non_missing=dict.fromkeys(columns, 100 if duplicate else 96),
-            )),
-        )
+            )))
+        elif private_receipt != "missing":
+            invalid = {
+                "null": "null",
+                "incomplete": '{"n_rows":100,"non_missing":null}',
+                "truncated": '{"n_rows":',
+                "deep": "[" * 10_000 + "]" * 10_000,
+            }
+            private_path.write_text(invalid[private_receipt])
     table = "tables/variant.parquet"
     broader = {"icu_stays": "all", "age_min": 18, "exclude_chronic_dialysis": False}
     journal["tables"][table] = {

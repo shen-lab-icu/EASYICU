@@ -231,6 +231,29 @@ def test_refusal_before_local_authority(env, case):
         assert "请先转换" in res["summary"]
 
 
+@pytest.mark.parametrize("obstruction", ["missing_workspace", "receipt_file", "receipt_link"])
+def test_local_build_refuses_unavailable_readiness_directory(env, obstruction):
+    root, src, svc = env
+    receipt, _ = _run(svc, src)
+    ctx = replace(receipt.run, workspace=root / "unavailable")
+    if obstruction != "missing_workspace":
+        ctx.workspace.mkdir()
+        target = ctx.workspace / "receipts"
+        if obstruction == "receipt_file":
+            target.write_text("Synthetic obstruction")
+        else:
+            (root / "unselected").mkdir()
+            target.symlink_to(root / "unselected", target_is_directory=True)
+
+    result = dispatch_recorded("pe_data_build_table", BUILD, ctx)
+    assert (result["status"], result["error_code"], result["guard"]) == (
+        "error", "pe_tool_failed", "blocked"
+    )
+    assert result["data"] == {} and result["files"] == []
+    assert not (ctx.workspace / "tables").exists()
+    assert not (ctx.workspace / "receipts/readiness.json").exists()
+
+
 @pytest.mark.parametrize("case", ["manifest_db", "manifest_path", "replacement", "hardlink", "reopen"])
 def test_confirmation_binds_original_content_and_reopen(env, case):
     root, src, svc = env
