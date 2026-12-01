@@ -1,7 +1,7 @@
 """Check mortality endpoint bindings using protocol and concept metadata only."""
 
-import json
 import re
+import unicodedata
 from collections.abc import Mapping
 from contextvars import ContextVar
 
@@ -30,8 +30,10 @@ _MORTALITY_COLUMNS = (
     }
 )
 _TERMS = set(_at.get_analysis_type("survival").trigger_terms) - {"follow-up"}
+_TERMS |= {"hazards", "censored", "weibull", "accelerated failure time", "存活"}
 _ROLES = set("HR RMST survival pe_methods_cox pe_methods_km pe_methods_rmst".split())
-_COMMA, _TEXT = re.compile(r"[,，]"), re.compile(r'"((?:[^"\\]|\\.)*)"')
+_COMMA, _DASH = re.compile(r"[,，]"), re.compile("[\u2010-\u2015\u2212]")
+_FOLLOWUP = {"death", "death_time", "followup_time", "followup_stay"}  # panel
 _CLAUSE = re.compile(r"[^.!?;。！？；]+")
 _replay_authority = ContextVar("replay_authority", default=None)
 
@@ -68,7 +70,7 @@ def _survival(spec, duration) -> bool:
     """A time-to-event estimand by frozen method, endpoint role or question."""
     eps = spec.endpoints or ()
     roles = {spec.method.tool, *(e.kind for e in eps), *(e.measure for e in eps)}
-    text = _at.mask_survival_eligibility_phrases(spec.question)
+    text = _at.mask_survival_eligibility_phrases(_DASH.sub("-", spec.question))
     found = stated_mean_survival_mentions(text) or roles & _ROLES or duration
     return bool(found or any(_at._keyword_present(text.lower(), t) for t in _TERMS))
 
@@ -141,18 +143,40 @@ def outcome_clearance(ctx: ToolContext, params) -> ToolResult | None:
     return _clearance(ctx, path, outcomes, columns, params.population)
 
 
+def _strings(node) -> set[str]:
+    """Every string value at any depth (keys excluded), normalised like a column."""
+    if isinstance(node, str):
+        return {unicodedata.normalize("NFKC", node).strip().casefold()}
+    if isinstance(node, Mapping):
+        node = list(node.values())
+    return (
+        set().union(*map(_strings, node)) if isinstance(node, list | tuple) else set()
+    )
+
+
+def column_clearance(ctx: ToolContext, path: str, columns) -> ToolResult | None:
+    """The one owner-level check for any tool that reads named table columns."""
+    used = _strings(list(columns)) & _MORTALITY_COLUMNS
+    return _clearance(ctx, path, used, used) if used else None
+
+
 def method_clearance(ctx: ToolContext, args: Mapping) -> ToolResult | None:
-    """Clear a method's mortality columns against its table's freeze before any read."""
+    """Clear a method's mortality columns against each read table's freeze."""
     from .discovery_safeguards import _BINDINGS, _events, _registered_spec
 
     model, path = args.get("model"), args.get("table_path")
     try:
         if (idea := args.get("idea_id")) is not None:
             _registered_spec(ctx, idea, _events(ctx, _BINDINGS))
-        # Every string at any depth, e.g. describe's {"variables": [{"column": ...}]}.
-        used = set(_TEXT.findall(json.dumps(model, default=str))) & _MORTALITY_COLUMNS
+        if not isinstance(model, Mapping) or not isinstance(path, str):
+            return None
+        tables, other = {}, model.get("followup_path")
+        for key, value in model.items():
+            side = key in _FOLLOWUP and isinstance(other, str)
+            tables.setdefault(other if side else path, []).append(value)
+        for table, values in tables.items():
+            if (denied := column_clearance(ctx, table, values)) is not None:
+                return denied
     except (KeyError, OSError, RecursionError, TypeError, ValueError):
         return refusal("pe_outcome_authority_unavailable")
-    if not isinstance(model, Mapping) or not isinstance(path, str):
-        return None
-    return _clearance(ctx, path, used, used) if used else None
+    return None
