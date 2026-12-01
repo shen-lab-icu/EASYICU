@@ -11,6 +11,25 @@ const vm = require('node:vm');
 
 const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+test('one Attention request per tick and query, including after a fast response', async () => {
+  const window = {}, requests = [], expirations = [];
+  const document = { readyState: 'loading', querySelector: () => null, addEventListener() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), {
+    window, document, URLSearchParams, setTimeout: expire => expirations.push(expire),
+    fetch: async path => { requests.push(path); return { ok: true, json: async () => ({ items: [] }) }; },
+  });
+  const { loadAttention } = window.EU_API, params = { client_id: 'synthetic', after: 0 };
+  await Promise.all([loadAttention(params), loadAttention(params)]);
+  await loadAttention(params);
+  await loadAttention(params);
+  assert.equal(requests.length, 1);
+  await loadAttention({ ...params, after: 1 });
+  assert.equal(requests.length, 2);
+  expirations.forEach(expire => expire());
+  await loadAttention(params);
+  assert.equal(requests.length, 3);
+});
+
 const ITEMS = [
   { project_id: 'p1', conversation_id: 'c1', run_id: 'r1', kind: 'completed', reason_code: 'run_completed', sequence: 41, timestamp: '2026-10-26T12:00:00Z' },
   { project_id: 'p1', conversation_id: 'c1', run_id: 'r2', kind: 'needs_review', reason_code: 'human_plan_review_required', sequence: 42, timestamp: '2026-10-26T12:01:00Z' },

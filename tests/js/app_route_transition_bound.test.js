@@ -26,7 +26,10 @@ function setup(startup) {
   let timerId = 0;
   let allowedMotion = true;
   const app = {
-    addEventListener() {}, querySelector() { return null; },
+    addEventListener() {},
+    querySelector(selector) {
+      return selector === '[data-guided-startup-shield]' && rendered.at(-1) === 'guided' && startup?.isActive() ? {} : null;
+    },
     querySelectorAll() { return []; }, setAttribute() {},
     dataset: {},
     focus() { focused.push(rendered.at(-1)); },
@@ -105,9 +108,10 @@ async function main() {
   assert.equal(restore.rendered.at(-1), 'guided', 'outgoing page is gone before the restore cover is removed');
   assert.equal(restore.transitions.length, 0, 'no old-page snapshot can outlive the cover');
   restore.go('patient');
-  restoring = false;
   assert.deepEqual(restore.rendered, ['cohort', 'guided', 'patient']);
   assert.equal(restore.transitions.length, 0);
+  restore.go('extraction');
+  assert.equal(restore.transitions.length, 1, 'other pages animate once the cover leaves the DOM');
 
   const stalled = setup();
   assert.deepEqual(stalled.rendered, ['cohort']);
