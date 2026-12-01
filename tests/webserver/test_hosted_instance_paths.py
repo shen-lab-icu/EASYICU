@@ -1,5 +1,6 @@
 """Hosted filesystem refusals, using empty synthetic directories only."""
 
+import os
 from pathlib import Path
 
 import pytest
@@ -100,11 +101,20 @@ def test_path_routes_refuse_before_io_only_when_hosted(isolated, monkeypatch, me
         assert len(calls) == 1
 
 
-@pytest.mark.parametrize("roots", ["", "relative", ":", "relative:valid", "/"])
-def test_missing_or_invalid_roots_fail_closed(isolated, monkeypatch, roots):
+@pytest.mark.parametrize("entries", [
+    ("",),
+    ("relative",),
+    ("", ""),
+    ("relative", "valid"),
+    ("valid", "relative"),
+    ("valid", ""),
+    ("anchor",),
+])
+def test_missing_or_invalid_roots_fail_closed(isolated, monkeypatch, entries):
     root, _ = isolated
+    paths = {"valid": str(root), "anchor": root.anchor}
     monkeypatch.setenv("EASYICU_HOSTED", "1")
-    monkeypatch.setenv("EASYICU_DATA_ROOTS", roots.replace("valid", str(root)))
+    monkeypatch.setenv("EASYICU_DATA_ROOTS", os.pathsep.join(paths.get(entry, entry) for entry in entries))
     calls = stub_route(monkeypatch, "/api/data/scan")
     response = TestClient(app).post("/api/data/scan", json={"path": str(root)})
     assert response.status_code == 403
@@ -250,8 +260,6 @@ def test_picker_without_roots_does_not_fall_back_to_home(isolated, monkeypatch):
 
 
 def test_second_configured_root_is_available(isolated, monkeypatch):
-    import os
-
     root, _ = isolated
     second = root.parent / "second"
     second.mkdir()

@@ -556,10 +556,13 @@ def _member_sha256(path: Path) -> str:
         stat = path.stat()
     except OSError as exc:
         raise member_unreadable(path, exc) from exc
-    key = (str(path.resolve()), *_identity(stat))
-    cached = _DIGEST_MEMO.get(key)
-    if cached is not None:
-        return cached
+    # Windows st_ctime can be the creation time. A same-size rewrite can
+    # preserve both timestamps in the memo key, so hash on every read there.
+    key = None
+    if os.name != "nt":
+        key = (str(path.resolve()), *_identity(stat))
+        if (cached := _DIGEST_MEMO.get(key)) is not None:
+            return cached
     started_ns = time.time_ns()
     digest = _hash_file(path)  # refuses (and so never memoises) a changing file
     if _identity(path.stat()) != _identity(stat):
@@ -567,7 +570,7 @@ def _member_sha256(path: Path) -> str:
             f"{path.name} changed while it was being verified",
             reason=REASON_CHANGED_DURING_HASH, path=path, member=path.name,
         )
-    if max(stat.st_mtime_ns, stat.st_ctime_ns) < started_ns - _RACY_WINDOW_NS:
+    if key is not None and max(stat.st_mtime_ns, stat.st_ctime_ns) < started_ns - _RACY_WINDOW_NS:
         if len(_DIGEST_MEMO) >= _DIGEST_MEMO_LIMIT:
             _DIGEST_MEMO.clear()
         _DIGEST_MEMO[key] = digest
