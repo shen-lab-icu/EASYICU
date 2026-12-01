@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import re
+from contextlib import suppress
 from contextvars import ContextVar
 import selectors
 import signal
+import shutil
 import stat
 import subprocess
 import sys
@@ -24,6 +26,9 @@ from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
 from . import guard
 from .guard import parse_sandbox_streams, safe_file_part
+from .repairs import receipts as repair_receipts
+from .repairs.records import Attempt
+from .repairs.registry import advisories, propose
 
 _TIMEOUT = 60
 _MEMORY_BYTES = 2 * 1024**3
@@ -31,7 +36,7 @@ _MAX_OUTPUT = 65_536
 _MAX_FILE_BYTES = 32 * 1024**2
 _MAX_ARTIFACTS = 128
 _WRITABLE = ("code", "results", "figures")
-_ACTIVE_WORKSPACE: ContextVar[Path | None] = ContextVar("_ACTIVE_WORKSPACE", default=None)
+_ACTIVE_RUN: ContextVar[tuple[Path, float] | None] = ContextVar("_ACTIVE_RUN", default=None)
 _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
 
 
@@ -139,10 +144,9 @@ def _capture(argv: list[str]) -> tuple[int, bytes, bytes]:
         start_new_session=True,
     ) as process:
         expected = _cmdline(process.pid)
-        active_ws = _ACTIVE_WORKSPACE.get()
+        active_ws, deadline = _ACTIVE_RUN.get() or (None, time.monotonic() + _TIMEOUT)
         if active_ws is not None and not record_process(active_ws, process.pid, process.pid, kind="sandbox"):
             raise InterruptedError("sandbox_cancelled")
-        deadline = time.monotonic() + _TIMEOUT
         streams = {"stdout": bytearray(), "stderr": bytearray()}
         size = 0
         try:
@@ -189,33 +193,75 @@ def _artifacts(stage: Path) -> list[tuple[str, Path]]:
                 entry = Path(folder) / name
                 info = entry.lstat()
                 relative = entry.relative_to(root)
+                token = f"{area}/artifact-{len(artifacts) + 1}"
                 if not safe_file_part(name) or len(relative.parts) > 6 or len(relative.as_posix()) > 400:
-                    raise ValueError("sandbox_artifact_blocked")
+                    raise SandboxPublishBlockedError(token, "unsafe_artifact")
                 if stat.S_ISDIR(info.st_mode):
                     continue
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_mode & 0o7000:
-                    raise ValueError("sandbox_artifact_blocked")
+                    raise SandboxPublishBlockedError(token, "unsafe_artifact")
                 artifacts.append((area, relative))
                 if len(artifacts) > _MAX_ARTIFACTS:
-                    raise ValueError("sandbox_artifact_blocked")
+                    raise SandboxPublishBlockedError(token, "unsafe_artifact")
     return sorted(artifacts)
 
 
-class SandboxPublishBlockedError(ValueError): ...
+class SandboxPublishBlockedError(ValueError):
+    def __init__(self, artifact: str, rule: str | None = None) -> None:
+        if rule is None:
+            artifact, _, rule = artifact.rpartition(": ")
+        self.artifact = artifact
+        self.rule = rule or "unsafe_artifact"
+        super().__init__(
+            f"{self.artifact}: {self.rule}" if self.artifact else self.rule
+        )
+
+
+_FIGURES = {".svg", ".png", ".pdf"}
+_COUNT_SUFFIXES = re.compile(r"(?:_(?:n|count|events|records))+$")
+
+
+def _kind(path: Path) -> str:
+    """Classify by content first so a disguised suffix never skips the figure scan."""
+    with path.open("rb") as handle:
+        head = handle.read(4096)
+    if head.startswith(b"\x89PNG"):
+        return ".png"
+    if head.startswith(b"%PDF-"):
+        return ".pdf"
+    if head.lstrip(b"\xef\xbb\xbf \t\r\n").startswith(b"<") and re.search(rb"<svg\b", head, re.I):
+        return ".svg"
+    return path.suffix.lower()
+
+
+def _suffixed_time(keys) -> bool:
+    """A count-suffixed key whose base is timestamp-shaped stays sensitive in every format."""
+    return any(
+        (base := _COUNT_SUFFIXES.sub("", key := guard._normalize(k))) != key and guard._time_key(base)
+        for k in keys
+    )
 
 
 def _scan_published_file(path: Path, area: str, min_cell: int) -> list[str]:
-    if (ok := type(min_cell) is int and min_cell >= 10) and area in {"code", "figures"}:
-        return guard.scan_figure_file(path, min_cell=min_cell)
-    if not ok or path.stat().st_size > 32 * 1024**2:
+    if not (type(min_cell) is int and min_cell >= 10):
         return ["unsafe_artifact"]
-    return _scan_text(path.read_text("utf-8-sig"), path.suffix.lower(), min_cell)
+    kind = _kind(path)
+    if kind in _FIGURES or area == "figures":
+        payload = path.read_bytes()
+        return guard.scan_figure_file(Path("artifact" + kind), min_cell=min_cell, payload=payload)
+    if path.stat().st_size > 32 * 1024**2:
+        return ["unsafe_artifact"]
+    return _scan_text(path.read_text("utf-8-sig"), kind, min_cell)
 
 
 def _json(pairs):
     obj = guard._unique_pairs(pairs)
+    if any(map(guard._identifier, obj)):
+        raise ValueError("identifier_key")
+    if _suffixed_time(obj):
+        raise ValueError("timestamp_blocked")
     invalid = [guard._normalize(k) for k, v in obj.items() if type(v) is not int]
-    if any(map(guard._is_count, invalid)) or any(map(guard._identifier, obj)):
+    if any(map(guard._is_count, invalid)):
         raise ValueError("row_like")
     rows = filter(dict.__instancecheck__, obj.values())
     if table := guard._table(obj, 0, 1, 0):
@@ -231,13 +277,17 @@ def _json(pairs):
 def _scan_text(text, ext, min_cell):
     lines = text.splitlines(True)
     if ext == ".json":
-        data = json.loads(text, object_pairs_hook=_json)
+        data = json.loads(
+            text,
+            object_pairs_hook=_json,
+            parse_constant=guard._reject_constant,
+        )
         if guard._project(data, min_cell, 1) != data:
             return ["small_cell"]
     elif (sep := {".csv": ",", ".tsv": "\t"}.get(ext, ext)) in set(",\t|;"):
         header, *rows = csv.reader(lines, delimiter=sep, strict=True)
         keys = list(map(guard._normalize, header))
-        if r := guard.scan_text_lines(re.sub("(_n|_count)*$", "=", k) for k in keys):
+        if r := guard.scan_text_lines(_COUNT_SUFFIXES.sub("", k) + "=" for k in keys):
             return r
         cells = [(k, v) for row in rows for k, v in zip(keys, row, strict=True)]
         counts = [v.strip() for k, v in cells if guard._is_count(k)]
@@ -257,21 +307,25 @@ def _scan_text(text, ext, min_cell):
             rows = [r for r in m[0].splitlines() if r.count(m[2]) == m[1].count(m[2])]
             if len(rows) > 1 and (hits := _scan_text("\n".join(rows), m[2], min_cell)):
                 return hits
-        lines = [re.sub(r"""['"]""", "", line).rstrip() + "=" for line in lines]
+        if _suffixed_time(re.findall(r"[\w.-]+(?=\W*\s*[:=])", text)):
+            return ["timestamp_blocked"]
+        return guard.publication_hits([line.rstrip() + "=" for line in lines], min_cell=min_cell)
     else:
         return ["unsafe_artifact"]
     return guard.scan_text_lines(lines, min_cell=min_cell)
 
 
 def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path]], min_cell: int) -> Iterator[str]:
-    for area, relative in files:
-        if area != "code" or relative.suffix.lower() in {".svg", ".png", ".pdf"}:
-            try:
-                hits = _scan_published_file(stage / area / relative, area, min_cell)
-            except (OSError, ValueError, csv.Error, IndexError, RecursionError):
-                hits = ["unsafe_artifact"]
-            if hits:
-                raise SandboxPublishBlockedError(f"{area}/{relative}: {hits[0]}")
+    for index, (area, relative) in enumerate(files, 1):
+        try:
+            hits = _scan_published_file(stage / area / relative, area, min_cell)
+        except ValueError as exc:
+            rule = str(exc)
+            hits = [rule if rule in guard._REASONS else "unsafe_artifact"]
+        except (OSError, csv.Error, IndexError, RecursionError):
+            hits = ["unsafe_artifact"]
+        if hits:  # refusals name an opaque per-batch token, never the staged filename
+            raise SandboxPublishBlockedError(f"{area}/artifact-{index}", hits[0])
     for area, relative in files:
         destination = workspace / area / run
         if area == "code":
@@ -282,13 +336,33 @@ def _publish(stage: Path, workspace: Path, run: str, files: list[tuple[str, Path
         yield destination.relative_to(workspace).as_posix()
 
 
-def _failure(code: str, files: list[str], **data: str) -> ToolResult:
+def _failure(code: str, files: list[str], **data) -> ToolResult:
     return ToolResult(status="error", summary="Sandbox computation failed.", error_code=code, files=files, data=data)
 
 
+def _prepare_stage(stage):
+    for name in _WRITABLE:
+        (stage / name).mkdir()
+    (stage / "code" / ".state").mkdir()
+    (stage / "code" / "analysis.py").touch()
+
+
 def _run(params: _Params, ctx: ToolContext) -> ToolResult:
+    if not params.code.strip():
+        return _failure("pe_invalid_arguments", [])
+    try:
+        return _compute(params, ctx)
+    except OSError:
+        return _failure("sandbox_unavailable", [])
+
+
+def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
+    from .repairs import workspace as repair_workspace
+
     workspace = ctx.workspace.resolve()
     files: list[str] = []
+    advice, candidate, applied = (), None, False
+    completed = edited = False
     try:
         for name in _WRITABLE:
             _directory(workspace / name)
@@ -308,43 +382,102 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
 
         with tempfile.TemporaryDirectory(dir=code_dir, prefix=".stage-") as temporary:
             stage = Path(temporary)
-            for name in _WRITABLE:
-                (stage / name).mkdir()
-            (stage / "code" / ".state").mkdir()
-            (stage / "code" / script.name).touch()
+            _prepare_stage(stage)
             argv = _command(workspace, tables, raw, stage, script)
             if is_cancelled(workspace):
                 return _failure("sandbox_cancelled", files)
-            ws_token = _ACTIVE_WORKSPACE.set(workspace)
+            deadline = time.monotonic() + _TIMEOUT
+            ws_token = _ACTIVE_RUN.set((workspace, deadline))
             try:
                 returncode, stdout, stderr = _capture(argv)
+                mounted = workspace / "code" / script.name
+                advice = advisories(params.code, stderr if returncode == 1 else b"", mounted)
+                if returncode == 1 and not advice and time.monotonic() < deadline:
+                    candidate = propose(params.code, stderr, mounted)
+                if candidate:
+                    if is_cancelled(workspace):
+                        return _failure("sandbox_cancelled", files)
+                    _artifacts(stage)
+                    shutil.rmtree(stage)
+                    stage.mkdir(mode=0o700)
+                    _prepare_stage(stage)
+                    edited = True
+                    repair_workspace.write_script(code_dir, candidate[1], workspace)
+                    returncode, stdout, stderr = _capture(argv)
             except InterruptedError:
                 return _failure("sandbox_cancelled", files)
             except TimeoutError:
                 return _failure("sandbox_timeout", files)
+            except SandboxPublishBlockedError as exc:
+                return _failure("sandbox_artifact_blocked", files, artifact=exc.artifact, reason=exc.rule)
             except ValueError:
                 return _failure("sandbox_output_blocked", files)
             finally:
-                _ACTIVE_WORKSPACE.reset(ws_token)
+                _ACTIVE_RUN.reset(ws_token)
+            notice = {"repair_advisories": [rule.rule_id for rule in advice]} if advice else {}
             if returncode:
-                return _failure("sandbox_failed", files, error_class="ScriptCrash")
+                return _failure("sandbox_failed", files, error_class="ScriptCrash", **notice)
             try:
                 data = parse_sandbox_streams(stdout, stderr)
             except ValueError as exc:
                 return _failure("sandbox_output_rejected", files, reason=str(exc))
+            data.update(notice)
             try:
                 artifacts = _artifacts(stage)
-                files += _publish(stage, workspace, run, artifacts, ctx.config.min_cell)
+                all_files = files + [
+                    f"{area}/{run}/{'generated/' if area == 'code' else ''}{relative.as_posix()}"
+                    for area, relative in artifacts
+                ]
+                if not guard._safe_files(all_files):
+                    dated = any(map(guard._time_val, all_files))
+                    reason = "timestamp_blocked" if dated else "unsafe_artifact"
+                    return _failure("sandbox_artifact_blocked", files, reason=reason)
+                if candidate:
+                    data["repair"] = candidate[0].rule_id
+                    probe = {"status": "ok", "data": data, "files": all_files}
+                    if guard.guard_output(probe, ctx)[1] == "blocked":
+                        return _failure("sandbox_output_rejected", files)
+                files += list(_publish(stage, workspace, run, artifacts, ctx.config.min_cell))
             except SandboxPublishBlockedError as exc:
-                reason = str(exc).rpartition(": ")[2]
-                return _failure("sandbox_artifact_blocked", files, reason=reason)
+                return _failure(
+                    "sandbox_artifact_blocked",
+                    files,
+                    artifact=exc.artifact,
+                    reason=exc.rule,
+                )
             except (OSError, ValueError):
                 return _failure(
                     "sandbox_artifact_blocked", files, reason="unsafe_artifact"
                 )
+        summary = "Sandbox computation completed."
+        result = ToolResult(status="ok", summary=summary, data=data, files=files)
+        completed = True
+        applied = candidate is not None
     except (OSError, ValueError, TypeError, KeyError):
-        return _failure("sandbox_unavailable", files)
-    return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
+        return _failure("sandbox_unavailable", files[:1])
+    finally:
+        cleanup_error = None
+        if advice or candidate:
+            attempts = [Attempt.record(rule, params.code, params.code, "ADVISORY") for rule in advice]
+            if candidate:
+                attempts.append(Attempt.record(
+                    candidate[0], params.code, candidate[1], "APPLIED" if applied else "ROLLED_BACK",
+                ))
+            try:
+                repair_receipts.write(code_dir, attempts, root=workspace)
+            except OSError as exc:
+                completed = False
+                cleanup_error = exc
+                directory = repair_workspace.open_directory(code_dir, workspace)
+                with suppress(OSError), directory as dfd:
+                    os.unlink("repair.jsonl", dir_fd=dfd)
+        if files and not completed:
+            cleanup_error = repair_workspace.purge(workspace, run, code_dir) or cleanup_error
+            if edited:
+                repair_workspace.write_script(code_dir, params.code, workspace)
+        if cleanup_error is not None:
+            raise cleanup_error
+    return result
 
 
 TOOLS = (

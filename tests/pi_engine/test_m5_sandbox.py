@@ -114,7 +114,6 @@ def test_mounts_only_declared_inputs_and_publishes_scoped_files(context):
 
         Path("results/summary.json").write_text("{}")
         Path("figures/chart.svg").write_text("<svg/>")
-        Path("code/helper.py").write_text("# synthetic")
         print('{"aggregates":{"alpha":{"n":20}}}')
     """
     output, status = _run(context, script)
@@ -123,7 +122,7 @@ def test_mounts_only_declared_inputs_and_publishes_scoped_files(context):
     files = output["files"]
     assert {path.split("/")[0] for path in files} == {"code", "figures", "results"}
     assert {path.rsplit("/", 1)[-1] for path in files} == {
-        "analysis.py", "helper.py", "chart.svg", "summary.json",
+        "analysis.py", "chart.svg", "summary.json",
     }
     assert all((context.workspace / path).is_file() for path in files)
     code_path = next(path for path in files if path.endswith("/analysis.py"))

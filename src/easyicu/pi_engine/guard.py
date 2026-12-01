@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 import html
 import json
@@ -741,11 +742,14 @@ def guard_output(
         blocked, decision = _blocked(code, files)
         if code == "sandbox_artifact_blocked":
             reason = data.get("reason")
+            artifact = data.get("artifact")
             blocked["data"] = {
                 "reason": reason
                 if isinstance(reason, str) and reason in _REASONS
                 else "unsafe_artifact",
             }
+            if isinstance(artifact, str) and re.fullmatch(r"(?:code|results|figures)/artifact-\d{1,3}", artifact):
+                blocked["data"]["artifact"] = artifact
         return blocked, decision
     if status == "error" and code == "sandbox_output_rejected":
         blocked, decision = _blocked(code)
@@ -913,6 +917,31 @@ def scan_text_lines(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
     return sorted(hits)
 
 
+def publication_hits(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
+    """Scan published text: normalize quoted, Markdown and signed counts; an explicit zero count is a small cell."""
+    lines = [re.sub(r"([:=]\s*)\+(?=\d)", r"\1", re.sub(r"[\"'`*]", "", s)) for s in lines if isinstance(s, str)]
+    hits = set(scan_text_lines(lines, min_cell=min_cell))
+    if any(_zero_count(s, m) for s in lines for m in _SMALL_TEXT.finditer(s)):
+        hits.add("small_cell")
+    return sorted(hits)
+
+
+def _zero_count(line: str, m: re.Match) -> bool:
+    key, after = re.match(r"\w*", m[0])[0].lower(), line[m.end():]
+    if int(m[1] or m[2]) or re.match(r"\.\d*[1-9]", after):
+        return False
+    absent = re.search(r"(?:^|_)(?:missing|excluded)$", key) and not re.search(r"no[nt]_?missing$", key)
+    return not (absent or m[2] is not None and re.match(r"\s+(?:missing|excluded)\b", after, re.I))
+
+
+def _decoded(value: str) -> str:
+    for _ in range(6):
+        if (nxt := html.unescape(unquote(value))) == value:
+            return value
+        value = nxt
+    raise ValueError
+
+
 def _png_text(raw: bytes) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
     allowed = b"IHDR PLTE IDAT IEND tRNS pHYs gAMA sRGB tEXt zTXt iTXt eXIf".split()
@@ -967,16 +996,51 @@ def _nt(e, d):
     return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
 
 
+_MPL_ID = r"(?:[mph]|image|C[0-9a-f]{1,4}_[0-9a-f]{1,4}_)(?![0-9]{10})[0-9a-f]{10}"  # matplotlib hex ids
+_SVG_REFS = re.compile(rf"#(?:{_MPL_ID}|[0-9a-fA-F]{{3,8}})\b")  # ids and colours
+_XMP_PACKET = (
+    r"""\A\ufeff?\s*<\?xpacket begin=(["'])\ufeff?\1 id=(["'])W5M0MpCehiHzreSzNTczkc9d\2\?>"""
+    r"""(?P<body>.*)<\?xpacket end=(["'])[rw]\4\?>\s*\Z"""
+)
+_SVG_DOCTYPE = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+_SVG_NS = {"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://purl.org/dc/elements/1.1/",
+           "http://creativecommons.org/ns#", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"}
+
+
+def _png_lines(raw: bytes) -> list[str]:
+    if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
+        raise ValueError
+    from PIL import Image
+
+    with Image.open(BytesIO(raw)) as im:
+        im.load()
+        tiff = im.info.get("exif", b"")[6:10]
+        if tiff in (b"II*\0", b"MM\0*") and set(im.getexif()) - {270, 37510}:
+            raise ValueError
+    return _png_text(raw)
+
+
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
+    decl = [" ".join(d.split()) for d in re.findall(r"<!(?!--|\[CDATA\[)[^>]*>", txt)]
+    ns = [u for _, (_, u) in ET.iterparse(BytesIO(txt.encode()), events=("start-ns",))]
+    body = txt if svg else re.sub(_XMP_PACKET, r"\g<body>", txt, flags=re.S)
+    if decl not in ([], [_SVG_DOCTYPE] * svg) or re.search(r"<\?(?!xml\s)", body):
+        raise ValueError  # declarations, instructions and namespace URIs are not scanned content
+    if len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
+        raise ValueError
     root = ET.fromstring(txt)
+    out = ["xmlns=" + re.sub(r"[\"']", " ", _decoded(u)) for u in ns if u not in _SVG_NS]
     if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
         raise ValueError
     jts = ("text", "title", "desc", "foreignobject", "metadata")
     meta_tags = ("metadata", "{http://www.w3.org/2000/svg}metadata")
-    out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
+    out += [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
     metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        css = "".join(el.itertext()) if svg and tg == "style" else ""
+        if not re.fullmatch(r"[\w\s*{}:;#.,%>-]*", css):
+            raise ValueError  # CSS url()/data:/@import/quotes/escapes
         if svg and el.tag in meta_tags and el not in metadata:
             metadata.update(el.iter())
         dc = (el.tag == _DC_D if svg else el.tag in _XMP_DT) and not el
@@ -989,17 +1053,24 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
             t = ""
         out.extend(s for s in (t, el.tail) if s)
         for ak, av in el.attrib.items():
-            an, al = (x := ak.rsplit("}", 1)[-1]), x.lower()
+            an, al, av = (x := ak.rsplit("}", 1)[-1]), x.lower(), _decoded(av)
             if not svg or el in metadata:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
-            elif al in ("id", "class", "title", "desc") or al[:5] in ("data-", "aria-"):
-                if al == "id" and re.fullmatch(r"[mp][0-9a-f]{10}", av):
-                    continue
-                v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
-            else:
+            elif re.search(r"data:", av, re.I):
+                if not (al == "href" and av.startswith("data:image/png;base64,")):
+                    raise ValueError
+                out += _png_lines(base64.b64decode(re.sub(r"\s", "", av[22:]), validate=True))
                 continue
+            elif al in ("id", "class", "title", "desc", "href") or al[:5] in ("data-", "aria-"):
+                if al in ("id", "href") and re.fullmatch(f"#?{_MPL_ID}", av):
+                    continue
+                if al == "id" and re.fullmatch(r"[A-Z][A-Za-z]{2,40}_\d{1,5}", av):
+                    av = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", av)  # mpl group ids
+                v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
+            else:  # presentation attributes too: name=value, minus matplotlib's random clip/marker refs
+                v = f"{_normalize(an)}={_SVG_REFS.sub('#ref', av)}"
             out.append(v.removeprefix("resource=http://purl.org/dc/dcmitype/"))
             if _identifier(av) or _time_key(av):
                 out.append(f"{_normalize(av)}=1")
@@ -1049,6 +1120,7 @@ def _pdf_lines(doc: Any) -> list[str]:
         raise ValueError
     lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
+    lines += [*doc.resolve_names()]  # named destinations
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
         for link in p.get_links() or ():
@@ -1087,28 +1159,22 @@ def scan_figure_file(
         if ext == ".svg":
             lines = _svg_lines(raw.decode("utf-8"))
         elif ext == ".png":
-            if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
-                raise ValueError
-            from PIL import Image
-
-            with Image.open(BytesIO(raw)) as im:
-                im.load()
-                tiff = im.info.get("exif", b"")[6:10]
-                if tiff in (b"II*\0", b"MM\0*") and set(im.getexif()) - {270, 37510}:
-                    raise ValueError
-            lines = _png_text(raw)
+            lines = _png_lines(raw)
         else:
             if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):
                 raise ValueError
             import pymupdf
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
-                if doc.is_repaired or doc.needs_pass or not len(doc):
+                attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
+                acts = r"/(?:JavaScript|JS|OpenAction|AA|SubmitForm|ImportData|XFA)\b"
+                scripted = any(re.search(acts, doc.xref_object(x)) for x in range(1, doc.xref_length()))
+                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs() or scripted:
                     raise ValueError
-                lines = _pdf_lines(doc)
+                lines = _pdf_lines(doc) + [p.get_label() for p in doc if p.get_label()]
     except Exception:
         return ["unsafe_artifact"]
-    return scan_text_lines(lines, min_cell=min_cell)
+    return publication_hits(lines, min_cell=min_cell)
 
 
 def guard_figure_file(path, *, min_cell: int = 10) -> tuple[dict, GuardStatus]:
