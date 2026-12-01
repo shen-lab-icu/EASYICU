@@ -119,7 +119,6 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from . import hospital_followup as _hf
 from .builder_context import to_research_context
 from .receipts import (
-    private_flow,
     read_analysis,
     read_builder_definitions,
     read_population_context,
@@ -1793,16 +1792,19 @@ def _record_inputs(name, ctx, notes):
             if variant.axis == "outcome_definition" and variant.change in columns
         ]
         parsed = _parse_context(context)
-        recorded = _tagged_rows(ctx, protocol, parsed, build, variants)
+        recorded = _tagged_rows(ctx, protocol, parsed, build, variants, notes)
         counts = name == "sensitivity_counts"
         rows = {r["spec_id"]: r for r in recorded if counts or r["converged"]}
         variants = [v for v in variants if v.spec_id not in rows]
         if len(rows) + len(variants) < len(protocol.sensitivity_variants):
             notes.append(_missing(producer))
         if name == "sensitivity_counts":
-            return {"panel": {"rows": list(rows.values())}}
+            verified = [
+                row for row in rows.values() if row["independent_variant"] is not None
+            ]
+            return {"panel": {"rows": verified}}
         code = "robustness_variant_repeats_primary"
-        for _ in (r for r in rows.values() if not r["independent_variant"]):
+        for _ in (r for r in rows.values() if r["independent_variant"] is False):
             notes.append(_finding(code, "Variant repeats primary.", "Vary it.", _PLAN))
         return {
             "context": context,
@@ -1819,7 +1821,30 @@ def _cohort_repeats(base, raw):
     return rules(base) == rules(type(base).model_validate(raw))
 
 
-def _tagged_rows(ctx, protocol, context, build, variants):
+def _complete_case_repeat(ctx, protocol, build) -> bool | None:
+    from .tools_results import _open_artifact
+
+    if ctx.private_dir is None:
+        return None
+    filename = f"cohort_flow_{Path(build['path']).stem}.json"
+    try:
+        with _open_artifact(ctx.private_dir, filename) as handle:
+            flow = json.load(handle, object_pairs_hook=_unique_fields)
+    except (OSError, ValueError, RecursionError, AuthorityFilesystemError):
+        return None
+    if not isinstance(flow, dict) or not isinstance(flow.get("non_missing"), dict):
+        return None
+    n = flow.get("n_rows")
+    columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
+    counts = [flow["non_missing"].get(column.key) for column in columns if column]
+    if type(n) is int and n > 0 and all(
+        type(count) is int and 0 <= count <= n for count in counts
+    ):
+        return all(count == n for count in counts)
+    return None
+
+
+def _tagged_rows(ctx, protocol, context, build, variants, notes):
     journal = read_analysis(ctx)
     tagged, paths, primary = {}, {}, {}
     frozen = protocol.method.arguments.get("model") or {}
@@ -1855,16 +1880,17 @@ def _tagged_rows(ctx, protocol, context, build, variants):
                     tagged.setdefault(item.variant_id, row)
                 else:
                     primary.setdefault((item.measure, item.endpoint_id), row)
-    columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
-    exact = {}
-    axes = {v.axis for v in protocol.sensitivity_variants}
-    if ctx.private_dir and "missingness" in axes:
-        with suppress(OSError, ValueError, RecursionError, AuthorityFilesystemError):
-            flow = private_flow(ctx.private_dir, Path(build["path"]).stem)
-            if isinstance(flow, dict) and isinstance(flow.get("non_missing"), dict):
-                exact = flow
-    n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
-    counts = [non_missing.get(c.key) for c in columns if c]
+    missingness_repeat = None
+    if any(
+        variant.axis == "missingness"
+        and tagged.get(variant.id, {}).get("estimate") is not None
+        for variant in protocol.sensitivity_variants
+    ):
+        missingness_repeat = _complete_case_repeat(ctx, protocol, build)
+        if missingness_repeat is None:
+            notes.append(
+                _missing("exact cohort-flow counts for missingness independence")
+            )
     tables = journal["tables"]
     base_landmark = tables.get(base_path, {}).get("landmark_hours")
     for variant in protocol.sensitivity_variants:
@@ -1881,11 +1907,12 @@ def _tagged_rows(ctx, protocol, context, build, variants):
         elif axis == "cohort" and path in tables:
             if tables[path].get("landmark_hours") == base_landmark:
                 repeats |= _cohort_repeats(protocol.population, bounds)
-        if axis == "missingness" and type(n) is int:
-            repeats |= all(type(count) is int and count == n for count in counts)
         if axis == "outcome_definition":
             repeats |= variant.change == context.target_outcome
-        yield dict(row, spec_id=tag, axis=axis, independent_variant=not repeats)
+        independent = not repeats
+        if axis == "missingness" and independent:
+            independent = None if missingness_repeat is None else not missingness_repeat
+        yield dict(row, spec_id=tag, axis=axis, independent_variant=independent)
     if untagged := [v for v in variants if v.spec_id not in tagged]:
         yield from _recorded_variant_rows(ctx, protocol, context, untagged, primary)
 

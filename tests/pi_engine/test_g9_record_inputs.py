@@ -467,6 +467,38 @@ def test_absent_protocol_is_advisory(ctx, records):
     assert [item["code"] for item in findings] == ["validator_input_missing"]
 
 
+def test_deleted_frozen_protocol_is_advisory(ctx, records, record_protocol):
+    ctx = with_plan_authority(ctx)
+    frozen = freeze_protocol(
+        ctx, record_protocol, synthetic_keys={"marker", "endpoint"}
+    )
+    (spec,) = frozen["files"]
+    anchor = ctx.private_dir / "plan_locks/study.json"
+    receipts.write_cohort_flow(
+        ctx.workspace,
+        "synthetic",
+        [],
+        {
+            "n_rows": 100,
+            "observation_semantics_audit": {
+                "marker": {"event_time_before_origin_n": 10}
+            },
+        },
+        private_dir=ctx.private_dir,
+    )
+    args = {"from_records": True}
+    assert [item["code"] for item in call(ctx, "event_semantics", args)] == [
+        "event_time_before_origin"
+    ]
+
+    (ctx.workspace / spec).unlink()
+    assert anchor.is_file()
+    findings = call(ctx, "event_semantics", args)
+    assert [(item["code"], item["severity"]) for item in findings] == [
+        ("validator_input_missing", "warning")
+    ]
+
+
 def test_event_findings_are_deduplicated_across_receipt_formats(ctx):
     audit = {
         "rrt": {

@@ -2,6 +2,7 @@ import json
 
 import pytest
 from easyicu.pi_engine.discovery_safeguards import latest_protocol
+from easyicu.pi_engine.receipts import write_cohort_flow
 from easyicu.pi_engine.registry import dispatch
 from test_g9_review import JOURNAL, MANUSCRIPT, codes, freeze, results, write
 from test_g9_review import ctx as ctx
@@ -9,6 +10,29 @@ from test_g9_review import record_inputs as record_inputs
 from test_g9_review import records as records
 
 AXES = ("timing", "cohort", "missingness", "functional_form", "outcome_definition")
+UNAVAILABLE_FLOW = {
+    "missing": None,
+    "null": "null",
+    "incomplete": '{"n_rows":100,"non_missing":null}',
+    "truncated": '{"n_rows":',
+    "deep": "[" * 10_000 + "]" * 10_000,
+    "blank": "",
+    "partial-counts": '{"n_rows":100,"non_missing":{"endpoint":80,"signal":80}}',
+    "duplicate-key": (
+        '{"n_rows":100,"non_missing":{},'
+        '"non_missing":{"endpoint":80,"signal":80,"score":80}}'
+    ),
+    "float-total": (
+        '{"n_rows":100.0,"non_missing":{"endpoint":80,"signal":80,"score":80}}'
+    ),
+    "boolean-count": (
+        '{"n_rows":100,"non_missing":{"endpoint":false,"signal":80,"score":80}}'
+    ),
+    "count-exceeds-total": (
+        '{"n_rows":100,"non_missing":{"endpoint":101,"signal":80,"score":80}}'
+    ),
+    "empty-cohort": '{"n_rows":0,"non_missing":{"endpoint":0,"signal":0,"score":0}}',
+}
 
 
 def findings(ctx, tool, code):
@@ -22,10 +46,18 @@ def findings(ctx, tool, code):
 @pytest.mark.parametrize(
     "axis, duplicate, private_receipt",
     [
-        *(pytest.param(axis, duplicate, "valid", id=f"{axis}-{duplicate}")
-          for duplicate in (True, False) for axis in AXES),
-        *(pytest.param("missingness", False, receipt, id=f"private-flow-{receipt}")
-          for receipt in ("missing", "null", "incomplete", "truncated", "deep")),
+        *(
+            pytest.param(axis, duplicate, "valid", id=f"{axis}-{duplicate}")
+            for duplicate in (True, False)
+            for axis in AXES
+        ),
+        *(
+            pytest.param("missingness", False, receipt, id=f"private-flow-{receipt}")
+            for receipt in UNAVAILABLE_FLOW
+        ),
+        pytest.param(
+            "missingness", False, "zero-observed", id="private-flow-zero-observed"
+        ),
     ],
 )
 def test_record_independence(ctx, record_inputs, axis, duplicate, private_receipt):
@@ -55,19 +87,16 @@ def test_record_independence(ctx, record_inputs, axis, duplicate, private_receip
     if axis == "missingness":
         path = build["path"].rsplit("/", 1)[-1].removesuffix(".parquet")
         private_path = ctx.private_dir / f"cohort_flow_{path}.json"
-        if private_receipt == "valid":
-            private_path.write_text(json.dumps(dict(
-                n_rows=100 if duplicate else 104,
-                non_missing=dict.fromkeys(columns, 100 if duplicate else 96),
-            )))
-        elif private_receipt != "missing":
-            invalid = {
-                "null": "null",
-                "incomplete": '{"n_rows":100,"non_missing":null}',
-                "truncated": '{"n_rows":',
-                "deep": "[" * 10_000 + "]" * 10_000,
-            }
-            private_path.write_text(invalid[private_receipt])
+        if private_receipt in UNAVAILABLE_FLOW:
+            if (contents := UNAVAILABLE_FLOW[private_receipt]) is not None:
+                private_path.write_text(contents)
+        else:
+            counts = dict.fromkeys(columns, 100 if duplicate else 96)
+            if private_receipt == "zero-observed":
+                counts[outcome] = 0
+            private_path.write_text(
+                json.dumps(dict(n_rows=100 if duplicate else 104, non_missing=counts))
+            )
     table = "tables/variant.parquet"
     broader = {"icu_stays": "all", "age_min": 18, "exclude_chronic_dialysis": False}
     journal["tables"][table] = {
@@ -92,9 +121,26 @@ def test_record_independence(ctx, record_inputs, axis, duplicate, private_receip
     freeze(ctx, protocol)
     write(ctx, JOURNAL, json.dumps(journal))
     results(ctx, estimates=[primary, variant])
-    assert findings(
-        ctx, "robustness_independence", "robustness_variant_repeats_primary"
-    ) == (["error"] if duplicate else [])
+    result = dispatch(
+        "pe_validators_robustness_independence", {"from_records": True}, ctx
+    )
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    unavailable = private_receipt in UNAVAILABLE_FLOW
+    expected = []
+    if unavailable:
+        expected = [("validator_input_missing", "warning")]
+    elif duplicate:
+        expected = [("robustness_variant_repeats_primary", "error")]
+    findings_result = result["data"]["findings"]
+    assert [(row["code"], row["severity"]) for row in findings_result] == expected
+    if unavailable:
+        assert "exact cohort-flow counts" in findings_result[0]["message"]
+    if axis == "missingness":
+        write(ctx, MANUSCRIPT, "## Results\nWe ran 1 sensitivity analysis in total.")
+        assert codes(ctx, "sensitivity_counts", from_records=True) == [
+            *(["validator_input_missing"] if unavailable else []),
+            *(["sensitivity_count_mismatch"] if unavailable or duplicate else []),
+        ]
     if axis == "cohort" and duplicate:
         protocol["population"] = {}
         journal["tables"][table] = {"name": "variant"}
@@ -167,6 +213,14 @@ def test_record_sensitivity_counts(ctx, record_inputs, axes):
         {"id": axis, "axis": axis, "change": "alternative"} for axis in axes
     ]
     freeze(ctx, protocol)
+    if "missingness" in axes:
+        write_cohort_flow(
+            ctx.workspace,
+            "synthetic",
+            [],
+            {"n_rows": 104, "non_missing": {"signal": 96, "endpoint": 96, "score": 96}},
+            private_dir=ctx.private_dir,
+        )
     estimates = [
         dict(
             id=axis + "-fit",
@@ -319,6 +373,10 @@ def test_reviewed_variant_records(ctx, record_inputs, scenario, effect, expected
     freeze(ctx, protocol)
     write(ctx, JOURNAL, journal)
     results(ctx, estimates=[primary, variant])
+    if scenario == "rounded":
+        assert codes(ctx, "robustness_independence", from_records=True) == [
+            "validator_input_missing"
+        ]
     assert (
         findings(ctx, "robustness_independence", "robustness_variant_repeats_primary")
         == expected

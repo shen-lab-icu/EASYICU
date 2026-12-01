@@ -21,6 +21,7 @@ _DEFINITIONS = "definition_integrity"
 _MANUSCRIPT = "pe_results_write_manuscript"
 _EXPORT = "pe_export_package"
 _FREEZE = "pe_spec_freeze"
+_WRITE_FAILED = "pe_readiness_receipt_failed"
 _GATES = {
     _ANALYSIS: "analysis",
     "pe_validators_flow": "scientific_block",
@@ -199,13 +200,32 @@ def record_readiness(
         )
         gates = prior | dict.fromkeys(reset, "pending")
         if prior != gates:
-            _save(ctx.workspace, gates)
+            try:
+                _save(ctx.workspace, gates)
+            except tools._IO_ERRORS:
+                return tools._error(
+                    _WRITE_FAILED, "Readiness could not be reset before dispatch."
+                ).model_dump() | {
+                    "guard": "blocked",
+                    "data": {
+                        "readiness_error": {
+                            "code": _WRITE_FAILED,
+                            "dispatch_ran": False,
+                        }
+                    },
+                }
         result = dispatch()
         if gate:
             observed = _observed(name, result, ctx)
             if observed != "pending" or gates[gate] not in {"blocked", "refused"}:
                 gates[gate] = observed
-            _save(ctx.workspace, gates)
+            try:
+                _save(ctx.workspace, gates)
+            except tools._IO_ERRORS:
+                return result | {
+                    "data": result["data"]
+                    | {"readiness_error": {"code": _WRITE_FAILED, "dispatch_ran": True}}
+                }
         if gate or prior != gates:
             result = result | {"files": [*result["files"], READINESS_FILE]}
         return result
