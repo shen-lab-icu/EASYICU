@@ -57,6 +57,14 @@
   font: inherit;
 }
 
+.settings-page .setup-row{ gap: 12px; }
+.settings-page .setup-row .k{ flex: none; }
+.settings-page .setup-row .vv{
+  min-width: 0;
+  overflow-wrap: anywhere;
+  text-align: right;
+}
+
 @media (max-width: 640px){
   .settings-page .sr-ctl{
     flex-wrap: wrap;
@@ -72,20 +80,6 @@
   .settings-page .set-about-actions .btn{
     flex: 1 1 148px;
     min-width: 0;
-  }
-  .settings-page .setup-row{
-    gap: 12px;
-    min-width: 0;
-  }
-  .settings-page .setup-row .k{
-    flex: none;
-  }
-  .settings-page .setup-row .vv{
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-    text-align: right;
   }
 }
 
