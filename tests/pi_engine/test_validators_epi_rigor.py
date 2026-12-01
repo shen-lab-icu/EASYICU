@@ -331,6 +331,36 @@ def test_explicit_assumption_disclosures_are_recognized(run, text):
 
 
 @pytest.mark.parametrize(
+    "text,warns",
+    [
+        pytest.param(
+            "An earlier trial used IPTW. The study assumed positivity and exchangeability. "
+            "We estimated our treatment contrast with IPTW.",
+            True,
+            id="referenced-trial",
+        ),
+        ("The SPRINT trial ran. They agreed.\n\nThe study assumed positivity.", True),
+        ("Another study used IPTW. That trial assumed positivity.", True),
+        ("A previous study used IPTW. The authors assumed positivity.", True),
+        ("An earlier trial used IPTW. Identification requires positivity.", True),
+        ("An earlier trial used IPTW. Our analysis also assumes positivity.", False),
+        ("An earlier trial used IPTW. This study thus assumes positivity.", False),
+        ("An earlier trial used IPTW. The present study assumes positivity.", False),
+        pytest.param(
+            "We therefore assumed positivity and exchangeability.",
+            False,
+            id="therefore",
+        ),
+        ("We further assumed positivity.", False),
+        ("We additionally assumed positivity.", False),
+        ("We therefore never assumed positivity.", True),
+    ],
+)
+def test_assumptions_belong_to_the_current_study(run, text, warns):
+    assert bool(_causal(run, "IPTW", f"## Methods\n\n{text}")) is warns
+
+
+@pytest.mark.parametrize(
     "n,total,pct,warns",
     [
         (100, 100, 95, False),

@@ -25,9 +25,14 @@ _ASSUMPTION = (
     r"positivity|consistency|exchangeability)\b|可交换性|无未测量?混杂|正值性|一致性假设"
 )
 _DISCLOSURE = (
-    r"^\s*(?:(?:in|for) (?:our|this) [^,]+,\s*)?(?:we|(?:our|this|the) (?:analysis|study)|identification)"
-    r"(?: (?:[a-z]+ly|also|further|a priori))* (?:assum\w*|requires?|rel(?:y|ies|ied) on)\b|^\s*本(?:研究|分析)假设"
+    r"^\s*(?:(?:in|for) (?:our|this) [^,]+,\s*)?(?:we|(?:our|this|the(?: present| current)?) (?:analysis|study)|identification)"
+    r"(?: (?:[a-z]+ly|also|therefore|thus|further|a priori))* (?:assum\w*|requires?|rel(?:y|ies|ied) on)\b|^\s*本(?:研究|分析)假设"
 )
+_EXTERNAL_STUDY = (
+    r"(?i:\b(?:prior|previous|earlier|other|another|published|separate)[\s-]+(?:work|stud(?:y|ies)|trials?|research|analys(?:is|es)|articles?)\b)|"
+    r"\b(?!(?:A|An|The|This|Our|That|Current|Present)\b)[A-Z][\w-]*\s+(?i:study|trial)\b"
+)
+_AMBIGUOUS = r"^(?:(?:the|that) (?:analysis|study|trial|authors)|they|identification)\b"
 _OMISSION = r"\b(?:not|never|without assessing|no discussion of|according to|(?:prior|previous|earlier|other) (?:work|study|studies|trials?|research|analys(?:is|es)))\b"
 _REFS = r"(?im)^\s*#*\s*(?:references|bibliography|参考文献)\s*$"
 
@@ -167,6 +172,7 @@ def causal_identification_findings(document, ctx):
     for path, content in _manuscript_sources(ctx):
         if not content:
             continue
+        external = False
         for region in manuscript_sentence_context.manuscript_regions(content):
             prose = content[region.start : region.end]
             if region.kind == "heading" and re.fullmatch(_REFS, prose):
@@ -174,7 +180,11 @@ def causal_identification_findings(document, ctx):
             if region.kind != "prose":
                 continue
             prose = manuscript_sentence_context.SENTENCE_CITATIONS_RE.sub(" ", prose)
-            for sentence in re.split(r"[.!?。！？;]", _normalize(prose)):
+            for text in re.findall(r"[^.!?。！？;\s][^.!?。！？;]*", prose):
+                sentence = _normalize(text)
+                if external and re.match(_AMBIGUOUS, sentence):
+                    continue
+                external = bool(re.search(_EXTERNAL_STUDY, text))
                 if not re.search(_DISCLOSURE, sentence):
                     continue
                 disclosed = re.search(_ASSUMPTION, sentence)
