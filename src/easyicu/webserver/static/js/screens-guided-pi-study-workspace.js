@@ -221,7 +221,7 @@
           const context = contextKey(projectId, session.session_id);
           hubAttachment = { context, source: 'builtin', id: String(methodIntent.id) };
           const question = window.sessionStorage.getItem('easyicu.skillHub.question');
-          hubQuestion = question?.trim() ? { context, question } : null;
+          hubQuestion = question?.trim() ? { context, question, skillId: hubAttachment.id } : null;
           window.sessionStorage.removeItem('easyicu.skillHub.method');
         } else if (methodIntent && session && methodIntent.id && (methodIntent.capability_id || methodIntent.method_family)) {
           method = { context: contextKey(projectId, session.session_id),
@@ -249,8 +249,10 @@
       } catch (_) { /* The staged question remains usable without browser storage. */ }
       return { source: pending.source, id: pending.id };
     }
-    function takeHubQuestion(projectId, session) {
+    function takeHubQuestion(projectId, session, creating = false) {
       if (!hubQuestion || !session || hubQuestion.context !== contextKey(projectId, session.session_id)) return '';
+      // Navigation can leave the create flag set after the attachment is saved.
+      if (creating && !attachOwner()?.attached?.(session, 'builtin', hubQuestion.skillId)) return '';
       const { question } = hubQuestion;
       hubQuestion = null;
       return question;

@@ -312,9 +312,8 @@ test('switching conversations during a Skill Hub attachment keeps its question i
     getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
   }, EU_API: { loadPiSessionSkills: async () => ({ items: [skill] }),
     setPiDraftSkills: (id, body) => { writes.push([id, plain(body)]); return save.promise; } } });
-  Object.assign(h.context, { location: {}, FIRST_RUN: null, wire() {}, dismissHeaderOverflow() {},
-    loadStatus: async () => {}, openHostedConversation() {}, createSession: h.nav.createSession });
-  h.context.document.addEventListener = () => {};
+  Object.assign(h.context, { location: {}, FIRST_RUN: null, document: { addEventListener() {} },
+    wire() {}, dismissHeaderOverflow() {}, loadStatus: async () => {}, openHostedConversation() {}, createSession: h.nav.createSession });
   for (const file of ['guided-pi-study-workspace', 'guided-pi-events', 'guided-pi-skill-attach', 'skills-workflows']) {
     vm.runInContext(fs.readFileSync(path.join(JS, `screens-${file}.js`), 'utf8'), h.context);
   }

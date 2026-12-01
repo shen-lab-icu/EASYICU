@@ -843,13 +843,13 @@
     function restoreComposer() {
       slash?.restore();
       const sessionId = state.session?.session_id;
-      if (state.creating || !sessionId || !state.host?.querySelector('[data-gpi-input]')) return;
+      if (!sessionId || !state.host?.querySelector('[data-gpi-input]')) return;
       const project = projectId(), revision = state.sessionSelectionRevision;
       const restore = () => {
         if (project !== projectId() || revision !== state.sessionSelectionRevision
           || sessionId !== state.session?.session_id) return;
         const input = state.host?.querySelector('[data-gpi-input]');
-        const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session);
+        const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, state.creating);
         if (!question) return;
         state.draft = question;
         state.focusComposerUntil = Date.now() + 3000;
