@@ -29,7 +29,9 @@ _DISCLOSURE = (
     r"(?: (?:[a-z]+ly|also|therefore|thus|further|a priori))* (?:assum\w*|requires?|rel(?:y|ies|ied) on)\b|^\s*本(?:研究|分析)假设"
 )
 _EXTERNAL_STUDY = (
-    r"(?i:\b(?:prior|previous|earlier|other|another|published|separate)[\s-]+(?:work|stud(?:y|ies)|trials?|research|analys(?:is|es)|articles?)\b)|"
+    r"(?i:\b(?:prior|previous|earlier|other|another|published|separate)[\s-]+"
+    r"(?:(?!(?:a|an|and|as|at|by|for|from|in|of|on|or|our|that|the|this|to|with)\b)"
+    r"[a-z]+(?:-[a-z]+)*\s+)*(?:work|stud(?:y|ies)|trials?|research|analys(?:is|es)|articles?)\b)|"
     r"\b(?!(?:A|An|The|This|Our|That|Current|Present)\b)[A-Z][\w-]*\s+(?i:study|trial)\b"
 )
 _AMBIGUOUS = r"^(?:(?:the|that) (?:analysis|study|trial|authors)|they|identification)\b"

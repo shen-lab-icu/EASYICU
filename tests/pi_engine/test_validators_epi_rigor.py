@@ -347,6 +347,16 @@ def test_explicit_assumption_disclosures_are_recognized(run, text):
         ("An earlier trial used IPTW. This study thus assumes positivity.", False),
         ("An earlier trial used IPTW. The present study assumes positivity.", False),
         pytest.param(
+            "A prior randomized trial used IPTW. The study assumed positivity.",
+            True,
+            id="prior-randomized-trial",
+        ),
+        (
+            "A previous double-blind pragmatic trial used IPTW. The study assumed positivity.",
+            True,
+        ),
+        ("We used other methods in this study. The study assumed positivity.", False),
+        pytest.param(
             "We therefore assumed positivity and exchangeability.",
             False,
             id="therefore",
