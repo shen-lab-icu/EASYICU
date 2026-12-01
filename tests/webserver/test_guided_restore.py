@@ -89,6 +89,46 @@ def restore_server():
         thread.join(timeout=10)
 
 
+def test_workflow_demo_loads_without_forbidden_resources(restore_server):
+    playwright = pytest.importorskip("playwright.sync_api")
+    with playwright.sync_playwright() as pw:
+        browser = pw.chromium.launch(args=["--disable-dev-shm-usage"])
+        try:
+            page = browser.new_page()
+            forbidden = []
+            assets = {}
+
+            def record(response):
+                path = response.url.partition("?")[0].removeprefix(restore_server)
+                if response.status == 403:
+                    forbidden.append(path)
+                if path.startswith("/assets/demo/"):
+                    assets[path] = response.status
+
+            responses = {
+                "/api/catalog": {"totalConcepts": 0},
+                "/api/workspaces/registry": {"sources": []},
+                "/api/copilot/pi/status": {"runtime": {"configuration": {}}},
+            }
+            page.on("response", record)
+            for path in responses:
+                page.route(
+                    f"**{path}",
+                    lambda route: route.fulfill(json=responses[route.request.url.removeprefix(restore_server)]),
+                )
+            page.goto(restore_server + "/#help")
+            page.locator("[data-help-workflow-demo]").click()
+            page.locator(".gpi-walk-chapter").filter(has_text="1 / ").wait_for()
+            page.locator('[data-gpi-walk="skip"]').click()
+            page.locator(".gpi-walk-figure img").evaluate("image => image.decode()")
+            page.wait_for_load_state("networkidle")
+            assert len(forbidden) == 0
+            assert assets["/assets/demo/sofa2-run-trace.json"] == 200
+            assert assets["/assets/demo/sofa2-phenotype-mortality-rerendered.png"] == 200
+        finally:
+            browser.close()
+
+
 @pytest.mark.parametrize(("scenario", "lang"), [
     ("missing", "en"), ("missing", "zh"), ("detail", "en"), ("list", "zh"),
     ("sessions-only", "en"),
