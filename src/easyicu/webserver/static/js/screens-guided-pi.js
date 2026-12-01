@@ -732,7 +732,10 @@
     } finally {
       if (state.providerStatusRequest === request) {
         request.pending = false;
-        if (state.host) FIRST_RUN?.open(state.host);
+        if (state.host) FIRST_RUN?.open(() => {
+          const requested = MODULES.require('project').requestedSessionId(projectId());
+          if (requested && requested !== state.session?.session_id) return loadProjectSessions(false);
+        });
         state.loading = false;
         state.projectLoading = false;
         render();

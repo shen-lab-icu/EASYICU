@@ -123,9 +123,10 @@
   }
 
   function create({ state, api, render, configured, ready, verify, connectionBody }) {
-    let pending = false, busy = false, notice = '';
-    function open(host) {
-      if (state.host !== host || modules.optional('hosted')?.active() || state.connectPrompt) return;
+    let pending = false, busy = false, notice = '', resumeSession;
+    function open(restoreSession) {
+      resumeSession = restoreSession;
+      if (modules.optional('hosted')?.active() || state.connectPrompt) return;
       pending = !ready();
       notice = '';
     }
@@ -151,6 +152,8 @@
         const saved = await api().saveSettings({ first_run_completed: true });
         if (saved?.first_run_completed !== true) throw new Error('first_run_completion_not_saved');
         window.applySettingsState?.(saved, { syncStorage: true });
+        if (!ready()) return false;
+        await resumeSession?.();
         if (!ready()) return false;
         pending = false;
         state.showSetup = false;
