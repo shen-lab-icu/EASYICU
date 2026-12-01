@@ -177,10 +177,11 @@ const hostEl = {
   querySelector(sel) { return sel === '[data-gpi-input]' ? inputEl : null; },
   querySelectorAll() { return []; },
 };
-const state = { host: hostEl, draft: '' };
+const state = { host: hostEl, session: { session_id: 'synthetic-session' }, draft: '' };
 const confirmedCalls = [];
 const events = modules.require('events').create({
   state,
+  projectId: () => 'synthetic-project',
   tr: (en, zh) => en,
   render() {},
   confirmPlanDecision(selection) { confirmedCalls.push(selection); },
@@ -210,6 +211,7 @@ const events = modules.require('events').create({
   RESOURCE_OWNER: null,
   RUN_FILES: null,
 });
+events.restoreComposer();
 events.wire();
 assert.ok(typeof clickHandler === 'function', 'events.wire registers click handler');
 

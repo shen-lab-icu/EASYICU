@@ -6912,24 +6912,28 @@ def test_workspace_preview_hard_codes_unvalidated_authority_and_iframe_sandbox()
 
 
 def test_codex_login_validates_auth_url_before_navigation() -> None:
-    # D-P1-3: auth_url must pass literature.safeUrl semantics (https +
-    # hostname + no userinfo) plus the auth.openai.com allowlist before any
-    # popup/location navigation; failures report via errorText and close.
+    # D-P1-3: only the validated URL may reach the popup or fallback link.
     control = _read("js/screens-guided-pi-provider-control.js")
-    assert "safeAuthUrl" in control
-    assert "literature" in control and "safeUrl" in control
-    assert "https:" in control
-    assert "parsed.username" in control or "username" in control
-    assert "parsed.port" in control or ".port" in control
-    assert "auth.openai.com" in control
-    assert "codex_auth_url_invalid" in control
-    assert "popup.close()" in control
-    assert "popup.location.href = safeUrl" in control or (
-        "popup.location.href" in control and "safeUrl" in control
+    validator, login = control.split("async function startCodexLogin(", 1)
+    login = login.split("async function cancelCodexLogin(", 1)[0]
+    assert "optional('literature')" in validator and "registry.safeUrl(value)" in validator
+    for check in ("https:", "parsed.username", "parsed.password", "parsed.port", "auth.openai.com"):
+        assert check in validator
+    assert "window.open(url, '_blank', 'noopener,noreferrer')" in validator
+    validated = login.index("const safeUrl = authUrl && safeAuthUrl(authUrl);")
+    rejected = login.index(
+        "if (authUrl && !safeUrl) state.error = errorText({ code: 'codex_auth_url_invalid' });"
     )
-    # Raw backend URL must never navigate directly.
+    opened = login.index("if (safeUrl && !payload.browser_opened) openPopup(safeUrl);")
+    assert validated < login.index("auth_url: safeUrl || ''") < rejected < opened
+    assert re.findall(r"\bopenPopup\s*\([^)]*\)", login) == ["openPopup(safeUrl)"]
+    assert "window.open(" not in login
     assert "popup.location.href = authUrl" not in control
     assert "window.open(authUrl" not in control
+    provider = _read("js/screens-guided-pi-provider.js")
+    fallback = '${login.auth_url ? `<a class="gpi-auth-fallback"'
+    link = 'href="${esc(login.auth_url)}" target="_blank" rel="noopener noreferrer"'
+    assert f"{fallback} {link}>" in provider
 
 
 def test_error_text_option_escapes_value_and_label() -> None:

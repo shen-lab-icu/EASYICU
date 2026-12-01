@@ -24,6 +24,42 @@
       ACCESS, turnGrants, authorizeCandidatePlan,
     } = options;
     const slash = window.EasyICU.guidedPi.optional('slashMenu')?.create({ state, projectId, render });
+    const drafts = new Map();
+    const paintedComposers = new WeakMap();
+    const draftKey = (project, session) => JSON.stringify([project ?? '', session ?? '']);
+    const composerKey = () => draftKey(projectId?.(), state.session?.session_id);
+    const fromOutgoingPanel = event => event.target.closest?.('.gpi-panel[inert]');
+    let renderedComposer;
+    saveDraft(composerKey(), state.draft);
+    // The shell reads and writes the draft for its selected conversation.
+    Object.defineProperty(state, 'draft', {
+      configurable: true,
+      get: () => drafts.get(composerKey())?.text ?? '',
+      set: text => saveDraft(composerKey(), text),
+    });
+
+    // Both deletion callers await the shared API before updating selection.
+    const transport = api?.();
+    const { deletePiCopilotSession, removeGuidedDraft } = transport || {};
+    if (deletePiCopilotSession) transport.deletePiCopilotSession = async (session, body) => {
+      const key = draftKey(body?.project_id, session);
+      const result = await deletePiCopilotSession.call(transport, session, body);
+      if (result?.ok === true && result.deleted === true) discardDraft(key);
+      return result;
+    };
+    if (removeGuidedDraft) transport.removeGuidedDraft = async body => {
+      const result = await removeGuidedDraft.call(transport, body);
+      if (result?.ok === true && (!body?.trash_project_folder || result.project_folder_trashed === true)) {
+        for (const key of drafts.keys()) if (JSON.parse(key)[0] === result.draft_id) discardDraft(key);
+      }
+      return result;
+    };
+    MESSAGE_QUEUE?.bindDraftCapture?.((project, session, text) => {
+      const key = draftKey(project, session), submitted = drafts.get(key);
+      return () => {
+        if (submitted?.text.trim() === text && drafts.get(key) === submitted) discardDraft(key);
+      };
+    });
 
     // Outside presses, Escape, and opening another menu are handled for every
     // floating menu by popover-menus.js; this only closes a menu when an
@@ -66,7 +102,7 @@
       if (projectId() !== expectedProjectId || !state.session || state.busy || state.childJobId) return false;
       if (!STUDY_WORKSPACE.setReference(descriptor, projectId(), state.session.session_id)) return false;
       const input = state.host && state.host.querySelector('[data-gpi-input]');
-      if (input) state.draft = input.value;
+      if (input) writeComposer(input, input.value);
       STUDY_WORKSPACE.closeMaterials(state.host, false);
       const preview = window.EasyICU.guidedPi.optional('preview');
       if (preview) preview.close();
@@ -96,12 +132,12 @@
 
     function prepareEntryCompose(action) {
       if (action.method) STUDY_WORKSPACE.selectMethodTemplate(projectId(), state.session, action.method);
-      state.draft = action.text;
       state.pendingEntryIntent = action.intent;
       state.followUpDraft = action.origin ? {
         origin: action.origin, projectId: projectId ? projectId() : '', sessionId: state.session.session_id,
         selectionRevision: state.sessionSelectionRevision,
       } : null;
+      saveDraft(composerKey(), action.text);
       render();
       window.requestAnimationFrame(() => {
         const input = state.host && state.host.querySelector('[data-gpi-input]');
@@ -142,6 +178,16 @@
       prepareEntryCompose({ text: prompt, intent: '', origin: 'host_prompt' });
     }
 
+    async function openWorkspace(text) {
+      const project = projectId(), revision = state.sessionSelectionRevision;
+      const sameSelection = offset => projectId() === project && state.sessionSelectionRevision === revision + offset;
+      if (CONNECT?.ask?.('start_conversation', () => sameSelection(0) && openWorkspace(text)) === false) return;
+      await switchMode('workspace', { newSession: true });
+      if (!sameSelection(1) || !state.session) return;
+      saveDraft(composerKey(), text);
+      render();
+    }
+
     function wire() {
       if (!state.host) return;
       if (slash) slash.wire();
@@ -149,6 +195,7 @@
       const MENTIONS = window.EasyICU.guidedPi.optional('mentions');
       if (MENTIONS) MENTIONS.onChange(() => render(true));
       state.host.addEventListener('click', event => {
+        if (fromOutgoingPanel(event)) return;
         if (CONNECT && CONNECT.handleClick(event)) return;
         if (HELP && HELP.handleClick(event)) return;
         if (PROVIDER_CONTROL && PROVIDER_CONTROL.handleClick(event)) return;
@@ -201,9 +248,8 @@
           if (route === 'edit' && typeof editWorkflow === 'function') editWorkflow();
           if (route === 'connect') openConnection();
           if (route === 'codex-login' && !state.codexBusy
-            && typeof startCodexLogin === 'function' && typeof openAuthorizationPopup === 'function') {
-            startCodexLogin('browser', openAuthorizationPopup());
-          }
+            && typeof startCodexLogin === 'function' && typeof openAuthorizationPopup === 'function')
+            startCodexLogin('browser', openAuthorizationPopup);
           if (route === 'data' && typeof authorizeDataSource === 'function') authorizeDataSource('begin_local_selection');
           if (route === 'draft') {
             const copy = review?.stopActionCopy(action, tr);
@@ -433,12 +479,11 @@
         const modeSwitch = event.target.closest('[data-gpi-mode-switch]');
         if (event.target.closest('[data-gpi-new-workspace]')) {
           if (state.creating || state.projectLoading || state.busy || state.session?.streaming) return;
-          void switchMode('workspace', { newSession: true, draft: String(state.draft || state.taskDraft || '') });
-          return;
+          return openWorkspace(String(state.draft || state.taskDraft || ''));
         }
         if (event.target.closest('[data-gpi-task-workspace]')) {
           const task = window.EasyICU.guidedPi.optional('taskScope')?.current(state);
-          if (task && task.kind) switchMode('workspace', { newSession: true, draft: task.text });
+          if (task?.kind && !state.busy) void openWorkspace(task.text);
           return;
         }
         if (modeSwitch) { switchMode(modeSwitch.dataset.gpiModeSwitch); return; }
@@ -459,12 +504,10 @@
           return;
         }
         if (event.target.closest('[data-gpi-codex-login]')) {
-          const popup = openAuthorizationPopup();
-          startCodexLogin('browser', popup); return;
+          startCodexLogin('browser', openAuthorizationPopup); return;
         }
         if (event.target.closest('[data-gpi-codex-device]')) {
-          const popup = openAuthorizationPopup();
-          startCodexLogin('device_code', popup); return;
+          startCodexLogin('device_code', openAuthorizationPopup); return;
         }
         if (event.target.closest('[data-gpi-codex-cancel]')) { cancelCodexLogin(); return; }
         if (event.target.closest('[data-gpi-codex-logout]')) { logoutCodex(); return; }
@@ -626,7 +669,11 @@
         if (dataSourceAction) {
           const database = typeof DATA_CONSENT.databaseFromEvent === 'function' ? DATA_CONSENT.databaseFromEvent(event) : '';
           const sourceId = typeof DATA_CONSENT.sourceIdFromEvent === 'function' ? DATA_CONSENT.sourceIdFromEvent(event) : '';
-          authorizeDataSource(dataSourceAction, database || sourceId ? { database, sourceId } : undefined);
+          if (event.target.closest('[data-gpi-official-demo]')) {
+            authorizeDataSource(dataSourceAction, { database, sourceId, officialDemo: true });
+          } else {
+            authorizeDataSource(dataSourceAction, database || sourceId ? { database, sourceId } : undefined);
+          }
           return;
         }
         if (MESSAGE_ACTIONS.handleClick(event)) return;
@@ -645,8 +692,8 @@
         if (prefill) {
           // A′: a request the researcher reviews and sends; nothing is sent here.
           const input = state.host.querySelector('[data-gpi-input]');
-          state.draft = String(prefill.dataset.gpiComposerPrefill || '');
-          if (input) { input.value = state.draft; input.focus(); }
+          writeComposer(input, String(prefill.dataset.gpiComposerPrefill || ''));
+          input?.focus();
           return;
         }
         const ideaFreeze = event.target.closest('[data-gpi-idea-freeze]');
@@ -658,8 +705,7 @@
             `Freeze this direction as this project's research question, then continue: ${question}`,
             `把这个方向冻结为本项目的研究问题，然后继续：${question}`,
           );
-          state.draft = text;
-          if (input) input.value = text;
+          if (!writeComposer(input, text)) return;
           // No drafted direction (the reply listed them as prose): the
           // researcher completes the sentence with their choice and sends it.
           if (!question) { input?.focus(); return; }
@@ -736,21 +782,26 @@
           STARTERS.filter(state.host, event.target.value); return;
         }
         if (event.target.matches('[data-gpi-input]')) {
-          state.draft = event.target.value;
-          if (state.composerErrorSessionId && String(state.draft || '').trim()) {
+          const painted = paintedComposers.get(event.target);
+          if (!painted) return;
+          // A manual edit in this conversation supersedes its pending suggestion.
+          STUDY_WORKSPACE?.takeHubQuestion?.(painted.project, painted.session);
+          saveDraft(painted.key, event.target.value);
+          if (painted.key !== composerKey()) return;
+          if (state.composerErrorSessionId && event.target.value.trim()) {
             state.composerErrorSessionId = '';
             const hint = state.host.querySelector('[data-gpi-composer-error]');
             if (hint) hint.remove();
             event.target.removeAttribute('aria-invalid');
             event.target.removeAttribute('aria-describedby');
           }
-          if (!String(state.draft || '').trim()) state.followUpDraft = null;
+          if (!event.target.value.trim()) state.followUpDraft = null;
           // "@" opens the project-resource drawer. Inline /query belongs to
           // screens-guided-pi-slash-menu.js and stays until a Skill is attached.
           const trigger = composerPickerTrigger(event.target.value);
           if (trigger && state.session && !state.busy && !state.childJobId && !event.isComposing) {
             event.target.value = event.target.value.slice(0, -1);
-            state.draft = event.target.value;
+            saveDraft(painted.key, event.target.value);
             openMentionDrawer();
             render(true);
             return;
@@ -764,6 +815,7 @@
         if (event.target.matches('[data-gpi-skill-search]')) STUDY_WORKSPACE.filterSkills(state.host, event.target.value);
       });
       state.host.addEventListener('change', event => {
+        if (fromOutgoingPanel(event)) return;
         const deliverables = event.target.closest('[data-gpi-plan-deliverables]');
         if (deliverables) {
           window.EasyICU.guidedPi.require('planActions').deliverableSelection(deliverables);
@@ -792,6 +844,7 @@
       });
       state.host.addEventListener('keydown', event => {
         if (event.defaultPrevented) return;
+        if (fromOutgoingPanel(event)) return;
         if (CONNECT && CONNECT.handleKeydown(event)) return;
         if (event.key === 'Escape') {
           if (state.host.querySelector('[data-gpi-material-picker]')) {
@@ -812,6 +865,7 @@
         }
       });
       state.host.addEventListener('submit', event => {
+        if (fromOutgoingPanel(event)) return;
         if (MESSAGE_ACTIONS.handleSubmit(event)) return;
         const deliverables = event.target.closest('[data-gpi-plan-deliverables]');
         if (deliverables) {
@@ -834,8 +888,62 @@
       });
     }
 
+    function saveDraft(key, text) {
+      const followUp = state.followUpDraft;
+      if (typeof text !== 'string' || !text) drafts.delete(key);
+      else drafts.set(key, { text, transient: Boolean(followUp && key === draftKey(followUp.projectId, followUp.sessionId)) });
+    }
+
+    function writeComposer(input, text) {
+      const key = input ? paintedComposers.get(input)?.key : composerKey();
+      if (!key) return false;
+      saveDraft(key, text);
+      if (input) input.value = text;
+      return key === composerKey();
+    }
+
+    function discardDraft(key) {
+      drafts.delete(key);
+      if (key === composerKey()) state.followUpDraft = null;
+      const input = state.host?.querySelector?.('[data-gpi-input]');
+      if (paintedComposers.get(input)?.key === key) input.value = '';
+    }
+
+    function captureComposer() {
+      const key = composerKey();
+      if (renderedComposer !== key && drafts.get(renderedComposer)?.transient) drafts.delete(renderedComposer);
+      if (drafts.get(key)?.transient && !state.followUpDraft) drafts.get(key).transient = false;
+      renderedComposer = key;
+      slash?.capture();
+    }
+
+    function restoreComposer() {
+      slash?.restore();
+      const sessionId = state.session?.session_id, startup = state.startupPromise;
+      const composer = state.host?.querySelector('[data-gpi-input]');
+      if (!sessionId || !composer) return;
+      if (state.draft.startsWith('\n') && composer.value === state.draft.slice(1)) composer.value = state.draft;
+      const project = projectId(), key = draftKey(project, sessionId), revision = state.sessionSelectionRevision;
+      paintedComposers.set(composer, { key, project, session: state.session });
+      const restore = () => {
+        if (project !== projectId() || revision !== state.sessionSelectionRevision
+          || sessionId !== state.session?.session_id) return;
+        const input = state.host?.querySelector('[data-gpi-input]');
+        if (paintedComposers.get(input)?.key !== key) return;
+        const skills = state.session.draft_attached_skills;
+        const question = STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, true);
+        if (!question) return;
+        saveDraft(key, question);
+        state.focusComposerUntil = Date.now() + 3000;
+        input.value = question;
+        if (skills !== state.session.draft_attached_skills) render(true);
+      };
+      if (startup) void startup.then(restore, restore);
+      else restore();
+    }
+
     return Object.freeze({ dismissHeaderOverflow, wire, openResource, openResourceButton, referenceResource, revealPendingReview,
-      captureComposer: () => slash?.capture(), restoreComposer: () => slash?.restore() });
+      captureComposer, restoreComposer });
   }
 
   window.EasyICU.guidedPi.declare('events', { create });

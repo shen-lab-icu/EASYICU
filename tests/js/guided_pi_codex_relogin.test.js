@@ -192,8 +192,7 @@ test('a newer verification withdraws a stop when the workflow code is missing or
 test('the re-login action requires both callbacks and an idle provider', () => {
   const h = harness();
   const calls = [];
-  const popup = {};
-  const openAuthorizationPopup = () => { calls.push('popup'); return popup; };
+  const openAuthorizationPopup = () => { calls.push('popup'); };
   const startCodexLogin = (flow, target) => calls.push([flow, target]);
   h.clickWith({ openAuthorizationPopup });
   h.clickWith({ startCodexLogin });
@@ -204,5 +203,8 @@ test('the re-login action requires both callbacks and an idle provider', () => {
   assert.deepEqual(calls, []);
   h.state.codexBusy = false;
   h.clickWith({ startCodexLogin, openAuthorizationPopup });
-  assert.deepEqual(calls, ['popup', ['browser', popup]]);
+  assert.deepEqual(calls, [['browser', openAuthorizationPopup]]);
+  window.open = (...args) => calls.push(args);
+  h.provider.openAuthorizationPopup('https://auth.openai.com/');
+  assert.deepEqual(calls.pop(), ['https://auth.openai.com/', '_blank', 'noopener,noreferrer']);
 });

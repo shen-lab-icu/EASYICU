@@ -97,6 +97,7 @@ function eventsHarness(question, selector = '[data-gpi-idea-freeze]', dataset = 
     sendText: (...args) => { calls.push(['sendText', ...args]); },
     continueAfterDataSourceConfirmation: () => { calls.push(['continue']); },
   });
+  events.restoreComposer();
   events.wire();
   const click = () => {
     const target = { closest: wanted => wanted === selector ? button : null, matches: () => false };

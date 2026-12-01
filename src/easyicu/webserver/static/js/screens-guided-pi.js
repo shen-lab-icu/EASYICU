@@ -1556,7 +1556,10 @@
       render(); return;
     }
     state.taskDraft = '';
+    const sessionId = state.session.session_id, project = projectId(), revision = state.sessionSelectionRevision;
     if (!referencing && await PLAN_ACTIONS.continueUserRequestedSystemProgression(text)) return;
+    if (sessionId !== state.session?.session_id || project !== projectId()
+        || revision !== state.sessionSelectionRevision) return;
     const intent = referencing ? undefined : state.pendingEntryIntent
       || (IDEA_SOURCE && IDEA_SOURCE.suggestsIdeaMining(text) ? 'idea_mining_entry' : undefined);
     const decorated = STUDY_WORKSPACE.decorateMessage(
@@ -1771,15 +1774,18 @@
       } catch (_) {}
       if (helpDemo) { openDemo(); return; }
       openHostedConversation();
-      const hubIntent = STUDY_WORKSPACE.hasHubIntent(), previousSessionId = state.session && state.session.session_id;
-      if (hubIntent && projectId() && state.session && !state.creating) await createSession();
-      if (hubIntent && previousSessionId && state.session && state.session.session_id === previousSessionId) return;
-      if (hubIntent && state.session && (!previousSessionId || state.session.session_id !== previousSessionId)) state.draft = '';
+      const project = projectId(), previousSessionId = state.session?.session_id;
+      if (!STUDY_WORKSPACE.hasHubIntent() || !project || !previousSessionId || state.creating) return;
+      const creation = createSession(), revision = state.sessionSelectionRevision;
+      await creation;
+      if (projectId() !== project || state.sessionSelectionRevision !== revision
+          || !state.session || state.session.session_id === previousSessionId) return;
       try {
         const suggestion = window.sessionStorage.getItem('easyicu.skillHub.question');
-        if (suggestion && state.session && (!previousSessionId || state.session.session_id !== previousSessionId)) {
-          state.draft = suggestion;
+        if (suggestion) {
           window.sessionStorage.removeItem('easyicu.skillHub.question');
+          if (state.draft) return;
+          state.draft = suggestion;
           // Attaching the chosen workflow repaints the composer once more; keep
           // the cursor at the end of the request through those first paints.
           state.focusComposerUntil = Date.now() + 3000;

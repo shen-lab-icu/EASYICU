@@ -47,7 +47,8 @@ def test_workflow_navigation_uses_the_skills_route_and_existing_attachment_inten
 
 def test_the_request_survives_until_the_composer_consumes_it():
     study = (STATIC / "js/screens-guided-pi-study-workspace.js").read_text()
-    assert "removeItem('easyicu.skillHub.question')" not in study
+    claim = study.split("function takeHubAttachment", 1)[1].split("function takeHubQuestion", 1)[0]
+    assert study.count("removeItem('easyicu.skillHub.question')") == claim.count("removeItem('easyicu.skillHub.question')") == 1
     assert "source: 'builtin', id: String(methodIntent.id)" in study
     composer = (STATIC / "js/screens-guided-pi.js").read_text()
     navigation = (STATIC / "js/screens-guided-pi-session-navigation.js").read_text()

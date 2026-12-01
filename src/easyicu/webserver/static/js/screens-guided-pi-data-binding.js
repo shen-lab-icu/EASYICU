@@ -21,6 +21,19 @@
     const rememberSession = host.rememberSession;
     const continueAfterDataSourceConfirmation = host.continueAfterDataSourceConfirmation;
 
+    function continueConfirmedSource(options) {
+      // The demo can be selected from a plain chat. Resume only a study
+      // already configured with a question, before the continuation can
+      // carry the opening chat into the study setup.
+      if (options?.officialDemo) {
+        const receipt = host.workflow?.()?.study_setup_receipt;
+        const studyId = host.session()?.binding?.study_context_id;
+        const question = receipt?.configuration?.question;
+        if (!studyId || receipt?.study_context_id !== studyId || typeof question !== 'string' || !question.trim()) return false;
+      }
+      return continueAfterDataSourceConfirmation();
+    }
+
     // A data-source click made while a turn is still running waits for that
     // turn instead of racing its session write, then runs once it ends.
     let waiting = null;
@@ -114,7 +127,7 @@
           await loadWorkflow();
           if (!isCurrent()) return;
           render();
-          await continueAfterDataSourceConfirmation();
+          await continueConfirmedSource(options);
         }
       } catch (error) {
         if (!isCurrent()) return;
@@ -177,7 +190,7 @@
       return true;
     }
 
-    async function confirmDataSourceBinding(receipt) {
+    async function confirmDataSourceBinding(receipt, options) {
       if (
         !receipt
         || receipt.receipt_kind !== 'data_source_binding'
@@ -208,7 +221,7 @@
       if (!isCurrent()) return true;
       render();
       if (payload.resource) return true;
-      if (await continueAfterDataSourceConfirmation()) return true;
+      if (await continueConfirmedSource(options)) return true;
       requestAnimationFrame(() => {
         const composer = host.root() && host.root().querySelector('[data-gpi-input]');
         if (composer) composer.focus();
