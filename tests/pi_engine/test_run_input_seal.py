@@ -1,6 +1,5 @@
 """Approved scientific inputs stay bound across native Pi continuations."""
 
-import gzip
 import json
 import os
 import runpy
@@ -20,6 +19,7 @@ from tests.support.cohort_membership_support import (
     EXPORT,
     FREEZE,
     PROPOSAL,
+    bind_fixture,
     confirm,
     pause,
 )
@@ -76,6 +76,34 @@ def test_recorded_results_require_the_current_approval(approved_run):
 
     checkpoint.write_bytes(prior)
     assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+
+
+@pytest.mark.parametrize("write", ["checkpoint", "marker"])
+def test_pending_approval_can_resume_after_an_authority_write_fails(
+    approved_run, monkeypatch, write
+):
+    ctx = approved_run
+    followup = pause(ctx, args=ARGS | {"name": "second"})
+    store = review_checkpoint.AnchoredDirectory
+    replace_bytes = store.replace_bytes
+    failed = []
+    filename = review_checkpoint.STATE if write == "checkpoint" else Path(
+        review_checkpoint.INPUT_SEAL_MARKER
+    ).name
+
+    def write_approval(directory, name, payload, **kwargs):
+        if name == filename and not failed:
+            failed.append(name)
+            raise OSError("Synthetic authority write failure")
+        return replace_bytes(directory, name, payload, **kwargs)
+
+    monkeypatch.setattr(store, "replace_bytes", write_approval)
+    assert confirm(ctx, followup["digest"])["code"] == review_checkpoint.REFUSED
+    assert review_checkpoint.pending(ctx.private_dir)["digest"] == followup["digest"]
+    assert confirm(ctx, followup["digest"]) == {"code": None}
+    assert failed == [filename]
+    assert review_checkpoint.pending(ctx.private_dir) is None
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
 
 
 @pytest.mark.parametrize(
@@ -281,14 +309,15 @@ def test_replay_accepts_identical_explicit_source_bytes(context, tmp_path, sourc
 
 def test_replay_checks_the_selected_default_staged_source(context, tmp_path):
     stage = tmp_path / "data" / "synthetic"
-    stage.mkdir(parents=True)
-    (stage / "patient.csv.gz").write_bytes(
-        gzip.compress(b"patientunitstayid,age\n100,60\n")
-    )
-    ctx = replace(
+    stage.parent.mkdir()
+    Path(context.source["path"]).rename(stage)
+    registry = Path(os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"])
+    (entry,) = json.loads(registry.read_bytes())
+    registry.write_text(json.dumps([entry | {"path": str(stage)}]))
+    ctx = bind_fixture(replace(
         context,
-        source={"database": "eicu", "format": "csv.gz", "path": str(stage)},
-    )
+        source=context.source | {"format": "csv.gz", "path": str(stage)},
+    ))
     replay = approved_replay(ctx, "synthetic")
     target = tmp_path / "replay" / "work"
     target.mkdir(parents=True)
@@ -296,9 +325,7 @@ def test_replay_checks_the_selected_default_staged_source(context, tmp_path):
     replay(target)
     assert (target / "results/specs/review.json").is_file()
 
-    (selected / "patient.csv.gz").write_bytes(
-        gzip.compress(b"patientunitstayid,age\n100,61\n")
-    )
+    (selected / "patient.parquet").write_bytes(b"Different synthetic source")
     untouched = target.with_name("next-work")
     untouched.mkdir()
     with pytest.raises(SystemExit, match=f"^{MISMATCH}$"):

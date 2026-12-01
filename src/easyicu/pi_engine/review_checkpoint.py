@@ -29,6 +29,7 @@ REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
 INPUT_MISMATCH = "pi_run_input_mismatch"
 CANCELLED = {"status": "error", "error_code": "review_cancelled"}
 STATE = "clinical_review.json"
+PREPARED_APPROVAL = "clinical_review_prepared.json"
 INPUT_SEAL_MARKER = "receipts/.run_input_approved"
 PROVIDER_CONTEXT = "review_provider_context.json"
 active = ContextVar("clinical_review", default=None)
@@ -499,10 +500,20 @@ def _record_membership(state, item):
     )
 
 
+def _publish_approval(ctx, directory, prepared):
+    from .tools_results import _write_artifact
+
+    state, result, _ = prepared
+    _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, state["input_seal"]["digest"].encode())
+    directory.replace_bytes(STATE, json.dumps(state, allow_nan=False).encode())
+    directory.unlink(PREPARED_APPROVAL)
+    return result
+
+
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
-    from .tools_results import _workspace_lock, _write_artifact
+    from .tools_results import _workspace_lock
 
     if ctx.review_mode == "off" or (
         tool == "pe_spec_freeze" and not plan_authority_available(ctx)
@@ -520,6 +531,20 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
         ):
             state = load(ctx.private_dir)
             item = state["pending"]
+            if not directory.is_absent(PREPARED_APPROVAL):
+                from .receipts import _checkpoint_json
+
+                prepared = _checkpoint_json(ctx.private_dir, PREPARED_APPROVAL)
+                candidate, _, confirmation = prepared
+                if decision != confirmation or (
+                    state != candidate and canonical_sha256(item) != confirmation["digest"]
+                ):
+                    raise ValueError
+                try:
+                    assert_run_input(ctx, candidate)
+                except RunInputIntegrityError:
+                    assert_run_input(ctx, state, fresh_review=True)
+                return _publish_approval(ctx, directory, prepared)
             action = None
             if decision is not None:
                 action = decision["action"]
@@ -609,8 +634,10 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     )
                     _record_membership(state, item)
                     state[item["kind"]] = item
-                    digest = _seal_run_input(ctx, state, item, analysis)
-                    _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, digest.encode())
+                    _seal_run_input(ctx, state, item, analysis)
+                    prepared = [dict(state, pending=None), result, decision]
+                    directory.replace_bytes(PREPARED_APPROVAL, json.dumps(prepared, allow_nan=False).encode())
+                    return _publish_approval(ctx, directory, prepared)
                 state["pending"] = None
             if item or state["pending"]:
                 directory.replace_bytes(
