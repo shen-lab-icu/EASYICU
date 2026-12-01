@@ -55,27 +55,27 @@
     function localNotes(id) { try { return window.localStorage.getItem(notesKey(id)) || ''; } catch (_) { return ''; } }
     function rememberLocalNotes(id, text) { try { window.localStorage.setItem(notesKey(id), text); } catch (_) {} }
     function notesApi() { return host.api ? host.api() : (window.EU_API || {}); }
-    function ensureNotesLoaded() {
+    function ensureNotesLoaded(retry = false) {
       const id = projectId();
-      if (!id || notes.projectId === id) return;
+      if (!id || (!retry && notes.projectId === id)) return;
       if (notes.timer) { clearTimeout(notes.timer); notes.timer = null; }
-      notes = { projectId: id, text: localNotes(id), available: null, loading: true, saving: false, savedAt: '', error: '', timer: null };
+      const draft = retry && notes.projectId === id && notes.draft;
+      const requestNotes = notes = { projectId: id, text: draft ? notes.text : localNotes(id), available: null, loading: true, saving: false, savedAt: '', error: '', timer: null, draft };
       const client = notesApi();
       if (typeof client.loadGuidedProjectNotes !== 'function') { notes.available = false; notes.loading = false; return; }
       void client.loadGuidedProjectNotes(id).then(payload => {
-        if (notes.projectId !== id) return;
+        if (notes !== requestNotes) return;
         notes.loading = false;
         notes.available = Boolean(payload && payload.available);
         notes.savedAt = String(payload && payload.updated_at || '');
-        if (notes.available) {
+        if (notes.available && !notes.draft) {
           if (payload.present) notes.text = String(payload.text || '');
           else if (notes.text.trim()) scheduleNotesSave();
         }
         paintNotes();
-      }).catch(error => {
-        if (notes.projectId !== id) return;
-        notes.loading = false; notes.available = false;
-        notes.error = String((error && error.message) || tr('Could not read the project notes.', '读取项目笔记失败。')).slice(0, 200);
+      }).catch(() => {
+        if (notes !== requestNotes) return;
+        notes.loading = false; notes.available = false; notes.readFailed = true;
         paintNotes();
       });
     }
@@ -88,7 +88,7 @@
       const client = notesApi();
       if (!id || notes.available !== true || typeof client.saveGuidedProjectNotes !== 'function') return;
       const text = notes.text;
-      notes.saving = true; notes.error = ''; paintNotes();
+      notes.saving = true; notes.error = ''; notes.draft = false; paintNotes();
       try {
         const payload = await client.saveGuidedProjectNotes(id, text);
         if (notes.projectId !== id) return;
@@ -104,10 +104,11 @@
     }
     function notesStatusText() {
       if (notes.loading) return tr('Reading the project folder…', '正在读取项目文件夹……');
+      if (notes.readFailed) return tr('Could not read project notes. Edits stay in this browser.', '读取项目笔记失败。编辑仅保存在此浏览器。');
       if (notes.error) return notes.error;
       if (notes.available === false) return tr('This project has no local folder; notes stay in this browser.', '此项目没有本地文件夹，笔记仅保存在此浏览器。');
       if (notes.saving) return tr('Saving to the project folder…', '正在保存到项目文件夹……');
-      if (notes.timer) return tr('Unsaved changes', '有未保存的改动');
+      if (notes.timer || notes.draft) return tr('Unsaved changes', '有未保存的改动');
       const contracts = window.EU_GUIDED_CONTRACTS || {};
       const when = notes.savedAt && typeof contracts.fmtRunTime === 'function' ? contracts.fmtRunTime(notes.savedAt) : '';
       return when
@@ -119,16 +120,26 @@
       const status = body && body.querySelector('[data-gpi-notes-status]');
       if (status) status.textContent = notesStatusText();
       const area = body && body.querySelector('[data-gpi-project-notes]');
-      if (area && document.activeElement !== area && area.value !== notes.text) area.value = notes.text;
+      if (area && (area.readOnly || document.activeElement !== area) && area.value !== notes.text) area.value = notes.text;
+      if (area) area.readOnly = notes.loading;
+      const retry = body && body.querySelector('[data-gpi-notes-retry]');
+      if (retry) retry.hidden = !notes.readFailed;
     }
     function notesPanel() {
       ensureNotesLoaded();
-      return `<div class="gpi-project-notes"><textarea data-gpi-project-notes aria-label="${tr('Project notes', '项目笔记')}" placeholder="${tr('Add notes for this project…', '记录当前项目的备忘……')}"${notes.loading ? ' readonly' : ''}>${esc(notes.text)}</textarea><small data-gpi-notes-status>${esc(notesStatusText())}</small></div>`;
+      document.getElementById('gdAsideBody').addEventListener?.('click', retryNotes);
+      return `<div class="gpi-project-notes"><textarea data-gpi-project-notes aria-label="${tr('Project notes', '项目笔记')}" placeholder="${tr('Add notes for this project…', '记录当前项目的备忘……')}"${notes.loading ? ' readonly' : ''}>${esc(notes.text)}</textarea><small data-gpi-notes-status role="status">${esc(notesStatusText())}</small><button type="button" data-gpi-notes-retry${notes.readFailed ? '' : ' hidden'}>${tr('Retry reading notes', '重试读取笔记')}</button></div>`;
+    }
+    function retryNotes(event) {
+      if (!notes.readFailed || notes.projectId !== projectId() || !event.target.closest('[data-gpi-notes-retry]')) return;
+      ensureNotesLoaded(true);
+      paintNotes();
     }
     function handleNotesInput(target) {
       const id = projectId();
       notes.projectId = notes.projectId || id;
       notes.text = target.value;
+      if (notes.readFailed) notes.draft = true;
       if (notes.available === true) { rememberLocalNotes(id, notes.text); scheduleNotesSave(); }
       else rememberLocalNotes(id, notes.text);
       paintNotes();

@@ -669,12 +669,28 @@
     return file;
   }
   // Runs and plans that need the researcher, per persistent client id.
+  const attentionReads = new Map();
   function loadAttention(params) {
     const query = new URLSearchParams({ client_id: String(params && params.client_id || ''), after: String(params && params.after || 0), limit: String(params && params.limit || 100) });
-    return getJSON('/api/attention?' + query.toString());
+    const path = '/api/attention?' + query.toString();
+    if (!attentionReads.has(path)) {
+      const request = getJSON(path).finally(() => {
+        // Visibility and timer callbacks can fire just after a fast reply.
+        setTimeout(() => {
+          if (attentionReads.get(path) === request) attentionReads.delete(path);
+        }, 250);
+      });
+      attentionReads.set(path, request);
+    }
+    return attentionReads.get(path);
   }
-  function acknowledgeAttention(body) {
-    return postJSON('/api/attention/ack', body || {});
+  async function acknowledgeAttention(body) {
+    const prefix = '/api/attention?' + new URLSearchParams({ client_id: String(body?.client_id || '') }) + '&';
+    const payload = await postJSON('/api/attention/ack', body || {});
+    for (const path of attentionReads.keys()) {
+      if (path.startsWith(prefix)) attentionReads.delete(path);
+    }
+    return payload;
   }
   // One search over this instance's projects, conversations, runs and files.
   function searchWorkspace(params) {
