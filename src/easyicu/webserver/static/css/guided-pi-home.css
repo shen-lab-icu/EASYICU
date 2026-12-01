@@ -14,7 +14,7 @@
 .gpi-home-gallery .gpi-starter-card-foot{width:100%;flex-wrap:wrap;gap:4px}
 .gpi-home-gallery .gpi-starter-badge{font-size:10px}
 .gpi-home-gallery .gpi-starter-scope{display:none}
-.gd-rail:has(.gpi-home-nav) .gd-rail-heading .gd-rail-create{width:23px}
+.gd-rail:has(.gpi-home-nav) .gd-rail-heading [data-project-new]{display:none}
 .gpi-home-nav [data-open="extraction"],.gpi-home-nav [data-open="settings"]{display:none}
 .gpi-home-task-search{
   display:flex;align-items:center;gap:8px;min-height:34px;margin:9px 12px;padding:0 9px;
@@ -32,10 +32,12 @@
 .gpi-home-tabs .btn{white-space:normal}
 .gpi-home-tabs [aria-pressed="true"]{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent-ink)}
 .gpi-home-data .gpi-first-run-content{gap:7px}
+.gpi-home-data [data-gpi-home-data][hidden]{display:none}
 .gpi-home-data .gpi-model-field{grid-template-columns:minmax(0,1fr);gap:4px;font-size:12px}
 .gpi-home-data .gpi-model-field input{width:100%;padding:6px 8px;border:1px solid var(--hair-2);border-radius:5px}
 .gpi-home-data :is(input,button,summary){max-width:100%;min-width:0}
 .gpi-home-data :is(button,summary){white-space:normal;text-align:start}
+.gpi-home-data :is(button,summary).btn{height:auto;min-height:30px;padding:6px 8px;line-height:1.35}
 .gpi-home-data details button{margin-top:5px}
 .gpi-home-data details:not([data-official-demo-widget] details)>summary{cursor:pointer;color:var(--ink-3)}
 .gpi-home-data .gpi-project-materials{padding:0;border:0}

@@ -127,6 +127,7 @@ def exercise(browser, base, language, out, token=""):
         for width, height in ((1440, 900), (1280, 800)):
             page.set_viewport_size({"width": width, "height": height})
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
+            assert not data.is_visible() or data.locator("[data-gpi-home-data]:visible").count() == 1
             assert page.evaluate('''() => [...document.querySelectorAll(
               ".gpi-entry-home, .gpi-compose-card, .gpi-home-data, .gpi-starter-card, [data-first-run-step]"
             )].filter(el => el.offsetWidth).every(el => el.scrollWidth <= el.clientWidth + 1)''')
@@ -222,7 +223,6 @@ def exercise(browser, base, language, out, token=""):
     assert saved.value.status == 200
     assert saved.value.request.post_data_json == {"first_run_completed": True}
     demo_cache = saved.value.json()["data_dir"]
-    expect(first).to_be_visible()
     expect(empty).to_be_visible()
     shots("b-connected")
     tab = data.locator('[data-gpi-home-tab="folder"]')
@@ -295,6 +295,7 @@ def exercise(browser, base, language, out, token=""):
     edited = project + " edited"
     field("project_dir").fill(edited)
     page.locator('[data-storage-form="project_dir"] button[type=submit]').click()
+    expect(field("project_dir")).to_have_count(0)
     expect(page.locator("[data-settings-notice]")).to_be_visible()
     with page.expect_response(lambda response: response.url.endswith("/api/settings") and response.request.method == "POST") as saved:
         field("inference_location").select_option("local")
