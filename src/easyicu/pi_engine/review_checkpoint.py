@@ -624,7 +624,8 @@ def _record_membership(state, item):
     )
 
 
-def _publish_approval(ctx, directory, prepared):
+def _publish_approval(ctx, directory, prepared, *, retry_delivery=False):
+    from .readiness import READINESS_FILE, record_readiness
     from .tools_results import _workspace_lock, _write_artifact
 
     state, result, _ = prepared[:3]
@@ -637,7 +638,15 @@ def _publish_approval(ctx, directory, prepared):
     if staged:
         with _workspace_lock(ctx.workspace):
             for path, payload in staged.items():
-                _write_artifact(ctx.workspace, path, bytes.fromhex(payload))
+                content = bytes.fromhex(payload)
+                try:
+                    _write_artifact(ctx.workspace, path, content)
+                except OSError:
+                    if not retry_delivery:
+                        raise
+                    _write_artifact(ctx.workspace, path, content)
+        if READINESS_FILE not in result["files"]:
+            result = record_readiness("pe_export_package", ctx, lambda: result)
     directory.unlink(PREPARED_APPROVAL)
     return result
 
@@ -658,7 +667,8 @@ def _restore_approval_marker(ctx, state, candidate):
 
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
-    from .receipts import _checkpoint_json, dispatch_unpaused as dispatch
+    from .readiness import record_readiness
+    from .receipts import _checkpoint_json, _dispatch_recorded, dispatch_unpaused
     from .tools_results import _workspace_lock
 
     if ctx.review_mode == "off" or (
@@ -669,7 +679,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             assert_run_input(ctx, export_args=export_args)
         except RunInputIntegrityError:
             return dict(_result(INPUT_MISMATCH).model_dump(), guard="blocked")
-        return dispatch(tool, args, ctx)
+        return dispatch_unpaused(tool, args, ctx)
     try:
         ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
         with (
@@ -684,10 +694,14 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                 candidate, _, confirmation = prepared[:3]
                 staged = prepared[3] if len(prepared) == 4 else None
                 if state == candidate:
-                    if decision != confirmation:
+                    recover = decision is None and tool == "pe_export_package" and staged
+                    if not recover and decision != confirmation:
                         raise ValueError
                     assert_run_input(ctx, state, staged=staged)
-                    return _publish_approval(ctx, directory, prepared)
+                    result = _publish_approval(ctx, directory, prepared)
+                    if not recover:
+                        return result
+                    prepared = None
                 elif not item or canonical_sha256(item) != confirmation["digest"]:
                     raise ValueError
             action = None
@@ -766,11 +780,14 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             delivery = {}
             token = active.set((state, approved, delivery))
             try:
-                result = (
-                    dict(status="ok")
-                    if action == "cancel"
-                    else dispatch(tool, args, ctx)
-                )
+                if action == "cancel":
+                    result = dict(status="ok")
+                elif approved and tool == "pe_export_package":
+                    result = _dispatch_recorded(tool, args, ctx)
+                    if not delivery or result["status"] != "ok":
+                        result = record_readiness(tool, ctx, lambda: result)
+                else:
+                    result = dispatch_unpaused(tool, args, ctx)
             finally:
                 active.reset(token)
             if state["pending"] is not item:
@@ -794,7 +811,9 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     _seal_run_input(ctx, state, item, analysis)
                     prepared = [dict(state, pending=None), result, decision, delivery]
                     directory.replace_bytes(PREPARED_APPROVAL, json.dumps(prepared, allow_nan=False).encode())
-                    return _publish_approval(ctx, directory, prepared)
+                    return _publish_approval(
+                        ctx, directory, prepared, retry_delivery=before_dispatch is not None
+                    )
                 state["pending"] = None
             if item or state["pending"]:
                 directory.replace_bytes(

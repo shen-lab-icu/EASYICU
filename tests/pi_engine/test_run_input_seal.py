@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from easyicu.pi_engine import discovery_handoff, review_checkpoint
+from easyicu.pi_engine import discovery_handoff, review_checkpoint, tools_results
 from easyicu.pi_engine.contracts import Estimate
 from easyicu.pi_engine.guard import guard_output
+from easyicu.pi_engine.readiness import READINESS_FILE
 from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, record_analysis
 from easyicu.pi_engine.registry import dispatch
 from tests.support.cohort_membership_support import (
@@ -421,13 +422,17 @@ def test_frozen_run_keeps_the_handoff_evidence_that_supplied_its_plan(context):
     assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, context))
 
 
-def approve_synthetic_delivery(ctx):
+def prepare_synthetic_delivery(ctx, bibliography=""):
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
     manuscript = ctx.workspace / "manuscript"
     manuscript.mkdir()
     (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
     (manuscript / "manuscript.pdf").write_text("Synthetic manuscript.")
-    (manuscript / "references.bib").write_text("")
+    (manuscript / "references.bib").write_text(bibliography)
+
+
+def approve_synthetic_delivery(ctx):
+    prepare_synthetic_delivery(ctx)
     assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
 
 
@@ -687,6 +692,66 @@ def test_committed_export_can_resume_an_interrupted_delivery(approved_export, mo
     assert not (ctx.private_dir / checkpoint.PREPARED_APPROVAL).exists()
     assert dispatch_recorded(EXPORT, args, review_off)["status"] == "ok"
 
+
+def require_export_delivery_storage(storage):
+    write_artifact = tools_results._write_artifact
+
+    def write_delivery(workspace, path, payload):
+        if path == tools_results._EXPORT_RESULTS:
+            raise OSError("Synthetic delivery write failure")
+        return write_artifact(workspace, path, payload)
+
+    storage.setattr(tools_results, "_write_artifact", write_delivery)
+
+
+def test_hosted_export_reopens_after_delivery_recovers(approved_run, monkeypatch, tmp_path):
+    from easyicu.webserver.pi_copilot import contracts
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+
+    context = approved_run
+    prepare_synthetic_delivery(context)
+    card = pause(context, EXPORT, {})
+    decision = {"action": "confirm", "digest": card["digest"]}
+    service = PiCopilotService(
+        gateway=SimpleNamespace(declared_cwd=context.workspace, close=lambda: None),
+        store_path=tmp_path / "copilot.json",
+    )
+    project = "synthetic-project"
+    record = contracts.PiSessionRecord(session_id=context.session_id, project_id=project)
+    writer = RunReceipt(context, {}, {EXPORT})
+    writer.finish("paused")
+    provider = review_checkpoint.save_provider_context(
+        context.private_dir, [{"role": "assistant", "content": []}], "synthetic-call"
+    )
+    released = []
+    service._engine_reviews[context.run_id] = (
+        writer, contracts.ToolExecutionContext(session=record), provider, lambda: True, released.append,
+    )
+    with monkeypatch.context() as storage:
+        require_export_delivery_storage(storage)
+        response = service.engine_review(context.run_id, project, decision)
+    service.close()
+    assert response == {"error_code": review_checkpoint.REFUSED}
+    assert [result["status"] for result in released] == ["error"]
+    assert pause(context, EXPORT, {})["kind"] == "export"
+    assert (context.workspace / tools_results._EXPORT_RESULTS).is_file()
+    assert not (context.private_dir / review_checkpoint.PREPARED_APPROVAL).exists()
+
+
+def test_export_readiness_passes_after_delivery(approved_run, monkeypatch):
+    context = approved_run
+    prepare_synthetic_delivery(context, "@misc{synthetic, title={Synthetic}}")
+    card = pause(context, EXPORT, {})
+    coverage = {"analysis_status": "completed", "endpoints": {"delivered": ["response"]}}
+    monkeypatch.setattr(tools_results, "_analysis_status", lambda *_: coverage)
+    readiness = context.workspace / READINESS_FILE
+    with monkeypatch.context() as storage:
+        require_export_delivery_storage(storage)
+        assert confirm(context, card["digest"])["code"] is not None
+    assert not (context.workspace / tools_results._EXPORT_RESULTS).exists()
+    assert json.loads(readiness.read_bytes())["gates"]["export_scan"] == "pending"
+    assert confirm(context, card["digest"]) == {"code": None}
+    assert json.loads(readiness.read_bytes())["gates"]["export_scan"] == "passed"
 
 @pytest.mark.parametrize(
     "call", [None, {"tool": "pe_concepts_get", "ts": " ", "guard_status": "passed"}],
