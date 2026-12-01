@@ -1783,6 +1783,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     def engine_review(self, run_id, project_id, decision=None, *, restored=None):
         from easyicu.pi_engine.finding_review import stop_selected
 
+        from . import demo_planning_authority as demo_choice
         from . import review_recovery
 
         if stop_selected(decision):
@@ -1814,10 +1815,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 return card
             require_copilot_data_clearance(context)
             claimed = []
-            result = review.transact(
-                writer.run, decision=decision,
-                before_dispatch=lambda: review_recovery.claim(folder, claimed),
-            )
+            choice_refusal = None
+
+            def claim_dispatch():
+                nonlocal choice_refusal
+                if decision["action"] != "cancel":
+                    study = self._bound_study_context(context.session) or {}
+                    if choice_refusal := demo_choice.pi_choice_refusal(study):
+                        raise ValueError(choice_refusal)
+                review_recovery.claim(folder, claimed)
+
+            result = review.transact(writer.run, decision=decision, before_dispatch=claim_dispatch)
+            if choice_refusal:
+                return {"error_code": demo_choice.PI_CHOICE_ERROR}
             remaining = review.pending(folder)
             if not remaining and claimed:
                 cancelled = decision["action"] == "cancel"
@@ -1871,12 +1881,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         model: Mapping[str, str],
         *, review_mode="off", reopen=False,
     ) -> RunReceipt:
+        from . import demo_planning_authority as demo_choice
+
         workspace = EngineWorkspace(
             self.workspace_root,
             str(record.project_id),
             record.binding.study_context_id or "",
         )
         study = self._bound_study_context(record) or {}
+        if not reopen and (cause := demo_choice.pi_choice_refusal(study)):
+            raise PiCopilotError(
+                demo_choice.PI_CHOICE_ERROR,
+                demo_choice.PI_CHOICE_MESSAGE,
+                status_code=409,
+                details={"cause": cause},
+            )
         pin = self._pi_method_pin(record, config, study)
         bound = (
             study.get("data_source")
@@ -1901,6 +1920,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and bound.get("database")
             else {}
         )
+        if source and (ref := study.get("demo_planning_authority_ref")):
+            source[demo_choice.PI_CHOICE_BINDING] = (study["id"], ref)
         auth = record.data_source_authorization
         if source and not hosted.is_hosted() and auth.status == "confirmed":
             if auth.confirmed_at and auth.local_content:
