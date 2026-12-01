@@ -521,7 +521,6 @@ def _source_status(summary, ctx) -> ToolResult:
         )
     signature(reconcile).bind(None, **columns, **options)
     from .restricted_clearance import column_clearance
-
     if (denied := column_clearance(ctx, path.as_posix(), columns.values())) is not None:
         return denied
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)

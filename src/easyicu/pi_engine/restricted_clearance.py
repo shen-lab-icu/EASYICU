@@ -149,9 +149,8 @@ def _strings(node) -> set[str]:
         return {unicodedata.normalize("NFKC", node).strip().casefold()}
     if isinstance(node, Mapping):
         node = list(node.values())
-    return (
-        set().union(*map(_strings, node)) if isinstance(node, list | tuple) else set()
-    )
+    nested = isinstance(node, list | tuple)
+    return set().union(*map(_strings, node)) if nested else set()
 
 
 def column_clearance(ctx: ToolContext, path: str, columns) -> ToolResult | None:
