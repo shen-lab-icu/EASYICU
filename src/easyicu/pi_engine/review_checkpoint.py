@@ -451,6 +451,13 @@ def pending(folder, *, after=float("-inf")):
 def permits(folder, name, digest):
     try:
         state = load(folder)
-        return not state["pending"] and state["export"]["files"].get(name) == digest
+        if not digest or state["pending"]:
+            return False
+        if export := state["export"]:
+            return export["files"].get(name) == digest
+        from .state_upgrade import inspect
+
+        run = folder.parent.parent / folder.name
+        return inspect(run, artifact=(name, digest)) == {"error_code": None}
     except _INVALID:
         return False

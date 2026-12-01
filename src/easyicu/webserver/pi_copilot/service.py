@@ -1710,10 +1710,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             reverse=True,
         )
 
-    def engine_run_resource(self, run_id: str, project_id: str | None = None) -> tuple[Path, dict[str, Any]]:
+    def engine_run_resource(self, run_id: str, project_id: str | None = None, *, file_name=None) -> tuple[Path, dict[str, Any]]:
         if project_id is not None:
             project_id = self._assert_project_initialized(project_id)
         runs = list(run_directories(self.workspace_root, project_id, run_id))
+        if file_name is not None and len(runs) == 1:
+            code = upgrade.inspect(runs[0]).get("error_code")
+            if code and (file_name != RECEIPT_FILE or code == upgrade.INVALID):
+                raise PiCopilotError(code, "Run state unavailable.", status_code=404)
         with suppress(OSError, ValueError):
             receipt = read_receipt(runs[0]) if len(runs) == 1 else None
             if isinstance(receipt, dict) and receipt:
@@ -1727,7 +1731,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
     def engine_run_file(self, run_id: str, name: str) -> tuple[Path, bytes]:
         try:
-            run, receipt = self.engine_run_resource(run_id)
+            run, receipt = self.engine_run_resource(run_id, file_name=name)
             digests = {
                 item["sha256"] for item in receipt["deliverables"] if item["path"] == name
             }
@@ -1735,8 +1739,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             raise PiCopilotError(
                 "pi_run_not_found", "This PI engine run is unavailable.", status_code=404
             ) from None
-        if name != RECEIPT_FILE and (code := upgrade.inspect(run).get("error_code")):
-            raise PiCopilotError(code, "Run state unavailable.", status_code=404)
         path = public_file(run, name)
         if path and (name == RECEIPT_FILE or digests):
             suffix = path.suffix.lower()

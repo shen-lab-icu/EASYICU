@@ -8,7 +8,7 @@ test('an archived run offers review and submits its own fresh digest', async () 
   const reviewRequired = 'pi_state_upgrade_review_required';
   const digest = 'a'.repeat(64);
   const requests = [];
-  let consent = false, reviewed = false;
+  let consent = false, reviewed = false, newerRun = false;
   global.window = {
     EU_LANG: 'en',
     EU_HTML: { esc: value => String(value) },
@@ -16,9 +16,10 @@ test('an archived run offers review and submits its own fresh digest', async () 
     async fetch(url, options) {
       let payload;
       if (url.includes('/engine-config?')) payload = { engine: 'pi' };
-      else if (url.includes('/engine-runs?')) payload = [{
-        run_id: 'archived-run', status: 'done', upgrade_state: reviewed ? undefined : reviewRequired,
-      }];
+      else if (url.includes('/engine-runs?')) payload = [
+        ...(newerRun ? [{ run_id: 'current-run', status: 'done', started: '2026-02-01' }] : []),
+        { run_id: 'archived-run', status: 'done', upgrade_state: reviewed ? undefined : reviewRequired },
+      ];
       else if (url.includes('/receipt?')) payload = { tools_called: [], deliverables: [] };
       else {
         assert.equal(url, route);
@@ -33,6 +34,9 @@ test('an archived run offers review and submits its own fresh digest', async () 
   const engine = window.EasyICU.guidedPi.require('piEngine');
   const idleProject = { projectId: 'project' };
   engine.render(idleProject);
+  await engine.load('project');
+  assert.match(engine.render(idleProject), /data-gpi-upgrade-review="archived-run">Review archived run/);
+  newerRun = true;
   await engine.load('project');
   assert.match(engine.render(idleProject), /data-gpi-upgrade-review="archived-run">Review archived run/);
   window.EU_LANG = 'zh';

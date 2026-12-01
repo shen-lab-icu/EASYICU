@@ -290,6 +290,11 @@
   function mounted() {
     return typeof document !== 'undefined' && document.querySelector && Boolean(document.querySelector('[data-gpi-engine]'));
   }
+  function archivedReviewsHtml() {
+    const selected = currentRun();
+    return state.runs.filter(run => run !== selected && run.upgrade_state === 'pi_state_upgrade_review_required')
+      .map(run => `<button type="button" class="btn sm" data-gpi-upgrade-review="${esc(run.run_id)}">${tr('Review archived run from', '审阅归档运行时间')} ${esc(timeString(run.started) || run.run_id)}</button>`).join('');
+  }
   // Repaint in place; with engine legacy the placeholder is removed, so the
   // conversation holds no engine markup at all.
   function paint() {
@@ -298,7 +303,7 @@
     document.querySelectorAll('[data-gpi-engine]').forEach(node => {
       if (config && config.engine !== 'pi') { node.remove(); return; }
       node.hidden = !config;
-      node.innerHTML = innerHtml();
+      node.innerHTML = innerHtml() + archivedReviewsHtml();
     });
     schedule();
   }
@@ -318,7 +323,7 @@
     // Throttled, so a missing endpoint is not re-read on every conversation repaint.
     if ((!config || config.engine === 'pi') && (jobChanged || Date.now() - state.checkedAt > REFRESH_MS)) load(projectId);
     if (config && config.engine !== 'pi') return '';
-    return `<section class="gpi-engine" data-gpi-engine ${config ? '' : 'hidden'}>${innerHtml()}</section>`;
+    return `<section class="gpi-engine" data-gpi-engine ${config ? '' : 'hidden'}>${innerHtml()}${archivedReviewsHtml()}</section>`;
   }
 
   async function cancel(jobId, runId) {

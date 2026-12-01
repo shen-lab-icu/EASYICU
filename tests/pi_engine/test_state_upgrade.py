@@ -26,6 +26,7 @@ REQUIRED = "pi_state_upgrade_review_required"
 INVALID = "pi_state_upgrade_invalid"
 APPROVED = {"error_code": None}
 LIST_URL = "/api/copilot/pi/engine-runs"
+ARCHIVE_URL = REVIEW_URL.removesuffix("/review")
 
 
 def release_receipt(run_id):
@@ -248,3 +249,139 @@ def test_current_hosted_records_keep_native_dispatch_without_an_upgrade(tmp_path
     assert dispatch_recorded("pe_data_sources", {}, run)["status"] == "ok"
     assert path.read_bytes() == original
     assert not (run.private_dir / "state_upgrade.json").exists()
+
+
+@pytest.mark.parametrize("label", ["", " ", "Clinical review option"])
+def test_release_questionnaire_string_labels_keep_the_archive_visible(
+    archived_run, label
+):
+    run, client = archived_run
+    receipt = release_receipt(run.run_id)
+    confirmation = receipt["confirmations"][0]
+    confirmation.pop("payload")
+    confirmation.pop("auto_accepted")
+    confirmation.update(
+        point="custom", answers=[dict(id="choice", value="continue", label=label)]
+    )
+    write_record(run.workspace / RECEIPT_FILE, receipt)
+    assert client.get(LIST_URL, params=PROJECT).json()[0]["upgrade_state"] == REQUIRED
+
+
+@pytest.fixture
+def release_analysis_journal():
+    path = "tables/synthetic.parquet"
+    build = {"name": "synthetic", "concepts": [{"key": "age"}]}
+    model = {
+        "group_by": "group",
+        "group_levels": ["usual care", "follow-up"],
+        "variables": [{"column": "age"}],
+    }
+    arguments = {"model": model, "table_path": path}
+    table = dict(id="table_one", title="Baseline", columns=["Measure"], rows=[])
+    describe = {
+        "tool": "pe_methods_describe",
+        "arguments": arguments,
+        "effective_arguments": dict(arguments, model=dict(model, missing_group="fail")),
+        "table": build,
+        "database": "eicu_demo",
+        "builder_definition_count": 0,
+        "recorded_at": STAMP,
+        "estimates": [],
+        "tables": [table],
+    }
+    # A rebuild can replace the registry entry without changing the earlier method record.
+    return {
+        "tables": {path: build | {"outcomes": ["synthetic_outcome"]}},
+        "analyses": [
+            describe,
+            {"tool": "pe_sandbox_run_python", "files": ["figures/summary.png"]},
+        ],
+    }
+
+
+def test_release_journal_preserves_prior_builds_and_sandbox_records(
+    archived_run, release_analysis_journal
+):
+    run, client = archived_run
+    write_record(run.workspace / JOURNAL, release_analysis_journal)
+    assert client.get(REVIEW_URL, params=PROJECT).json()["error_code"] == REQUIRED
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        "table value",
+        "table path",
+        "truncated method",
+        "arguments",
+        "effective_arguments",
+        "table",
+        "builder_definition_count",
+        "estimates",
+        "tables",
+        "sandbox files",
+    ],
+)
+def test_invalid_release_journal_records_return_refusal_before_proof(
+    archived_run, release_analysis_journal, record
+):
+    run, client = archived_run
+    journal = release_analysis_journal
+    path = "tables/synthetic.parquet"
+    if record == "table value":
+        journal["tables"][path] = []
+    elif record == "table path":
+        journal["tables"]["tables/other.parquet"] = journal["tables"].pop(path)
+    elif record == "truncated method":
+        journal["analyses"][0] = {"tool": "pe_methods_describe"}
+    elif record == "sandbox files":
+        journal["analyses"][1]["files"] = ["results/summary.json"]
+    else:
+        journal["analyses"][0][record] = {}
+    write_record(run.workspace / JOURNAL, journal)
+    assert client.get(REVIEW_URL, params=PROJECT).json() == {"error_code": INVALID}
+    assert not (run.private_dir / "state_upgrade.json").exists()
+
+
+@pytest.mark.parametrize("missing", [False, True], ids=["truncated", "missing"])
+def test_unreadable_archive_receipt_returns_upgrade_refusal_from_review_and_download(
+    archived_run, missing
+):
+    run, client = archived_run
+    receipt = run.workspace / RECEIPT_FILE
+    if missing:
+        receipt.unlink()
+    else:
+        receipt.write_bytes(b"{")
+    assert client.get(REVIEW_URL, params=PROJECT).json() == {"error_code": INVALID}
+    response = client.get(f"{ARCHIVE_URL}/files/manuscript/manuscript.md")
+    assert response.status_code == 404
+    assert response.json()["detail"]["error"] == INVALID
+
+
+def test_approved_archive_delivers_only_the_registered_manuscript_bytes(archived_run):
+    run, client = archived_run
+    name = "manuscript/manuscript.md"
+    body = b"# Synthetic manuscript\n\nAggregate analysis summary.\n"
+    file = run.workspace / name
+    file.write_bytes(body)
+    receipt = release_receipt(run.run_id)
+    receipt["deliverables"] = [
+        dict(path=name, sha256=sha256(body).hexdigest(), bytes=len(body))
+    ]
+    write_record(run.workspace / RECEIPT_FILE, receipt)
+    download = f"{ARCHIVE_URL}/files/{name}"
+    card = client.get(REVIEW_URL, params=PROJECT).json()
+    assert card["error_code"] == REQUIRED
+    assert client.get(download).json()["detail"]["error"] == REQUIRED
+    decision = {"action": "confirm", "digest": card["digest"]}
+    assert client.post(REVIEW_URL, params=PROJECT, json=decision).json() == APPROVED
+    response = client.get(download)
+    assert response.status_code == 200
+    assert response.content == body
+    projected = client.get(f"{ARCHIVE_URL}/receipt", params=PROJECT).json()
+    assert projected["deliverables"] == [
+        dict(path=name, bytes=len(body), available=True, review_state="approved")
+    ]
+    file.write_bytes(body + b"Changed.\n")
+    assert client.get(download).status_code == 404

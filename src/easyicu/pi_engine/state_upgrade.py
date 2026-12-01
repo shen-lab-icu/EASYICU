@@ -93,11 +93,8 @@ def _release_journal(journal):
         if "files" in row:
             _require(_safe_files(files := row["files"]) and files)
             _require(all(path.startswith("figures/") for path in files))
-        if "figure_spec_hash" in row:
-            _require("files" in row)
-            _require(isinstance(row["figure_spec_hash"], (str, type(None))))
         if row["tool"] == "pe_sandbox_run_python":
-            _require(row.keys() <= {"tool", "files", "figure_spec_hash"})
+            _require(row.keys() <= {"tool", "files"})
             continue
         _fields(row, "recorded_at")
         _require(row["tool"].startswith("pe_methods_"))
@@ -115,7 +112,7 @@ def _release_journal(journal):
             _require(all(table["id"] == "table_one" for table in _rows(row["tables"])))
 
 
-def inspect(run, decision=None):
+def inspect(run, decision=None, *, artifact=None):
     """Inspect or confirm archive adoption. Native runs return an empty mapping."""
     run = run.absolute()
     if run.parts[-6:-5] != (".pi-engine",):
@@ -131,24 +128,31 @@ def inspect(run, decision=None):
                 return {}
             proofs = {}
             for name, record in _release_records(run):
+                if name == RECEIPT_FILE:
+                    deliverables = record["deliverables"]
+                    files = {row["path"]: row["sha256"] for row in deliverables}
                 raw = json.dumps(record, sort_keys=True, allow_nan=False).encode()
                 proofs[name] = dict(_SOURCE, adopted_sha256=sha256(raw).hexdigest())
             proof = json.dumps(proofs, sort_keys=True).encode()
             coordinate = "/".join(run.parts[-5:]).encode()
             digest = sha256(coordinate + b"\0" + proof).hexdigest()
             approved = _read(folder, _APPROVAL)
+            permit = json.dumps([digest, files], sort_keys=True).encode()
+            if approved == permit:
+                approved = digest.encode()
             _require(prior in (None, proof) and approved in (None, digest.encode()))
-            if prior is None and decision is None:
+            if prior is None and decision is None and artifact is None:
                 _require(approved is None)
                 _write_artifact(folder, _PROOF, proof)
             if prior and decision == {"action": "confirm", "digest": digest}:
                 if approved is None:
-                    _write_artifact(folder, _APPROVAL, digest.encode())
+                    _write_artifact(folder, _APPROVAL, permit)
                 return {"error_code": None}
     except (OSError, ValueError, RuntimeError, KeyError, TypeError):
         return {"error_code": INVALID}
     if prior and approved and decision in (None, {"action": "reopen"}):
-        return {"error_code": None}
+        if artifact is None or files.get(artifact[0]) == artifact[1]:
+            return {"error_code": None}
     return {"error_code": REQUIRED, "digest": digest}
 
 
