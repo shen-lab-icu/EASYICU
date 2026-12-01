@@ -307,8 +307,10 @@
       clear();
       manualResult = { status: 'current', version: payload.current_version };
     } else {
-      closeDialog();
-      clear();
+      if (!shown?.offer_token || payload?.retained_offer_token !== shown.offer_token) {
+        closeDialog();
+        clear();
+      }
       manualResult = { status: ['disabled', 'not_desktop'].includes(payload?.status) ? payload.status : 'unavailable' };
     }
     renderManualState();

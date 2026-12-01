@@ -513,3 +513,53 @@ def test_actions_require_the_active_offer(update_route, monkeypatch, install):
     update_route.get(path + "?refresh=1")
     assert update_route.post(action, json=token).status_code == 409
     assert opened == ([] if install else [PAGE + "v0.2.0"])
+
+
+def test_download_waits_for_refresh_that_withdraws_the_offer(update_route, monkeypatch):
+    path = "/api/help/update-check"
+    refresh_started, finish_refresh = Event(), Event()
+    opened = []
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release("v0.2.0")]))
+    monkeypatch.setattr(update_check.webbrowser, "open", opened.append)
+    token = {"offer_token": update_route.get(path).json()["offer_token"]}
+
+    def withdraw_offer(url):
+        refresh_started.set()
+        assert finish_refresh.wait(5)
+        return [release("v0.1.9")]
+
+    monkeypatch.setattr(update_check, "fetch_releases", withdraw_offer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        refresh = pool.submit(update_route.get, path + "?refresh=1")
+        try:
+            assert refresh_started.wait(5)
+            download = pool.submit(update_route.post, path + "/open", json=token)
+            with pytest.raises(TimeoutError):
+                download.result(timeout=0.5)
+        finally:
+            finish_refresh.set()
+        assert refresh.result(timeout=5).json()["status"] == "current"
+        response = download.result(timeout=5)
+    assert (response.status_code, response.json()["detail"], opened) == (409, "offer_changed", [])
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionResetError, UnicodeError])
+def test_refresh_failure_keeps_startup_download_only_for_transport(update_route, monkeypatch, failure):
+    path = "/api/help/update-check"
+    opened = []
+    monkeypatch.setattr(update_check.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release("v0.2.0")]))
+    offer = update_route.get(path).json()
+
+    def fail_refresh(url):
+        raise failure()
+
+    monkeypatch.setattr(update_check, "fetch_releases", fail_refresh)
+    refresh = update_route.get(path + "?refresh=1").json()
+    assert refresh["status"] == "unavailable"
+    retained = failure is not UnicodeError
+    assert refresh.get("retained_offer_token") == (offer["offer_token"] if retained else None)
+    assert update_route.get(path).json()["status"] == ("update_available" if retained else "unavailable")
+    response = update_route.post(path + "/open", json={"offer_token": offer["offer_token"]})
+    assert response.status_code == (200 if retained else 409)
+    assert opened == ([offer["release_url"]] if retained else [])

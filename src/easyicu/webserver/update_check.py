@@ -13,6 +13,7 @@ malformed reply) is ``unavailable``, which only a manual check displays.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import ipaddress
 import json
 import logging
@@ -217,7 +218,11 @@ def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | N
             except Exception as exc:  # offline, proxy, TLS, HTTP or JSON failure: quiet in the UI
                 _log.warning("update check failed: %s", type(exc).__name__)
                 _schedule_retry(current, url, fetch)
-                cached = _cached = None
+                # Only a transport failure can leave the previous offer active.
+                if cached is not None and isinstance(exc, (OSError, HTTPException)):
+                    cached = dict(compare(current, None), retained_offer_token=cached.get("offer_token"))
+                else:
+                    cached = _cached = None
             else:
                 if cached["status"] == "update_available":
                     cached["offer_token"] = secrets.token_urlsafe()
@@ -264,10 +269,15 @@ def open_release_page(
     token: str | None = None, *, opener: Callable[[str], bool] | None = webbrowser.open
 ) -> dict[str, Any]:
     """Use the active offer for Download or return its pinned updater version."""
-    key, cached = _cached or (None, {})
-    active = key == (easyicu.__version__, feed_url()) and deployment_kind() == "desktop"
-    if not active or not token or token != cached.get("offer_token"):
+    if not _lock.acquire(timeout=TIMEOUT_SECONDS):
         raise PermissionError("offer_changed")
+    try:
+        key, cached = _cached or (None, {})
+        active = key == (easyicu.__version__, feed_url()) and deployment_kind() == "desktop"
+        if not active or not token or token != cached.get("offer_token"):
+            raise PermissionError("offer_changed")
+    finally:
+        _lock.release()
     if opener is None:
         return {"version": cached["latest_version"]}
     url = cached["release_url"]
