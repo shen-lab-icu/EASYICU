@@ -174,6 +174,10 @@ def project_run_review_report(
     def count(value):
         return int(value) if type(value) is float and value.is_integer() else value
 
+    def span(d):  # shown count -> attacker interval (rounding edges)
+        lo = d - step // 2 if type(d) is int else 0
+        return lo, lo + step - 1 if lo else floor - 1 if str(d)[:1] == "<" else 1e18
+
     def counts(items, labels, key):
         if any(
             not isinstance(r.get(k, ""), str) for r in items for k in labels.split()
@@ -284,13 +288,22 @@ def project_run_review_report(
         estimates=counts(rows(rd.get("estimates")), "label measure", "events"),
         subgroups=counts(subgroups, "label measure", "events"),
     )
+    blocks, sg = {}, clinical["subgroups"]  # block = table + raw label prefix
+    for i, row in enumerate(subgroups):  # labels group rows only, never shown
+        key = tags[i], str(row.get("label")).rpartition(":")[0]
+        blocks.setdefault(key, []).append(i)
+    g = {f"g{j}": [sg[i] for i in b] for j, b in enumerate(blocks.values())}
     env = dict(status="ok", summary="Review.", data=clinical, files=[])
+    env["data"] = dict(clinical, subgroups=g)  # one guard margin per block
     guarded, status = guard.guard_output(env, ctx)
     if status == "blocked":
         corr.append("result_tables")
-        guarded, status = {"data": dict.fromkeys(clinical, [])}, "redacted"
+        guarded, status, blocks = {"data": dict.fromkeys(clinical, [])}, "redacted", {}
         guarded["data"]["cohort_status"] = "missing"
     evidence = guarded["data"]
+    if isinstance(sub := evidence["subgroups"], dict):  # complements stay in a block
+        got = zip([i for b in blocks.values() for i in b], sum(sub.values(), []))
+        evidence["subgroups"] = [row for _, row in sorted(got)]
     comp = {  # cells the guard hid as complements
         (id(r), k)
         for s in ("cohort_flow", "estimates", "subgroups")
@@ -335,6 +348,27 @@ def project_run_review_report(
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
             row[key], status = "suppressed", "redacted"
+    # 1-D intervals: no block adding up to a flow n narrows its "<" cells or exclusion.
+    box, info, es, bounds = {}, [], evidence["subgroups"], [(0, 1e18)]
+    for b in blocks.values():
+        t = sum(sg[i]["n"] if type(sg[i]["n"]) is int else float("nan") for i in b)
+        lo, hi = map(sum, zip(*(sp := [span(es[i]["n"]) for i in b])))
+        box[t] = max(box.get(t, (0,))[0], lo), min(box.get(t, (0, 1e18))[1], hi)
+        info.append((b, sp, t, lo, hi))  # box: a flow n with raw total t
+    for r, row in zip(clinical["cohort_flow"], evidence["cohort_flow"]):
+        (lo, hi), e, p = span(row["n"]), span(row["excluded"]), bounds[-1]
+        lo, hi = (lo, hi) if hi < 1e18 else (p[0] - e[1], p[1] - e[0])  # chained
+        c = box.get(r["n"], (lo, hi))
+        bounds.append((max(lo, c[0]), min(hi, c[1])))
+    for b, sp, t, lo, hi in info:
+        vis = [(sg[i]["n"], i) for i in b if type(es[i]["n"]) is int]
+        for k in [k for k, r in enumerate(clinical["cohort_flow"], 1) if r["n"] == t]:
+            (t_lo, t_hi), (p_lo, p_hi) = bounds[k], bounds[k - 1]
+            cut = [(t_lo - hi + x, t_hi - lo + a) for a, x in sp if x == floor - 1]
+            if str(evidence["cohort_flow"][k - 1]["excluded"])[:1] == "<":
+                cut.append((p_lo - t_hi, p_hi - t_lo))
+            if vis and any(c_lo > 1 or c_hi < floor - 1 for c_lo, c_hi in cut):
+                es[min(vis)[1]]["n"], status = "suppressed", "redacted"
     # Fixpoint: no protected count (raw, rounded +/- step) or chained cell is a sum;
     # protected: privacy_suppressed (all but complements if round_to < min_cell).
     hid, work = set(), 0
@@ -348,16 +382,16 @@ def project_run_review_report(
         for part in sorted(parts.values(), key=len):  # small partitions first
             vis = [(row[k], row, k, v) for v, row, k in part if type(row[k]) is int]
             work += (len(part) + 2) * len(hid)  # scan + match cost of this visit
-            limit = max([*hid, *(c[0] for c in vis)])
+            start, limit = work, max([*hid, *(c[0] for c in vis)])
             sums: dict[int, list[int]] = {0: []}
             for i, (x, *_) in enumerate(vis):
                 work += len(sums) + sum(map(len, sums.values()))  # copy cost
-                if work > 2**24:
+                if work - start > 2**24 or work > 2**26:
                     break
                 for tot, idx in list(sums.items()):
                     if tot + x <= limit and len(sums.get(tot + x, ())) <= len(idx):
                         sums[tot + x] = [*idx, i]
-            if work > 2**24:  # Bounded search: hide this and every later partition.
+            if work - start > 2**24 or work > 2**26:  # Over budget: hide this one.
                 for _, cell_row, cell_key, _ in vis:
                     cell_row[cell_key], status = "suppressed", "redacted"
                 continue

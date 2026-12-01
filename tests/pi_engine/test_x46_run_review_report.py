@@ -729,7 +729,8 @@ def test_partition_cannot_reveal_suppressed_count(
         return
     ev = res.evidence_counts
     assert ev["cohort_flow"][1] == {"n": "suppressed", "excluded": "<10"}
-    # round_to >= min_cell: rounded parts only bound the hidden n (never exact).
+    # round_to >= min_cell: these rounded parts leave the exclusion at [1, 9]
+    # (no rounding edge); edge-pinned partitions: test_rounding_edge_*.
     shown = [r["n"] for r in ev["subgroups"]]
     assert shown == [mod.guard._count(n, 10, 10) for n in parts]
     assert f"size | {eligible}" not in plain + page
@@ -1051,16 +1052,22 @@ def test_complementary_search_is_bounded(tmp_path, size, top):
     ]
     table = {"id": "t", "columns": ["label", "n", "events"], "rows": rows}
     small = {"id": "s", "columns": ["label", "n"], "rows": [["a", 120], ["b", 80]]}
+    wide = {
+        "id": "w",
+        "columns": ["label", "n"],
+        "rows": [["w", 10**5]] * (2 * size + 1),
+    }
     start = time.monotonic()
     res, plain, page = _doc_run(
-        tmp_path, [{"step": "x", "n": 4327}], tables=[table, small], **_HIDE
+        tmp_path, [{"step": "x", "n": 4327}], tables=[table, small, wide], **_HIDE
     )
     assert time.monotonic() - start < 10
     # Over the work budget only that table is hidden; the report is not refused.
     assert (res.status, res.guard_status) == ("complete", "redacted")
     sub = res.evidence_counts["subgroups"]
     assert all(isinstance(r[k], str) for r in sub[:size] for k in ("n", "events"))
-    assert [r["n"] for r in sub[size:]] == [120, 80]
+    # S732 fx5b P2: a cheap table searched after the overflowing one stays shown.
+    assert [r["n"] for r in sub[size:]] == [120, 80] + [10**5] * (2 * size + 1)
     assert "size | 43" not in plain + page
 
 
@@ -1100,3 +1107,55 @@ def test_wide_forest_with_small_exclusion_is_not_refused(tmp_path):
     )
     sub = res.evidence_counts["subgroups"]
     assert not any(isinstance(r[k], str) for r in sub for k in ("n", "events"))
+
+
+@pytest.mark.parametrize(
+    ("flow", "tables"),
+    [  # lane E fx5 X1 and X1b: Table 1 levels at the upper rounding edge
+        ((615, 606), {"age": (104, 154, 194, 154)}),
+        (
+            (31245, 28915, 25005, 24996),
+            {"sex": (12500, 12496), "age": (6254, 6244, 6254, 6244)},
+        ),
+    ],
+)
+def test_rounding_edge_table_cannot_pin_small_exclusion(tmp_path, flow, tables):
+    steps = [{"step": f"s{i}", "n": n} for i, n in enumerate(flow)]
+    for prev, row in zip(steps, steps[1:]):
+        row["excluded"] = prev["n"] - row["n"]
+    docs = [
+        {
+            "id": k,
+            "columns": ["label", "n"],
+            "rows": [[f"{k}{i}", n] for i, n in enumerate(v)],
+        }
+        for k, v in tables.items()
+    ]
+    res, plain, page = _doc_run(tmp_path, steps, tables=docs)
+    ev = res.evidence_counts
+    assert res.status == "complete" and ev["cohort_flow"][-1]["n"] == "suppressed"
+    assert ev["cohort_flow"][-1]["excluded"] == "<10"
+    # The age levels sum (upper edges) to the final n: one of them must be hidden.
+    assert any(isinstance(r["n"], str) for r in ev["subgroups"][-4:])
+    assert f"size | {flow[-1]}" not in plain + page
+
+
+def test_complement_stays_in_its_variable_and_pinned_total(tmp_path):
+    # S732 fx5b craft3: race 9/24/24/24/24 + unit 12/93 in one table, total 105.
+    race = [["race:a", 9], *([f"race:{c}", 24] for c in "bcde")]
+    rows = race + [["unit:x", 12], ["unit:y", 93]]
+    doc = {"id": "t1", "columns": ["label", "n"], "rows": rows}
+    res, _, _ = _doc_run(tmp_path / "a", [{"step": "all", "n": 105}], tables=[doc])
+    shown = [r["n"] for r in res.evidence_counts["subgroups"]]
+    assert shown[:2] == ["<10", "suppressed"] and shown[5:] == [10, 90]
+    # Binary b (9/94) gets no guard complement; block c (25/25/25/28, lower edges)
+    # lifts the total to >= 100, so b:9 would narrow to [6, 9]: hide its partner.
+    rows = [[f"c:{i}", n] for i, n in enumerate((25, 25, 25, 28))]
+    doc = {
+        "id": "t1",
+        "columns": ["label", "n"],
+        "rows": [*rows, ["b:s", 9], ["b:o", 94]],
+    }
+    res, _, _ = _doc_run(tmp_path / "b", [{"step": "all", "n": 103}], tables=[doc])
+    shown = [r["n"] for r in res.evidence_counts["subgroups"]]
+    assert shown == [30, 30, 30, 30, "<10", "suppressed"]
