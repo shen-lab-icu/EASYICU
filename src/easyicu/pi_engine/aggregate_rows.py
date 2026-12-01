@@ -33,7 +33,7 @@ def has_unlabelled_total(table: ResultTable) -> bool:
     names = [_normalize(column) for column in table.columns]
     occurrences = Counter(names)
     candidates: Counter[int] = Counter()
-    size_counts: set[tuple[int, ...]] = set()
+    evidence: set[tuple[str, tuple[int, ...]]] = set()
     for index, name in enumerate(names):
         if occurrences[name] != 1 or not _is_count(name):
             continue
@@ -43,10 +43,14 @@ def has_unlabelled_total(table: ResultTable) -> bool:
         counts = tuple(
             int(Decimal(v)) if isinstance(v, str) else int(v) for v in values
         )
-        if name in _DENOMINATORS - {"stays", "patients"}:
-            if counts in size_counts:
-                continue
-            size_counts.add(counts)
+        measure = "n" if name in _DENOMINATORS - {"stays", "patients"} else name
+        event = name.removeprefix("n_").removesuffix("_count").removesuffix("_n")
+        if event in {"event", "events"} or event.endswith(("_event", "_events")):
+            measure = event.removesuffix("s")
+        key = (measure, counts)
+        if key in evidence:
+            continue
+        evidence.add(key)
         if sum(value > 0 for value in counts) >= 3:
             total = sum(counts)
             candidates.update(i for i, value in enumerate(counts) if 2 * value == total)

@@ -63,6 +63,14 @@ def _record(ctx, columns, rows, **options):
             [["First", 30, 31], ["Second", 40, 41], ["Third", 70, 72]],
         ),
         (_COLUMNS, [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]]),
+        (
+            ["Group", "Events", "Event Count"],
+            [["First", 30, 31], ["Second", 40, 41], ["Third", 70, 72]],
+        ),
+        (
+            ["Group", "First Events", "Second Event Count"],
+            [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]],
+        ),
     ],
 )
 def test_unlabelled_total_is_refused_before_recording(ctx, columns, rows):
@@ -98,6 +106,15 @@ def test_unlabelled_total_is_refused_before_recording(ctx, columns, rows):
             ["Group", "N", "Sample Size"],
             [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]],
             id="synonymous_counts",
+        ),
+        pytest.param(
+            ["Group", "Events", "Event Count"],
+            [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]],
+            id="synonymous_event_counts",
+        ),
+        (
+            ["Group", "Adverse Events", "Adverse-Event Count"],
+            [["First", 30, 30.0], ["Second", 40, 40.0], ["Third", 70, 70.0]],
         ),
         (
             [*_COLUMNS, "Row-role"],
