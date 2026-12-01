@@ -49,6 +49,8 @@ async function fakeRuntime(root) {
   }));
   const sdk = "node_modules/@earendil-works/pi-coding-agent";
   await put(sdk + "/package.json", '{"type":"module","exports":"./index.js"}');
+  await put(sdk + "/core/extensions/loader.js",
+    "export const loadExtensions = async () => ({ extensions: [] });");
   await put(sdk + "/index.js", `
     import { readFileSync } from "node:fs";
     const api = ${JSON.stringify(api)};
@@ -135,7 +137,7 @@ test("account sidecar registers the live catalog and rejects unavailable models"
     const child = spawn(process.execPath, [join(root, "src/main.mjs")], {
       cwd: root,
       env: {
-        EASYICU_PI_SESSION_DIR: stateDir, EASYICU_PI_MODEL: current,
+        TMPDIR: root, EASYICU_PI_SESSION_DIR: stateDir, EASYICU_PI_MODEL: current,
         EASYICU_PI_CODEX_AUTH_FILE: join(root, marker),
         EASYICU_PI_CODEX_SESSION_SHA256: marker,
         EASYICU_PI_BASE_URL: `https://example.invalid/${marker}`,
@@ -150,11 +152,23 @@ test("account sidecar registers the live catalog and rejects unavailable models"
       child.stdin.write(JSON.stringify({
         protocol_version: "easyicu.pi-copilot/1", kind: "request", request_id: id, method, params,
       }) + "\n");
-      const { value } = await output.next();
-      assert.ok(value, "Sidecar returned no response");
-      const reply = JSON.parse(value);
-      assert.equal(reply.request_id, id);
-      return reply;
+      for (;;) {
+        const { value } = await output.next();
+        assert.ok(value, "Sidecar returned no response");
+        const reply = JSON.parse(value);
+        if (reply.kind === "event") continue;
+        if (reply.kind === "tool_request") {
+          assert.equal(reply.params.name, "easyicu_inspect_workflow");
+          child.stdin.write(JSON.stringify({
+            protocol_version: "easyicu.pi-copilot/1", kind: "tool_response",
+            request_id: reply.request_id, ok: true, result: { status: "ok" },
+          }) + "\n");
+          continue;
+        }
+        assert.equal(reply.kind, "response");
+        assert.equal(reply.request_id, id);
+        return reply;
+      }
     };
     const create = (session_id, account_models, model) =>
       request("session.create", { session_id, account_models, model });
@@ -219,7 +233,7 @@ test("account sidecar registers the live catalog and rejects unavailable models"
 
       const session_id = "context-fixture";
       const opened = await request("session.create", {
-        session_id, account_models: [current], model: current, pi_engine: { tools: [], skills: [] },
+        session_id, account_models: [current], model: current,
       });
       assert.equal(opened.ok, true, opened.error?.code);
       const message = "Review the project note.";

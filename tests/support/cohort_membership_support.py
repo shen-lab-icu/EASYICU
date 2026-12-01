@@ -51,6 +51,17 @@ COMPLETE_MANUSCRIPT = (
 )
 
 
+def write_synthetic_manuscript(manuscript, text=COMPLETE_MANUSCRIPT):
+    import pymupdf
+
+    manuscript.mkdir(exist_ok=True)
+    (manuscript / "manuscript.md").write_text(text)
+    with pymupdf.open() as document:
+        document.new_page()
+        document.save(manuscript / "manuscript.pdf")
+    (manuscript / "references.bib").write_text("")
+
+
 def decide(ctx, decision):
     return {"code": transact(ctx, decision=decision).get("error_code")}
 

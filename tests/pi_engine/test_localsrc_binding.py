@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 from zipfile import ZipFile
 
 import pandas as pd
+import pymupdf
 import pytest
 
 from easyicu.io.data_converter import DataConverter
@@ -88,7 +89,11 @@ def _run(svc, src, *, db="miiv", auth="confirmed", rid="r1", override=None, befo
     if before_start:
         before_start()
     if override is not None:
-        svc = SimpleNamespace(workspace_root=svc.workspace_root, _bound_study_context=lambda _: {"data_source": override})
+        svc = SimpleNamespace(
+            workspace_root=svc.workspace_root,
+            _bound_study_context=lambda _: {"data_source": override},
+            _pi_method_pin=svc._pi_method_pin,
+        )
     receipt = pc_svc.PiCopilotService._start_engine_run(
         svc, rec, rid, EngineConfig(engine="pi"), {}, review_mode="interactive" if interactive else "off",
     )
@@ -108,8 +113,12 @@ def test_j6_confirmed_local_mimic_build_analyze_export_zip(env):
     assert desc["status"] == "ok" and "<10" in json.dumps(desc)
     tables = [t for t in desc["data"]["tables"] if t["id"] == "table_one"]
     assert pc_tools.execute_tool("pe_results_record", {"question": "J6", "database": "miiv", "tables": tables}, tctx)["status"] == "ok"
-    for name, body in (("manuscript.md", COMPLETE_MANUSCRIPT), ("manuscript.pdf", "%PDF-1.4\n%%EOF\n"), ("references.bib", "")):
-        (receipt.run.workspace / "manuscript" / name).write_text(body)
+    manuscript = receipt.run.workspace / "manuscript"
+    (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+    (manuscript / "references.bib").write_text("")
+    with pymupdf.open() as document:
+        document.new_page()
+        document.save(manuscript / "manuscript.pdf")
     assert pc_tools.execute_tool("pe_export_package", {}, tctx)["error_code"] == review_checkpoint.REQUIRED
     exp = _approve(receipt.run)
     assert exp["status"] == "ok" and "results/reproducible_project.zip" in exp["files"]

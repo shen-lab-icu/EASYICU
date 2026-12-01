@@ -138,9 +138,6 @@ def test_private_png_chunk_is_refused():
     assert scan_export_bytes(out.getvalue(), 10, "figures/a.png")
 
 
-@pytest.mark.xfail(
-    strict=True, reason="P2 follow-up for PDF embedded files and actions"
-)
 def test_embedded_pdf_file_is_refused():
     with pytest.importorskip("pymupdf").open() as doc:
         doc.new_page().insert_text((72, 72), "Manuscript")
@@ -150,13 +147,14 @@ def test_embedded_pdf_file_is_refused():
 
 def test_numeric_lineage_labels_are_refused(tmp_path):
     (tmp_path / "guard.jsonl").write_text('{"tool":"pe_data_extract","status":"ok"}\n')
-    output = tmp_path / "lineage.jsonl"
-    assert db._write_lineage(tmp_path, tmp_path / "none.py", output)
-    assert scan_export_bytes(output.read_bytes(), 10, output.name) is None
-    record = json.loads(output.read_bytes())
+    lineage_name = "lineage.jsonl"
+    raw_lineage = db._lineage_bytes(tmp_path, tmp_path / "none.py")
+    assert raw_lineage
+    assert scan_export_bytes(raw_lineage, 10, lineage_name) is None
+    record = json.loads(raw_lineage)
     record["concept"] = [f"{80 + i}.{i}" for i in range(40)]
     with pytest.raises(ValueError):
-        scan_export_bytes(json.dumps(record).encode(), 10, output.name)
+        scan_export_bytes(json.dumps(record).encode(), 10, lineage_name)
 
 
 def _orientation(layout, columns, rows):

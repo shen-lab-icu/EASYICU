@@ -16,6 +16,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.receipts import dispatch_recorded, read_builder_definitions
 from easyicu.research_agent.trajectory import contract, panel
 from easyicu.table import ICUTable
+from tests.support.pi_plan_locks import with_plan_authority
 
 _TABLE, _W0_24, _W0_48 = (
     "tables/panel.parquet",
@@ -54,9 +55,9 @@ def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(tools_data, "_terminal_clip", lambda *_, **__: (None, None))
     monkeypatch.setattr(tools_data.api, "load_concepts", load)
     src = {"database": "miiv", "path": str(tmp_path), "format": "parquet"}
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         "s", "r", tmp_path, src, EngineConfig(engine="pi"), tmp_path / "g.log"
-    )
+    ))
 
 
 def _col(key, a=None, b=None, agg="mean"):
@@ -279,7 +280,7 @@ def test_x168_legacy_build_matches_method_path_and_time(ctx, journal_defs):
 
 
 def test_x168_checks_the_native_population_receipt(synthetic, monkeypatch):
-    ctx = synthetic
+    ctx = with_plan_authority(synthetic)
     load = tools_data._load_column
 
     def load_balanced(column, *args, **kwargs):

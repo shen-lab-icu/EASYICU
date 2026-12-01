@@ -16,7 +16,7 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
 // Owner sections run against a ready model connection unless a test says otherwise.
 const CONNECTED = { ask: () => true };
 function context(values = {}) {
-  const ctx = vm.createContext({ window: { t: en => en, icon: () => '' }, CONNECT: CONNECTED, ...values });
+  const ctx = vm.createContext({ window: { t: en => en, icon: () => '' }, CONNECT: CONNECTED, FIRST_RUN: null, connectionVerification: () => true, ...values });
   vm.runInContext(read('html-escape.js'), ctx);
   ctx.esc = ctx.window.EU_HTML.esc;
   return ctx;

@@ -2696,7 +2696,7 @@ def _run_build_table_in_scope(params, ctx, stack, *, freeze):
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
-            if local:
+            if local and (hospital or review_state):
                 try:
                     local_source_binding(ctx)
                 except _LOCAL_ERRORS:

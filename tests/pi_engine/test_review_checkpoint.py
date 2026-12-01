@@ -11,7 +11,7 @@ from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.reproducible_project import ARCHIVE
 from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, pending, transact
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
-from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, EXPORT, confirm, decide
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, EXPORT, confirm, decide, write_synthetic_manuscript
 from tests.support.pi_review_fixtures import ARGS, BUILD, pause
 
 def flow_totals(card):
@@ -189,10 +189,7 @@ def test_export_pauses_before_files_are_published(context):
     )
     assert result["status"] == "ok"
     manuscript = context.workspace / "manuscript"
-    manuscript.mkdir(exist_ok=True)
-    (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
-    (manuscript / "manuscript.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
-    (manuscript / "references.bib").write_text("")
+    write_synthetic_manuscript(manuscript)
     archive = context.workspace / ARCHIVE
     archive.write_bytes(b"prior synthetic archive")
     checkpoint = pause(context, EXPORT, {})
@@ -220,10 +217,7 @@ def test_export_binds_analysis_calls(context):
 
     assert confirm(context, pause(context)["digest"]) == {"code": None}
     dispatch_recorded("pe_results_record", {"question": "Synthetic", "database": "eicu"}, context)
-    manuscript = context.workspace / "manuscript"
-    manuscript.mkdir()
-    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic.")
+    write_synthetic_manuscript(context.workspace / "manuscript")
     checkpoint = pause(context, EXPORT, {})
     journal = context.workspace / _ANALYSIS_FILE
     journal.write_text(journal.read_text() + "\n")
@@ -407,9 +401,7 @@ def test_hosted_download_requires_current_export(
     record = dispatch_recorded("pe_results_record", {"question": "Synthetic", "database": "eicu"}, context)
     assert record["status"] == "ok"
     receipt.record_tool("pe_results_record", record)
-    manuscript = work / "manuscript"
-    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic.")
+    write_synthetic_manuscript(work / "manuscript")
     monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
     name = "results/result_tables.json"
     with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:

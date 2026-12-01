@@ -35,6 +35,7 @@ function harness(language = 'zh') {
     },
   };
   const context = vm.createContext({
+    FIRST_RUN: null, connectionVerification: () => true,
     state, URL, console, window: { EU_LANG: language, requestAnimationFrame: fn => fn() },
     requestAnimationFrame: fn => fn(),
     tr: (en, zh) => language === 'zh' ? zh : en,

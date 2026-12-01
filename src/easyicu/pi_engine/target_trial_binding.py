@@ -74,7 +74,8 @@ def recorded_inputs(protocol, ctx):
     params = BuildTableParams.model_validate(journal["tables"][path])
     database = normalize_database_name(record["database"]).removesuffix("_demo")
     zero = protocol.target_trial.time_zero.hours_after_icu_admission
-    actual = [*params.concepts, *params.outcome_columns()]
+    actual = [column.model_dump() for column in (*params.concepts, *params.outcome_columns())]
+    planned = [column.model_dump(exclude={"adjustment"}) for column in protocol.table().concepts]
     if (
         record != build["population_context"]
         or database != protocol.discovery_db
@@ -84,7 +85,7 @@ def recorded_inputs(protocol, ctx):
         or record["population"]["index_stay"] != params.population.index_stay
         or record["dialysis"]["status"] not in {"applied", "disabled"}
         or not record["cohort_size"]["rounded_n"]
-        or any(col not in actual for col in protocol.table().concepts)
+        or any(column not in actual for column in planned)
     ):
         raise ValueError("Trial inputs do not match the build.")
     defs = {row["key"]: row for row in build["definitions"]}
@@ -112,7 +113,8 @@ def recorded_inputs(protocol, ctx):
     for i, (rule, criterion) in enumerate(
         zip(applied, params.population.criteria, strict=True), 1
     ):
-        key, window = rule["key"], rule["window"]
+        key = rule["key"]
+        window = {field: rule["window"][field] for field in ("start_hours", "end_hours")}
         if key != criterion.key or rule["criterion_id"] != f"criterion_{i}":
             raise ValueError("Misordered applied criteria.")
         criteria.append(

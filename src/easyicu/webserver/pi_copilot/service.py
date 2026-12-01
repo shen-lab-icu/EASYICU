@@ -1889,14 +1889,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             record.binding.study_context_id or "",
         )
         study = self._bound_study_context(record) or {}
-        if not reopen and (cause := demo_choice.pi_choice_refusal(study)):
-            raise PiCopilotError(
-                demo_choice.PI_CHOICE_ERROR,
-                demo_choice.PI_CHOICE_MESSAGE,
-                status_code=409,
-                details={"cause": cause},
-            )
-        pin = self._pi_method_pin(record, config, study)
         bound = (
             study.get("data_source")
             if record.data_source_authorization.status
@@ -1909,6 +1901,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "This data source is unavailable in Copilot.",
                 status_code=403,
             )
+        if not reopen and (cause := demo_choice.pi_choice_refusal(study)):
+            raise PiCopilotError(
+                demo_choice.PI_CHOICE_ERROR,
+                demo_choice.PI_CHOICE_MESSAGE,
+                status_code=409,
+                details={"cause": cause},
+            )
+        pin = self._pi_method_pin(record, config, study)
         source = (
             {
                 "path": bound["path"],

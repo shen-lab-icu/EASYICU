@@ -25,12 +25,12 @@ def _build_without_evidence(ctx, monkeypatch):
 def test_recorded_timing_warns_on_empty_landmark_receipt(source, monkeypatch, rebuild):
     ctx, *_ = source
     _record(ctx)
-    assert _codes(ctx) == {"definition_window_unavailable"}
+    assert _codes(ctx) == {"definition_window_unavailable", "evidence_unavailable"}
     if rebuild:
         _build(ctx, _HOURS)
-        assert _codes(ctx) == set()
+        assert _codes(ctx) == {"evidence_unavailable"}
     _build_without_evidence(ctx, monkeypatch)
-    assert _codes(ctx) == {"definition_window_unavailable"}
+    assert _codes(ctx) == {"definition_window_unavailable", "evidence_unavailable"}
 
 
 def test_recorded_manuscript_warns_on_empty_rebuild(source, monkeypatch):

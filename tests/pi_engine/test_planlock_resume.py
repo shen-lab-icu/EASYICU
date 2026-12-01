@@ -16,8 +16,8 @@ from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, _ANALYSIS_FILE,
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT
 from tests.support.cohort_membership_support import (
-    ARGS, BUILD, COMPLETE_MANUSCRIPT, EXPORT, FREEZE, METHOD, PROPOSAL,
-    bind_fixture, confirm, pause,
+    ARGS, BUILD, EXPORT, FREEZE, METHOD, PROPOSAL,
+    bind_fixture, confirm, pause, write_synthetic_manuscript,
 )
 
 LOCK = "results/specs/review.json"
@@ -49,9 +49,7 @@ def test_native_freeze_fit_export(context):
     assert fit["status"] == "ok", fit.get("error_code")
     args = {"question": "Synthetic cohort", "database": "eicu"}
     assert dispatch_recorded("pe_results_record", args, ctx)["status"] == "ok"
-    (manuscript := ctx.workspace / "manuscript").mkdir()
-    for name in ["manuscript.md", "references.bib", "manuscript.pdf"]:
-        (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic manuscript.")
+    write_synthetic_manuscript(ctx.workspace / "manuscript")
     assert dispatch_recorded(EXPORT, {}, ctx)["status"] == "ok"
 
 
@@ -352,9 +350,7 @@ def test_cohort_drift_refuses_export(context, phase, drift):
     assert dispatch_recorded(
         "pe_results_record", {"question": "Synthetic cohort", "database": "eicu"}, context
     )["status"] == "ok"
-    (manuscript := context.workspace / "manuscript").mkdir()
-    for name in ("manuscript.md", "references.bib", "manuscript.pdf"):
-        (manuscript / name).write_text(COMPLETE_MANUSCRIPT if name.endswith(".md") else "Synthetic manuscript.")
+    write_synthetic_manuscript(context.workspace / "manuscript")
     export_receipt = context.workspace / _EXPORT_RECEIPT
     if phase == "offer":
         assert confirm(context, pause(context, EXPORT, {})["digest"]) == {"code": None}

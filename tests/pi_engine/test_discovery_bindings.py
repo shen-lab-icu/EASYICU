@@ -12,7 +12,7 @@ from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.contracts import ToolResult
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from test_discovery_handoff import FREEZE, ctx as ctx, generate, register, spec
-from test_m1c_results import COMPLETE_MANUSCRIPT
+from tests.support.cohort_membership_support import write_synthetic_manuscript
 
 BUILD = "pe_data_build_table"
 EXPORT = "pe_export_package"
@@ -109,11 +109,7 @@ def manuscript(ctx, figures, estimates):
         figures=figures,
         estimates=estimates,
     )
-    folder = ctx.workspace / "manuscript"
-    folder.mkdir(exist_ok=True)
-    (folder / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
-    (folder / "manuscript.pdf").write_bytes(b"%PDF synthetic")
-    (folder / "references.bib").write_text("% Synthetic bibliography")
+    write_synthetic_manuscript(ctx.workspace / "manuscript")
 
 
 def matrix(ctx):

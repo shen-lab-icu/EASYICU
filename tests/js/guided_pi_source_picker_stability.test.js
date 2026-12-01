@@ -19,7 +19,7 @@ function sessionRefresh(currentId) {
     projectId: () => 'project-1', closeSourceView() {}, closeChildSource() {},
     MODULES: {
       optional: () => ({ close() { panel.open = false; panel.closes += 1; } }),
-      require: () => null,
+      require: name => name === 'project' ? { syncLocation() {} } : null,
     },
     api: () => ({ loadPiCopilotSession: async id => ({ session: { session_id: id } }) }),
     sessionMatchesUiLanguage: () => true, transcriptMessages: () => [],

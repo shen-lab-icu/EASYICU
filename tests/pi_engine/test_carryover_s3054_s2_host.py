@@ -39,8 +39,28 @@ export async function createAgentSession(o){
     getActiveToolNames(){return [];},setActiveToolsByName(){},setThinkingLevel(){},navigateTree(){},sendCustomMessage(){}};
   return {session};
 }`;
-const M = new Map([["@earendil-works/pi-ai", PI_AI], ["@earendil-works/pi-coding-agent", PI_AGENT], ["typebox", TB], ["typebox/value", TBV]]);
-registerHooks({ resolve(s, c, n) { const code = M.get(s); return code ? { url: "data:text/javascript," + encodeURIComponent(code), shortCircuit: true } : n(s, c); } });
+const agent = new URL("./synthetic-agent/index.mjs", import.meta.url).href;
+const loader = new URL("./synthetic-agent/core/extensions/loader.js", import.meta.url).href;
+const loadExtensions = `export async function loadExtensions(paths) {
+  return { extensions: paths.map(resolvedPath => ({
+    resolvedPath, tools: new Map(), handlers: new Map([["tool_call", [() => undefined]]]),
+  })) };
+}`;
+const M = new Map([["@earendil-works/pi-ai", PI_AI], ["typebox", TB], ["typebox/value", TBV]]);
+registerHooks({
+  resolve(s, c, n) {
+    if (s === "@earendil-works/pi-coding-agent") return { url: agent, shortCircuit: true };
+    if (s === loader) return { url: loader, shortCircuit: true };
+    const code = M.get(s);
+    return code ? { url: "data:text/javascript," + encodeURIComponent(code), shortCircuit: true } : n(s, c);
+  },
+  load(url, context, nextLoad) {
+    if (url === agent || url === loader) {
+      return { format: "module", source: url === agent ? PI_AGENT : loadExtensions, shortCircuit: true };
+    }
+    return nextLoad(url, context);
+  },
+});
 """
 
 _SHA = "a1b2c3d4" * 8
@@ -168,7 +188,8 @@ console.log(JSON.stringify({{ idleEvicted, afterLru, capacityCode, softEvicted, 
     hook.write_text(_STUB_HOOK_JS, encoding="utf-8")
     run_dir = tmp_path / "pi_run"
     run_dir.mkdir()
-    pi = {"run_dir": str(run_dir), "tools": [], "skills": []}
+    guard = NODE_SRC.parents[3] / "pi_engine/extensions/guard_hook.ts"
+    pi = {"run_dir": str(run_dir), "tools": [], "skills": [], "extensions": [str(guard)]}
     reqs = [
         _req(
             "r1",
@@ -249,7 +270,8 @@ def test_row44_pi_host_event_projection_sanitizers(tmp_path: Path) -> None:
     )
     run_dir = tmp_path / "pi_run_ev"
     run_dir.mkdir()
-    pi = {"run_dir": str(run_dir), "tools": [], "skills": []}
+    guard = NODE_SRC.parents[3] / "pi_engine/extensions/guard_hook.ts"
+    pi = {"run_dir": str(run_dir), "tools": [], "skills": [], "extensions": [str(guard)]}
     reqs = [
         _req(
             "e1",
@@ -259,7 +281,11 @@ def test_row44_pi_host_event_projection_sanitizers(tmp_path: Path) -> None:
         _req(
             "e2",
             "session.prompt",
-            {"session_id": "pi_ev1", "message": "Record results."},
+            {
+                "session_id": "pi_ev1", "message": "Record results.",
+                "run_id": "synthetic-event", "run_workspace": str(run_dir),
+                "guard_log_path": str(run_dir / "guard.jsonl"), "guard_data_root": "",
+            },
         ),
     ]
     resps, events = _rpc(
