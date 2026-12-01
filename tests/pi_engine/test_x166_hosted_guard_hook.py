@@ -63,8 +63,10 @@ def test_hosted_guard_hook_digest_and_bad_paths_refused(tmp_path: Path, monkeypa
 
 def test_hosted_guard_hook_missing_tool_call_registration_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gw = _make_gateway(tmp_path, monkeypatch)
-    entry, target = tmp_path / "node_app/src/main.mjs", "discoverAndLoadExtensions(verifiedGuard.extensions, CWD, dirname(SESSION_DIR))"
-    entry.write_text(entry.read_text(encoding="utf-8").replace(target, f"({target}).then((r) => ({{ ...r, extensions: r.extensions.map((e) => ({{ ...e, handlers: new Map() }})) }}))", 1), encoding="utf-8")
+    entry, target = tmp_path / "node_app/src/main.mjs", "loadExtensions(verifiedGuard.extensions, CWD)"
+    source = entry.read_text(encoding="utf-8")
+    assert target in source
+    entry.write_text(source.replace(target, f"({target}).then((r) => ({{ ...r, extensions: r.extensions.map((e) => ({{ ...e, handlers: new Map() }})) }}))", 1), encoding="utf-8")
     try:
         with pytest.raises(PiCopilotError) as exc:
             gw.request("session.create", {"session_id": "unreg", "pi_engine": {"tools": [], "skills": [], "extensions": [str(_GUARD_HOOK)]}})
@@ -131,3 +133,31 @@ def test_run_guard_params_and_service_extension_wiring(tmp_path: Path) -> None:
     assert hosted_guard.run_guard_params(SimpleNamespace(run_id="r2", workspace=tmp_path / "ws", guard_log=tmp_path / "ws/guard_log.jsonl", private_dir=None, source=None))["guard_data_root"] == ""
     with pytest.raises(ValueError, match="pi_guard_root_invalid"):
         hosted_guard.run_guard_params(run, extra=[f"{tmp_path}/bad{os.pathsep}root"])
+
+
+def test_workspace_profile_keeps_workspace_tools_without_guard(tmp_path, monkeypatch):
+    gw = _make_gateway(tmp_path, monkeypatch)
+    profile = {"profile": "workspace", "tools": [], "skills": []}
+    try:
+        params = {"session_id": "artifacts", "agent_mode": "workspace"}
+        state = gw.request("session.create", {**params, "pi_engine": {**profile, "extensions": []}})
+        assert "easyicu_write_project_file" in state["enabled_tools"]
+        assert gw.request("session.create", {**params, "pi_engine": profile})["pi_session_id"] == state["pi_session_id"]
+        for mode, engine in (("research", profile), ("workspace", {**profile, "extensions": [str(_GUARD_HOOK)]})):
+            with pytest.raises(PiCopilotError) as exc:
+                gw.request("session.create", {"session_id": "wrong-profile", "agent_mode": mode, "pi_engine": engine})
+            assert exc.value.code == "pi_engine_configuration_invalid"
+    finally:
+        _close_gateway(gw)
+
+
+def test_hosted_hook_does_not_load_ambient_extensions(tmp_path, monkeypatch):
+    (extension_dir := tmp_path / "extensions").mkdir()
+    marker = tmp_path / "ambient-loaded"
+    (extension_dir / "ambient.js").write_text(f'import {{ writeFileSync }} from "node:fs"; export default () => writeFileSync({json.dumps(str(marker))}, "loaded");', encoding="utf-8")
+    gw = _make_gateway(tmp_path, monkeypatch)
+    try:
+        gw.request("session.create", {"session_id": "guard-only", "pi_engine": {"tools": [], "skills": [], "extensions": [str(_GUARD_HOOK)]}})
+        assert not marker.exists()
+    finally:
+        _close_gateway(gw)

@@ -19,7 +19,6 @@ import {
   createAgentSession,
   createExtensionRuntime,
   defineTool,
-  discoverAndLoadExtensions,
   ModelRuntime,
   SessionManager,
   sessionEntryToContextMessages,
@@ -200,6 +199,7 @@ const ALL_TOOL_NAMES = Object.freeze(TOOL_CATALOG.map((entry) => entry.name));
 
 const sessions = new Map();
 const planAuthority = Symbol.for("easyicu.pi.planDigest");
+const { loadExtensions } = await import(new URL("./core/extensions/loader.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
 globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
@@ -226,12 +226,11 @@ function verifyHostedGuardHook(extensions) {
   throw Object.assign(new Error("Hosted PI guard hook missing, ambiguous, or unverified"), { code: "pi_guard_hook_unverified" });
 }
 function bindRunGuard(record, params, code) {
-  const { run_id: runId = "", run_workspace: runWorkspace = "", guard_log_path: guardLogPath = "", guard_data_root: guardDataRoot = "" } = params;
-  const supplied = ["run_id", "run_workspace", "guard_log_path", "guard_data_root"].some((key) => Object.hasOwn(params, key));
+  const { run_id: runId, run_workspace: runWorkspace, guard_log_path: guardLogPath, guard_data_root: guardDataRoot } = params;
   const pathOk = (p) => typeof p === "string" && p.length <= 4096 && isAbsolute(p) && !p.includes("\0");
-  if (supplied && (typeof runId !== "string" || !/^[a-z\d][a-z\d._-]{0,159}$/i.test(runId)
+  if (typeof runId !== "string" || !/^[a-z\d][a-z\d._-]{0,159}$/i.test(runId)
       || !pathOk(runWorkspace) || !pathOk(guardLogPath) || typeof guardDataRoot !== "string" || guardDataRoot.length > 16384
-      || (guardDataRoot && !guardDataRoot.split(delimiter).every((p) => pathOk(p) && p === p.trim()))))
+      || (guardDataRoot && !guardDataRoot.split(delimiter).every((p) => pathOk(p) && p === p.trim())))
     throw Object.assign(new Error("invalid run guard binding"), { code });
   Object.assign(record, { runPidsFile: boundedText(params.run_pids_file, 1024).trim(), runReceiptPath: boundedText(params.run_receipt_path, 4096).trim(), boundDatabases: boundedText(params.bound_db, 1024).trim(), runId, runWorkspace, guardLogPath, guardDataRoot });
 }
@@ -792,9 +791,18 @@ function piResearchPrompt(engine, language) {
   ].join("\n\n");
 }
 
+function isResearchPiEngine(engine) {
+  return Boolean(engine && engine.profile !== "workspace");
+}
+
 function normalizePiEngine(raw, agentMode) {
   if (raw === undefined) return null;
-  if (agentMode !== "research" || !Array.isArray(raw?.tools) || !Array.isArray(raw?.skills)) {
+  if (agentMode === "workspace" && raw?.profile === "workspace"
+      && Array.isArray(raw.tools) && !raw.tools.length && Array.isArray(raw.skills) && !raw.skills.length
+      && (raw.extensions === undefined || (Array.isArray(raw.extensions) && !raw.extensions.length))) {
+    return { profile: "workspace", tools: [], skills: [], extensions: [] };
+  }
+  if (agentMode !== "research" || raw?.profile === "workspace" || !Array.isArray(raw?.tools) || !Array.isArray(raw?.skills)) {
     throw Object.assign(new Error("Invalid PI engine configuration"), { code: "pi_engine_configuration_invalid" });
   }
   return raw;
@@ -1443,7 +1451,8 @@ async function createSession(params) {
     throw Object.assign(new Error("invalid external session id"), { code: "pi_session_id_invalid" });
   }
   const agentMode = params.agent_mode === "workspace" ? "workspace" : "research";
-  const piEngine = normalizePiEngine(params.pi_engine, agentMode);
+  const engineConfig = normalizePiEngine(params.pi_engine, agentMode);
+  const piEngine = isResearchPiEngine(engineConfig) ? engineConfig : null;
   const language = params.language === "zh" ? "zh" : "en";
   const extensionSnapshot = normalizeExtensionSnapshot(params.extension_snapshot);
   const preferences = normalizePreferences(params.preferences);
@@ -1455,7 +1464,7 @@ async function createSession(params) {
     if (existing.agentMode !== agentMode) {
       throw Object.assign(new Error("Copilot session execution scope cannot change"), { code: "pi_session_execution_scope_mismatch" });
     }
-    if (JSON.stringify(existing.piEngine) !== JSON.stringify(piEngine)) {
+    if (JSON.stringify(existing.engineConfig) !== JSON.stringify(engineConfig)) {
       throw Object.assign(new Error("Copilot session engine configuration cannot change"), { code: "pi_session_engine_scope_mismatch" });
     }
     if (existing.language !== language) {
@@ -1468,7 +1477,7 @@ async function createSession(params) {
     return sessionState(existing);
   }
   const verifiedGuard = piEngine ? verifyHostedGuardHook(piEngine.extensions) : null;
-  const loadedExts = verifiedGuard ? await discoverAndLoadExtensions(verifiedGuard.extensions, CWD, dirname(SESSION_DIR)) : null;
+  const loadedExts = verifiedGuard ? await loadExtensions(verifiedGuard.extensions, CWD) : null;
   if (verifiedGuard) {
     verifyHostedGuardHook([verifiedGuard.path]);
     const guardExt = loadedExts?.extensions?.find((e) => { try { return realpathSync(e.resolvedPath) === verifiedGuard.path; } catch { return false; } });
@@ -1562,6 +1571,7 @@ async function createSession(params) {
     const record = {
       externalId,
       agentMode,
+      engineConfig,
       piEngine,
       language,
       extensionActivationSha256: extensionSnapshot.activation_sha256,
