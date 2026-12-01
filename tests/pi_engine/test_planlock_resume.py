@@ -218,8 +218,59 @@ def test_tampered_plan_never_dispatches(context, tamper):
     for name, arguments in [(METHOD, args), (BUILD, ARGS), (EXPORT, {})]:
         result = dispatch_recorded(name, arguments, ctx)
         assert (result["error_code"], result["guard"]) == ("plan_lock_mismatch", "blocked")
-    assert confirm(context, card["digest"]) == {"code": review.REFUSED}
+    result = review.transact(context, decision={"action": "confirm", "digest": card["digest"]})
+    assert (result["error_code"], result["guard"]) == ("plan_lock_mismatch", "blocked")
+    assert result["data"] == {} and result["files"] == []
     assert not (ctx.workspace / "tables/review.parquet").exists()
+
+
+@pytest.mark.parametrize(
+    "tampered, scope_changed, expected_code",
+    [
+        pytest.param(False, False, None, id="intact"),
+        pytest.param(True, False, "plan_lock_mismatch", id="tampered"),
+        pytest.param(True, True, "pi_review_refused", id="stale-scope-and-tampered"),
+    ],
+)
+def test_web_review_confirm_reports_plan_lock_mismatch(
+    context, tmp_path, monkeypatch, tampered, scope_changed, expected_code
+):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+    from easyicu.webserver.routes import pi_copilot
+
+    writer = RunReceipt(context, {}, {BUILD, FREEZE})
+    assert freeze(context)["status"] == "ok"
+    card = pause(context)
+    messages = [{"role": "user", "content": "Review synthetic cohort."}]
+    digest = review.save_provider_context(context.private_dir, messages, "call_fixture")
+    writer.finish("paused")
+    service = PiCopilotService(store_path=tmp_path / "copilot.json", gateway=SimpleNamespace(close=lambda: None))
+    session = SimpleNamespace(
+        project_id="synthetic", binding=SimpleNamespace(study_context_id=None),
+        credentialed_data_in_history=False,
+    )
+    host = SimpleNamespace(session=session, assert_authority_fresh=lambda: None)
+    released = []
+    service._engine_reviews[context.run_id] = (writer, host, digest, lambda: True, released.append)
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    if scope_changed:
+        (Path(context.source["path"]) / "extra").write_text("synthetic")
+    if tampered:
+        (context.private_dir / "plan_locks/review.json").unlink()
+    blocked = expected_code is not None
+    with TestClient(FastAPI(routes=pi_copilot.router.routes), headers={"Origin": "http://testserver"}) as client:
+        url = f"/api/copilot/pi/engine-runs/{context.run_id}/review?project_id=synthetic"
+        body = {"action": "confirm", "digest": card["digest"]}
+        assert client.post(url, json=body | {"changes": {}}).json()["error_code"] == review.REFUSED
+        assert client.post(url, json=body).json() == {"error_code": expected_code}
+        assert bool(released) is not blocked
+        assert (context.workspace / "tables/review.parquet").exists() is not blocked
+        if blocked:
+            assert writer.read_paused()["status"] == "paused" and client.get(url).json() == card
+    service.close()
 
 
 @pytest.mark.parametrize("mode", ["manifest", "size_mtime", "extra", "missing"])
