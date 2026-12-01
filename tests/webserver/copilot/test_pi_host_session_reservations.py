@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from easyicu.webserver import jobs, settings
-from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+from easyicu.webserver.pi_copilot.contracts import PiCopilotError, PiSessionRecord, ToolExecutionContext
 from easyicu.webserver.pi_copilot.gateway import PiGatewayClient
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.support.wait import wait_until
@@ -56,8 +56,12 @@ def test_pending_create_reserves_capacity_and_failure_releases_it(gateway):
         finally:
             (directory / "sdk-release").touch()
         assert pending.result(timeout=5)["message_count"] == 0
-    state = request("session.prompt", {"session_id": "first", "message": "Start",
-                    "intent": "report_host_study_extraction", "host_receipt": {}})
+    events = []
+    state = request(
+        "session.prompt", {"session_id": "first", "message": "Start"}, event_sink=events.append,
+        tool_context=ToolExecutionContext(session=PiSessionRecord(session_id="first")),
+    )
+    assert [event["status"] for event in events if event["type"] == "tool_end"] == ["ok"]
     assert state["message_count"] == 2
 
 
