@@ -559,7 +559,7 @@ def scan_deliverables_smalln(run: Path) -> str:
     smalln_scan, deliv = import_s2432("smalln_scan"), run / "work/deliverables"
     ok = not (run / "work").is_symlink() and not deliv.is_symlink() and deliv.is_dir()
     json_files = sorted(deliv.rglob("*.json")) if ok else []
-    if not json_files or any(_nonreg(p) for p in json_files):
+    if not json_files or any(p.is_symlink() or not p.is_file() for p in json_files):
         return "unavailable"
     if any(p.is_symlink() for p in deliv.rglob("*")):
         return "unavailable"

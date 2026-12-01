@@ -65,7 +65,9 @@ def _frontmatter(path: Path) -> dict:
 def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
     """S3052-001 & S3052-002: planner freezes concepts/windows and hands timing to extraction/review."""
     ctx = _ctx(tmp_path)
-    frozen = dispatch("pe_spec_freeze", _freeze_args(), ctx)
+    age_criterion = {"key": "age", "action": "include", "window": WIN24, "missing_policy": "exclude"}
+    population = {"adult": True, "icu_stays": "first", "age_min": 18, "criteria": [age_criterion]}
+    frozen = dispatch("pe_spec_freeze", _freeze_args(population=population), ctx)
     assert frozen["status"] == "ok" and frozen["data"]["sha256"]
     proto = latest_protocol(ctx)
     assert proto is not None and proto.index_time.landmark_hours == 24.0
@@ -140,8 +142,7 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
             "landmark": {"hours": 24.0},
             "criteria": {
                 "c1": {
-                    "key": "post_t0_leak" if crit_end_hours > 24.0 else "adult_age",
-                    "action": "include",
+                    **age_criterion,
                     "window": {"start_hours": 0.0, "end_hours": crit_end_hours},
                 }
             },
@@ -170,7 +171,9 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
     _write_build(72.0)
     bad_timing = dispatch("pe_validators_timing", timing, ctx)
     assert bad_timing["status"] == "ok"
-    assert {f["code"] for f in bad_timing["data"]["findings"]} == {"post_time_zero_eligibility"}
+    assert {f["code"] for f in bad_timing["data"]["findings"]} == {
+        "post_time_zero_eligibility", "cohort_predicate_window_mismatch",
+    }
 
     _write_build(24.0)
     clean_timing = dispatch("pe_validators_timing", timing, ctx)

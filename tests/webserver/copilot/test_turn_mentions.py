@@ -217,7 +217,7 @@ def test_source_registration_changes_refuse_the_old_digest(host, monkeypatch, tm
     assert error.value.code == "mention_stale"
 
 
-def test_skill_mentions_use_sk2_loading_and_freeze_the_original_user_skill(host, research_engine):
+def test_skill_mentions_use_sk2_loading_and_freeze_the_original_user_skill(research_engine, host):
     service, _, _ = host
     installed = service.extension_registry.install_skill("---\nname: synthetic-note\ndescription: Synthetic note\n---\nUse short sentences.")
     sid = session(service)
@@ -281,7 +281,7 @@ def test_busy_and_queued_turns_cannot_lose_draft_mentions(host):
         service._busy_sessions.clear()
 
 
-def test_a_file_mention_uses_project_material_bytes_and_keeps_contents_turn_local(host, research_engine):
+def test_a_file_mention_uses_project_material_bytes_and_keeps_contents_turn_local(research_engine, host):
     service, sid, study_id = host
     material = service.workspace.write_file("synthetic-project", "notes/reading.md", "Synthetic study note.")
     picker = service.search_mentions(sid, project_id="synthetic-project", kind="file", query="reading")
@@ -522,7 +522,7 @@ def test_run_binding_retains_mentions_and_a_candidate_changes_scientific_identit
     assert REAL_GET_CONTEXT(study_id)["mentioned_objects"] == [item]
 
 
-def test_a_long_project_file_uses_an_explicit_excerpt_with_its_full_digest(host, research_engine):
+def test_a_long_project_file_uses_an_explicit_excerpt_with_its_full_digest(research_engine, host):
     service, sid, _ = host
     body = "Synthetic project note. " * 200
     written = service.workspace.write_file("synthetic-project", "long-note.md", body)
