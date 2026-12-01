@@ -11,10 +11,8 @@ from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.reproducible_project import ARCHIVE
 from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, pending, transact
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
-from tests.support.cohort_membership_support import (
-    ARGS, BUILD, COMPLETE_MANUSCRIPT, EXPORT, confirm, decide, pause,
-)
-from tests.support.cohort_membership_support import context as context
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, EXPORT, confirm, decide
+from tests.support.pi_review_fixtures import ARGS, BUILD, pause
 
 def flow_totals(card):
     return [row[3] for row in card["flow"]["rows"] if type(row[3]) is int]

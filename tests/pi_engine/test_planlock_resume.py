@@ -19,7 +19,6 @@ from tests.support.cohort_membership_support import (
     ARGS, BUILD, COMPLETE_MANUSCRIPT, EXPORT, FREEZE, METHOD, PROPOSAL,
     bind_fixture, confirm, pause,
 )
-from tests.support.cohort_membership_support import context as context
 
 LOCK = "results/specs/review.json"
 BINDINGS = "receipts/discovery.jsonl"

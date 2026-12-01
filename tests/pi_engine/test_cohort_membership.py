@@ -16,7 +16,6 @@ from easyicu.pi_engine.registry import dispatch
 from tests.support.cohort_membership_support import (
     ARGS, BUILD, FREEZE, METHOD, PROPOSAL, bind_fixture, confirm, decide, pause,
 )
-from tests.support.cohort_membership_support import context as context
 
 MISMATCH = "pe_cohort_membership_mismatch"
 TABLE = PROPOSAL["method"]["arguments"]["table_path"]

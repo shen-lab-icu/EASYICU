@@ -271,6 +271,7 @@ def _record_membership(state, item):
 
 
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
+    from . import finding_review
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
@@ -295,13 +296,20 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     or decision["digest"] != canonical_sha256(item)
                 ):
                     raise ValueError
+                if finding_review.stop_selected(decision):
+                    if item["kind"] != "finding":
+                        raise ValueError
+                    decision = {"action": "cancel", "digest": decision["digest"]}
+                    action = "cancel"
                 tool, args, _ = item["call"]
                 if action != "cancel":
                     retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
                     assert_plan_lock_byte_identity(ctx, retry=retry)
                     if item["expires"] <= time() or item["context"] != _scope(ctx):
                         raise ValueError
-                if action == "edit" and len(decision) == 3:
+                if item["kind"] == "finding" and action != "cancel":
+                    args = args | finding_review.amend(item, decision)
+                elif action == "edit" and len(decision) == 3:
                     edits = decision["changes"]
                     if item["kind"] == "cohort" and edits.keys() != {"population"}:
                         raise ValueError
@@ -341,6 +349,8 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     if action == "cancel"
                     else dispatch(tool, args, ctx)
                 )
+                if state["pending"] is item and action not in {"cancel", "confirm"}:
+                    result = finding_review.offer(ctx, tool, args, result, state) or result
             finally:
                 active.reset(token)
             if state["pending"] is not item:
@@ -353,7 +363,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     state["cohort"] = None
                 if approved:
                     result = dict(_result(REFUSED).model_dump(), guard="blocked")
-            elif approved or action == "cancel":
+            elif approved or action == "cancel" or (action == "edit" and item["kind"] == "finding"):
                 if approved and result["status"] == "ok":
                     item["files"].update(
                         (path, _artifact_digest(ctx.workspace, path))
@@ -413,8 +423,11 @@ def valid_provider_context(folder, digest):
 def pending(folder, *, after=float("-inf")):
     try:
         if (item := load(folder)["pending"]) and item["expires"] > after:
+            display = item["display"]
+            if item["kind"] == "cohort" and item["call"][0] == "pe_spec_freeze":
+                display = dict(display, method_tool=item["call"][1]["method"]["tool"])
             return dict(
-                item["display"],
+                display,
                 digest=canonical_sha256(item),
                 kind=item["kind"],
                 tool=item["call"][0],

@@ -85,7 +85,7 @@ from .contracts import (
     ToolExecutionContext,
     utc_now,
 )
-from .skill_attachments import SkillAttachmentService
+from .skill_attachments import SkillAttachmentService, bind_pi_method_pin
 from .quick_answers import QuickAnswerService
 from .idea_exploration import exploration_open
 from .codex_gateway import CodexPiGatewayPool
@@ -1749,8 +1749,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
 
     def engine_review(self, run_id, project_id, decision=None, *, restored=None):
+        from easyicu.pi_engine.finding_review import stop_selected
+
         from . import review_recovery
 
+        if stop_selected(decision):
+            decision = dict(decision, action="cancel")
         refused = {"error_code": review.REFUSED}
         if restored is None and run_id not in self._engine_reviews:
             return review_recovery.resume(self, run_id, project_id, decision) or refused
@@ -1840,8 +1844,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             str(record.project_id),
             record.binding.study_context_id or "",
         )
+        study = self._bound_study_context(record) or {}
+        pin = self._pi_method_pin(record, config, study)
         bound = (
-            (self._bound_study_context(record) or {}).get("data_source")
+            study.get("data_source")
             if record.data_source_authorization.status
             in {"confirmed", "legacy_confirmed"}
             else None
@@ -1882,6 +1888,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             {s.name for s in specs if s.group in {"validators", "numeric_audit"}},
             reopen=reopen,
         )
+        try:
+            bind_pi_method_pin(run, pin, reopen=reopen)
+        except review._INVALID as exc:
+            raise PiCopilotError("skill_attachment_stale", "The saved method pin changed.", status_code=409) from exc
+        receipt.method_pin = pin
         bind_publication_skills(receipt, settings.load_settings())
         return receipt
 
@@ -3668,6 +3679,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     mentions,
                 )
             )
+            if engine_pi:
+                study = self._bound_study_context(record)
+                historical = study
+                if regenerate_target:
+                    historical = regenerate_target["study_context_snapshot"].get("configuration")
+                    if not isinstance(historical, Mapping):
+                        raise PiCopilotError("study_turn_snapshot_configuration_invalid", "The saved study configuration is unavailable.", status_code=409)
+                pin = self._pi_method_pin(record, engine_config, historical, turn_skills)
+                if regeneration_intent == "replace_plan_response_preserve_study" and pin != self._pi_method_pin(record, engine_config, study, turn_skills):
+                    raise PiCopilotError("skill_attachment_stale", "The saved method pin changed.", status_code=409)
             self._busy_sessions.add(record.session_id)
 
         start_gate = threading.Event()
@@ -3919,6 +3940,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         engine_receipt.run.workspace / RECEIPT_FILE
                     )
                     params["bound_db"] = engine_receipt.run.source.get("database", "")
+                    if engine_receipt.method_pin:
+                        from .projections import project_study_setup_receipt
+
+                        setup = project_study_setup_receipt(self._bound_study_context(record))
+                        source = setup.configuration["data_source"]
+                        if digest := source.pop("path_digest", None):
+                            source["path_hash"] = digest[:16]
+                        params["method_pin"] = dict(engine_receipt.method_pin, snapshot={
+                            "schema_version": "easyicu.pi-turn-study-snapshot/1",
+                            "study_context_id": setup.study_context_id,
+                            "source_revision": setup.revision,
+                            "configuration": setup.configuration,
+                        })
                     extra = hosted.data_roots() if hosted.is_hosted() else ()
                     params.update(_hg.run_guard_params(engine_receipt.run, extra))
 

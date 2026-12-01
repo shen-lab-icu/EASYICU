@@ -8,6 +8,7 @@ from easyicu.extensions.contracts import ExtensionRegistryError
 from easyicu.extensions.skill_attachments import TurnAttachments, attachment_payload, parse_attachments, parse_mentions
 from easyicu.research_agent.method_skills import METHOD_SKILLS
 from easyicu.extensions.method_attachments import builtin_attachment, method_constraints
+from easyicu.pi_engine.registry import all_tools
 from easyicu.webserver import capabilities, study_contexts
 
 from .contracts import PiCopilotError, PiSessionRecord
@@ -54,6 +55,34 @@ def validate_attachments(value: object, *, activation, registry, research: bool 
         return parse_attachments(resolved)
     except ExtensionRegistryError as exc:
         raise _error(exc.code) from exc
+
+
+# Only methods that the native discovery spec can represent have a Pi binding.
+_PI_METHODS = {
+    "cohort-characterization-table-one": ("describe",),
+    "adjusted-association-model": ("linear", "logistic"),
+    "adjusted-exposure-outcome-study": ("linear", "logistic"),
+    "survival-time-to-event": ("cox", "km", "landmark"),
+    "target-trial-emulation": ("tte",),
+}
+
+
+def bind_pi_method_pin(run, pin, *, reopen):
+    from easyicu.pi_engine.tools_results import _open_artifact, _write_artifact
+
+    name = "method_skill_pin.json"
+    expected = json.dumps(pin, sort_keys=True).encode() if pin else b""
+    if not reopen:
+        if pin:
+            _write_artifact(run.private_dir, name, expected)
+        return
+    try:
+        with _open_artifact(run.private_dir, name) as handle:
+            saved = handle.read(len(expected) + 1)
+    except FileNotFoundError:
+        saved = b""
+    if saved != expected:
+        raise _error("skill_attachment_stale")
 
 
 def load_attached_users(record, refs, registry) -> list[dict]:
@@ -155,6 +184,32 @@ class SkillAttachmentService(MentionService):
         )
         self._preview_turn_mentions(record, rows)
         return refs, load_attached_users(record, refs, self.extension_registry), rows, self._load_mention_context(record, rows)
+
+    def _pi_method_pin(self, record, config, study, turn=()):
+        retained = [
+            ref for ref in parse_attachments((study or {}).get("attached_skills", []))
+            if ref.source == "builtin"
+        ]
+        if any(ref.digest is None for ref in retained):
+            raise _error("skill_attachment_stale")
+        refs = validate_attachments(
+            retained, activation=record.extension_activation, registry=self.extension_registry,
+        )
+        merged = {ref.id: ref for ref in [*refs, *turn] if ref.source == "builtin"}
+        if not merged:
+            return None
+        try:
+            method_constraints(list(merged.values()))
+        except ExtensionRegistryError as exc:
+            raise _error(exc.code) from exc
+        enabled = {tool.name for tool in all_tools(config)}
+        permitted = enabled.intersection(*[
+            {f"pe_methods_{verb}" for verb in _PI_METHODS.get(ref.id, ())}
+            for ref in merged.values()
+        ])
+        if not permitted or "questionnaire" in config.disabled_tools or "pe_spec_freeze" not in enabled:
+            raise _error("skill_attachment_pi_incompatible")
+        return {"attachments": attachment_payload(list(merged.values())), "methods": sorted(permitted)}
 
     def _apply_turn_skills(self, record: PiSessionRecord, refs: list, mentions=()) -> PiSessionRecord:
         # Built-in attachments are durable study setup. User instructions load
