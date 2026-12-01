@@ -370,8 +370,14 @@ def project_run_review_report(
         for t in totals.intersection(possible_totals(raw)):
             box[t] = max(box.get(t, (0,))[0], lo), min(box.get(t, (0, 1e18))[1], hi)
             info.append((b, sp, t, lo, hi))  # box: a flow n with raw total t
-    for r, row in zip(clinical["cohort_flow"], evidence["cohort_flow"]):
+    flow = evidence["cohort_flow"]
+    for i, (r, row) in enumerate(zip(clinical["cohort_flow"], flow)):
         (lo, hi), e, p = span(row["n"]), span(row["excluded"]), bounds[-1]
+        if i and hi == e[1] == floor - 1 and p[0] > 2 * hi - 4:
+            # The two small counts jointly constrain each other through the prior total.
+            if type(flow[i - 1]["n"]) is int:
+                flow[i - 1]["n"], status = "suppressed", "redacted"
+                bounds[-1] = p = box.get(clinical["cohort_flow"][i - 1]["n"], bounds[0])
         lo, hi = (lo, hi) if hi < 1e18 else (p[0] - e[1], p[1] - e[0])  # chained
         c = box.get(r["n"], (lo, hi))
         bounds.append((max(lo, c[0]), min(hi, c[1])))

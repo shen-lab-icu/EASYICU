@@ -1187,6 +1187,9 @@ def test_x46_vector_interval_width(tmp_path, vector):
     assert report.status != "guard_blocked"
     ev = report.evidence_counts
     limits = hidden_intervals(ev, **fixture["constraints"])
+    if "status" in fixture["expected"]:
+        assert report.status == fixture["expected"]["status"]
+        assert limits.keys() == fixture["constraints"]["targets"].keys()
     width = min((hi - lo + 1 for lo, hi in limits.values()), default=None)
     shown = [
         r[k] for r in ev["subgroups"] for k in ("n", "events") if r.get(k) is not None

@@ -1,0 +1,17 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {"step": "initial", "n": 18},
+   {"step": "eligible", "n": 9, "excluded": 9}
+  ],
+  "estimates": [],
+  "subgroups": [],
+  "tables": [],
+  "round_to": 10
+ },
+ "expected": {"status": "complete", "min_width_small_cells_at_least": 5},
+ "constraints": {
+  "relations": [["cohort_flow.0.n", "cohort_flow.1.n", "cohort_flow.1.excluded"]],
+  "targets": {"cohort_flow.1.n": "small", "cohort_flow.1.excluded": "positive"}
+ }
+}
