@@ -139,26 +139,21 @@ def confirmed_conversion_session(ctx, tmp_path, monkeypatch):
         source = tmp_path / "synthetic_conversion"
         source.mkdir()
         frame.to_parquet(source / "patient.parquet", index=False)
-        DataConverter(source, database="eicu", verbose=False).write_conversion_manifest(
-            {"patient": {"table": "patient", "status": "success", "shard_dir": str(source)}},
-            register_manifest=lambda _: None,
-        )
+        converter = DataConverter(source, database="eicu", verbose=False)
+        output = {"table": "patient", "status": "success", "shard_dir": str(source)}
+        converter.write_conversion_manifest({"patient": output}, register_manifest=lambda _: None)
         study = {"id": "study", "data_source": {"database": "eICU-CRD", "path": str(source)}}
-        monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(tmp_path / "snapshots.json"))
-        monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
+        monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(source / "snapshots.json"))
+        monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "base"))
         monkeypatch.setattr(PiCopilotService, "_bound_study_context", staticmethod(lambda _: study))
         monkeypatch.setattr(web_tools, "_bound_context", lambda _: study)
-        service = PiCopilotService(
-            store_path=tmp_path / "sessions.json",
-            gateway=SimpleNamespace(declared_cwd=tmp_path / "projects"),
-        )
+        service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=SimpleNamespace())
         record = PiSessionRecord(session_id="session", project_id="project")
         service._confirm_bound_registered_source(record, study, service._session_source_reference(study))
         receipt = service._start_engine_run(record, "discovery", ctx.config, {}, review_mode="interactive")
         assert receipt.run.source.get("local_content")
-        receipt.run = replace(receipt.run, source=receipt.run.source | {
-            key: ctx.source[key] for key in ("llm", "search_client", "outcome_determinability")
-        })
+        monkeypatch.setattr(tools_ideas, "build_provider_client", lambda **_: ctx.source["llm"])
+        monkeypatch.setattr(tools_ideas, "PubMedLiteratureClient", Search)
         web = ToolExecutionContext(session=record, data_handling="on_device")
         web.pi_engine_receipt = receipt
         return web, source
@@ -166,18 +161,49 @@ def confirmed_conversion_session(ctx, tmp_path, monkeypatch):
     return start
 
 
-def synthetic_conversion_stays():
-    return pd.DataFrame(
-        {"patientunitstayid": range(200), "age": [40 + i % 30 for i in range(200)], "admissionheight": [170.0] * 200}
-    )
-
-
-def test_web_generation_uses_packaged_concepts_for_confirmed_conversion(confirmed_conversion_session):
-    web, _ = confirmed_conversion_session(synthetic_conversion_stays())
-    result = web_tools.execute_tool(GENERATE, generation_args("packaged-concepts"), web)
-    assert (result["status"], result.get("error_code"), result["guard"]) == ("ok", None, "passed")
-    (candidate,) = result["data"]["handoffs"]
+@pytest.mark.parametrize("coverage", "packaged complete complementary empty blank partial duplicate changed".split())
+def test_web_registration_requires_guarded_confirmed_joint_completeness(confirmed_conversion_session, coverage):
+    rows = 0 if coverage == "empty" else 200
+    frame = pd.DataFrame({
+        "patientunitstayid": range(rows),
+        "age": [40 + i % 30 for i in range(rows)],
+        "admissionheight": [170.0] * rows,
+        "admissionweight": [70.0] * rows,
+    })
+    if coverage == "complementary":
+        frame.loc[:2, "admissionheight"] = None
+    elif coverage == "blank":
+        frame["age"] = " "
+    elif coverage == "partial":
+        frame = frame.drop(columns="admissionheight")
+    elif coverage == "duplicate":
+        frame = pd.concat([frame, frame], ignore_index=True)
+    web, source = confirmed_conversion_session(frame)
+    receipt = web.pi_engine_receipt
+    if coverage != "packaged":
+        source_config = receipt.run.source | {"available_concepts": ["age", "height"]}
+        receipt.run = replace(receipt.run, source=source_config)
+    if coverage == "changed":
+        (source / "patient.parquet").write_bytes(b"truncated")
+    result = web_tools.execute_tool(GENERATE, generation_args("confirmed"), web)
+    assert result["status"] == "ok", result.get("error_code")
+    assert result["guard"] == "passed"
+    ((candidate, idea),) = result["data"]["handoffs"].items()
     assert result["data"]["idea_checks"][candidate]["quote_verified"]
+    assert review_checkpoint.pending(receipt.run.private_dir) is None
+    registered = web_tools.execute_tool(REGISTER, {"idea_id": idea}, web)
+    if coverage in {"packaged", "complete"}:
+        assert registered["status"] == "ok", registered.get("error_code")
+        assert registered["guard"] == "passed"
+        draft = registered["data"]["draft"]
+        assert draft["discovery_db"] == "eicu"
+        args = {"name": "handoff", "concepts": [draft["exposure"], draft["outcome"]]}
+        build = web_tools.execute_tool("pe_data_build_table", args, web)
+        assert build.get("error_code") == review_checkpoint.REQUIRED, build["data"].get("cause")
+    else:
+        assert registered.get("error_code") == "discovery_candidate_blocked"
+        assert review_checkpoint.pending(receipt.run.private_dir) is None
+    assert not (receipt.run.workspace / "tables/handoff.parquet").exists()
 
 
 @pytest.mark.parametrize("source_kind", ["ready", "csv", "small", "complement", "empty", "missing", "corrupt", "link"])
