@@ -148,7 +148,9 @@ test('source card clicks preserve exact source coordinates and gate demo continu
     const offer = registered ? { state: 'ready', recommended: { ...source, source_id: 'exact-export' } } : null;
     const ctx = { tr: en => en, esc: String, icon: () => '', namedDatabase: { key: source.database, label: source.label, offer } };
     if (registered && source === demo) ctx.namedDemo = { id: 'demo', ...source, offer, prepared: true };
-    const button = owners.dataConsent.render(session, ctx).match(new RegExp(`<button[^>]*data-gpi-data-source-action="${action}"[^>]*>`))[0];
+    const html = owners.dataConsent.render(session, ctx);
+    assert.equal(html.includes('confirm the source and save your study question'), projectSource && source !== full);
+    const button = html.match(new RegExp(`<button[^>]*data-gpi-data-source-action="${action}"[^>]*>`))[0];
     const dataset = Object.fromEntries([...button.matchAll(/\bdata-([\w-]+)="([^"]*)"/g)]
       .map(([, key, value]) => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), value]));
     const target = { dataset, closest: selector => button.includes(selector.slice(1, -1)) ? target : null };

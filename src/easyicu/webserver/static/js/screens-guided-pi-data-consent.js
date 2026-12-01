@@ -246,7 +246,9 @@
             <button class="btn primary" type="button" data-gpi-data-source-action="use_study_required_data"${demo ? ' data-gpi-official-demo' : ''}>${ctx.tr('Confirm this source', '确认使用这份数据')}</button>
             <button class="btn" type="button" data-gpi-data-source-action="begin_local_selection">${ctx.tr('Choose another source', '选择其他数据源')}</button>
           </div>
-          <small>${ctx.tr('After you confirm the source, EasyICU will propose a plan and prepare only its required data. Source selection does not approve analysis.', '确认数据源后，EasyICU 会拟定计划，只准备计划所需的数据。选择数据源不等于批准分析。')}</small>
+          <small>${demo ? ctx.tr('After you confirm the source and save your study question, EasyICU will propose a plan and prepare only its required data. Analysis requires separate approval.',
+            '确认数据源并保存研究问题后，EasyICU 会拟定计划，只准备计划所需的数据。执行分析需要另行批准。')
+            : ctx.tr('After you confirm the source, EasyICU will propose a plan and prepare only its required data. Source selection does not approve analysis.', '确认数据源后，EasyICU 会拟定计划，只准备计划所需的数据。选择数据源不等于批准分析。')}</small>
         </div>
       </section>`;
     }
