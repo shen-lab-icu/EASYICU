@@ -22,7 +22,7 @@ from easyicu.research_agent.authority.filesystem import (
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
 
 from . import cohort_membership
-from .contracts import ToolResult
+from .contracts import ENDPOINT_LABELS, Estimate, ToolResult
 from .guard import _reject_constant, _unique_pairs, guard_output
 
 REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
@@ -123,7 +123,7 @@ def _source_digest(path):
     return canonical_sha256(files)
 
 
-def _scope(ctx, *, replay=False):
+def _scope(ctx, *, replay=False, source_digest=...):
     config = ctx.config.model_dump_json()
     paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
     source = dict(ctx.source)
@@ -134,7 +134,9 @@ def _scope(ctx, *, replay=False):
         scope = [source, *map(str, paths[:2])]
     code = definitions._code_digest(definitions._package_root())
     dictionary = definitions._packaged_dictionary_fingerprint.__wrapped__()
-    return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
+    if source_digest is ...:
+        source_digest = _source_digest(ctx.source.get("path"))
+    return canonical_sha256([scope, source_digest, dictionary, code])
 
 
 def offer(ctx, kind, tool, args, binding, display, files=None, *, membership=None):
@@ -198,7 +200,21 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _recorded_entry(field, entry):
+def _recorded_estimate(value, minimum):
+    tags = (f"<{minimum}", "suppressed")
+    counts = {key: None for key in ("n", "events") if value.get(key) in tags}
+    if counts:
+        # The output guard strips measurements and their metadata from suppressed rows.
+        keys = set("id model_id label supported unsupported_reason n events".split())
+        if value.keys() - keys - set(ENDPOINT_LABELS):
+            raise ValueError
+        if value["supported"] or value["unsupported_reason"] != "small_cell":
+            raise ValueError
+        value = value | counts | {"measure": "", "method": ""}
+    return Estimate.model_validate(value, strict=True, context={"min_cell": minimum})
+
+
+def _recorded_entry(field, entry, minimum):
     from .receipts import endpoint_labels
 
     match field, entry:
@@ -209,8 +225,17 @@ def _recorded_entry(field, entry):
         case "analyses", {"tool": "pe_sandbox_run_python"}:
             return isinstance(entry["sandbox_script"], (str, type(None)))
         case "analyses", {"tool": str(), "estimates": list(), "recorded_at": str()}:
+            count = entry["builder_definition_count"]
             mappings = ("arguments", "effective_arguments")
-            return type(entry["builder_definition_count"]) is int and all(isinstance(entry[key], dict) for key in mappings)
+            return (
+                entry["recorded_at"].strip()
+                and type(count) is int
+                and count >= 0
+                and all(isinstance(entry[key], dict) for key in mappings)
+                and isinstance(entry["database"], (str, type(None)))
+                and isinstance(entry["table"], (dict, type(None)))
+                and all(_recorded_estimate(value, minimum) for value in entry["estimates"])
+            )
     return False
 
 
@@ -231,10 +256,8 @@ def _analysis_generation(ctx, prefix=None):
         return prefix
     journal = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
     fields = {"analyses", "advisory_bindings", "advisory_methods"} & journal.keys()
-    for key in fields:
-        entries = journal[key]
-        if not isinstance(entries, list) or not all(_recorded_entry(key, entry) for entry in entries):
-            raise ValueError
+    if not all(isinstance(journal[key], list) for key in fields):
+        raise ValueError
     if prefix is None:
         limits = {key: len(journal[key]) for key in fields - {"advisory_methods"}}
         if "advisory_methods" in fields:
@@ -243,14 +266,22 @@ def _analysis_generation(ctx, prefix=None):
     if raw != (json.dumps(journal, allow_nan=False) + "\n").encode():
         raise ValueError
     for key in fields:
-        retained = prefix["limits"].get(key)
+        entries, retained = journal[key], prefix["limits"].get(key)
+        if key == "advisory_methods":
+            identity = canonical_sha256 if "present" in prefix else str
+            if len(set(entries)) != len(entries):
+                raise ValueError
+            approved_entries = [method for method in entries if identity(method) in (retained or ())]
+            appended = [method for method in entries if method not in approved_entries]
+        else:
+            offset = retained or 0
+            approved_entries, appended = entries[:offset], entries[offset:]
+        if not all(_recorded_entry(key, entry, ctx.config.min_cell) for entry in appended):
+            raise ValueError
         if retained is None:
             del journal[key]
-        elif key == "advisory_methods":
-            identity = canonical_sha256 if "present" in prefix else str
-            journal[key] = [method for method in journal[key] if identity(method) in retained]
         else:
-            journal[key] = journal[key][:retained]
+            journal[key] = approved_entries
     approved = (json.dumps(journal, allow_nan=False) + "\n").encode()
     return dict(prefix, digest=sha256_bytes(approved))
 
@@ -332,12 +363,20 @@ def _export_arguments_digest(args):
     from .tools_results import ExportPackageParams
 
     params = ExportPackageParams.model_validate(args)
-    return canonical_sha256(params.model_dump(mode="json"))
+    payload = params.model_dump(mode="json")
+    for field in ("exposure_summaries", "outcomes"):
+        for key, summary in getattr(params, field).items():
+            if summary.numerator is None:
+                # Legacy digests conflated this pair and require fresh approval.
+                reported = "numerator" in summary.model_fields_set
+                payload[field][key]["numerator_reported"] = reported
+    return canonical_sha256(payload)
 
 
 def assert_run_input(
     ctx, state=None, *, fresh_review=False, replay_reference=None, export_args=...
 ):
+    """Verify the run seal and return its verified source digest."""
     try:
         try:
             marker = _artifact_digest(ctx.workspace, INPUT_SEAL_MARKER)
@@ -358,8 +397,10 @@ def assert_run_input(
             raise ValueError
         if replay_reference not in (None, marker):
             raise ValueError
-        key = "scope" if replay_reference is None else "replay_scope"
-        if seal[key] != _scope(ctx, replay=key == "replay_scope"):
+        replay = replay_reference is not None
+        key = "replay_scope" if replay else "scope"
+        source_digest = _source_digest(ctx.source.get("path"))
+        if seal[key] != _scope(ctx, replay=replay, source_digest=source_digest):
             raise ValueError
         if ctx.source.get("binding") == "evaluator_snapshot":
             from .tools_data import _profile, bind_snapshot
@@ -401,6 +442,7 @@ def assert_run_input(
                 for path, digest in export["files"].items()
             ):
                 raise ValueError
+        return source_digest
     except _INVALID as exc:
         raise RunInputIntegrityError(
             "Approved run inputs failed integrity verification."
@@ -435,8 +477,8 @@ def verify_replay_approval(script, reference, ctx, staged, binding=None, archive
         else:
             path = binding["path"]
         original = replace(original, source=dict(binding, path=path))
-        assert_run_input(original, replay_reference=reference)
-        if _source_digest(path) != _source_digest(ctx.source["path"]):
+        verified = assert_run_input(original, replay_reference=reference)
+        if verified != _source_digest(ctx.source["path"]):
             raise ValueError
     except _INVALID:
         raise SystemExit(INPUT_MISMATCH) from None
@@ -537,6 +579,20 @@ def _publish_approval(ctx, directory, prepared):
     return result
 
 
+def _restore_approval_marker(ctx, state, candidate):
+    from .tools_results import _write_artifact
+
+    candidate_marker = sha256_bytes(candidate["input_seal"]["digest"].encode())
+    with suppress(FileNotFoundError):
+        if _artifact_digest(ctx.workspace, INPUT_SEAL_MARKER) == candidate_marker:
+            if digest := state.get("input_seal", {}).get("digest"):
+                _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, digest.encode())
+            else:
+                marker = ctx.workspace / INPUT_SEAL_MARKER
+                with AnchoredDirectory.open(marker.parent) as receipts:
+                    receipts.unlink(marker.name)
+
+
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import _checkpoint_json, dispatch_unpaused as dispatch
@@ -559,18 +615,17 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
         ):
             state = load(ctx.private_dir)
             item = state["pending"]
+            prepared = None
             if not directory.is_absent(PREPARED_APPROVAL):
                 prepared = _checkpoint_json(ctx.private_dir, PREPARED_APPROVAL)
                 candidate, _, confirmation = prepared
-                if decision != confirmation or (
-                    state != candidate and canonical_sha256(item) != confirmation["digest"]
-                ):
+                if state == candidate:
+                    if decision != confirmation:
+                        raise ValueError
+                    assert_run_input(ctx, state)
+                    return _publish_approval(ctx, directory, prepared)
+                elif not item or canonical_sha256(item) != confirmation["digest"]:
                     raise ValueError
-                try:
-                    assert_run_input(ctx, candidate)
-                except RunInputIntegrityError:
-                    assert_run_input(ctx, state, fresh_review=True)
-                return _publish_approval(ctx, directory, prepared)
             action = None
             if decision is not None:
                 action = decision["action"]
@@ -598,6 +653,17 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                 return dict(
                     _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
                 )
+            if prepared is not None:
+                if action == "confirm":
+                    if decision != confirmation:
+                        raise ValueError
+                    try:
+                        assert_run_input(ctx, candidate)
+                    except RunInputIntegrityError:
+                        assert_run_input(ctx, state, fresh_review=True)
+                    return _publish_approval(ctx, directory, prepared)
+                _restore_approval_marker(ctx, state, candidate)
+                directory.unlink(PREPARED_APPROVAL)
             if isinstance(tool, str) and tool.startswith("pe_methods_") and (
                 refusal := _analysis_handoff(ctx, state, tool, args)
             ):

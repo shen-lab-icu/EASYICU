@@ -11,7 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from easyicu.pi_engine import discovery_handoff, review_checkpoint
-from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
+from easyicu.pi_engine.contracts import Estimate
+from easyicu.pi_engine.guard import guard_output
+from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, record_analysis
 from easyicu.pi_engine.registry import dispatch
 from tests.support.cohort_membership_support import (
     ARGS,
@@ -21,6 +23,7 @@ from tests.support.cohort_membership_support import (
     PROPOSAL,
     bind_fixture,
     confirm,
+    decide,
     pause,
 )
 from tests.support.cohort_membership_support import context as context
@@ -104,6 +107,39 @@ def test_pending_approval_can_resume_after_an_authority_write_fails(
     assert confirm(ctx, followup["digest"]) == {"code": None}
     assert failed == [filename]
     assert review_checkpoint.pending(ctx.private_dir) is None
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+
+
+@pytest.mark.parametrize("authority", ["marker", "checkpoint"])
+@pytest.mark.parametrize("expired", [False, True], ids=["live", "expired"])
+def test_pending_approval_keeps_decision_rules_after_an_authority_write_fails(
+    approved_run, monkeypatch, authority, expired
+):
+    ctx = approved_run
+    marker = ctx.workspace / review_checkpoint.INPUT_SEAL_MARKER
+    prior_marker = marker.read_bytes()
+    digest = pause(ctx, args=ARGS | {"name": "second"})["digest"]
+    filename = marker.name if authority == "marker" else review_checkpoint.STATE
+    replace_bytes = review_checkpoint.AnchoredDirectory.replace_bytes
+
+    def fail_authority_write(directory, name, payload, **kwargs):
+        if name == filename:
+            raise OSError("Synthetic authority write failure")
+        return replace_bytes(directory, name, payload, **kwargs)
+
+    with monkeypatch.context() as failure:
+        failure.setattr(review_checkpoint.AnchoredDirectory, "replace_bytes", fail_authority_write)
+        assert confirm(ctx, digest) == {"code": review_checkpoint.REFUSED}
+    if expired:
+        expires = review_checkpoint.load(ctx.private_dir)["pending"]["expires"]
+        monkeypatch.setattr(review_checkpoint, "time", lambda: expires)
+        assert confirm(ctx, digest) == {"code": review_checkpoint.REFUSED}
+        assert review_checkpoint.pending(ctx.private_dir)["digest"] == digest
+    assert decide(ctx, {"action": "cancel", "digest": ""}) == {"code": review_checkpoint.REFUSED}
+    assert decide(ctx, {"action": "cancel", "digest": digest}) == {"code": None}
+    assert review_checkpoint.pending(ctx.private_dir) is None
+    assert not (ctx.private_dir / review_checkpoint.PREPARED_APPROVAL).exists()
+    assert marker.read_bytes() == prior_marker
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
 
 
@@ -308,6 +344,28 @@ def test_replay_accepts_identical_explicit_source_bytes(context, tmp_path, sourc
         assert list(untouched.iterdir()) == []
 
 
+def test_replay_compares_selected_bytes_to_the_verified_digest(context, tmp_path, monkeypatch):
+    replay = approved_replay(context)
+    original = Path(context.source["path"])
+    selected = shutil.copytree(original, tmp_path / "selected-source")
+    target = tmp_path / "replay"
+    target.mkdir()
+    verify = review_checkpoint.assert_run_input
+
+    def verify_origin(ctx, *args, **kwargs):
+        digest = verify(ctx, *args, **kwargs)
+        if kwargs.get("replay_reference") is not None:
+            for source in (original, selected):
+                (source / "additional.txt").write_text("Additional synthetic source bytes.")
+        return digest
+
+    monkeypatch.setattr(review_checkpoint, "assert_run_input", verify_origin)
+    with pytest.raises(SystemExit, match=f"^{MISMATCH}$"):
+        replay(target, str(selected))
+    assert (selected / "additional.txt").is_file()
+    assert list(target.iterdir()) == []
+
+
 def test_replay_checks_the_selected_default_staged_source(context, tmp_path):
     stage = tmp_path / "data" / "synthetic"
     stage.parent.mkdir()
@@ -456,6 +514,59 @@ def test_recorded_calls_require_complete_appended_analysis_receipts(
         assert_input_refusal(dispatch_recorded(tool, args, ctx))
 
 
+@pytest.mark.parametrize("review_mode", ["interactive", "off"])
+@pytest.mark.parametrize("estimate", [None, {}], ids=["null", "incomplete"])
+def test_recorded_calls_require_valid_appended_estimates(approved_export, review_mode, estimate):
+    ctx = replace(approved_export, review_mode=review_mode)
+    assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    path = ctx.workspace / JOURNAL
+    journal = json.loads(path.read_bytes())
+    journal["analyses"][-1]["estimates"].append(estimate)
+    path.write_text(json.dumps(journal, allow_nan=False) + "\n")
+    assert_input_refusal(dispatch_recorded("pe_concepts_get", {"key": "age"}, ctx))
+
+
+@pytest.mark.parametrize("count", [0, 30], ids=["suppressed", "reportable"])
+def test_recorded_calls_accept_guarded_appended_estimates(approved_export, count):
+    ctx = approved_export
+    estimate = Estimate(
+        id="fit_age", model_id="fit", label="Synthetic age", method="Mean",
+        measure="mean", estimate=42, n=count,
+    )
+    result, guard = guard_output(
+        {"status": "ok", "data": {"estimates": [estimate.model_dump()], "tables": []}},
+        ctx,
+    )
+    assert guard == ("passed" if count else "redacted")
+    record_analysis(ctx, "pe_methods_ext", MISSINGNESS, result | {"guard": guard})
+    assert dispatch_recorded("pe_concepts_get", {"key": "age"}, ctx)["status"] == "ok"
+
+
+@pytest.mark.parametrize("payload", ["", '{"tables":{},"tables":{},"analyses":[]}', "{"])
+def test_recorded_calls_require_well_formed_journal(approved_export, payload):
+    ctx = approved_export
+    (ctx.workspace / JOURNAL).write_text(payload)
+    assert_input_refusal(dispatch_recorded("pe_concepts_get", {"key": "age"}, ctx))
+
+
+@pytest.mark.parametrize("receipt", ["sandbox", "analysis"])
+def test_export_approval_preserves_historical_receipt_prefixes(approved_run, receipt):
+    ctx = approved_run
+    if receipt == "analysis":
+        assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    path = ctx.workspace / JOURNAL
+    journal = json.loads(path.read_bytes())
+    if receipt == "sandbox":
+        journal["analyses"].append({"tool": "pe_sandbox_run_python"})
+    else:
+        for field in ("recorded_at", "effective_arguments", "builder_definition_count"):
+            journal["analyses"][-1].pop(field)
+    path.write_text(json.dumps(journal, allow_nan=False) + "\n")
+    approve_synthetic_delivery(ctx)
+    assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    assert dispatch_recorded("pe_concepts_get", {"key": "age"}, ctx)["status"] == "ok"
+
+
 def test_changed_delivery_summary_requires_fresh_export_approval(approved_export):
     ctx = approved_export
     review_off = replace(ctx, review_mode="off")
@@ -470,6 +581,25 @@ def test_changed_delivery_summary_requires_fresh_export_approval(approved_export
     assert delivery.read_bytes() == original
     assert confirm(ctx, pause(ctx, EXPORT, changed)["digest"]) == {"code": None}
     assert delivery.read_bytes() != original
+
+
+@pytest.mark.parametrize("group", ["exposure_summaries", "outcomes"])
+def test_reporting_a_previously_omitted_numerator_needs_fresh_export_approval(approved_export, group):
+    ctx = approved_export
+    review_off = replace(ctx, review_mode="off")
+    summary = {"denominator": 30, "statistics": {"mean": 12}}
+    approved = {group: {"baseline_lab": summary}}
+    null_numerator = {group: {"baseline_lab": summary | {"numerator": None}}}
+    assert confirm(ctx, pause(ctx, EXPORT, approved)["digest"]) == {"code": None}
+    delivery = ctx.workspace / "deliverables/result_tables.json"
+    original = delivery.read_bytes()
+    assert "numerator" not in json.loads(original)[group]["baseline_lab"]
+    assert dispatch_recorded(EXPORT, approved, review_off)["status"] == "ok"
+    assert_input_refusal(dispatch_recorded(EXPORT, null_numerator, review_off))
+    assert delivery.read_bytes() == original
+    assert confirm(ctx, pause(ctx, EXPORT, null_numerator)["digest"]) == {"code": None}
+    assert json.loads(delivery.read_bytes())[group]["baseline_lab"]["numerator"] is None
+    assert dispatch_recorded(EXPORT, null_numerator, review_off)["status"] == "ok"
 
 
 def test_export_reuses_approval_with_explicit_argument_defaults(approved_export):
