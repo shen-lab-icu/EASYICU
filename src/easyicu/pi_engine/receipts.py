@@ -209,8 +209,10 @@ class RunReceipt:
                 "guard_status": guard,
             }
             self._tools.append(call)
-            if not self._last_tool_failed:
-                if call["tool"] == "pe_data_build_table":
+            from .readiness import READINESS_FILE
+
+            if not self._last_tool_failed or READINESS_FILE in result.get("files", []):
+                if not self._last_tool_failed and call["tool"] == "pe_data_build_table":
                     data = result.get("data", {})
                     for key in _BUILDER_IDENTITY_FIELDS:
                         if key in data:
@@ -232,6 +234,8 @@ class RunReceipt:
                             call["population_context"] = population
                         _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
+                    if self._last_tool_failed and rel != READINESS_FILE:
+                        continue
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
                         self._deliverables[rel] = {
@@ -544,6 +548,14 @@ def dispatch_recorded(
 
 
 def dispatch_unpaused(
+    name: str, arguments: Mapping[str, Any], ctx: ToolContext
+) -> dict[str, Any]:
+    from .readiness import record_readiness
+
+    return record_readiness(name, ctx, lambda: _dispatch_recorded(name, arguments, ctx))
+
+
+def _dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
     from .registry import dispatch
