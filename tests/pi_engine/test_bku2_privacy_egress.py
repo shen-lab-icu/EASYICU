@@ -119,6 +119,62 @@ def test_scan_figure_file_allows_clean_svg_png_pdf(tmp_path: Path) -> None:
         assert guard.scan_figure_file(p) == []
 
 
+_ROWS = b"signal,score\n10.1,40.2\n14.2,41.3\n"
+
+
+@pytest.mark.parametrize("chunk", [b"roWs", b"ruBy", b"eXIf", b"IEND", None])
+def test_scan_png_refuses_hidden_payload(tmp_path, chunk):
+    path = tmp_path / "figure.png"
+    if chunk is None:
+        raw = _png(path).read_bytes()
+        path.write_bytes(raw + _ROWS + raw[-12:])
+    else:
+        _png(path, (chunk, _ROWS))
+    assert guard.scan_figure_file(path) == ["unsafe_artifact"]
+
+
+@pytest.mark.parametrize(
+    "kind", ["embedded", "annotation", "private", "script", "layer"]
+)
+def test_publish_refuses_hidden_pdf_payload(tmp_path, kind):
+    import pymupdf
+
+    from easyicu.pi_engine.sandbox import SandboxPublishBlockedError, _publish
+
+    stage, workspace = tmp_path / "stage", tmp_path / "workspace"
+    folder = stage / "figures"
+    folder.mkdir(parents=True)
+    name = Path("summary.pdf")
+    with pymupdf.open() as doc:
+        page = doc.new_page()
+        page.insert_text((40, 40), "Aggregate (n=120)")
+        if kind == "embedded":
+            doc.embfile_add("fixture.csv", _ROWS)
+        elif kind == "annotation":
+            page.add_file_annot((40, 40), _ROWS, "fixture.csv")
+        elif kind == "layer":
+            ocg = doc.add_ocg("Hidden", on=False)
+            page.insert_text((40, 60), "Hidden", oc=ocg)
+        else:
+            xref = doc.get_new_xref()
+            doc.update_object(xref, "<<>>")
+            doc.update_stream(xref, _ROWS)
+            key = "Private" if kind == "private" else "OpenAction"
+            value = (
+                f"{xref} 0 R"
+                if kind == "private"
+                else f"<</S/JavaScript/JS {xref} 0 R>>"
+            )
+            doc.xref_set_key(doc.pdf_catalog(), key, value)
+        doc.save(folder / name)
+    assert guard.scan_figure_file(name, payload=(folder / name).read_bytes()) == [
+        "unsafe_artifact"
+    ]
+    with pytest.raises(SandboxPublishBlockedError, match="unsafe_artifact"):
+        list(_publish(stage, workspace, "synthetic", [("figures", name)], min_cell=10))
+    assert not workspace.exists()
+
+
 @pytest.mark.parametrize("r", [10, 1])
 def test_complementary_suppression_all_shapes(tmp_path: Path, r: int) -> None:
     c = ToolContext("s", "r", tmp_path, {}, EngineConfig(round_to=r), tmp_path / "g")

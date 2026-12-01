@@ -915,9 +915,12 @@ def scan_text_lines(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
 
 def _png_text(raw: bytes) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
+    allowed = b"IHDR PLTE IDAT IEND tRNS pHYs gAMA sRGB tEXt zTXt iTXt eXIf".split()
     while p + 12 <= len(raw):
         end = p + 8 + b2i(raw[p : p + 4], "big")
         ck, crc = raw[p + 4 : p + 8], b2i(raw[end : end + 4], "big")
+        if ck not in allowed:
+            raise ValueError
         if end + 4 > len(raw) or zlib.crc32(raw[p + 4 : end]) != crc:
             raise ValueError
         body, p = raw[p + 8 : end], end + 4
@@ -944,6 +947,9 @@ def _png_text(raw: bytes) -> list[str]:
             be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
             wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
             xs += wide
+            rows = map(_NUMERIC_FIELDS.fullmatch, "\n".join(xs).splitlines())
+            if sum(map(bool, rows)) > 1:
+                raise ValueError
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
             if p == len(raw):
@@ -997,6 +1003,27 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
 
 
 def _pdf_lines(doc: Any) -> list[str]:
+    if doc.embfile_count() or doc.get_ocgs() or doc.version_count != 1:
+        raise ValueError
+    xrefs = range(1, doc.xref_length())
+    allowed = {doc.xref_xml_metadata()}
+    for page in doc:
+        allowed.update(page.get_contents())
+        allowed.update(x[0] for x in page.get_xobjects())
+        allowed.update(x for image in page.get_images() for x in image[:2])
+    blocked = r"/(?:EmbeddedFiles|EmbeddedFile|FileAttachment|EF|AF|JavaScript|XFA)\b"
+    ref = r"(\d+) \d+ R\b"
+    resources = r"/(?:FontFile[23]?|CIDToGIDMap|ToUnicode|AP<</N)\s+" + ref
+    for xref in xrefs:
+        obj = doc.xref_object(xref, compressed=True)
+        if re.search(blocked, obj):
+            raise ValueError
+        kind, glyphs = doc.xref_get_key(xref, "CharProcs")
+        if kind == "xref":
+            glyphs = doc.xref_object(int(glyphs.split()[0]), compressed=True)
+        allowed.update(map(int, re.findall(ref, glyphs) + re.findall(resources, obj)))
+    if any(doc.xref_is_stream(x) and x not in allowed for x in xrefs):
+        raise ValueError
     lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
