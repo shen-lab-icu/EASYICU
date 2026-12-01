@@ -2225,7 +2225,7 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
       const vm = require('node:vm');
       const key = 'easyicu_guided_active_project:v1';
       const noop = () => {};
-      const owner = { init: noop, restoreSlot: noop };
+      const owner = { init: noop, restoreSlot: noop, handleClick: noop };
       async function startup(query, pointer, checked, opened, hosted = false, refresh = false, options = {}) {
         const drafts = [{ id: 'foreign' }, { id: 'inside', project_dir: '/synthetic/workspace/nested/project' }];
         if (hosted && (query || options.newer)) drafts[1].updated_at = '2026-11-30';
@@ -2279,8 +2279,8 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           binds.push(id);
           project.syncLocation(id, project.requestedSessionId(id));
         } });
-        context.SCREENS.guided.afterRender({ querySelector: () => ({
-          addEventListener: (event, fn) => { if (event === 'click') select = fn; },
+        context.SCREENS.guided.afterRender({ querySelector: selector => ({
+          addEventListener: (event, fn) => { if (selector === '.gd-shell' && event === 'click') select = fn; },
         }) });
         assert.deepEqual(binds, []);
         await ready;
@@ -2306,6 +2306,7 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           select({ target: { closest: selector => selector === '[data-localdraft]' ? row : null } });
           assert.equal(notice, null);
           await new Promise(resolve => setImmediate(resolve));
+          assert.equal(requests.at(-1).automatic_restore, undefined);
           assert.equal(binds.at(-1), 'inside');
         }
       }
