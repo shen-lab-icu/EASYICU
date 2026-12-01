@@ -20,6 +20,7 @@ if str(_TOOLS) not in sys.path:
 import deliverables_bridge  # noqa: E402
 import gateway_pi  # noqa: E402
 import launch_pi  # noqa: E402
+import stage_pi  # noqa: E402
 
 _EXT = _ROOT / "src" / "easyicu" / "pi_engine" / "extensions" / "confirm_points.ts"
 _TURN1_TOOL_CAP = 700
@@ -45,6 +46,7 @@ const { default: ext } = await import(pathToFileURL(process.argv[1]).href);
 const req = JSON.parse(fs.readFileSync(0, "utf8"));
 let tool;
 Reflect.set(globalThis, Symbol.for("easyicu.pi.planDigest"), req.planDigest);
+Reflect.set(globalThis, Symbol.for("easyicu.pi.requestedDeliverables"), req.requested);
 ext({ registerTool(t) { tool = t; }, appendEntry() {} });
 if (req.mode === "schema_bytes") {
   const pub = { name: tool.name, description: tool.description, parameters: tool.parameters };
@@ -61,13 +63,13 @@ if (req.mode === "schema_bytes") {
 """
 
 
-def _exec_node(tmp_path: Path, params: dict, *, has_ui: bool = False, picks: list[int] | None = None, extra_env: dict[str, str] | None = None) -> tuple[dict, Path]:
+def _exec_node(tmp_path: Path, params: dict, *, has_ui: bool = False, picks: list[int] | None = None, extra_env: dict[str, str] | None = None, requested: object = None) -> tuple[dict, Path]:
     receipt = tmp_path / "receipts" / "run_receipt.json"
     env = {**os.environ, "EASYICU_PI_NODE_MODULES": str(pi_node_modules()),
            "EASYICU_RUN_RECEIPT_PATH": str(receipt), "EASYICU_HEADLESS": "0" if has_ui else "1",
            "EASYICU_EVAL_MODE": "0", **(extra_env or {})}
     proc = run_node("node", _HARNESS, str(_EXT), module=True, check=True, env=env,
-                    stdin_data=json.dumps({"params": params, "hasUI": has_ui, "picks": picks or [], "planDigest": _PLAN_DIGEST}))
+                    stdin_data=json.dumps({"params": params, "hasUI": has_ui, "picks": picks or [], "planDigest": _PLAN_DIGEST, "requested": requested}))
     return json.loads(proc.stdout.strip().splitlines()[-1]), receipt
 
 
@@ -424,3 +426,74 @@ def test_x214_no_choices_payload_byte_identical(tmp_path: Path) -> None:
     assert out["text"] == "eligibility_scope: system auto-accepted (recommended): First (adult_first_stay)\nstatus: confirmed (study_design)"
     out_u, _ = _exec_node(tmp_path / "u", {"confirm_point": "study_design", "questions": [_SCOPE_Q]}, has_ui=True)
     assert out_u["prompts"] == ["Scope?"]
+
+
+
+_KEYS = ("article_preview", "manuscript_pdf", "result_tables", "figures", "references")
+_ALL = ",".join(_KEYS)
+
+
+def _derive(tmp_path: Path, *texts: str | None) -> list:
+    (tmp_path / "node_modules").symlink_to(pi_node_modules(), target_is_directory=True)
+    (tmp_path / "pi_runner.mjs").write_bytes((_TOOLS / "pi_runner.mjs").read_bytes())
+    (tmp_path / "derive.mjs").write_text('import { requestedDeliverables } from "./pi_runner.mjs";\n'
+                                         "console.log(JSON.stringify(JSON.parse(process.argv[2]).map((t) => requestedDeliverables(t) ?? null)));\n", encoding="utf-8")
+    proc = run_node("node", str(tmp_path / "derive.mjs"), json.dumps(texts), script_file=True, check=True)
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_x213_runner_maps_request_to_deliverable_keys(tmp_path: Path) -> None:
+    cases = {
+        "Please write a manuscript.": (["article_preview"], []), "Provide a PDF.": (["manuscript_pdf"], []),
+        "Give me result tables.": (["result_tables"], []), "I need figures.": (["figures"], []),
+        "Export the BibTeX references.": (["references"], []),
+        "Provide tables and figures but no PDF.": (["result_tables", "figures"], ["manuscript_pdf"]),
+        "I don't want a PDF, just tables.": (["result_tables"], ["manuscript_pdf"]),
+        "Do not include the PDF or the figures; provide tables.": (["result_tables"], ["manuscript_pdf", "figures"]),
+        "Write the results without p-values in a table.": (["result_tables"], []),
+        "请撰写论文并给出参考文献。": (["article_preview", "references"], []),
+        "请提供表格和图，不要PDF。": (["result_tables", "figures"], ["manuscript_pdf"]),
+    }
+    benign = ["Does early vasopressor use change mortality versus the reference group in the paper by Smith?",
+              "试图评估意图治疗的效果。", "Q?" + stage_pi.PI_ENGINE_PROMPT_APPENDIX, "", None]
+    got = _derive(tmp_path, *cases, *benign)
+    assert [(g["include"], g["exclude"]) for g in got[: len(cases)]] == list(cases.values())
+    assert got[len(cases):] == [None] * len(benign)
+
+
+def _export(tmp_path: Path, options: list[str], requested: object, qid: str = "deliverables", extra: dict | None = None, **kw) -> tuple[dict, dict | None]:
+    q = {"id": qid, "prompt": "Files?", "options": [{"value": v, "label": v} for v in options], "recommended": options[-1]}
+    out, receipt = _exec_node(tmp_path, {"confirm_point": "export", "questions": [q], "payload": {"plan_digest": _PLAN_DIGEST, **(extra or {})}}, requested=requested, **kw)
+    return out, (json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1] if receipt.exists() else None)
+
+
+@pytest.mark.parametrize("key", _KEYS)
+def test_x213_named_deliverable_wins_headless(tmp_path: Path, key: str) -> None:
+    _, rec = _export(tmp_path, [*_KEYS, _ALL], {"include": [key], "exclude": []})
+    assert rec["auto_accepted"] is True and rec["answers"][0]["value"] == key and rec["payload"]["deliverables"] == [key]
+
+
+def test_x213_negation_only_and_unoffered_default(tmp_path: Path) -> None:
+    no_pdf = "article_preview,result_tables,figures,references"
+    _, rec = _export(tmp_path / "neg", [no_pdf, _ALL], {"include": [], "exclude": ["manuscript_pdf"]})
+    assert rec["payload"]["deliverables"] == no_pdf.split(",")
+    out, rec = _export(tmp_path / "unoffered", ["result_tables", _ALL], {"include": ["figures"], "exclude": []})
+    assert out["isError"] and "deliverables [figures]" in out["text"] and rec is None
+
+
+def test_x213_nothing_named_unchanged_and_ui_may_override(tmp_path: Path) -> None:
+    seen = []
+    for i, requested in enumerate([None, {"include": [], "exclude": []}, {"include": "figures"}, ["figures"]]):
+        _, rec = _export(tmp_path / str(i), ["result_tables", _ALL], requested)
+        seen.append({k: v for k, v in rec.items() if k != "ts"})
+    assert all(s == seen[0] for s in seen) and seen[0]["payload"]["deliverables"] == list(_KEYS)
+    _, rec = _export(tmp_path / "ui", ["figures", _ALL], {"include": ["figures"], "exclude": []}, has_ui=True, picks=[1])
+    assert rec["confirmed_by"] == "user" and rec["payload"]["deliverables"] == list(_KEYS)
+
+
+def test_x213_explicit_payload_without_question_must_fit(tmp_path: Path) -> None:
+    req = {"include": ["result_tables"], "exclude": []}
+    out, rec = _export(tmp_path / "bad", ["zip"], req, qid="format", extra={"deliverables": ["figures"]})
+    assert out["isError"] and rec is None
+    out, rec = _export(tmp_path / "ok", ["zip"], req, qid="format", extra={"deliverables": ["result_tables"]})
+    assert not out["isError"] and rec["payload"]["deliverables"] == ["result_tables"]

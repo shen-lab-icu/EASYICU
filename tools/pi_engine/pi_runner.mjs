@@ -27,6 +27,30 @@ function bindFrozenPlan(text) {
   if (digest === Reflect.get(globalThis, planAuthority)) result.data.plan_digest = digest;
   return JSON.stringify(result);
 }
+// X213: the runner maps the user's request to deliverable keys host-side; only {include, exclude} keys reach confirm_points.ts.
+const DELIVERABLE_WORDS = [
+  ["article_preview", /\b(?:manuscript|paper|markdown)\b|论文|手稿|稿件/i],
+  ["manuscript_pdf", /(?<![a-z])pdf(?![a-z])/i],
+  ["result_tables", /\btables?\b|表格|结果表/i],
+  ["figures", /\b(?:figures?|plots?|charts?)\b|(?<![意试企地构])图/i],
+  ["references", /\breferences\b|\breference list\b|\bbibliography\b|\bbib(?:tex)?\b|参考文献|文献列表/i],
+];
+const DELIVERY_CUE = /\b(?:write|draft|prepare|produce|provide|deliver(?:ables?)?|generate|give|export|include|output|want|need|render|create|make)\b|撰写|写成|写一篇|提供|生成|给出|给我|输出|导出|交付|包括|包含|需要|想要|只要|请|制作|绘制/i;
+// A negation excludes an item only when the words between them are verbs, articles, connectors or other items.
+const GAP = String.raw`(?:\s|[、/&]|\b(?:a|an|the|any|me|to|want|need|include|provide|generate|give|export|deliver|produce|make|write|or|and|nor|pdf|tables?|figures?|plots?|charts?|manuscript|paper|markdown|references|bibtex|bibliography)\b|提供|生成|输出|给我?|导出|交付|包括|包含|制作|做|写|要|和|或|及|与|表格|图|论文|手稿|参考文献)*`;
+const NEGATED = new RegExp(String.raw`(?:\b(?:no|not|without|except|exclude|excluding|skip|omit)\b|n't|不要|不需要|无需|不用|不必|别|勿|不含|不包括)${GAP}$`, "i");
+export function requestedDeliverables(text) {
+  const include = new Set(), exclude = new Set();
+  for (const sentence of String(text ?? "").split("\n\nEngine=pi workspace rules:")[0].split(/[;；。!?！？\n]+|\.(?=\s|$)/)) {
+    for (const [key, words] of DELIVERABLE_WORDS) {
+      const hit = words.exec(sentence);
+      if (hit && NEGATED.test(sentence.slice(0, hit.index))) exclude.add(key);
+      else if (hit && DELIVERY_CUE.test(sentence)) include.add(key);
+    }
+  }
+  for (const key of exclude) include.delete(key);
+  return include.size || exclude.size ? Object.freeze({ include: [...include], exclude: [...exclude] }) : undefined;
+}
 const callToolBridge = (name, args) => new Promise((resolve) => {
   const payload = JSON.stringify({ name, arguments: args ?? {} });
   const req = http.request({ socketPath: process.env.EASYICU_PI_GATEWAY_SOCK || "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
@@ -172,6 +196,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
     let input = fs.readFileSync(0, "utf8");
+    Reflect.set(globalThis, Symbol.for("easyicu.pi.requestedDeliverables"), requestedDeliverables(input));
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
       if (exported) break;
