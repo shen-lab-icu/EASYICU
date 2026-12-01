@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 import shutil
@@ -193,8 +194,14 @@ globalThis.fetch = async (input, init) => {
         service.close()
 
 
-def _send_and_wait(service, session_id, project, message):
-    turn = service.send_message(session_id, project_id=project, message=message, message_origin="typed")
+def _send_and_wait(service, session_id, project, message, **turn_options):
+    turn = service.send_message(
+        session_id,
+        project_id=project,
+        message=message,
+        message_origin="typed",
+        **turn_options,
+    )
     job = jobs.MANAGER.get(turn["job_id"])
     deadline = time.monotonic() + 30
     while job.status == "running" and time.monotonic() < deadline:
@@ -203,7 +210,8 @@ def _send_and_wait(service, session_id, project, message):
     return turn["job_id"]
 
 
-def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monkeypatch):
+@pytest.mark.parametrize("regenerate", [False, True], ids=["prompt", "regenerate_pdf"])
+def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monkeypatch, regenerate):
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
     from tests.support.native_demo_export import _native_demo
@@ -212,7 +220,8 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monke
     service, project, db = offline_sidecar, "synthetic-export", "eicu_demo"
     demo, _ = _native_demo(tmp_path / "demo")
     context = {"title": project, "data_source": {"path": str(demo), "database": db}}
-    service.project_store.bind(project, study_contexts.upsert_context(context)["id"])
+    bound = study_contexts.upsert_context(context)
+    service.project_store.bind(project, bound["id"])
     service.set_engine_config(project, EngineConfig(engine="pi"))
     (_, spec), _ = build_rounds({"pe_spec_freeze", "pe_methods_logistic"})
     (tmp_path / "node_app/src/freeze.json").write_text(json.dumps(spec))
@@ -244,10 +253,20 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monke
             assert "CANARY-X213" not in json.dumps({k: v for k, v in params.items() if k != "message"})
             if injected is not ...:
                 params = {**params, "requested_deliverables": injected}
-        return request(method, params, **kwargs)
+        response = request(method, params, **kwargs)
+        if method == "session.regenerate.inspect":
+            # Pi-engine prompts omit the legacy StudyContext snapshot.
+            path_hash = hashlib.sha256(str(demo).encode()).hexdigest()[:16]
+            response["study_context_snapshot"] = {
+                "schema_version": "easyicu.pi-turn-study-snapshot/1",
+                "study_context_id": bound["id"],
+                "source_revision": bound["revision"],
+                "configuration": {"data_source": {"database": db, "path_hash": path_hash}},
+            }
+        return response
 
-    def selected(target, message):
-        run = _send_and_wait(service, target, project, message)
+    def selected(target, message, **turn_options):
+        run = _send_and_wait(service, target, project, message, **turn_options)
         (confirmation,) = service.engine_run_resource(run)[1]["confirmations"]
         return confirmation["payload"]["deliverables"]
 
@@ -256,6 +275,16 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monke
         left = pool.submit(selected, sid, pdf)
         assert selected(other_sid, refs) == ["references"]
         assert left.result() == ["manuscript_pdf"]
+    if regenerate:
+        transcript = service.get_session(sid, project_id=project)["session"]["transcript"]
+        (entry_id,) = (
+            row["entry_id"]
+            for row in transcript
+            if row["role"] == "user" and {"type": "text", "text": pdf} in row["content"]
+        )
+        deliverables = selected(sid, pdf, regenerate_user_entry_id=entry_id)
+        assert deliverables == ["manuscript_pdf"]
+        return
     neutral = f"{prefix} freeze CANARY-X213. Use chart review style variables."
     assert selected(sid, neutral) == ["article_preview"]
     for injected in (
