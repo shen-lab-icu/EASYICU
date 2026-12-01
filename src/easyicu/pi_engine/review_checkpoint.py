@@ -198,24 +198,48 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _recorded_entry(field, entry):
+    from .receipts import endpoint_labels
+
+    match field, entry:
+        case "advisory_methods", str(tool):
+            return tool.startswith("pe_methods_")
+        case "advisory_bindings", {"tool": str(tool), **labels}:
+            return bool(labels) and labels == endpoint_labels(labels)
+        case "analyses", {"tool": "pe_sandbox_run_python"}:
+            return isinstance(entry["sandbox_script"], (str, type(None)))
+        case "analyses", {"tool": str(), "estimates": list(), "recorded_at": str()}:
+            mappings = ("arguments", "effective_arguments")
+            return type(entry["builder_definition_count"]) is int and all(isinstance(entry[key], dict) for key in mappings)
+    return False
+
+
 def _analysis_generation(ctx, prefix=None):
     from .receipts import _ANALYSIS_FILE
     from .tools_results import _open_artifact
 
     raw = b'{"tables": {}, "analyses": []}\n'
+    present = False
     with suppress(FileNotFoundError):
         with _open_artifact(ctx.workspace, _ANALYSIS_FILE) as handle:
             raw = handle.read()
+            present = True
+    if prefix is not None and prefix.get("present", True) and not present:
+        raise ValueError
     digest = sha256_bytes(raw)
     if prefix is not None and digest == prefix["digest"]:
         return prefix
     journal = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
     fields = {"analyses", "advisory_bindings", "advisory_methods"} & journal.keys()
+    for key in fields:
+        entries = journal[key]
+        if not isinstance(entries, list) or not all(_recorded_entry(key, entry) for entry in entries):
+            raise ValueError
     if prefix is None:
         limits = {key: len(journal[key]) for key in fields - {"advisory_methods"}}
         if "advisory_methods" in fields:
-            limits["advisory_methods"] = journal["advisory_methods"]
-        return dict(digest=digest, limits=limits)
+            limits["advisory_methods"] = list(map(canonical_sha256, journal["advisory_methods"]))
+        return dict(digest=digest, limits=limits, present=present)
     if raw != (json.dumps(journal, allow_nan=False) + "\n").encode():
         raise ValueError
     for key in fields:
@@ -223,7 +247,8 @@ def _analysis_generation(ctx, prefix=None):
         if retained is None:
             del journal[key]
         elif key == "advisory_methods":
-            journal[key] = [method for method in journal[key] if method in retained]
+            identity = canonical_sha256 if "present" in prefix else str
+            journal[key] = [method for method in journal[key] if identity(method) in retained]
         else:
             journal[key] = journal[key][:retained]
     approved = (json.dumps(journal, allow_nan=False) + "\n").encode()
@@ -301,18 +326,17 @@ def _seal_run_input(ctx, state, item, analysis):
     }
     digest = canonical_sha256(body)
     state["input_seal"] = dict(body, digest=digest)
-    return digest
 
 
 def _export_arguments_digest(args):
     from .tools_results import ExportPackageParams
 
-    return canonical_sha256(ExportPackageParams.model_validate(args).model_dump(mode="json"))
+    params = ExportPackageParams.model_validate(args)
+    return canonical_sha256(params.model_dump(mode="json"))
 
 
 def assert_run_input(
-    ctx, state=None, *, fresh_review=False, replay_reference=None,
-    exporting=False, export_args=None,
+    ctx, state=None, *, fresh_review=False, replay_reference=None, export_args=...
 ):
     try:
         try:
@@ -366,9 +390,11 @@ def assert_run_input(
                 raise ValueError
         if seal["receipts"] != _receipt_evidence(ctx, seal["evidence"]):
             raise ValueError
-        if exporting and (seal["export"] or {}).get("arguments") != _export_arguments_digest(export_args):
+        export = seal["export"]
+        exporting = export_args is not ...
+        if exporting and (export or {}).get("arguments") != _export_arguments_digest(export_args):
             raise ValueError
-        if not fresh_review and (export := seal["export"]) is not None:
+        if not fresh_review and export is not None:
             live = _analysis_generation(ctx, None if exporting else export["analysis"])
             if export["analysis"] != live or any(
                 _artifact_digest(ctx.workspace, path) != digest
@@ -399,7 +425,7 @@ def verify_replay_approval(script, reference, ctx, staged, binding=None, archive
         origin = origin.parent
     try:
         binding = ctx.source if binding is None else binding
-        original = replace(ctx, workspace=origin / "work", private_dir=origin / "private", source=binding)
+        original = replace(ctx, workspace=origin / "work", private_dir=origin / "private")
         if binding.get("binding") == "evaluator_snapshot":
             path = bind_snapshot(binding["snapshot_id"], _profile(original).schema_database).path
         elif binding.get("format") == "parquet":
@@ -505,6 +531,7 @@ def _publish_approval(ctx, directory, prepared):
 
     state, result, _ = prepared
     _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, state["input_seal"]["digest"].encode())
+    assert_run_input(ctx, state)
     directory.replace_bytes(STATE, json.dumps(state, allow_nan=False).encode())
     directory.unlink(PREPARED_APPROVAL)
     return result
@@ -512,14 +539,15 @@ def _publish_approval(ctx, directory, prepared):
 
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
-    from .receipts import dispatch_unpaused as dispatch
+    from .receipts import _checkpoint_json, dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
 
     if ctx.review_mode == "off" or (
         tool == "pe_spec_freeze" and not plan_authority_available(ctx)
     ):
         try:
-            assert_run_input(ctx, exporting=tool == "pe_export_package", export_args=args)
+            export_args = args if tool == "pe_export_package" else ...
+            assert_run_input(ctx, export_args=export_args)
         except RunInputIntegrityError:
             return dict(_result(INPUT_MISMATCH).model_dump(), guard="blocked")
         return dispatch(tool, args, ctx)
@@ -532,8 +560,6 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             state = load(ctx.private_dir)
             item = state["pending"]
             if not directory.is_absent(PREPARED_APPROVAL):
-                from .receipts import _checkpoint_json
-
                 prepared = _checkpoint_json(ctx.private_dir, PREPARED_APPROVAL)
                 candidate, _, confirmation = prepared
                 if decision != confirmation or (

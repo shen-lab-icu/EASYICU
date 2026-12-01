@@ -28,6 +28,7 @@ from tests.support.cohort_membership_support import context as context
 RESULTS = "pe_results_record"
 RESULTS_ARGS = {"question": "Synthetic cohort measurements", "database": "eicu"}
 FLOW = "results/cohort_flow_review.json"
+JOURNAL = "receipts/analysis_calls.json"
 MISMATCH = "pi_run_input_mismatch"
 MISSINGNESS = {
     "method": "missingness_audit",
@@ -362,9 +363,7 @@ def test_frozen_run_keeps_the_handoff_evidence_that_supplied_its_plan(context):
     assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, context))
 
 
-@pytest.fixture
-def approved_export(approved_run):
-    ctx = approved_run
+def approve_synthetic_delivery(ctx):
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
     manuscript = ctx.workspace / "manuscript"
     manuscript.mkdir()
@@ -372,7 +371,12 @@ def approved_export(approved_run):
     (manuscript / "manuscript.pdf").write_text("Synthetic manuscript.")
     (manuscript / "references.bib").write_text("")
     assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
-    return ctx
+
+
+@pytest.fixture
+def approved_export(approved_run):
+    approve_synthetic_delivery(approved_run)
+    return approved_run
 
 
 @pytest.mark.parametrize(
@@ -393,6 +397,63 @@ def test_later_recorded_analyses_preserve_reuse_and_need_export_approval(approve
     assert_input_refusal(dispatch_recorded(EXPORT, {}, replace(ctx, review_mode="off")))
     assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+
+
+def record_multiplicity_advice(ctx, endpoint):
+    result = dispatch_recorded(
+        "pe_methods_multiple_testing",
+        {"tests": [{"family": "clinical_summary", "p_value": 0.04}], "endpoint_id": endpoint},
+        ctx,
+    )
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+
+
+def test_recorded_results_require_the_approved_empty_journal_file(context):
+    assert confirm(context, pause(context, FREEZE, PROPOSAL)["digest"]) == {"code": None}
+    path = context.workspace / JOURNAL
+    path.write_text(json.dumps({"tables": {}, "analyses": []}) + "\n")
+    approve_synthetic_delivery(context)
+    path.unlink()
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, context))
+    assert not path.exists()
+
+
+def test_approved_absent_journal_accepts_a_later_verified_append(context):
+    assert confirm(context, pause(context, FREEZE, PROPOSAL)["digest"]) == {"code": None}
+    approve_synthetic_delivery(context)
+    path = context.workspace / JOURNAL
+    assert not path.exists()
+    record_multiplicity_advice(context, "primary")
+    assert path.is_file()
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, context)["status"] == "ok"
+    assert_input_refusal(dispatch_recorded(EXPORT, {}, replace(context, review_mode="off")))
+
+
+def test_advisory_membership_is_opaque_and_survives_a_later_binding(approved_run):
+    ctx = approved_run
+    record_multiplicity_advice(ctx, "primary")
+    approve_synthetic_delivery(ctx)
+    analysis = review_checkpoint.load(ctx.private_dir)["input_seal"]["export"]["analysis"]
+    methods = analysis["limits"]["advisory_methods"]
+    assert methods == [review_checkpoint.canonical_sha256("pe_methods_multiple_testing")]
+    record_multiplicity_advice(ctx, "secondary")
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+
+
+@pytest.mark.parametrize(
+    ("tool", "args"),
+    [(RESULTS, RESULTS_ARGS), ("pe_concepts_get", {"key": "age"})],
+)
+@pytest.mark.parametrize("entry", [None, {"tool": "pe_methods_ext", "arguments": {}}])
+def test_recorded_calls_require_complete_appended_analysis_receipts(
+    approved_export, tool, args, entry
+):
+    path = approved_export.workspace / JOURNAL
+    journal = json.loads(path.read_bytes())
+    journal["analyses"].append(entry)
+    path.write_text(json.dumps(journal, allow_nan=False) + "\n")
+    for ctx in (approved_export, replace(approved_export, review_mode="off")):
+        assert_input_refusal(dispatch_recorded(tool, args, ctx))
 
 
 def test_changed_delivery_summary_requires_fresh_export_approval(approved_export):
