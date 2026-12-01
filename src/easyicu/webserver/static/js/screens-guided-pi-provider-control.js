@@ -64,6 +64,7 @@
     }
 
     async function loadCodexResearchStatus(renderAfter) {
+      state.codexVerification = null;
       if (!api().loadPiCopilotCodexStatus) return;
       try {
         const payload = await api().loadPiCopilotCodexStatus();
@@ -120,6 +121,7 @@
 
     async function startCodexLogin(flow, popup) {
       if (state.codexBusy || !api().startPiCopilotCodexLogin) return;
+      state.codexVerification = null;
       state.codexBusy = true; state.error = ''; render();
       try {
         if (api().saveSetting) await api().saveSetting('ai_enabled', true);
@@ -177,6 +179,7 @@
 
     async function logoutCodex() {
       if (state.codexBusy || !api().logoutPiCopilotCodex) return;
+      state.codexVerification = null;
       state.codexBusy = true; state.error = ''; render();
       try {
         const payload = await api().logoutPiCopilotCodex();
@@ -432,16 +435,19 @@
 
     async function finishProviderSetup(verify = false) {
       if (!connectionConfigured() || state.setupSaving) return false;
+      if (state.researchProvider === 'codex') state.codexVerification = null;
       state.setupSaving = true; state.error = ''; render();
       try {
-        if (verify && state.researchProvider === 'codex') {
-          const model = state.researchModel;
-          state.codexProbeFailedModel = model;
+        if (state.researchProvider === 'codex') {
+          const { codexAuth: auth, researchModel: model } = state;
           const result = await api().verifyPiCopilotCodexModel(model);
-          if (result?.ok !== true || model !== state.researchModel || state.researchProvider !== 'codex') {
+          if (result?.ok !== true || auth !== state.codexAuth || model !== state.researchModel
+            || state.researchProvider !== 'codex' || !connectionConfigured()) {
             throw new Error('codex_model_probe_failed');
           }
-          state.codexProbeFailedModel = '';
+          // The status API exposes a masked account label. Bind this proof to
+          // the current auth snapshot and require a new probe after a refresh.
+          state.codexVerification = { auth, model };
         }
         if (!shellReady() && api().saveSetting) {
           await api().saveSetting('ai_enabled', true);

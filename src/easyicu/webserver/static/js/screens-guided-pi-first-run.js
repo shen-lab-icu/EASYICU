@@ -124,13 +124,10 @@
 
   function create({ state, api, render, configured, ready, verify, connectionBody }) {
     let pending = false, busy = false, notice = '';
-    async function open(host) {
-      if (modules.optional('hosted')?.active() || state.connectPrompt) return;
-      const settings = window.EU_SETTINGS || await api().hydrateSettings().catch(() => null);
-      if (state.host === host) {
-        pending = !ready() || (state.researchProvider === 'codex' && settings?.first_run_completed === false);
-        notice = '';
-      }
+    function open(host) {
+      if (state.host !== host || modules.optional('hosted')?.active() || state.connectPrompt) return;
+      pending = !ready();
+      notice = '';
     }
     function required() {
       return !modules.optional('hosted')?.active() && (pending || state.showSetup || !ready());
@@ -154,6 +151,7 @@
         const saved = await api().saveSettings({ first_run_completed: true });
         if (saved?.first_run_completed !== true) throw new Error('first_run_completion_not_saved');
         window.applySettingsState?.(saved, { syncStorage: true });
+        if (!ready()) return false;
         pending = false;
         state.showSetup = false;
         return true;

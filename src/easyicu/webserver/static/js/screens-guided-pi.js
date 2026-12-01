@@ -59,7 +59,8 @@
   function apiResearchReady() {
     const runtime = state.runtime || {};
     const config = runtime.configuration || {};
-    return runtimeReady() && (config.api_transport || runtime.api_transport) === 'openai-completions';
+    return runtimeReady() && config.connection_verified === true && config.credential_present === true
+      && (config.api_transport || runtime.api_transport) === 'openai-completions';
   }
   function restoreConfiguredResearchProvider() {
     const runtime = state.runtime || {};
@@ -77,13 +78,14 @@
     if (state.researchProvider !== 'codex') return apiResearchReady();
     return !!(
       state.runtime && state.runtime.status !== 'unavailable'
-      && state.codexAuth && state.codexAuth.authentication_verified
+      && state.codexAuth?.authentication_verified === true
       && state.researchModel
     );
   }
   function connectionReady() {
     return state.researchProvider === 'codex'
-      ? connectionConfigured() && shellReady() && state.codexProbeFailedModel !== state.researchModel
+      ? connectionConfigured() && shellReady()
+        && state.codexVerification?.auth === state.codexAuth && state.codexVerification.model === state.researchModel
       : apiResearchReady();
   }
   function projectId() { return String((state.project && state.project.id) || '').trim(); }
