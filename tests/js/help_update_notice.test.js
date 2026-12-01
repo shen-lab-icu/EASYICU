@@ -436,3 +436,21 @@ test('a language rerender preserves a pending check and its translated result', 
   window.EU_LANG = 'zh';
   assert.equal(manualButton(notice).status.textContent, '已是最新版本 0.1.9');
 });
+
+for (const [lang, messages] of [
+  ['en', ['Update checks are disabled.', 'Update checks are available in the desktop app.',
+    "Couldn't check for updates. Check your connection and try again.", 'EasyICU 0.2.0 is available']],
+  ['zh', ['已关闭更新检查。', '请在桌面应用中检查更新。', '暂时无法检查更新，请检查网络后重试', 'EasyICU 0.2.0 可以更新了']],
+]) {
+  test(`Help reports every manual outcome while another dialog is open (${lang})`, async () => {
+    const answers = [{ status: 'disabled' }, { status: 'not_desktop' }, { status: 'unavailable' }, UPDATE];
+    const { notice, appended, calls } = dialogHarness(async () => answers.shift(), { lang, modalOpen: () => true });
+    const { press, status } = manualButton(notice);
+    for (const message of messages) {
+      await press();
+      assert.equal(status.textContent, message);
+    }
+    assert.equal(appended.length, 0);
+    assert.deepEqual(calls, Array(4).fill('refresh'));
+  });
+}

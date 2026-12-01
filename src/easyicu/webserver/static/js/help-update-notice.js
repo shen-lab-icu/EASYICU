@@ -266,6 +266,13 @@
     if (manualResult?.status === 'current') {
       const { version } = manualResult;
       status.textContent = tr(`You have the latest version (${version})`, `已是最新版本 ${version}`);
+    } else if (manualResult?.status === 'disabled') {
+      status.textContent = tr('Update checks are disabled.', '已关闭更新检查。');
+    } else if (manualResult?.status === 'not_desktop') {
+      status.textContent = tr('Update checks are available in the desktop app.', '请在桌面应用中检查更新。');
+    } else if (manualResult?.status === 'update_available' && !document.querySelector?.('.eu-update-dialog')) {
+      const { version } = manualResult;
+      status.textContent = tr(`EasyICU ${version} is available`, `EasyICU ${version} 可以更新了`);
     } else if (manualResult?.status === 'unavailable') {
       status.textContent = tr("Couldn't check for updates. Check your connection and try again.",
         '暂时无法检查更新，请检查网络后重试');
@@ -285,12 +292,15 @@
     checking = false;
     if (payload?.status === 'update_available' && payload.latest_version) {
       showUpdate(payload, true);
+      manualResult = { status: 'update_available', version: payload.latest_version };
     } else if (payload?.status === 'current' && typeof payload.current_version === 'string' && payload.current_version) {
       closeDialog();
       clear();
       manualResult = { status: 'current', version: payload.current_version };
-    } else if (payload?.status !== 'not_desktop' && payload?.status !== 'disabled') {
-      manualResult = { status: 'unavailable' };
+    } else {
+      closeDialog();
+      clear();
+      manualResult = { status: ['disabled', 'not_desktop'].includes(payload?.status) ? payload.status : 'unavailable' };
     }
     renderManualState();
   }

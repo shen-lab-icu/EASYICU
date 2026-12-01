@@ -1,8 +1,10 @@
 """The desktop new-version check: which release counts, and quiet failure."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 import json
 import socket
+from threading import Event
 from types import SimpleNamespace
 import urllib.error
 
@@ -10,6 +12,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
+import easyicu
 from easyicu.webserver import update_check
 from easyicu.webserver.routes import trust_help
 
@@ -379,3 +382,92 @@ def test_manual_check_shows_a_snoozed_update_and_keeps_the_record():
         assert update_check.update_status(**kwargs, refresh=True)["status"] == "update_available"
     assert update_check.update_status(**kwargs)["status"] == "snoozed"
     assert record.read_bytes() == before
+
+
+@pytest.fixture
+def update_route(monkeypatch):
+    monkeypatch.setattr(easyicu, "__version__", "0.1.9")
+    app = FastAPI()
+    app.include_router(trust_help.router)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(("setting", "tag", "status"), [
+    (None, "v0.1.9", "current"), (None, "v0.2.0", "update_available"),
+    (None, None, "unavailable"), ("hosted", "v0.2.0", "not_desktop"),
+    ("0", "v0.2.0", "disabled"), (" 0", None, "disabled"), ("False", None, "disabled"),
+    ("OFF", None, "disabled"), ("no", None, "disabled"),
+])
+def test_manual_check_returns_the_typed_result(update_route, monkeypatch, setting, tag, status):
+    mirror = "https://updates.example/releases.json"
+    monkeypatch.setenv(update_check.FEED_ENV, mirror)
+    if setting:
+        monkeypatch.setenv("EASYICU_HOSTED" if setting == "hosted" else update_check.SWITCH_ENV,
+                           "1" if setting == "hosted" else setting)
+    calls = []
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release(tag)] if tag else None, calls))
+    answer = update_route.get("/api/help/update-check?refresh=1")
+    assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
+    assert (answer.json()["status"], answer.json()["current_version"]) == (status, "0.1.9")
+    assert calls == ([mirror] if setting is None else [])
+
+
+@pytest.mark.parametrize(("url", "body"), [
+    ("https://releases.example/v0.2.0", ""), (update_check.REPOSITORY_RELEASES + "../outside", ""),
+    (update_check.REPOSITORY_RELEASES + "%2e%2e/outside", ""),
+    (update_check.REPOSITORY_RELEASES + "%252e%252e/outside", ""),
+    (update_check.REPOSITORY_RELEASES + "..\\outside", ""), (update_check.REPOSITORY_RELEASES + ".. ", ""),
+    (PAGE + "v0.2.0?note=\ud800", ""), (PAGE + "v0.2.0", "- \ud800"),
+])
+def test_only_serializable_trusted_releases_can_be_offered_or_opened(update_route, monkeypatch, url, body):
+    monkeypatch.setenv(update_check.FEED_ENV, "https://updates.example/releases.json")
+    monkeypatch.setattr(update_check, "fetch_releases", feed([dict(release("v0.2.0", url=url), body=body)]))
+    path = "/api/help/update-check"
+    assert update_route.get(path + "?refresh=1").json()["status"] == "unavailable"
+    assert update_route.post(path + "/open").status_code == 409
+
+
+@pytest.mark.parametrize("same_mirror", [True, False])
+def test_a_waiting_check_observes_opt_out_before_cache_or_fetch(monkeypatch, same_mirror):
+    calls = []
+    fetch = feed([release("v0.2.0")], calls)
+    update_check.update_status(fetch=fetch)
+    if not same_mirror:
+        monkeypatch.setenv(update_check.FEED_ENV, "https://updates.example/releases.json")
+    queued = Event()
+    effective_feed = update_check.feed_url
+
+    def read_feed():
+        url = effective_feed()
+        queued.set()
+        return url
+
+    monkeypatch.setattr(update_check, "feed_url", read_feed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with update_check._lock:
+            answer = pool.submit(update_check.update_status, fetch=fetch)
+            assert queued.wait(5)
+            monkeypatch.setenv(update_check.SWITCH_ENV, "0")
+        assert answer.result(timeout=5)["status"] == "disabled"
+    assert calls == [update_check.DEFAULT_FEED]
+
+
+def test_manual_failure_on_a_new_mirror_replaces_the_previous_offer(update_route, monkeypatch):
+    calls = []
+    trusted_url = PAGE + "%E6%96%B0?note=%25#summary"
+    def fetch(url):
+        calls.append(url)
+        if url != update_check.DEFAULT_FEED:
+            raise json.JSONDecodeError("partial response", "[", 1)
+        return [release("v0.2.0", url=trusted_url)]
+
+    monkeypatch.setattr(update_check, "fetch_releases", fetch)
+    path = "/api/help/update-check"
+    assert update_route.get(path + "?refresh=1").json()["release_url"] == trusted_url
+    assert update_check.open_release_page(opener=lambda url: url == trusted_url)["opened"]
+    mirror = "https://updates.example/releases.json"
+    monkeypatch.setenv(update_check.FEED_ENV, mirror)
+    assert update_route.post(path + "/open").status_code == 409
+    for _ in range(2):
+        assert update_route.get(path + "?refresh=1").json()["status"] == "unavailable"
+    assert calls == [update_check.DEFAULT_FEED, mirror]
