@@ -30,6 +30,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, secure_directory_tr
 
 from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from . import discovery_adjustment as adjustment
 from . import discovery_handoff as handoff
 from . import review_checkpoint as review
 from .errors import mask
@@ -141,7 +142,7 @@ class Spec(Idea):
     population: Population
     exposure: ConceptColumn | None = None
     outcome: ConceptColumn
-    covariates: list[ConceptColumn] = Field(max_length=40)
+    covariates: list[adjustment.AdjustmentColumn] = Field(max_length=40)
     method: Method
     target_trial: TargetTrialSpec | None = None
     negative_control: NegativeControl | None = None
@@ -536,6 +537,9 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             return _spec_error(*_registration_errors(spec, table))
         if not bound or exposure != exposure_key:
             return _spec_error("method.arguments.model: bind exposure and outcome")
+        if terms := adjustment.roster(spec):
+            if reason := adjustment.check(spec, terms, model, _table_design(table)["columns"]):
+                return _adjustment_refusal(reason)
         payload = spec._frozen_payload()
         if spec.requirements is not None:
             field = "requirements"
@@ -662,7 +666,7 @@ def _database(ctx):
 def _table_design(table: BuildTableParams, registered: frozenset[str] | None = None):
     columns = [*table.concepts, *table.outcome_columns()]
     return {"population": table.population.model_dump(mode="json"),
-            "columns": {name: column.model_dump(mode="json", exclude={"key"})
+            "columns": {name: column.model_dump(mode="json", exclude={"key", "adjustment"})
                         for column, name in zip(columns, _output_names(columns), strict=True)
             if registered is None or column.key in registered}}
 
@@ -678,6 +682,30 @@ def _differences(expected, observed, prefix):
                 yield from _differences(expected[key], observed[key], field)
     elif expected != observed:
         yield prefix
+
+
+def _adjustment_refusal(reason):
+    return _error(f"adjustment_{reason}", "The frozen adjustment design could not be verified.")
+
+
+def _adjustment_reason(ctx, spec, args, receipts):
+    path = args.get("table_path")
+    terms = adjustment.roster(spec) if spec else {}
+    if not terms:
+        for row in receipts:
+            if row["event"] != "freeze" or row.get("path") != _table_key(path):
+                continue
+            candidate, _, _ = _registered_spec(ctx, row["idea_id"], receipts)
+            if candidate.method.arguments["table_path"] == path and adjustment.roster(candidate):
+                return "protocol_mismatch"
+        return None
+    if path != spec.method.arguments["table_path"] or _database(ctx) != spec.discovery_db:
+        return "protocol_mismatch"
+    build = next((row for row in reversed(receipts)
+                  if row["event"] == "build" and row["path"] == _table_key(path)), {})
+    if not build.get("completed") or build.get("database") != spec.discovery_db:
+        return "metadata_missing"
+    return adjustment.check(spec, terms, args.get("model"), (build.get("design") or {}).get("columns"))
 
 
 def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
@@ -856,6 +884,10 @@ def observe(name, args: Mapping, ctx, dispatch):
             idea = candidates[0] if len(candidates) == 1 else None
         started = _utc_now()
         spec, digest, frozen = _registered_spec(ctx, idea, receipts) if idea else (None, None, None)
+        if reason := _adjustment_reason(ctx, spec, args, receipts):
+            denied = _adjustment_refusal(reason)
+            public, guard = guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": guard}
         status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)
         if spec and spec.question and spec.outcome.key in _MORTALITY_COLUMNS:
             roles = set("outcome event event_time death_hours duration receipt table_path".split())
