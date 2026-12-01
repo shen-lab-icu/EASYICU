@@ -1577,13 +1577,15 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             ):
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
-                        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-                        size = os.fstat(handle.fileno()).st_size
+                        payload = handle.read()
                 except FileNotFoundError:
                     if relative in _OPTIONAL_DELIVERABLES:
                         continue
                     raise
-                entries.append({"path": relative, "sha256": digest, "size_bytes": size})
+                if Path(relative).suffix.lower() in {".png", ".svg", ".pdf"}:
+                    if scan_figure_file(relative, min_cell=ctx.config.min_cell, payload=payload):
+                        raise ValueError("unsafe_artifact")
+                entries.append(_file_entry(relative, payload))
             missing_bibliography = _empty_bibliography(ctx.workspace)
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")

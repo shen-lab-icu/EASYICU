@@ -7,10 +7,12 @@ import subprocess
 from base64 import b64decode
 from pathlib import Path
 
+import pymupdf
 import pytest
 from pydantic import ValidationError
 
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
+from easyicu.pi_engine.registry import dispatch
 
 
 RESULTS = "results/result_tables.json"
@@ -55,11 +57,16 @@ def record(ctx, **extra):
                 database="synthetic", **extra)
 
 
-def stub_deliverables(ctx):
+def stub_deliverables(ctx, *, attachment=False):
     for name in MANUSCRIPT:
         path = ctx.workspace / name
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"% synthetic artifact\n")
+    with pymupdf.open() as doc:
+        doc.new_page()
+        if attachment:
+            doc.embfile_add("fixture.txt", b"synthetic")
+        doc.save(ctx.workspace / MANUSCRIPT[1])
 
 
 def test_record_updates_named_items_and_replaces_only_supplied_sections(ctx):
@@ -129,6 +136,7 @@ def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
 
     assert record(ctx).status == "ok"
     stub_deliverables(ctx)
+    original = {name: (ctx.workspace / name).read_bytes() for name in MANUSCRIPT}
 
     def fail_render(**kwargs):
         partial = kwargs["tex_path"].with_suffix(".pdf")
@@ -140,7 +148,7 @@ def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
     assert result.status == "error" and result.error_code == "pdf_render_failed"
     assert result.files == [] and "internal renderer detail" not in result.summary
     for name in MANUSCRIPT:
-        assert (ctx.workspace / name).read_bytes() == b"% synthetic artifact\n"
+        assert (ctx.workspace / name).read_bytes() == original[name]
 
 
 def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx):
@@ -221,6 +229,19 @@ def test_export_marks_a_package_without_supported_estimates_not_completed(ctx):
     }
     assert "not_completed" in result.summary
     assert json.loads((ctx.workspace / RECEIPT).read_text())["analysis_status"] == "not_completed"
+
+
+@pytest.mark.parametrize("suffix", ["png", "pdf"])
+def test_export_refuses_unsafe_figures(ctx, suffix):
+    assert record(ctx).status == "ok"
+    stub_deliverables(ctx, attachment=suffix == "pdf")
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
+    if suffix == "png":
+        path = ctx.workspace / "figures/summary.png"
+        path.parent.mkdir()
+        path.write_bytes(b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXJvV3NzeW50aGV0aWNkLJzxAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"))  # Private roWs chunk.
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_package_failed"
+    assert not (ctx.workspace / RECEIPT).exists()
 
 
 @pytest.mark.parametrize("estimates, completed", [([UNSUPPORTED], False), ([ESTIMATE], True)], ids=["unsupported", "supported"])
