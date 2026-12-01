@@ -1091,6 +1091,8 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
 
 
 def _pdf_lines(doc: Any) -> list[str]:
+    import pymupdf
+
     if doc.embfile_count() or doc.get_ocgs() or doc.version_count != 1:
         raise ValueError
     xrefs = range(1, doc.xref_length())
@@ -1148,13 +1150,12 @@ def _pdf_lines(doc: Any) -> list[str]:
         allowed.update(glyph_refs, map(int, re.findall(resources, obj)))
     if any(doc.xref_is_stream(x) and x not in allowed for x in xrefs):
         raise ValueError
-    lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
+    lines = [p.get_text("text", clip=pymupdf.INFINITE_RECT()) for p in doc]
+    dk = ("creationDate", "modDate")
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
     lines += [*doc.resolve_names()]  # named destinations
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
-        for span in p.get_texttrace():
-            lines.append("".join(chr(char[0]) for char in span["chars"]))
         for link in p.get_links() or ():
             for key in ("uri", "file", "nameddest"):
                 if isinstance(target := link.get(key), str) and target:
@@ -1176,8 +1177,11 @@ def _pdf_lines(doc: Any) -> list[str]:
         doc.xref_set_key(probe.xref, "Resources", resources)
         doc.xref_set_key(probe.xref, "Contents", f"{xref} 0 R")
         probe = doc.reload_page(probe)
-        for span in probe.get_texttrace():
-            lines.append("".join(chr(char[0]) for char in span["chars"]))
+        drawn = "".join(chr(c[0]) for span in probe.get_texttrace() for c in span["chars"])
+        text = probe.get_text("text", clip=pymupdf.INFINITE_RECT(), sort=False)
+        if "\ufffd" in drawn or "\0" in drawn or "".join(drawn.split()) != "".join(text.split()):
+            raise ValueError
+        lines.append(text)
     doc.delete_page(-1)
     return lines + (_svg_lines(x, svg=False) if (x := doc.get_xml_metadata()) else [])
 
