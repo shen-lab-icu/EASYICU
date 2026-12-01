@@ -1599,10 +1599,17 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
         assert_plan_lock_byte_identity(ctx)
         try:
             document = _read_results(ctx)
-            figures = tuple(map(str, _workspace_figures(ctx, document.figures)))
-            discovery, refusal = discovery_export.assess(ctx, figures)
+            discovery, refusal = discovery_export.assess(ctx, document)
             if refusal:
                 return _error(refusal, "Discovery package evidence could not be verified.")
+            if discovery is None:
+                figures = tuple(map(str, _workspace_figures(ctx, document.figures)))
+            elif discovery:
+                figures = tuple(
+                    sorted(path for package in discovery.values() for path in package["figures"])
+                )
+            else:
+                figures = tuple(map(str, map(_figure_path, document.figures)))
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
             replication = [

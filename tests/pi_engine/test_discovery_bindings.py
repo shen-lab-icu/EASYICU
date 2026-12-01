@@ -167,7 +167,8 @@ def test_export_refuses_bad_discovery_evidence(ctx, builder, fault, code):
         (receipt,) = (ctx.private_dir / "discovery_figures").glob("*.json")
         receipt.write_bytes(b"{")
     elif fault == "figure_unregistered":
-        image.with_name("other.png").write_bytes(image.read_bytes())
+        (receipt,) = (ctx.private_dir / "discovery_figures").glob("*.json")
+        receipt.unlink()
     elif fault == "figure_fifo":
         import os
 
@@ -217,6 +218,93 @@ def test_export_preserves_each_exploratory_handoff_and_recovers_after_refusal(
     saved = json.loads((ctx.workspace / RECEIPT).read_bytes())
     assert saved["discovery"] == expected
     assert matrix(ctx)["gates"]["export_scan"] == "pending"
+
+
+@pytest.mark.parametrize("same_handoff", [False, True])
+def test_export_requires_estimates_from_the_attempt_that_produced_the_figure(
+    ctx, builder, same_handoff
+):
+    prepared = freeze_handoff(ctx, "selected", "selected")
+    design, _, digest = prepared
+    _, _, figure, _ = prepare_handoff(ctx, *prepared)
+    if same_handoff:
+        estimates = fit(ctx, design, digest)["data"]["estimates"]
+    else:
+        exploratory = spec("exploratory")
+        arguments = exploratory["method"]["arguments"]
+        build(ctx, exploratory)
+        estimates = call(ctx, exploratory["method"]["tool"], **arguments)["data"][
+            "estimates"
+        ]
+    manuscript(ctx, [figure], estimates)
+    result = dispatch_recorded(EXPORT, {}, ctx)
+    assert result["error_code"] == "discovery_estimate_mismatch"
+    assert result["guard"] == "passed"
+    assert matrix(ctx)["gates"]["export_scan"] == "blocked"
+    assert not (ctx.workspace / RECEIPT).exists()
+    assert not (ctx.workspace / "deliverables/result_tables.json").exists()
+
+
+def test_export_uses_only_the_selected_handoff_and_recorded_figure(ctx, builder):
+    selected = freeze_handoff(ctx, "selected", "selected")
+    freeze_handoff(ctx, "unused", "unused")
+    idea, _, figure, estimates = prepare_handoff(ctx, *selected)
+    unused_figure = "figures/unused.png"
+    manuscript(ctx, [figure], estimates)
+    result = call(ctx, EXPORT)
+    assert result["data"]["analysis_status"] == "completed"
+    assert set(result["data"]["discovery"]) == {idea}
+    assert result["data"]["discovery"][idea]["figures"] == {figure: "primary_result"}
+
+    (ctx.workspace / unused_figure).write_bytes((ctx.workspace / figure).read_bytes())
+    assert call(ctx, EXPORT)["data"]["discovery"] == result["data"]["discovery"]
+    receipt = json.loads((ctx.workspace / RECEIPT).read_bytes())
+    assert {
+        row["path"] for row in receipt["files"] if row["path"].startswith("figures/")
+    } == {figure}
+
+
+def test_export_requires_explicit_selection_of_the_producing_figure(ctx, builder):
+    selected = freeze_handoff(ctx, "selected", "selected")
+    _, _, _, estimates = prepare_handoff(ctx, *selected)
+    manuscript(ctx, [], estimates)
+    result = dispatch_recorded(EXPORT, {}, ctx)
+    assert result["guard"] == "passed"
+    assert result["error_code"] == "discovery_figure_missing"
+    assert not (ctx.workspace / RECEIPT).exists()
+
+
+@pytest.mark.parametrize(
+    ("receipt_state", "expected"),
+    [
+        ("estimate_changed", "discovery_estimate_mismatch"),
+        ("producer_duplicated", "discovery_figure_mismatch"),
+        ("producer_missing", "discovery_figure_unregistered"),
+        ("journal_truncated", "discovery_estimate_mismatch"),
+    ],
+)
+def test_export_requires_complete_and_unique_recorded_evidence(
+    ctx, builder, receipt_state, expected
+):
+    selected = freeze_handoff(ctx, "selected", "selected")
+    _, _, figure, estimates = prepare_handoff(ctx, *selected)
+    if receipt_state == "estimate_changed":
+        estimates[0]["estimate"] += 1
+    manuscript(ctx, [figure], estimates)
+    path = ctx.workspace / "receipts/analysis_calls.json"
+    if receipt_state == "journal_truncated":
+        path.write_bytes(b"{")
+    elif receipt_state in {"producer_duplicated", "producer_missing"}:
+        journal = read_analysis(ctx)
+        (producer,) = journal["analyses"]
+        journal["analyses"] = (
+            [producer, producer] if receipt_state == "producer_duplicated" else []
+        )
+        path.write_text(json.dumps(journal))
+    result = dispatch_recorded(EXPORT, {}, ctx)
+    assert result["guard"] == "passed"
+    assert result["error_code"] == expected
+    assert not (ctx.workspace / RECEIPT).exists()
 
 
 def window(start, end):

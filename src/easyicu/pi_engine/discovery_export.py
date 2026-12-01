@@ -2,16 +2,18 @@
 
 import hashlib
 import json
+from os.path import lexists
 
 from . import discovery_handoff as handoff
 from .guard import _unique_pairs
+from .receipts import read_analysis
 from .tools_results import _IO_ERRORS, _figure_path, _open_artifact, _write_artifact
 
 REFUSALS = frozenset(
     f"discovery_{artifact}_{reason}"
     for artifact in ("handoff", "figure")
     for reason in ("missing", "mismatch", "unregistered")
-)
+) | {"discovery_estimate_mismatch"}
 
 
 def _figure_receipt(path):
@@ -63,24 +65,8 @@ def _handoff_reason(ctx, spec):
     return None
 
 
-def assess(ctx, figures):
-    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
-
-    events = _events(ctx, _BINDINGS)
-    packages = {}
-    digests = {}
-    for row in events:
-        idea = row.get("idea_id", "")
-        if row["event"] == "freeze" and idea.startswith(handoff.PREFIX):
-            spec, digest, _ = _registered_spec(ctx, idea, events)
-            if reason := _handoff_reason(ctx, spec):
-                return None, reason
-            digests[idea] = digest
-            packages[idea] = {
-                key: spec._handoff_binding[key] for key in ("claim_ceiling", "limits")
-            } | {"figures": {}}
-    if not packages:
-        return None, None
+def _verify_figures(ctx, figures, idea, digest):
+    roles = {}
     for path in figures:
         try:
             actual = _figure_digest(ctx, path)
@@ -91,11 +77,11 @@ def assess(ctx, figures):
         try:
             raw = handoff._read(ctx.private_dir, _figure_receipt(path))
             receipt = json.loads(raw, object_pairs_hook=_unique_pairs)
-            idea, role = receipt["idea_id"], receipt["role"]
+            role = receipt["role"]
             if (
-                idea not in digests
+                receipt["idea_id"] != idea
                 or receipt["path"] != path
-                or receipt["spec_digest"] != digests[idea]
+                or receipt["spec_digest"] != digest
                 or receipt["sha256"] != actual
                 or role not in {"primary_result", "cohort_evaluability"}
             ):
@@ -104,7 +90,71 @@ def assess(ctx, figures):
             return None, "discovery_figure_unregistered"
         except (*_IO_ERRORS, ValueError, KeyError, TypeError, RecursionError):
             return None, "discovery_figure_mismatch"
-        packages[idea]["figures"][path] = role
-    if any(not package["figures"] for package in packages.values()):
+        roles[path] = role
+    return roles, None
+
+
+def assess(ctx, document):
+    from .discovery_safeguards import _BINDINGS, _events, _registered_spec
+
+    events = _events(ctx, _BINDINGS)
+    frozen = {
+        row["idea_id"]: row["sha256"]
+        for row in events
+        if row["event"] == "freeze" and row["idea_id"].startswith(handoff.PREFIX)
+    }
+    if not frozen:
+        return None, None
+    figures = {str(_figure_path(path)) for path in document.figures}
+    estimates = {row.id: row for row in document.estimates}
+    selected = []
+    try:
+        for call in read_analysis(ctx)["analyses"]:
+            rows = [row for row in call.get("estimates", ()) if row["id"] in estimates]
+            paths = figures.intersection(call.get("files", ()))
+            if rows or paths:
+                selected.append((call, rows, paths))
+    except (OSError, RuntimeError, AttributeError, ValueError, KeyError, TypeError):
+        return None, "discovery_estimate_mismatch"
+    if not any(call.get("idea_id") in frozen for call, _, _ in selected):
+        if any(lexists(ctx.private_dir / _figure_receipt(path)) for path in figures):
+            return None, "discovery_figure_unregistered"
+        if estimates.keys() - {row["id"] for _, rows, _ in selected for row in rows}:
+            return None, "discovery_estimate_mismatch"
+        return {}, None
+
+    packages, matched_estimates, matched_figures = {}, set(), set()
+    missing_figure = False
+    for call, rows, paths in selected:
+        idea, producer = call.get("idea_id"), call.get("figure_spec_hash")
+        if idea not in frozen or not producer == call.get("spec_hash") == frozen[idea]:
+            return None, "discovery_estimate_mismatch"
+        spec, digest, _ = _registered_spec(ctx, idea, events)
+        if reason := _handoff_reason(ctx, spec):
+            return None, reason
+        if matched_figures.intersection(paths):
+            return None, "discovery_figure_mismatch"
+        if paths and not rows and call.get("estimates"):
+            return None, "discovery_estimate_mismatch"
+        for row in rows:
+            ref = row["id"]
+            payload = estimates[ref].model_dump(exclude_none=True, exclude={"status"})
+            observed = {k: v for k, v in row.items() if v is not None and k != "status"}
+            if ref in matched_estimates or payload != observed:
+                return None, "discovery_estimate_mismatch"
+            matched_estimates.add(ref)
+        roles, reason = _verify_figures(ctx, paths, idea, digest)
+        if reason:
+            return None, reason
+        binding = spec._handoff_binding
+        claims = {key: binding[key] for key in ("claim_ceiling", "limits")}
+        packages.setdefault(idea, claims | {"figures": {}})["figures"].update(roles)
+        matched_figures.update(paths)
+        missing_figure |= bool(rows and not paths)
+    if len(matched_estimates) != len(document.estimates):
+        return None, "discovery_estimate_mismatch"
+    if matched_figures != figures:
+        return None, "discovery_figure_unregistered"
+    if missing_figure:
         return None, "discovery_figure_missing"
     return packages, None
