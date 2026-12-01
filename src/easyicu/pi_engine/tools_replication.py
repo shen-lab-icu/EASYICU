@@ -23,6 +23,7 @@ from .contracts import FlowStep, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import latest_protocol
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
+from .replication_absence import absence_issue, effective
 from .replication_artifacts import (
     DatabaseState,
     ReplicationReport,
@@ -49,7 +50,18 @@ def definition_digests(data: dict | None, *, cross_db: bool = False) -> dict:
     out, skip = {}, _COUNTS if cross_db else ()
     for r in defs if isinstance(defs, list) else ():
         if isinstance(r, dict) and isinstance(k := r.get("key"), str):
-            abs_v = (r.get("absence_semantics"), r.get("absence"), top.get(k))
+            raw = r.get("absence_semantics"), r.get("absence")
+            abs_v = (*(effective(*raw) if cross_db else raw), top.get(k))
+            if abs_v[0] != raw[0]:
+                r = r | {"absence_semantics": abs_v[0]}
+                # The producer can also record the raw label in its missingness rule.
+                rules = r.get("rule_elements")
+                slot = rules.get("missingness") if isinstance(rules, dict) else None
+                if isinstance(slot, dict) and slot.get("origin") == "producer":
+                    if slot.get("value") == raw[0]:
+                        r["rule_elements"] = rules | {
+                            "missingness": slot | {"value": abs_v[0]}
+                        }
             v = {f: r.get(f) for f in _FIELDS} | {"absence_semantics": abs_v}
             v["definitions"] = {x: y for x, y in r.items() if x not in skip}
             out[k] = {f: canonical_sha256(y) for f, y in v.items()}
@@ -166,11 +178,12 @@ def _cohort_flow(build: dict, ctx: ToolContext) -> list[FlowStep]:
     ]
 
 
-def _pinned_build(ctx: ToolContext, call: dict) -> dict:
+def _pinned_build(ctx: ToolContext, call: dict) -> tuple[dict, bool]:
     cutoff = call.get("builder_definition_count")
     path = call["arguments"]["table_path"]
     matches = [b for b in read_builder_definitions(ctx)[:cutoff] if b.get("path") == path]
-    return matches[-1] if matches and (cutoff is not None or len(matches) == 1) else {}
+    ambiguous = cutoff is None and len(matches) > 1
+    return (matches[-1] if matches and not ambiguous else {}), ambiguous
 
 
 def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, primary: _Effect) -> _DatabaseResult:
@@ -218,7 +231,8 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             return _DatabaseResult(status="not_estimable", reason="guard_blocked" if built["guard"] == "blocked"
                                    else "table_build_failed", concept_gaps=gaps)
         slots = [ConceptColumn(**c) for c in columns if isinstance(c, dict)]
-        keys.extend(_output_names(slots))
+        names = _output_names(slots) + [c for c in columns if isinstance(c, str)]
+        keys.extend(names)
         for key, meta in built["data"].get("columns", {}).items():
             if key in keys and meta.get("non_missing") in {None, f"<{ctx.config.min_cell}"}:
                 gaps[key] = "missing_is_unknown"
@@ -229,16 +243,18 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             return _DatabaseResult(status="not_estimable", reason="small_cell", concept_gaps=gaps, cohort_flow=flow)
         if p != call["arguments"]["table_path"]:
             return _DatabaseResult(status="not_estimable", reason="table_receipt_mismatch", concept_gaps=gaps)
-        pinned = _pinned_build(ctx, call)
-        left = definition_digests(pinned, cross_db=True)
-        diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
+        pinned, ambiguous = _pinned_build(ctx, call)
         spec = latest_protocol(ctx, p, call)
         bound = call.get("idea_id") or call.get("spec_hash")
-        if (spec or bound) and (spec is None or not left):
+        if (spec or bound) and (spec is None or ambiguous):
             return _DatabaseResult(
                 status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
                 cohort_flow=flow,
             )
+        if issue := absence_issue(pinned, built["data"], names):
+            return _DatabaseResult(status="not_estimable", concept_gaps=gaps, cohort_flow=flow, **issue)
+        left = definition_digests(pinned, cross_db=True)
+        diffs = diff_definitions(left, built["data"], cross_db=True)
         if spec:
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
             primary_records = {r["key"]: r for r in (pinned or {}).get("definitions", ())}
@@ -366,7 +382,7 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
     effects = [primary, *(_Effect.model_validate(row.model_dump(include=set(_Effect.model_fields))) for row in estimates)]
     report = ReplicationReport(primary_database=database, primary_term=selected["label"], method=selected["method"],
                                primary=primary, databases=rows, pooled=_pool(effects), concordance=_concordance(estimates),
-                               primary_cohort_flow=_cohort_flow(_pinned_build(ctx, call), ctx))
+                               primary_cohort_flow=_cohort_flow(_pinned_build(ctx, call)[0], ctx))
     coordinate = uuid4().hex[:16].translate(str.maketrans("0123456789", "ghijklmnop"))
     relative = f"{_DIRECTORY}/{coordinate}.json"
     path = ctx.workspace / relative

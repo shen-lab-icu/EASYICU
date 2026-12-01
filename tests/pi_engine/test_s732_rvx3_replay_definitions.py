@@ -12,7 +12,7 @@ from easyicu.pi_engine.tools_data import ConceptColumn, Window
 
 BASE_REC = {
     "key": "syn_x", "source_concept": "syn_x", "window": {"start_hours": 0, "end_hours": 24},
-    "aggregation": "mean", "absence_semantics": "observed_absent", "absence": "as_recorded",
+    "aggregation": "mean", "absence_semantics": "explicit_negative", "absence": "as_recorded",
     "units": "u_a", "missing_components": "available_criteria",
     "rule_elements": {"window": {"value": "0-24h", "origin": "producer", "applied": True, "disclosure": ""}},
 }
@@ -28,7 +28,7 @@ CASES = [
 def test_replay_checks_definition_fields(tmp_path, monkeypatch, attr, expected, mutated):
     monkeypatch.syspath_prepend("tools/pi_engine")
     from gateway_pi import PiGateway
-    rec = {"path": "tables/syn.parquet", "definitions": [copy.deepcopy(BASE_REC)], "absence_semantics": {"syn_x": "observed_absent"}}
+    rec = {"path": "tables/syn.parquet", "definitions": [copy.deepcopy(BASE_REC)], "absence_semantics": {"syn_x": "explicit_negative"}}
     rep = copy.deepcopy(rec)
     if attr is not None:
         rep["definitions"][0][attr] = mutated

@@ -547,6 +547,10 @@ def record_analysis(
                             },
                         }
                     )
+                else:  # Pin later fits to this build, which carries no definitions.
+                    journal.setdefault("builder_definitions", []).append(
+                        {"path": path, "definitions": []}
+                    )
             else:
                 path = typed["params"].get("table_path") if is_ext else typed["table_path"]
                 if is_ext:

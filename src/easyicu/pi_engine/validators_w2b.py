@@ -1773,6 +1773,8 @@ def _record_inputs(name, ctx, notes):
     build = _need(latest or None, producer or "pe_data_build_table")
     question = protocol.question or getattr(_optional_results(ctx), "question", "")
     record = read_population_context(ctx, table) if isinstance(table, str) else None
+    if name == "method_definitions" and not (record or build.get("definitions")):
+        raise _MissingRecord("pe_data_build_table")
     context = (
         to_research_context(record, Path(table), protocol, question)
         if record
