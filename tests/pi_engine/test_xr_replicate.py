@@ -305,6 +305,28 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             incomplete = metadata.get("deliverables") != []
             assert public["replication"] == {"reports": reports, "incomplete": incomplete}
         receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
+        before = {url: client.get(url) for url in (receipt_url, scoped)}
+        invalid_digest = valid_items[0] | {"sha256": "\ud800"}
+        corrupt = (
+            {"deliverables": [invalid_digest, *valid_items]},
+            {"notes": {"": "验证", "\ud800": True, "nested": ["\udfff", r"\ud800"]}},
+        )
+        repaired = (
+            {"deliverables": [invalid_digest | {"sha256": None}, *valid_items]},
+            {"notes": {"": "验证", "nested": [None, r"\ud800"]}},
+        )
+        for metadata, replacement in zip(corrupt, repaired):
+            receipt_path.write_text(json.dumps(original | {"deliverables": valid_items} | metadata))
+            after = {url: client.get(url) for url in before}
+            assert [response.status_code for response in after.values()] == [200, 200]
+            for url, response in after.items():
+                expected = before[url].json() | replacement
+                if url == scoped:
+                    expected["replication"]["incomplete"] = True
+                assert response.json() == expected
+        receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
+        for url, response in before.items():
+            assert client.get(url).content == response.content
         for index, excluded in ((1, 4), (2, 30), (3, 10)):
             artifact["primary_cohort_flow"][index]["excluded"] = excluded
         path.write_text(json.dumps(artifact))

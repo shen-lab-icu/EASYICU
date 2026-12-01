@@ -744,11 +744,23 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
 def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None) -> dict:
+    def safe(value):
+        if isinstance(value, dict):
+            return {key: safe(item) for key, item in value.items() if safe(key) == key}
+        if isinstance(value, list):
+            return list(map(safe, value))
+        if isinstance(value, str) and value.encode(errors="ignore").decode() != value:
+            return None
+        return value
+
     resource = get_pi_copilot_service().engine_run_resource
     run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
     if project_id:
         receipt["replication"] = replication_run_card(run, receipt)
-    return attach_run_trust(run, receipt)
+    public = safe(receipt)
+    if project_id and public != receipt:
+        public["replication"]["incomplete"] = True
+    return attach_run_trust(run, public)
 
 
 @router.api_route("/api/copilot/pi/engine-runs/{run_id}/review", methods=["GET", "POST"])
