@@ -56,7 +56,7 @@
           <button type="button" class="btn sm" data-open="extraction">${tr('Data workspace', '数据工作台')}</button></div>
         <div data-gpi-home-data="results"></div>`;
       settings.bindSetupFolders(section);
-      sources.bindData(section, updateData, updateData);
+      sources.bindData(section, updateData, updateData, () => data);
       section.addEventListener('click', event => {
         const button = event.target.closest('[data-gpi-home-tab]');
         if (button) showData(button.dataset.gpiHomeTab);

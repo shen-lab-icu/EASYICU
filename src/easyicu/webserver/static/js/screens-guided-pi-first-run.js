@@ -43,18 +43,19 @@
   const demoChoices = (attribute, disabled) => `<details ${disabled ? 'open' : ''}><summary class="btn">${t('demo')}</summary>
     ${DEMOS.map(([id, label]) => `<button type="button" class="btn" ${attribute}="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}</details>`;
 
-  function bindDemoData(root, repaint, folder) {
+  function bindDemoData(root, repaint, folder, currentRoot = () => root) {
     (folder ? root : root.querySelector('[data-official-demo-widget]'))?.addEventListener('click', async event => {
       const choice = event.target.closest('[data-official-demo-widget] [data-official-demo]');
       if (!choice || choice.disabled || dataBusy) return;
       dataBusy = true;
       const show = label => {
         dataNotice = label;
-        const status = root.querySelector('[data-official-demo-widget] [role="status"]');
+        const status = currentRoot()?.querySelector('[data-official-demo-widget] [role="status"]');
         if (status) status.textContent = label ? t(label) : '';
       };
-      const buttons = choice.closest('[data-official-demo-widget]').querySelectorAll('[data-official-demo]');
-      buttons.forEach(button => { button.disabled = true; });
+      const syncButtons = () => currentRoot()?.querySelectorAll('[data-official-demo-widget] [data-official-demo]')
+        .forEach(button => { button.disabled = dataBusy; });
+      syncButtons();
       show('working');
       try {
         const api = window.EU_API;
@@ -62,7 +63,7 @@
         await api.hydrateWorkspaceRegistry();
         show('dataReady');
       } catch (_) { show('dataError'); }
-      finally { dataBusy = false; buttons.forEach(button => { button.disabled = false; }); repaint(); }
+      finally { dataBusy = false; syncButtons(); repaint(); }
     });
   }
 
@@ -80,9 +81,9 @@
     ${button('folder', 'validate')}<p data-setup-data-status role="status"></p>
     <button type="button" class="btn" data-first-run="extract" hidden>${t('extract')}</button>${includeDemo ? demoDataHtml() : ''}</div>`;
 
-  function bindData(root, repaint, onRegistered) {
+  function bindData(root, repaint, onRegistered, currentRoot) {
     const input = () => root.querySelector('[data-setup-source]');
-    bindDemoData(root, repaint, () => root.querySelector('[data-setup-key="data_dir"]')?.value.trim());
+    bindDemoData(root, repaint, () => root.querySelector('[data-setup-key="data_dir"]')?.value.trim(), currentRoot);
     root.addEventListener('click', async event => {
       const widget = event.target.closest('[data-setup-data]'), field = input();
       const trigger = event.target.closest('[data-first-run], [data-setup-candidate]');
