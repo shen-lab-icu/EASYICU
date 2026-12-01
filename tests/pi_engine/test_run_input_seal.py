@@ -526,6 +526,45 @@ def test_recorded_calls_require_valid_appended_estimates(approved_export, review
     assert_input_refusal(dispatch_recorded("pe_concepts_get", {"key": "age"}, ctx))
 
 
+@pytest.mark.parametrize("review_mode", ["interactive", "off"])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("files", None), ("files", ["results/summary.json"]), ("endpoint_id", []), ("variant_id", " ")],
+    ids=["figure-list", "figure-path", "endpoint-label", "variant-label"],
+)
+def test_recorded_calls_require_native_analysis_metadata(approved_export, review_mode, field, value):
+    ctx = replace(approved_export, review_mode=review_mode)
+    assert dispatch_recorded("pe_methods_ext", MISSINGNESS, ctx)["status"] == "ok"
+    path = ctx.workspace / JOURNAL
+    journal = json.loads(path.read_bytes())
+    journal["analyses"][-1][field] = value
+    path.write_text(json.dumps(journal, allow_nan=False) + "\n")
+    assert_input_refusal(dispatch_recorded("pe_concepts_get", {"key": "age"}, ctx))
+
+
+@pytest.mark.parametrize(
+    ("field", "entries"),
+    [
+        ("advisory_bindings", [{"tool": "pe_methods_multiple_testing", "endpoint_id": []}]),
+        ("advisory_methods", ["pe_methods_unregistered"]),
+        ("advisory_methods", ["pe_methods_multiple_testing"] * 2),
+        ("advisory_methods", ["pe_methods_multiple_testing", "pe_methods_missing_data"]),
+    ],
+    ids=["endpoint-label", "registered-method", "distinct-methods", "ordered-methods"],
+)
+def test_fresh_export_requires_native_journal_entries(approved_export, field, entries):
+    ctx = approved_export
+    path = ctx.workspace / JOURNAL
+    journal = json.loads(path.read_bytes())
+    journal[field] = entries
+    path.write_text(json.dumps(journal, allow_nan=False) + "\n")
+    marker = ctx.workspace / review_checkpoint.INPUT_SEAL_MARKER
+    delivery = ctx.workspace / "deliverables/result_tables.json"
+    before = [artifact.read_bytes() for artifact in (marker, delivery)]
+    assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": review_checkpoint.REFUSED}
+    assert [artifact.read_bytes() for artifact in (marker, delivery)] == before
+
+
 @pytest.mark.parametrize("count", [0, 30], ids=["suppressed", "reportable"])
 def test_recorded_calls_accept_guarded_appended_estimates(approved_export, count):
     ctx = approved_export
@@ -609,6 +648,33 @@ def test_export_reuses_approval_with_explicit_argument_defaults(approved_export)
         replace(approved_export, review_mode="off"),
     )
     assert result["status"] == "ok"
+
+
+@pytest.mark.parametrize("group", ["exposure_summaries", "outcomes"])
+@pytest.mark.parametrize("reported", [False, True], ids=["omitted", "explicit-null"])
+def test_legacy_export_reuses_only_the_approved_numerator_presence(
+    approved_export, monkeypatch, group, reported
+):
+    from easyicu.pi_engine.tools_results import ExportPackageParams
+
+    ctx = approved_export
+    review_off = replace(ctx, review_mode="off")
+    summary = {"denominator": 30, "statistics": {"mean": 12}}
+    omitted, explicit_null = [{group: {"baseline_lab": entry}} for entry in (summary, summary | {"numerator": None})]
+    approved, changed = (explicit_null, omitted) if reported else (omitted, explicit_null)
+
+    def legacy_digest(args):
+        return review_checkpoint.canonical_sha256(ExportPackageParams.model_validate(args).model_dump(mode="json"))
+
+    digest = pause(ctx, EXPORT, approved)["digest"]
+    with monkeypatch.context() as legacy:
+        legacy.setattr(review_checkpoint, "_export_arguments_digest", legacy_digest)
+        assert confirm(ctx, digest) == {"code": None}
+    delivery = ctx.workspace / "deliverables/result_tables.json"
+    original = delivery.read_bytes()
+    assert_input_refusal(dispatch_recorded(EXPORT, changed, review_off))
+    assert delivery.read_bytes() == original
+    assert dispatch_recorded(EXPORT, approved, review_off)["status"] == "ok"
 
 
 @pytest.mark.parametrize("change", ["truncated", "reordered", "edited"])

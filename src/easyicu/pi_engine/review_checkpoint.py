@@ -214,21 +214,51 @@ def _recorded_estimate(value, minimum):
     return Estimate.model_validate(value, strict=True, context={"min_cell": minimum})
 
 
-def _recorded_entry(field, entry, minimum):
+_ADVISORY_METHODS = {
+    "pe_methods_competing_risks",
+    "pe_methods_missing_data",
+    "pe_methods_ipw_missing",
+    "pe_methods_multiple_testing",
+}
+_ANALYSIS_FIELDS = {"analyses", "advisory_bindings", "advisory_methods"}
+
+
+def _recorded_entry(field, entry, minimum, tools, historical=False):
     from .receipts import endpoint_labels
+    from .tools_results import _figure_path, _safe_files
 
     match field, entry:
         case "advisory_methods", str(tool):
-            return tool.startswith("pe_methods_")
+            return tool in _ADVISORY_METHODS and tool in tools
         case "advisory_bindings", {"tool": str(tool), **labels}:
-            return bool(labels) and labels == endpoint_labels(labels)
-        case "analyses", {"tool": "pe_sandbox_run_python"}:
-            return isinstance(entry["sandbox_script"], (str, type(None)))
-        case "analyses", {"tool": str(), "estimates": list(), "recorded_at": str()}:
+            return (
+                tool in _ADVISORY_METHODS & tools
+                and bool(labels)
+                and labels == endpoint_labels(labels)
+            )
+        case "analyses", {"tool": str(tool)} if tool in tools:
+            pass
+        case _:
+            return False
+    figures = entry.get("files", [])
+    labels = {key: entry[key] for key in ENDPOINT_LABELS if key in entry}
+    if not _safe_files(figures) or labels != endpoint_labels(labels):
+        return False
+    for path in figures:
+        _figure_path(path)
+    if tool == "pe_sandbox_run_python":
+        allowed = {"tool", "sandbox_script", "files", "figure_spec_hash"}
+        script = entry.get("sandbox_script", None if historical else False)
+        return entry.keys() <= allowed and isinstance(script, (str, type(None)))
+    if historical and not {"recorded_at", "builder_definition_count"} & entry.keys():
+        entry = {"effective_arguments": {}, "recorded_at": "legacy", "builder_definition_count": 0} | entry
+    match entry:
+        case {"tool": str(), "estimates": list(), "recorded_at": str()}:
             count = entry["builder_definition_count"]
             mappings = ("arguments", "effective_arguments")
             return (
-                entry["recorded_at"].strip()
+                tool.startswith("pe_methods_")
+                and entry["recorded_at"].strip()
                 and type(count) is int
                 and count >= 0
                 and all(isinstance(entry[key], dict) for key in mappings)
@@ -241,6 +271,7 @@ def _recorded_entry(field, entry, minimum):
 
 def _analysis_generation(ctx, prefix=None):
     from .receipts import _ANALYSIS_FILE
+    from .registry import all_tools
     from .tools_results import _open_artifact
 
     raw = b'{"tables": {}, "analyses": []}\n'
@@ -255,10 +286,17 @@ def _analysis_generation(ctx, prefix=None):
     if prefix is not None and digest == prefix["digest"]:
         return prefix
     journal = json.loads(raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
-    fields = {"analyses", "advisory_bindings", "advisory_methods"} & journal.keys()
+    fields = _ANALYSIS_FIELDS & journal.keys()
     if not all(isinstance(journal[key], list) for key in fields):
         raise ValueError
+    tools = {spec.name for spec in all_tools(ctx.config)}
+    methods = journal.get("advisory_methods", [])
+    if methods != sorted(set(methods)):
+        raise ValueError
     if prefix is None:
+        for key in fields:
+            if not all(_recorded_entry(key, entry, ctx.config.min_cell, tools, True) for entry in journal[key]):
+                raise ValueError
         limits = {key: len(journal[key]) for key in fields - {"advisory_methods"}}
         if "advisory_methods" in fields:
             limits["advisory_methods"] = list(map(canonical_sha256, journal["advisory_methods"]))
@@ -269,14 +307,12 @@ def _analysis_generation(ctx, prefix=None):
         entries, retained = journal[key], prefix["limits"].get(key)
         if key == "advisory_methods":
             identity = canonical_sha256 if "present" in prefix else str
-            if len(set(entries)) != len(entries):
-                raise ValueError
             approved_entries = [method for method in entries if identity(method) in (retained or ())]
             appended = [method for method in entries if method not in approved_entries]
         else:
             offset = retained or 0
             approved_entries, appended = entries[:offset], entries[offset:]
-        if not all(_recorded_entry(key, entry, ctx.config.min_cell) for entry in appended):
+        if not all(_recorded_entry(key, entry, ctx.config.min_cell, tools) for entry in appended):
             raise ValueError
         if retained is None:
             del journal[key]
@@ -359,7 +395,7 @@ def _seal_run_input(ctx, state, item, analysis):
     state["input_seal"] = dict(body, digest=digest)
 
 
-def _export_arguments_digest(args):
+def _export_arguments_digest(args, legacy_delivery=None):
     from .tools_results import ExportPackageParams
 
     params = ExportPackageParams.model_validate(args)
@@ -367,9 +403,11 @@ def _export_arguments_digest(args):
     for field in ("exposure_summaries", "outcomes"):
         for key, summary in getattr(params, field).items():
             if summary.numerator is None:
-                # Legacy digests conflated this pair and require fresh approval.
                 reported = "numerator" in summary.model_fields_set
-                payload[field][key]["numerator_reported"] = reported
+                if legacy_delivery is None:
+                    payload[field][key]["numerator_reported"] = reported
+                elif reported != ("numerator" in legacy_delivery[field][key]):
+                    raise ValueError
     return canonical_sha256(payload)
 
 
@@ -434,7 +472,15 @@ def assert_run_input(
         export = seal["export"]
         exporting = export_args is not ...
         if exporting and (export or {}).get("arguments") != _export_arguments_digest(export_args):
-            raise ValueError
+            from .tools_results import _EXPORT_RESULTS
+            from .validators import _read
+
+            expected = export["files"][_EXPORT_RESULTS]
+            raw = _read(ctx.workspace, _EXPORT_RESULTS)
+            if sha256_bytes(raw) != expected or (
+                _export_arguments_digest(export_args, json.loads(raw)) != export["arguments"]
+            ):
+                raise ValueError
         if not fresh_review and export is not None:
             live = _analysis_generation(ctx, None if exporting else export["analysis"])
             if export["analysis"] != live or any(
