@@ -193,12 +193,16 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
       if (view) {
         view.review.isConnected = false;
         view.review.disconnectedCallback?.();
+        view = undefined;
       }
+      await engine.state.loading;
+      const slot = /<pi-engine-checkpoint data-run="([^"]+)" data-project="([^"]+)"/.exec(engine.render(next));
+      if (!slot) return;
       const status = {}, input = { value: '', focus() {} }, confirm = { disabled: false }, change = { disabled: false };
       const form = { hidden: true, querySelector: () => input };
       const controls = { p: status, form, '[data-confirm]': confirm, '[data-change]': change };
       const review = Object.assign(new Checkpoint(), { isConnected: true,
-        dataset: { run: next.jobId, project: next.projectId }, querySelector: key => controls[key] });
+        dataset: { run: slot[1], project: slot[2] }, querySelector: key => controls[key] });
       await review.connectedCallback();
       view = { review, status, form, input, confirm, change };
     };
@@ -224,7 +228,8 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     await repaint();
     const editor = [view.form.hidden, view.input.value];
     if (!view.form.hidden) view.change.onclick();
-    server.decision = new Promise(() => {});
+    let settleConfirm;
+    server.decision = new Promise(resolve => { settleConfirm = resolve; });
     view.confirm.onclick();
     await repaint();
     const disabled = [view.confirm.disabled, view.change.disabled];
@@ -233,6 +238,18 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     assert.deepEqual({ editor, disabled, decisions: decisions() },
       { editor: [false, draft], disabled: [true, true], decisions: [{ action: 'confirm', digest: 'a'.repeat(64) }] },
       'same-card repaint preserves the draft and sends one decision for the digest');
+
+    const idle = { ...context, jobId: '' };
+    await repaint(idle);
+    assert.equal(view, undefined, 'the idle conversation unmounts the checkpoint');
+    await repaint();
+    const locked = [view.confirm.disabled, view.change.disabled];
+    view.confirm.onclick();
+    assert.deepEqual({ locked, draft: view.input.value, decisions: decisions() },
+      { locked: [true, true], draft, decisions: [{ action: 'confirm', digest: 'a'.repeat(64) }] },
+      'returning to the same checkpoint keeps its draft and sends no duplicate POST');
+
+    server.decision = new Promise(() => {});
     server.configs.otherProject = server.configs.piProject;
     server.runs.otherProject = server.runs.piProject;
     server.receipts['run-other'] = { status: 'paused' };
@@ -247,6 +264,26 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
       view.input.oninput?.();
       view.form.onsubmit(submit);
     }
+    settleConfirm({ ok: true, json: async () => ({ error_code: 'pi_review_refused' }) });
+    await flush();
+    assert.ok(view.confirm.disabled && view.change.disabled, 'settling the first decision keeps the current decision locked');
+
+    server.review.digest = 'a'.repeat(64);
+    await repaint();
+    assert.deepEqual([view.confirm.disabled, view.change.disabled, view.input.value], [false, false, draft],
+      'returning after refusal enables both buttons and restores the same draft');
+    view.change.onclick();
+    await repaint(idle);
+    await repaint();
+    assert.deepEqual([view.form.hidden, view.input.value], [false, draft], 'returning restores the open Change editor and its draft');
+    view.change.onclick();
+    server.decision = Promise.resolve({ ok: true, json: async () => ({ error_code: null }) });
+    const beforeRetry = decisions().length;
+    view.confirm.onclick();
+    assert.equal(decisions().length, beforeRetry + 1, 'a refused Confirm can be retried');
+    await flush();
+    await repaint();
+    assert.ok(!view.confirm.disabled && !view.change.disabled, 'an accepted response also releases its lock');
   } finally {
     document.querySelector = originalQuery;
     global.setTimeout = originalSetTimeout;

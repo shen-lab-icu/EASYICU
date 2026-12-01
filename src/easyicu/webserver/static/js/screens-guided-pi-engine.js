@@ -292,14 +292,12 @@
   }
 
   if (typeof customElements !== 'undefined') {
-    let cohortReview = null;
+    const cohortReviews = new Map();
     customElements.define('pi-engine-checkpoint', class extends HTMLElement {
-      #sync;
+      #detach;
 
       disconnectedCallback() {
-        if (!cohortReview) return;
-        if (cohortReview.sync === this.#sync) cohortReview.sync = null;
-        if (cohortReview.project !== state.project || cohortReview.run !== state.jobId) cohortReview = null;
+        this.#detach?.();
       }
 
       async connectedCallback() {
@@ -315,8 +313,6 @@
           status.textContent = problem;
           return;
         }
-        if (cohortReview && (cohortReview.project !== project || cohortReview.run !== run
-          || cohortReview.digest !== card.digest)) cohortReview = null;
         if (card.kind === 'export') {
           this.innerHTML = `<pi-engine-review data-run="${esc(run)}" data-project="${esc(project)}"></pi-engine-review>`;
           return;
@@ -340,30 +336,35 @@
         const form = this.querySelector('form'), input = form.querySelector('textarea');
         const confirm = this.querySelector('[data-confirm]'), change = this.querySelector('[data-change]');
         const feedback = this.querySelector('p');
-        const review = cohortReview ??= { project, run, digest: card.digest, draft: '', editing: false, locked: false };
+        const key = JSON.stringify([project, run, card.digest]);
+        if (!cohortReviews.has(key)) cohortReviews.set(key, { draft: '', editing: false, locked: false });
+        const review = cohortReviews.get(key);
         form.hidden = !review.editing;
         input.value = review.draft;
         input.oninput = () => { review.draft = input.value; };
-        const sync = review.sync = this.#sync = message => {
+        const sync = review.sync = message => {
           confirm.disabled = review.locked || review.editing;
           change.disabled = input.disabled = review.locked;
           if (message) feedback.textContent = message;
         };
+        this.#detach = () => { if (review.sync === sync) review.sync = null; };
         sync();
         const decide = async (action, changes) => {
           if (review.locked || !this.isConnected) return;
           review.locked = true;
           review.sync?.();
+          let message;
           try {
             const body = JSON.stringify({ action, digest: card.digest, ...(changes ? { changes } : {}) });
             const response = await request(url, { method: 'POST', body }).then(res => res.json());
             if (response?.error_code !== null && response?.error_code !== 'pi_review_required') throw new Error();
           } catch (_) {
-            review.locked = false;
-            review.sync?.(tr('The decision could not be recorded. Check the current review and try again.', '未能记录决定，请核对当前审阅后重试。'));
+            message = tr('The decision could not be recorded. Check the current review and try again.', '未能记录决定，请核对当前审阅后重试。');
             return;
+          } finally {
+            review.locked = false;
+            review.sync?.(message);
           }
-          // An accepted decision keeps this digest locked until the review changes.
           if (state.loading) await state.loading;
           if (state.project === project && state.jobId === run) await load(project);
         };
