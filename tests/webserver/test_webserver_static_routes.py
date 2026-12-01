@@ -886,6 +886,11 @@ def test_native_settings_controls_are_backend_wired() -> None:
     index_html = _static_html("index.html")
     settings_py = (STATIC_DIR.parent / "settings.py").read_text(encoding="utf-8")
 
+    assert re.search(
+        r"\.settings-heading-actions \.btn:focus-visible\s*\{\s*"
+        r"outline:\s*2px solid var\(--accent\);\s*outline-offset:\s*2px;\s*\}",
+        settings_css,
+    )
     assert "/api/settings/reset" in api_js
     assert "resetSettings" in settings_js
     assert "data-setup-browse" in settings_js

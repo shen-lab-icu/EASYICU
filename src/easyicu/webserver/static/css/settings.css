@@ -266,6 +266,10 @@
   flex-wrap:wrap;
   gap:8px;
 }
+.settings-heading-actions .btn:focus-visible{
+  outline:2px solid var(--accent);
+  outline-offset:2px;
+}
 
 /* Was injected from screens-settings.js alongside the shared picker CSS; it
    is not a picker rule and belongs to this route's own owner file. */
