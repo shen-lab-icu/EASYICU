@@ -328,6 +328,78 @@ assert.equal(reveals, 1);
 panelBody.onclick({ target: { closest: query => query === '[data-gpi-resource-kind]' ? {} : null } });
 assert.equal(selections, 1);
 assert.equal(JSON.stringify({ latest, workflow }), original);
+
+// X280/X262 use the active conversation's trace and sidebar, including a file task.
+require(path.join(jsRoot, 'screens-guided-pi-activity.js'));
+require(path.join(jsRoot, 'screens-guided-pi-header.js'));
+{
+  const tr = en => en;
+  const activity = modules.require('activity').create({
+    tr, esc: EU_HTML.esc, iconHtml: () => '', resourceName: resources.name, resourceKey: resources.key, resourceButton: resources.button,
+  });
+  const text = activity.render({ id: 'turn_a', durationKnown: false, status: 'complete', steps: [
+    { id: 'record', kind: 'tool', toolName: 'pe_results_record', status: 'complete' },
+    { id: 'failed', kind: 'tool', toolName: 'pe_results_record', status: 'error' },
+  ] });
+  const tagged = [...text.matchAll(/data-gpi-operation="([^"]*)" data-gpi-checklist-stage="([^"]*)"/g)];
+  assert.equal(tagged.length, 1, 'only successful producer operations feed the checklist');
+  const disclosure = { tagName: 'DETAILS', hasAttribute: () => false };
+  let clicks = 0;
+  let focus = 0;
+  const trace = { dataset: { gpiTraceKey: 'turn_a' } };
+  const button = { dataset: { gpiOperation: tagged[0][1], gpiChecklistStage: tagged[0][2] },
+    closest: selector => selector === '[data-gpi-trace-key]' ? trace : null, parentElement: disclosure,
+    click: () => clicks++, focus: () => focus++, scrollIntoView() {}, isConnected: true };
+  let buttons = [button];
+  global.document.querySelectorAll = () => buttons;
+  let scope = '';
+  const rail = modules.require('aside').create({ tr, esc: EU_HTML.esc, iconHtml: () => '',
+    projectId: () => 'project_current', workflow: () => workflow, taskScope: () => scope,
+    demoMode: () => false, shell: () => 'pi', latestRun: () => latest,
+  });
+  rail.syncProjectWorkflowAside();
+  assert.match(panelBody.innerHTML, /data-gpi-checklist-disclosure="analysis"/);
+  assert.match(panelBody.innerHTML, /Recorded guarded aggregate results/);
+  const key = JSON.stringify(['turn_a', 'record']);
+  const pressChecklist = name => panelBody.onclick({ target: { closest: selector =>
+    selector.includes('data-gpi-checklist-detail') ? { dataset: { [name]: key } } : null } });
+  assert.match(panelBody.innerHTML, /data-gpi-checklist-detail=/);
+  pressChecklist('gpiChecklistDetail');
+  assert.equal(clicks, 1, 'step detail opens the producing operation');
+  assert.match(panelBody.innerHTML, /data-gpi-checklist-trace=/);
+  pressChecklist('gpiChecklistTrace');
+  assert.equal(disclosure.open, true);
+  assert.equal(focus, 1, 'the trace is opened and the producing operation receives focus');
+  buttons = [button, button];
+  rail.syncProjectWorkflowAside();
+  assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure=/);
+  buttons = [{ ...button, dataset: { ...button.dataset, gpiOperation: '%malformed' } }];
+  rail.syncProjectWorkflowAside();
+  assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure=/);
+  const planStep = run => ({ ...button, dataset: { ...button.dataset,
+    gpiOperation: encodeURIComponent(JSON.stringify({
+      id: 'step-1', kind: 'pipeline', status: 'complete', step: 'baseline', run, title: 'Baseline results',
+    })),
+  } });
+  buttons = [planStep('run_stale')];
+  rail.syncProjectWorkflowAside();
+  assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure=/);
+  buttons = [planStep(latest.run_id)];
+  rail.syncProjectWorkflowAside();
+  assert.match(panelBody.innerHTML, /Baseline results/);
+  assert.match(panelBody.innerHTML, /data-gpi-checklist-output=/);
+  assert.equal(rail.togglePanel('results'), false);
+  scope = 'workspace';
+  const menu = () => modules.require('header').render({ tr, esc: EU_HTML.esc, icon: () => '', layout: rail.layoutOptions() });
+  assert.match(menu(), /data-gpi-layout-toggle="progress" aria-label="Current task"/);
+  assert.match(menu(), /data-gpi-layout-toggle="notes"/);
+  assert.doesNotMatch(menu(), /data-gpi-layout-toggle="results"/);
+  assert.equal(rail.togglePanel('results'), false);
+  scope = '';
+  assert.match(menu(), /data-gpi-layout-toggle="results"[^>]+aria-pressed="false"/);
+  delete global.document.querySelectorAll;
+}
+
 for (const language of ['en', 'zh']) {
   const tr = (en, zh) => language === 'zh' ? zh : en;
   const manuscriptNotPassedText = modules.require('errorText').create({ tr, staticPreview: () => false }).manuscriptNotPassedText;

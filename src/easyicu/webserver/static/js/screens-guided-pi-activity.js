@@ -21,6 +21,51 @@
     return expandedTraces.has(value);
   }
 
+  const checklistTools = new Map([
+    ['pe_methods_describe', ['analysis', 'Computed descriptive summaries', '已计算描述性汇总']],
+    ['pe_results_record', ['analysis', 'Recorded guarded aggregate results', '已登记受保护的汇总结果']],
+    ['pe_results_write_manuscript', ['manuscript', 'Prepared manuscript sections', '已生成稿件章节']],
+  ]);
+  const demoStages = new Map([
+    ['p-scope', 'setup'], ['p-cohort', 'extraction'], ['p-literature', 'idea'],
+    ['p-draft', 'plan'], ['p-review', 'plan'], ['e-report', 'interpretation'],
+  ]);
+
+  function checklistStage(step) {
+    if (step.status !== 'complete') return '';
+    if (step.kind === 'tool') return checklistTools.get(step.toolName)?.[0] || '';
+    if (step.kind !== 'pipeline' || step.step !== 'plan_step') return '';
+    if (step.runId && step.stepId) return 'analysis';
+    return demoStages.get(step.id) || (/^e-[1-6]$/.test(step.id) ? 'analysis' : '');
+  }
+
+  function checklistProducer(button, runId, demo) {
+    try {
+      const step = JSON.parse(decodeURIComponent(button.dataset.gpiOperation));
+      const stage = button.dataset.gpiChecklistStage;
+      if (!stage || typeof step.id !== 'string' || !step.id.trim() || step.status !== 'complete') return null;
+      if (step.kind === 'tool' && demo) return null;
+      if (step.kind === 'pipeline') {
+        if (demo ? (step.run || step.step) : (!runId || step.run !== runId || !step.step)) return null;
+      } else if (step.kind !== 'tool') return null;
+      const trace = button.closest('[data-gpi-trace-key]');
+      if (!trace?.dataset.gpiTraceKey) return null;
+      const registered = demo && demo.standardResources();
+      const outputs = registered ? [...new Set(step.resources.flatMap(resource => registered
+        .filter(row => row.artifact === resource.artifact && row.run_id === resource.run_id).map(row => row.label)))].join(' · ') : '';
+      return { stage, step, trace, button, outputs, key: JSON.stringify([trace.dataset.gpiTraceKey, step.id]) };
+    } catch (_) { return null; }
+  }
+
+  function revealChecklistTrace(button) {
+    for (let node = button.parentElement; node && !node.hasAttribute('data-gpi-log'); node = node.parentElement) {
+      if (node.tagName === 'DETAILS') node.open = true;
+    }
+    button.closest('.gpi-activity-body')?.querySelector('[data-gpi-trace-expand][aria-expanded="false"]')?.click();
+    button.focus();
+    button.scrollIntoView({ block: 'nearest' });
+  }
+
   function create(host) {
     const tr = host.tr;
     const esc = host.esc;
@@ -193,6 +238,8 @@
       return file ? `${label} · ${file}` : label;
     }
     function completedToolLabel(name, resource) {
+      const producer = checklistTools.get(name);
+      if (producer) return tr(producer[1], producer[2]);
       if (name === 'easyicu_inspect_workflow' && typeof host.agentMode === 'function' && host.agentMode() === 'workspace') {
         return tr('Checked task workflow', '已检查任务工作流程');
       }
@@ -1045,6 +1092,7 @@
     function stepPrimary(step, cause) {
       const label = stepLabel(step);
       const operation = operationPayload(step, label, cause);
+      const stage = checklistStage(step);
       const thinking = step.kind === 'thinking';
       const detail = thinking ? '' : localizedStepText(step);
       const running = step.status === 'running';
@@ -1064,7 +1112,7 @@
         : kindIcon ? iconHtml(kindIcon, 16) : '';
       // A failed row's one-line cause, from the error-text owner.
       const causeHtml = cause ? `<span class="gpi-activity-step-cause" title="${esc(cause)}">${esc(cause)}</span>` : '';
-      return `<button type="button" class="gpi-activity-step-open" data-gpi-operation="${esc(operation)}" aria-label="${esc(label)}">
+      return `<button type="button" class="gpi-activity-step-open" data-gpi-operation="${esc(operation)}"${stage ? ` data-gpi-checklist-stage="${stage}"` : ''} aria-label="${esc(label)}">
         <span class="gpi-activity-step-icon" aria-hidden="true">${icon}</span>
         <span class="gpi-activity-step-copy"><strong>${esc(label)}${thinking ? ' ·' : ''}</strong>${publicStream}${detail ? `<span>${esc(detail)}</span>` : ''}${causeHtml}</span>
         ${duration}
@@ -1382,5 +1430,5 @@
     return Object.freeze({ appendPublicDelta, durationText, executorName, finishTurn, focusLatest, notePlanSubStep, pipelineEventLabel, planStepFacts, planStepRow, planStepTitle, planSubStepFacts, planningEventFacts, planningProgressText, notePipelineEvent, finishPipelineSteps, pipelineTime, render, renderTimeline, startTurn, stepLabel, syncLiveClock, timeMs });
   }
 
-  window.EasyICU.guidedPi.declare('activity', { create, traceExpanded });
+  window.EasyICU.guidedPi.declare('activity', { create, traceExpanded, checklistProducer, revealChecklistTrace });
 })();
