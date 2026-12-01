@@ -155,6 +155,7 @@ def _artifact_digest(workspace, path):
 
 
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
+    from . import finding_review
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
@@ -185,7 +186,9 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     assert_plan_lock_byte_identity(ctx, retry=retry)
                     if item["expires"] <= time() or item["context"] != _scope(ctx):
                         raise ValueError
-                if action == "edit" and len(decision) == 3:
+                if item["kind"] == "finding" and action != "cancel":
+                    args = args | finding_review.amend(item, decision)
+                elif action == "edit" and len(decision) == 3:
                     edits = decision["changes"]
                     if item["kind"] == "cohort" and edits.keys() != {"population"}:
                         raise ValueError
@@ -221,6 +224,8 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     if action == "cancel"
                     else dispatch(tool, args, ctx)
                 )
+                if state["pending"] is item and action not in {"cancel", "confirm"}:
+                    result = finding_review.offer(ctx, tool, args, result, state) or result
             finally:
                 active.reset(token)
             if state["pending"] is not item:
@@ -229,7 +234,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     state["cohort"] = None
                 if approved:
                     result = dict(_result(REFUSED).model_dump(), guard="blocked")
-            elif approved or action == "cancel":
+            elif approved or action == "cancel" or (action == "edit" and item["kind"] == "finding"):
                 if approved and result["status"] == "ok":
                     item["files"].update(
                         (path, _artifact_digest(ctx.workspace, path))
