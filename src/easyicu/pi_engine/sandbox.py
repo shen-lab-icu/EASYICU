@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 import re
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from contextvars import ContextVar
 import selectors
 import signal
@@ -356,14 +356,14 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
         script.write_text(params.code, encoding="utf-8")
         files.append(script.relative_to(workspace).as_posix())
 
-        with tempfile.TemporaryDirectory(dir=code_dir, prefix=".stage-") as temporary:
+        with tempfile.TemporaryDirectory(dir=code_dir, prefix=".stage-") as temporary, ExitStack() as sources:
             stage = Path(temporary)
             _prepare_stage(stage)
             bind_raw = raw is not None and ctx.config.engine == "pi" and not hosted.is_hosted()
             if bind_raw:
-                from .tools_data import local_source_binding
+                from .tools_data import local_source_binding, local_source_view
 
-                local_source_binding(ctx)
+                raw = local_source_view(ctx, sources)
             argv = _command(workspace, _table_mounts(tables, ctx.source), raw, stage, script)
             if is_cancelled(workspace):
                 return _failure("sandbox_cancelled", files)
