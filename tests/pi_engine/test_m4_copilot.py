@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict
 
 from easyicu.pi_engine.contracts import ToolResult, ToolSpec
 from easyicu.webserver import jobs, study_contexts
+from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from easyicu.webserver.pi_copilot.gateway import PiGatewayClient
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 
@@ -92,7 +93,7 @@ function questionnaireResponse(body, prompt) {
   if (followup) writeFileSync(new URL("./env-restored", import.meta.url), "ok");
   const untracked = prompt.includes("ambient_") || prompt.includes("hosted");
   const id = untracked ? "deliverables" : "databases";
-  const value = untracked ? "figure" : prompt.includes("authorized") ? "miiv_demo" : "eicu";
+  const value = untracked ? "figure" : prompt.includes("authorized") ? "eicu_demo" : "eicu";
   const args = {confirm_point: untracked ? "export" : "data_source",
     questions: [{id, prompt: "Choose an option.", recommended: value, options: [{value, label: value}]}]};
   if (prompt.includes("CANARY-X213")) {
@@ -531,18 +532,18 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
 ):
     from easyicu.pi_engine import config, guard, registry, workspace
 
+    from tests.support.native_demo_export import _native_demo
+
     service = offline_sidecar
     project = "synthetic-project"
-    demo = tmp_path / "demo"
-    demo.mkdir()
+    demo, _ = _native_demo(tmp_path / "demo")
     bound = study_contexts.upsert_context({
         "title": "Synthetic routing smoke", "question": "How common is the measured event?",
-        "data_source": {"path": str(demo), "database": "miiv_demo", "label": "MIMIC-IV Demo"},
+        "data_source": {"path": str(demo), "database": "eicu_demo", "label": "eICU Demo"},
     })
     monkeypatch.setattr(service, "_resolve_project_context", lambda **_: bound)
     service.project_store.bind(project, bound["id"])
     monkeypatch.setattr(service, "_latest_run_id", lambda *_, **__: None)
-    monkeypatch.setattr("easyicu.webserver.pi_copilot.tools.require_copilot_data_clearance", lambda _: None)
 
     skill_dir = tmp_path / "skills"
     skill_dir.mkdir()
@@ -585,7 +586,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     service.authorize_data_source(session_id, project_id=project, action="reuse_project_source")
 
     run_id = _send_and_wait(service, session_id, project, "Run the synthetic ICU study using the confirmed demo.")
-    assert calls == [(True, "miiv_demo", str(demo))]
+    assert calls == [(True, "eicu_demo", str(demo))]
     receipt_path = receipts_dir / run_id / "receipts/run_receipt.json"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert [(row["tool"], row["guard_status"]) for row in receipt["tools_called"]] == [
@@ -601,7 +602,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
 
     turn_id = _send_and_wait(service, session_id, project, "Synthetic questionnaire authorized for ICU")
     confirmations = json.loads((receipts_dir / turn_id / "receipts/run_receipt.json").read_bytes())
-    assert [entry["payload"] for entry in confirmations["confirmations"]] == [{"databases": ["miiv_demo"]}]
+    assert [entry["payload"] for entry in confirmations["confirmations"]] == [{"databases": ["eicu_demo"]}]
 
     service.set_engine_config(project, selection.model_copy(update={"disabled_tools": ("pe_data_measure", "subagent")}))
     _send_and_wait(service, session_id, project, "Continue the study without the measure tool.")
@@ -641,23 +642,36 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert (failed["status"], failed["model_usage"]) == ("failed", receipt["model_usage"] | dict(input_tokens=7, output_tokens=2, cached_input_tokens=3))
 
 
-@pytest.mark.parametrize("case", ["prompt", "regenerate", "unbound", "mismatch", "ambient_receipt", "ambient_workspace"])
+@pytest.mark.parametrize("case", ["prompt", "regenerate", "missing_roots", "unbound", "mismatch", "ambient_receipt", "ambient_workspace"])
 def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
     gateway = offline_sidecar.gateway
-    extension = _APP.parents[2] / "pi_engine/extensions/confirm_points.ts"
-    gateway.request("session.create", {"session_id": "synth", "pi_engine": {"tools": [], "skills": [], "extensions": [str(extension)]}})
+    ext_dir = _APP.parents[2] / "pi_engine/extensions"
+    exts = [str(ext_dir / "guard_hook.ts"), str(ext_dir / "confirm_points.ts")]
+    gateway.request("session.create", {"session_id": "synth", "pi_engine": {"tools": [], "skills": [], "extensions": exts}})
     receipt = tmp_path / "run_receipt.json"
-    params = {"session_id": "synth", "message": f"Synthetic questionnaire {case}"}
+    params = {"session_id": "synth", "message": f"Synthetic questionnaire {case}",
+              "run_id": "synthetic-run", "run_workspace": str(tmp_path),
+              "guard_log_path": str(tmp_path / "guard.jsonl"), "guard_data_root": ""}
     if not case.startswith("ambient_"):
         params["run_receipt_path"] = str(receipt)
-    if case in {"prompt", "regenerate", "mismatch"}:
+    if case in {"prompt", "regenerate", "missing_roots", "mismatch"}:
         params["bound_db"] = "miiv_demo" if case == "mismatch" else "eicu"
     fixture_dir = tmp_path / "node_app/src"
     restored = fixture_dir / "env-restored"
-    if case == "regenerate":
+    if case in {"regenerate", "missing_roots"}:
         first = tmp_path / "original.json"
         state = gateway.request("session.prompt", {**params, "run_receipt_path": str(first)})
         params["user_entry_id"] = next(row["entry_id"] for row in state["transcript"] if row["role"] == "user")
+        if case == "missing_roots":
+            incomplete = {k: v for k, v in params.items() if k not in {"guard_data_root", "user_entry_id"}}
+            for method in ("prompt", "regenerate"):
+                if method == "regenerate":
+                    incomplete["user_entry_id"] = params["user_entry_id"]
+                with pytest.raises(PiCopilotError) as exc:
+                    gateway.request(f"session.{method}", incomplete)
+                assert exc.value.code == f"pi_{method}_invalid"
+            assert gateway.request("session.state", {"session_id": "synth"})["transcript"] == state["transcript"]
+            assert not receipt.exists()
         restored.unlink()
         gateway.request("session.regenerate", {
             **params, "requested_deliverables": {"exclude": [], "include": ["article_preview"]},
@@ -668,7 +682,7 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
     assert restored.is_file()
     assert not (fixture_dir / "ambient.json").exists()
     assert not (fixture_dir / "receipts/run_receipt.json").exists()
-    if case in {"prompt", "regenerate"}:
+    if case in {"prompt", "regenerate", "missing_roots"}:
         (confirmation,) = json.loads(receipt.read_bytes())["confirmations"]
         assert (confirmation["auto_accepted"], confirmation["payload"]) == (True, {"databases": ["eicu"]})
     else:
@@ -872,17 +886,257 @@ def _wait_for(condition):
     assert condition()
 
 
-def test_run_meter_prices_only_the_configured_provider_model(offline_sidecar):
+def test_run_meter_prices_only_the_configured_provider_model(offline_sidecar, tmp_path):
     gateway = offline_sidecar.gateway
     gateway.environ.update(EASYICU_PI_INPUT_PRICE_USD_PER_1M_TOKENS="1",
                            EASYICU_PI_OUTPUT_PRICE_USD_PER_1M_TOKENS="2",
                            EASYICU_PI_MAX_COST_USD_PER_MESSAGE="1",
                            EASYICU_PI_MAX_COST_USD_PER_SESSION="2")
     session = {"session_id": "meter"}
-    gateway.request("session.create", session | {"pi_engine": {"tools": [], "skills": [], "extensions": []}})
-    prompt = session | {"message": "Synthetic meter fixture.", "run_receipt_path": "synthetic.json"}
+    extension = _APP.parents[2] / "pi_engine/extensions/guard_hook.ts"
+    gateway.request("session.create", session | {"pi_engine": {"tools": [], "skills": [], "extensions": [str(extension)]}})
+    prompt = session | {
+        "message": "Synthetic meter fixture.", "run_receipt_path": str(tmp_path / "synthetic.json"),
+        "run_id": "synthetic-meter", "run_workspace": str(tmp_path),
+        "guard_log_path": str(tmp_path / "guard.jsonl"), "guard_data_root": "",
+    }
     priced = gateway.request("session.prompt", prompt)["model_usage"]
     assert priced["estimated_cost_usd"] == 0.000011 and priced["cost_reason_code"] is None
     gateway.request("session.set_model", session | {"model": "unpriced"})
     unpriced = gateway.request("session.prompt", prompt)["model_usage"]
     assert unpriced == priced | {"model": "unpriced", "estimated_cost_usd": None, "cost_reason_code": "price_unavailable"}
+
+
+@pytest.mark.parametrize("case", ["confirm", "cancel", "expired", "stale", "mismatch", "digest", "parallel", "lost", "corrupt", "empty", "export", "abort"])
+def test_restart_exact_review_invocation(offline_sidecar, tmp_path, monkeypatch, case):
+    from concurrent.futures import ThreadPoolExecutor
+    from subprocess import Popen
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from test_m1c_results import COMPLETE_MANUSCRIPT
+
+    from easyicu.pi_engine import cancel, review_checkpoint as review, tools_results
+    from easyicu.pi_engine.contracts import EngineConfig
+    from easyicu.pi_engine.receipts import dispatch_recorded
+    from easyicu.pi_engine import registry
+    from easyicu.research_agent.canonical_json import canonical_sha256
+    from easyicu.webserver import settings
+    from easyicu.webserver.app import _release_web_deployment_lease
+    from easyicu.webserver.pi_copilot import service as copilot_service
+    from easyicu.webserver.routes import pi_copilot
+
+    tool = "pe_data_measure"
+    attempts, host_outcomes, assistant_outcomes = [], [], []
+
+    def measure(params, ctx):
+        offered = review.offer(ctx, "cohort", tool, params.model_dump(), {}, {})
+        if offered:
+            return offered
+        attempts.append(True)
+        files = []
+        if case == "export":
+            name = "results/synthetic.json"
+            marker = ctx.workspace / name
+            marker.parent.mkdir(exist_ok=True)
+            marker.write_text('{"n": 20}', encoding="utf-8")
+            files = [name]
+        return ToolResult(status="ok", summary="Synthetic measurement accepted.", files=files)
+
+    module = ModuleType("easyicu.pi_engine.tools_x298_fixture")
+    module.TOOLS = (ToolSpec(tool, "data", "Measure synthetic input.", Measure, measure),)
+    monkeypatch.setitem(sys.modules, module.__name__, module)
+    modules = ("tools_x298_fixture", "tools_results") if case == "export" else ("tools_x298_fixture",)
+    monkeypatch.setattr(registry, "_TOOL_MODULES", modules)
+
+    def execute(name, arguments, context):
+        run = context.pi_engine_receipt.run
+        if name == "pe_export_package":
+            assert dispatch_recorded("pe_results_record", {"question": "Synthetic cohort", "database": "eicu"}, run)["status"] == "ok"
+            manuscript = run.workspace / "manuscript"
+            manuscript.mkdir(exist_ok=True)
+            (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+            (manuscript / "manuscript.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            (manuscript / "references.bib").write_text("")
+        result = dispatch_recorded(name, arguments, run)
+        host_outcomes.append(result.get("error_code"))
+        return result
+
+    fixture = tmp_path / "node_app/src/model-fixture.mjs"
+    fixture.write_text(
+        r"""
+import { appendFileSync, writeFileSync } from "node:fs";
+import { setTimeout as wait } from "node:timers/promises";
+globalThis.fetch = async (input, init) => {
+  const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
+  if (url !== "http://127.0.0.1:1/v1/chat/completions") throw new Error("Unconfigured fixture endpoint.");
+  const body = JSON.parse(init?.body ?? await input.text());
+  const last = body.messages.at(-1);
+  const resumed = last.role === "tool";
+  appendFileSync(new URL("./calls.txt", import.meta.url), resumed ? "resume\n" : "initial\n");
+  const accepted = resumed && (CANCEL ? JSON.parse(last.content).error_code === "review_cancelled"
+                                     : JSON.parse(last.content).status === "ok");
+  const exporting = resumed && EXPORT && last.tool_call_id === "fixture_call";
+  const exported = resumed && EXPORT && last.tool_call_id === "fixture_export";
+  if (resumed && ((!exported && last.tool_call_id !== "fixture_call") || !accepted
+      || body.messages.at(-2)?.tool_calls?.[0]?.id !== last.tool_call_id
+      || body.messages.filter(message => message.role === "user").length !== 1
+      || body.model !== "synthetic")) throw new Error("Continuation diverged.");
+  if (resumed && LOST) throw new Error("Synthetic response lost.");
+  if (resumed && ABORT) {
+    const marker = new URL("./provider-waiting", import.meta.url);
+    writeFileSync(marker, "waiting");
+    await wait(7000, null, { signal: init?.signal ?? input.signal });
+  }
+  const call = { index: 0, id: "fixture_call", type: "function",
+    function: { name: "pe_data_measure", arguments: '{"enabled":true}' } };
+  const delta = exporting ? {role: "assistant", tool_calls: [{...call, id: "fixture_export",
+      function: {name: "pe_export_package", arguments: "{}"}}]}
+    : resumed ? { content: "Exact synthetic continuation." } : {
+    role: "assistant", tool_calls: PARALLEL ? [call, {...call, id: "fixture_sibling", index: 1}] : [call],
+  };
+  const chunk = { id: "fixture", object: "chat.completion.chunk", created: 1, model: body.model,
+    choices: [{ index: 0, delta, finish_reason: resumed && !exporting ? "stop" : "tool_calls" }] };
+  return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+    {headers: {"Content-Type": "text/event-stream"}});
+};
+""".replace("PARALLEL", json.dumps(case == "parallel")).replace("LOST", json.dumps(case == "lost"))
+        .replace("CANCEL", json.dumps(case == "cancel"))
+        .replace("EXPORT", json.dumps(case == "export")).replace("ABORT", json.dumps(case == "abort")),
+        encoding="utf-8",
+    )
+    old, gateway = offline_sidecar, offline_sidecar.gateway
+    load_settings = settings.load_settings
+    monkeypatch.setattr(settings, "load_settings", lambda: load_settings() | {"copilot_enabled": True})
+    monkeypatch.setattr(gateway, "_tool_executor", execute)
+    request = gateway.request
+
+    def observe_old_worker(method, *args, **kwargs):
+        try:
+            state = request(method, *args, **kwargs)
+            if method == "session.prompt":
+                assistant_outcomes.extend(row.get("error_code") for row in state["transcript"] if row["role"] == "assistant")
+            return state
+        except (PiCopilotError, OSError) as error:
+            if method == "session.prompt":
+                assistant_outcomes.append(getattr(error, "code", type(error).__name__))
+            raise
+
+    monkeypatch.setattr(gateway, "request", observe_old_worker)
+    monkeypatch.setattr(copilot_service, "_SERVICE", old)
+    monkeypatch.setattr(jobs, "MANAGER", jobs.JobManager())
+    project = "synthetic-recovery"
+    study = study_contexts.upsert_context({"title": project})["id"]
+    old.project_store.bind(project, study)
+    old.set_engine_config(project, EngineConfig(engine="pi", disabled_tools=("subagent", "questionnaire")))
+    sid = old.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: old)
+    headers = {"Origin": "http://testserver"}
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        response = client.post(f"/api/copilot/pi/sessions/{sid}/message", json={
+            "project_id": project, "message": "Synthetic ICU cohort review continuation.", "message_origin": "typed",
+        })
+        assert response.is_success
+        job_id = response.json()["job_id"]
+        job = jobs.MANAGER.get(job_id)
+        try:
+            _wait_for(lambda: job_id in old._engine_reviews or job.status != "running")
+            assert job_id in old._engine_reviews, (host_outcomes, assistant_outcomes, job.status)
+            url = f"/api/copilot/pi/engine-runs/{job_id}/review?project_id={project}"
+            card = client.get(url).json()
+            assert card["kind"] == "cohort"
+            run = old._engine_reviews[job_id][0].run
+            _release_web_deployment_lease()
+            _wait_for(lambda: job.status != "running")
+            fresh_gateway = PiGatewayClient(
+                app_dir=gateway.app_dir, session_dir=gateway.session_dir, cwd=gateway.cwd,
+                environ=gateway.environ, tool_executor=execute,
+            )
+            monkeypatch.setattr(fresh_gateway, "_runtime_integrity_status", lambda **_: True)
+            fresh = PiCopilotService(gateway=fresh_gateway, store_path=old.store_path)
+            monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: fresh)
+            try:
+                folder = run.private_dir
+                if case == "expired":
+                    expiry = review.load(folder)["pending"]["expires"]
+                    monkeypatch.setattr(review, "time", lambda: expiry)
+                if case == "stale":
+                    record = fresh._get_record(sid)
+                    record.last_message_job_id = "superseding-fixture"
+                    fresh._save_record(record)
+                if case in {"corrupt", "mismatch", "digest"}:
+                    path = folder / review.PROVIDER_CONTEXT
+                    if case == "corrupt":
+                        path.write_text("{", encoding="utf-8")
+                    else:
+                        saved = review.load_provider_context(folder)
+                        messages, call_id = saved["messages"], saved["tool_call_id"]
+                        if case == "digest":
+                            messages[0]["review_binding"]["digest"] = "0" * 64
+                        else:
+                            call_id = "other_fixture_call"
+                        review.save_provider_context(folder, messages, call_id)
+                decision = {"action": "cancel" if case == "cancel" else "confirm", "digest": card["digest"]}
+                def post(payload):
+                    return client.post(url, json=payload, headers=headers).json()
+                if case == "empty":
+                    path = folder / review.PROVIDER_CONTEXT
+                    saved = {"messages": [], "tool_call_id": "fixture_call"}
+                    path.write_text(json.dumps(dict(saved, digest=canonical_sha256(saved))))
+                    assert client.get(url).json() == {"error_code": "pi_review_resume_mismatch"}
+                    assert not attempts
+                    return
+                if case in {"export", "abort"}:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        resumed = pool.submit(post, decision)
+                        if case == "export":
+                            _wait_for(lambda: job_id in fresh._engine_reviews or resumed.done())
+                            export = client.get(url).json()
+                            assert export["kind"] == "export"
+                            assert not (run.workspace / tools_results._EXPORT_RECEIPT).exists()
+                            assert post({"action": "confirm", "digest": export["digest"]}) == {"error_code": None}
+                            assert (run.workspace / tools_results._EXPORT_RECEIPT).is_file()
+                        else:
+                            _wait_for(fixture.with_name("provider-waiting").is_file)
+                            with Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as child:
+                                try:
+                                    assert cancel.record_process(run.workspace, child.pid, child.pid)
+                                    endpoint = f"/api/copilot/pi/sessions/{sid}/abort"
+                                    payload = {"project_id": project, "message_job_id": job_id}
+                                    assert client.post(endpoint, json=payload | {"message_job_id": "wrong-job"}).status_code == 409
+                                    aborted = client.post(endpoint, json=payload).json()
+                                    assert aborted["cancel_requested"] and aborted["pi_aborted"]
+                                    child.wait(timeout=5)
+                                finally:
+                                    if child.poll() is None:
+                                        child.terminate()
+                        assert resumed.result(timeout=10) == {"error_code": None}
+                    assert fresh._get_record(sid).last_turn_status == ("done" if case == "export" else "cancelled")
+                    return
+                if case in {"confirm", "cancel", "lost"}:
+                    assert client.get(url).json() == card
+                    for invalid in ({}, {"action": "confirm"}, decision | {"digest": ""}, decision | {"changes": {}}, decision | {"action": "edit"}):
+                        assert post(invalid) == {"error_code": review.REFUSED}
+                    assert not attempts
+                expected = {
+                    "confirm": None, "cancel": None, "expired": "pi_review_resume_expired",
+                    "stale": "pi_review_resume_stale", "mismatch": "pi_review_resume_mismatch",
+                    "parallel": "pi_review_resume_uncertain", "lost": "pi_review_resume_uncertain",
+                    "corrupt": "pi_review_resume_mismatch", "digest": "pi_review_resume_mismatch",
+                }[case]
+                assert post(decision)["error_code"] == expected
+                repeat = review.REFUSED if case in {"confirm", "cancel"} else expected
+                assert post(decision)["error_code"] == repeat
+                assert len(attempts) == int(case in {"confirm", "lost"})
+                calls = fixture.with_name("calls.txt").read_text().splitlines()
+                assert calls == ["initial"] + (["resume"] if case in {"confirm", "cancel", "lost"} else [])
+                if case in {"confirm", "cancel"}:
+                    state = fresh.gateway.request("session.state", {"session_id": sid})
+                    assert any(part.get("text") == "Exact synthetic continuation."
+                               for part in state["transcript"][-1]["content"])
+                    assert fresh._get_record(sid).last_turn_status == ("cancelled" if case == "cancel" else "done")
+            finally:
+                fresh.close()
+        finally:
+            old.close()
+            _wait_for(lambda: job.status in {"done", "failed", "cancelled"})

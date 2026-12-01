@@ -229,18 +229,18 @@ def test_cancel_api_kills_subagent_and_sandbox_tree(tmp_path: Path, monkeypatch:
     recorded: list[dict] = []
     grandchild_pid: int | None = None
     try:
+        from tests.support.native_demo_export import _native_demo
+
         project = "synthetic-cancel-project"
-        demo = tmp_path / "demo"
-        demo.mkdir()
+        demo, _ = _native_demo(tmp_path / "demo")
         bound = study_contexts.upsert_context({
             "title": "Cancel tree smoke",
             "question": "Cancel test?",
-            "data_source": {"path": str(demo), "database": "miiv_demo", "label": "MIMIC-IV Demo"},
+            "data_source": {"path": str(demo), "database": "eicu_demo", "label": "eICU Demo"},
         })
         monkeypatch.setattr(service, "_resolve_project_context", lambda **_: bound)
         service.project_store.bind(project, bound["id"])
         monkeypatch.setattr(service, "_latest_run_id", lambda *_, **__: None)
-        monkeypatch.setattr("easyicu.webserver.pi_copilot.tools.require_copilot_data_clearance", lambda _: None)
         monkeypatch.setattr(registry, "_TOOL_MODULES", ("sandbox",))
         monkeypatch.setattr(guard, "guard_output", lambda payload, ctx: (payload, "passed"))
         monkeypatch.setattr(cancel, "DEFAULT_GRACE_SECONDS", 0.5)

@@ -154,7 +154,7 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def transact(ctx, tool=None, args=None, *, decision=None):
+def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
@@ -223,6 +223,8 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                         STATE, json.dumps(state, allow_nan=False).encode()
                     )
                     raise
+            if action is not None and before_dispatch is not None:
+                before_dispatch()
             approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:
@@ -269,24 +271,30 @@ def save_provider_context(folder, messages, call_id):
             return digest
 
 
-def valid_provider_context(folder, digest):
+def load_provider_context(folder):
     from .tools_results import _open_artifact
 
     try:
         with _open_artifact(folder, PROVIDER_CONTEXT) as handle:
             if os.fstat(handle.fileno()).st_mode & 0o777 != 0o600:
-                return False
+                return None
             raw = handle.read(262145)
+        if len(raw) > 262144:
+            return None
         payload = json.loads(
             raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
         )
-        return (
-            len(raw) <= 262144
-            and payload.pop("digest") == digest == canonical_sha256(payload)
-            and payload.keys() == {"messages", "tool_call_id"}
-        )
+        digest = payload.pop("digest")
+        fields = {"messages", "tool_call_id"}
+        if payload.keys() == fields and digest == canonical_sha256(payload):
+            return dict(payload, digest=digest)
     except _INVALID:
-        return False
+        return None
+
+
+def valid_provider_context(folder, digest):
+    saved = load_provider_context(folder)
+    return saved is not None and saved["digest"] == digest
 
 
 def pending(folder, *, after=float("-inf")):

@@ -348,6 +348,99 @@ def test_cancel_clears_pending_without_build(context):
     assert not (context.workspace / "tables/review.parquet").exists()
 
 
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_review_dispatch_restart_state(context, tmp_path, monkeypatch, interrupted):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from easyicu.pi_engine import receipts
+    from easyicu.pi_engine.workspace import EngineWorkspace
+    from easyicu.webserver.pi_copilot.contracts import (
+        AuthorityBinding,
+        PiSessionRecord,
+        ToolExecutionContext,
+    )
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+    from easyicu.webserver.routes import pi_copilot
+
+    project, study = "synthetic-project", "synthetic-study"
+    root = tmp_path / "copilot-workspace"
+    gateway = SimpleNamespace(declared_cwd=root, close=lambda: None)
+    service_args = dict(gateway=gateway, store_path=tmp_path / "copilot.json")
+    service = PiCopilotService(**service_args)
+    service.project_store.bind(project, study)
+    record = PiSessionRecord(
+        session_id=context.session_id,
+        project_id=project,
+        binding=AuthorityBinding(study_context_id=study),
+        last_message_job_id=context.run_id,
+    )
+    service._save_record(record)
+    workspace = EngineWorkspace(root, project, study)
+    run = replace(
+        workspace.create_run(
+            context.session_id, context.run_id, {}, context.config,
+            review_mode="interactive",
+        ),
+        source=context.source,
+    )
+    writer = receipts.RunReceipt(run, {}, {BUILD})
+    card = pause(run)
+    digest = review_checkpoint.save_provider_context(
+        run.private_dir, [{"role": "assistant", "content": []}], "synthetic-call",
+    )
+    writer.finish("paused")
+    released = []
+    service._engine_reviews[run.run_id] = (
+        writer, ToolExecutionContext(session=record), digest, lambda: True,
+        released.append,
+    )
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    dispatch = receipts.dispatch_unpaused
+    attempts = []
+
+    def dispatch_once(*args):
+        attempts.append(True)
+        result = dispatch(*args)
+        if interrupted:
+            assert result["status"] == "ok"
+            raise OSError("Synthetic failure after dispatch")
+        return result
+
+    monkeypatch.setattr(receipts, "dispatch_unpaused", dispatch_once)
+    url = f"/api/copilot/pi/engine-runs/{run.run_id}/review?project_id={project}"
+    headers = {"Origin": "http://testserver"}
+    decision = {"action": "confirm", "digest": card["digest"]}
+    refused = {"error_code": REFUSED}
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        assert client.post(url, json=decision | {"digest": ""}, headers=headers).json() == refused
+        assert attempts == []
+        response = client.post(url, json=decision, headers=headers).json()
+        assert (run.workspace / "tables/review.parquet").is_file()
+        if interrupted:
+            assert response["error_code"] == "pi_review_resume_uncertain"
+            assert response["required_action"] == "verify_prior_effects"
+            assert released == []
+        else:
+            assert response == {"error_code": None}
+            assert [result["guard"] for result in released] == ["passed"]
+
+        restarted = PiCopilotService(**service_args)
+        monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: restarted)
+        expected = response if interrupted else refused
+        assert client.get(url).json() == expected
+        assert client.post(url, json=decision, headers=headers).json() == expected
+        assert client.get(url.replace(project, "other-project")).json() == refused
+        record.last_message_job_id = "another-synthetic-run"
+        restarted._save_record(record)
+        assert client.get(url).json() == refused
+        assert attempts == [True]
+        restarted.close()
+    service.close()
+
+
 @pytest.mark.parametrize("age_min", [76, 100])
 def test_small_and_empty_preview(context, age_min):
     context = replace(context, config=context.config.model_copy(update={"round_to": 1}))

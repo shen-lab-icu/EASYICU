@@ -629,6 +629,13 @@ class JobManager:
         with self._lock:
             return self._jobs.get(job_id)
 
+    def reserve_review(self, job_id: str) -> Job:
+        with self._lock:
+            if (prior := self._jobs.get(job_id)) and prior.consumes_capacity():
+                raise JobJournalError("job_runner_already_claimed")
+            job = self._jobs[job_id] = Job(job_id, "pi-copilot-message")
+            return job
+
     def cancel_all(self, reason: str = "server_shutdown") -> None:
         """Ask each runner's interrupt owner to clean up its own resources."""
         with self._lock:
