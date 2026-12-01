@@ -21,6 +21,7 @@ from easyicu.research_agent.authority import secret_redaction as redact
 
 from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
+from .catalog_egress import metadata_text
 from .contracts import GuardStatus, ToolContext
 
 _CIF_HOUR_GAP = 6
@@ -452,6 +453,18 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
         raise ValueError("row_like")
     if _time_val(value, name):
         raise ValueError("timestamp_blocked")
+    if name == b"extension_catalog":
+        for leaf in metadata_text(value):
+            text = str(leaf)
+            if _time_val(leaf) or _secret_text(text) or _time_val(text) or "traceback" in text.lower():
+                raise ValueError("unsafe_text")
+            numeric_text = isinstance(leaf, str) and _NUMERIC_FIELDS.fullmatch(text)  # typed numbers stay allowed
+            word = re.fullmatch(r"(?!.*[a-fA-F]{20})(?:[A-Z][a-z]{1,15}){2,4}", text)  # letters-only names (enum class names) are not blobs
+            if numeric_text or _ID_TOKEN.search(text) or _INLINE_COUNT.search(text) or _blob(text) and not word or len(text) > 2000:
+                raise ValueError("unsafe_text")
+            if any(ord(c) < 32 and c not in "\n\r\t" or ord(c) == 127 for c in text):
+                raise ValueError("unsafe_text")
+        return value
     if (
         isinstance(value, dict)
         and (t := _table(value, minimum, step, depth, pc)) is not None

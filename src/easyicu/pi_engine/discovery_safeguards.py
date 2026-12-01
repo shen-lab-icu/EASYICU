@@ -991,7 +991,7 @@ TOOLS = (
     ToolSpec(
         "pe_spec_freeze",
         "safeguards",
-        "Freeze protocol. Copy requested endpoints from user's question. Amend with new idea_id.",
+        "Freeze. Copy the requested endpoints from the user's question. Amend using new idea_id.",
         Spec,
         _freeze,
         True,

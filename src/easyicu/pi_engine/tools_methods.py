@@ -65,8 +65,10 @@ from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_es
 from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTest
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from . import methods_dx8b as dx8b
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import exception_label, masked_cause, validation_fields
+from .landmark_exposure import exposure_window_end
 from .receipts import read_builder_definitions
 from .registry import _invalid_fields, _published_parameters
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
@@ -230,8 +232,18 @@ class RegressionSpec(_AssessableSpec):
     covariates: Covariates
 
 
-class LogisticSpec(RegressionSpec, _RiskSetSpec):
-    pass
+class LinearSpec(dx8b.RegressionOptions, RegressionSpec):
+    covariates: Annotated[list[Column], Field(min_length=1, max_length=40)]
+
+
+class LogisticSpec(LinearSpec, _RiskSetSpec):
+    risk_set: Literal["admission", "landmark"] | None = None
+    landmark_hours: LandmarkHours | None = None
+    marginal_exposure: dx8b.OptionColumn = dx8b.UNSET
+
+
+class RegressionParams(TableParams[Model]):
+    table_path: str
 
 
 class PropensitySpec(RegressionSpec):
@@ -794,6 +806,9 @@ def _km(params, ctx):
 
 def _landmark(params, ctx):
     spec = params.model
+    end = exposure_window_end(ctx, params.table_path, spec.group_by)
+    if end is not None and end > spec.landmark_hours:
+        raise _RiskSetMismatch("The exposure must be known by the landmark.")
     rows = _read(params, ctx, [spec.event, spec.event_time, spec.observation_duration, spec.group_by])
     valid, alive, observed = landmark_eligibility_mask(
         rows, outcome_column=spec.event, event_time_column=spec.event_time,
@@ -922,30 +937,45 @@ def _check_fit(fit: EstimatorResult, n: int):
 def _regression(params, ctx, *, kind):
     spec = params.model
     columns = [spec.outcome, *spec.covariates]
-    rows = _complete(_read(params, ctx, columns, risk_set=spec if kind == "logistic" else None), columns)
+    private = [spec.patient_cluster] if spec.patient_cluster else []
+    risk_set = spec if kind == "logistic" else None
+    frame = _read(params, ctx, columns, private=private, risk_set=risk_set)
+    if spec.enhanced and any(frame[column].dtype.kind in "mM" for column in columns):
+        raise _MethodError("Regression requires numeric model columns.")
+    rows = _complete(frame, columns)
     events = _binary(rows[spec.outcome]) if kind == "logistic" else None
     if not _supported(len(rows), ctx, events):
         raise _small_cell()
     _check_binary_terms(rows, spec.covariates, ctx)
-    fit = fit_estimator(cohort=None, X=rows[spec.covariates], y=rows[spec.outcome],
-                        kind=kind, term=spec.covariates[0])
+    design = rows[spec.covariates].copy()
+    groups, spline = dx8b.prepare(rows, spec, design, ctx) if spec.enhanced else (None, None)
+    fit = fit_estimator(cohort=None, X=design, y=rows[spec.outcome], kind=kind, term=spec.covariates[0],
+                        variance_estimator="cluster_robust" if private else "model_based", cluster_groups=groups)
     _check_fit(fit, len(rows))
     terms = {term.term: term for term in fit.terms}
     measure = "OR" if kind == "logistic" else "coefficient"
     estimates = []
+    n = _count(fit.n, ctx)
+    counts = dict(n=n, events=_count(events, ctx) if events is not None else None)
     for index, column in enumerate(spec.covariates, start=1):
+        if column == spec.rcs:
+            continue
         term = terms[column]
         estimates.append(Estimate(
-            id=f"{kind}_{index}", label=column, measure=measure, method=kind,
+            id=f"{kind}_{index}", label=column, measure=measure,
+            method=f"{kind}_patient_cluster" if private else kind,
             **_interval(term.estimate, term.ci_low, term.ci_high),
-            n=_count(fit.n, ctx), events=_count(events, ctx) if events is not None else None,
+            **counts,
         ))
-    group = ["Overall", _count(fit.n, ctx)]
+    group = ["Overall", n]
     if events is not None:
-        group.append(_count(events, ctx))
+        group.append(counts["events"])
+    extra = dx8b.augment(estimates, fit, spec, design, spline, ctx, counts)
+    plotted = [item for item in estimates if item.measure == measure]
     return _result("Regression computed on complete cases.", estimates,
                    [_group_table([group], events=events is not None)],
-                   files=[_effect_plot(ctx, kind, estimates)])
+                   files=[_effect_plot(ctx, kind, plotted)],
+                   **extra)
 
 
 _PROPENSITY_OUTCOME = {
@@ -1232,19 +1262,19 @@ def _tool(verb, description, params, run):
 
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Table 1 or prevalence.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Grouped Kaplan-Meier at declared times. Log-rank test.", TableParams[KMSpec], _km),
+    _tool("km", "Grouped Kaplan-Meier (declared times), log-rank test.", TableParams[KMSpec], _km),
     _tool("cox", "Cox + PH test. Numeric covariates, optional strata/patient clustering, admission/landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Complete-case logistic on admission/landmark tables.",
-          TableParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Complete-case linear regression coefficients/intervals.",
-          TableParams[RegressionSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark h. Exposure known then.",
+    _tool("logistic", "Complete-case logistic. Numeric covariates, relative tables/Parquet. Match risk set/landmark h from ICU admission.",
+          RegressionParams[LogisticSpec], partial(_regression, kind="logistic")),
+    _tool("linear", "Complete-case linear coefficients/CIs. Numeric covariates, relative tables/Parquet.",
+          RegressionParams[LinearSpec], partial(_regression, kind="linear")),
+    _tool("landmark", "Grouped Kaplan-Meier from landmark h. Exposure known by then.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
     _tool("iptw", "Stabilized IPTW outcome contrast/covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture. Declared coordinates, ≥2 declared windows.",
+    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture. Declared coordinates, ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )

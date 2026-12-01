@@ -469,6 +469,8 @@ def record_analysis(
                     )
             else:
                 path = typed["params"].get("table_path") if is_ext else typed["table_path"]
+                if is_ext and isinstance(path, str):
+                    path = typed["params"]["table_path"] = Path(path).as_posix()
                 table = journal["tables"].get(path) if isinstance(path, str) else None
                 if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
                     subgroups = [{"column": axis["column"]} for axis in axes]

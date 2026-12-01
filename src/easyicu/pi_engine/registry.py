@@ -468,6 +468,9 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 raise ValueError("Invalid discovery spec digest.")
         public |= {b"pi": ":"} if re.match("pe_(concepts_|data_outcomes)", tool) else {}
         options = {"cif_grid": grid} if tool == "pe_methods_competing_risks" else {}
+        if tool == "pe_methods_ext" and not is_err and params.introspection:
+            public["data"] = json.loads(json.dumps(res.metadata))
+            public[b"pi"] = b"extension_catalog"
         guarded, status = _guard_result(
             public, ctx, advisory=advisory, tool_name=name, **options
         )
@@ -492,8 +495,6 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             guarded["status"] = "error"
         elif digest is not None:
             guarded["data"]["sha256"] = digest
-        if tool == "pe_methods_ext" and not is_err and status == "passed" and params.introspection:
-            guarded["data"] = res.metadata
         guarded["guard"] = status
         json.dumps(guarded, allow_nan=False)
     except Exception:

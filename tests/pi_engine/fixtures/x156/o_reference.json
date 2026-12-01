@@ -1,0 +1,139 @@
+{
+  "range_filter": 30,
+  "winsorize": 30,
+  "unit": {
+    "mimic": {
+      "status": "not_recorded",
+      "raw_values_available": false,
+      "unit_conversions": {},
+      "canonical_unit": null,
+      "measurement_coordinate_available": false
+    },
+    "miiv": {
+      "status": "recorded",
+      "raw_values_available": true,
+      "canonical_unit": "cm",
+      "unit_conversions": {
+        "rule_1": {
+          "rule": "convert_unit(binary_op(`*`, 2.54), 'cm', '^in')",
+          "source_unit_pattern": "^in",
+          "target_unit": "cm",
+          "factor": 2.54,
+          "offset": 0.0,
+          "application": "source_callback_rule",
+          "missing_unit_column": "apply_to_all_rows",
+          "blank_unit_matches": false
+        }
+      },
+      "measurement_coordinate_available": true
+    },
+    "eicu": {
+      "status": "not_recorded",
+      "raw_values_available": false,
+      "unit_conversions": {},
+      "canonical_unit": null,
+      "measurement_coordinate_available": false
+    },
+    "aumc": {
+      "status": "not_recorded",
+      "raw_values_available": false,
+      "unit_conversions": {},
+      "canonical_unit": null,
+      "measurement_coordinate_available": false
+    },
+    "hirid": {
+      "status": "not_recorded",
+      "raw_values_available": false,
+      "unit_conversions": {},
+      "canonical_unit": null,
+      "measurement_coordinate_available": false
+    },
+    "sic": {
+      "status": "not_recorded",
+      "raw_values_available": false,
+      "unit_conversions": {},
+      "canonical_unit": null,
+      "measurement_coordinate_available": false
+    }
+  },
+  "coding": {
+    "term_1": {
+      "design_columns": [
+        "signal"
+      ],
+      "mean": -0.08197272406246268,
+      "scale": 0.9917708984147223
+    },
+    "term_2": {
+      "design_columns": [
+        "category__is_active arm"
+      ],
+      "reference_level": "Level usual-care"
+    },
+    "term_3": {
+      "design_columns": [
+        "spline__rcs_0",
+        "spline__rcs_1"
+      ],
+      "knots": {
+        "knot_1": -1.3,
+        "knot_2": 0.0,
+        "knot_3": 1.5
+      }
+    }
+  },
+  "cox": {
+    "multiple_imputation": {
+      "estimate": 2.3939254775899106,
+      "ci_low": 2.0375311624059207,
+      "ci_high": 2.8126584260370517,
+      "rubin": {
+        "estimate": 0.8729344778249999,
+        "within_variance": 0.0047983716091972925,
+        "between_variance": 0.0010926895753767146,
+        "total_variance": 0.006255291043032912,
+        "df": 31.532389746471686,
+        "fmi": 0.27733721501072134,
+        "standard_error": 0.07909039791929809,
+        "ci_low": 0.7117388604482758,
+        "ci_high": 1.0341300952017238,
+        "p_value": 2.3201525156762986e-12
+      }
+    },
+    "complete_case": {
+      "estimate": 2.3094546453553653,
+      "ci_low": 1.9632791912853762,
+      "ci_high": 2.7166695305630646
+    }
+  },
+  "prediction": {
+    "complete_case": {
+      "estimate": 0.7022222222222222,
+      "ci_low": 0.5769328145837237,
+      "ci_high": 0.8030726025338945
+    },
+    "multiple_imputation": {
+      "estimate": 0.6858741258741259,
+      "ci_low": 0.5848442494755115,
+      "ci_high": 0.7719066882622426,
+      "pooled_auroc": {
+        "estimate": 0.6720839041419521,
+        "ci_low": 0.5621828983924553,
+        "ci_high": 0.7658859444297894,
+        "method": "Rubin_logit_delong_logit_normal_95pct_within_imputation"
+      },
+      "rubin_logit_auroc": {
+        "estimate": 0.7176254197336592,
+        "within_variance": 0.049507028254161915,
+        "between_variance": 0.004084496075594505,
+        "total_variance": 0.05495302302162126,
+        "df": 69.47383876770678,
+        "fmi": 0.12396404245832396,
+        "standard_error": 0.23442061134128384,
+        "ci_low": 0.2500259919996669,
+        "ci_high": 1.1852248474676514,
+        "p_value": 0.0031325561988609705
+      }
+    }
+  }
+}
