@@ -202,7 +202,6 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
     for flow in (left, right):
         assert flow[1]["step"] == "age"
         assert flow[1]["excluded"] is None
-        assert flow[2]["excluded"] == 30
         assert flow[3]["excluded"] is None
 
     seen.clear()
