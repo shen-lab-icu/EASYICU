@@ -90,6 +90,32 @@ def test_idle_sweep_suspends_hot_session_and_next_message_resumes_persisted_stat
     assert calls[1][1]["session_file"] == persisted_file and state["message_count"] == 2 and "pi_resume_1" in hot
 
 
+def test_idle_window_starts_when_long_host_turn_finishes() -> None:
+    script = f"""
+      import assert from "node:assert/strict";
+      import {{ HotSessionLifecycle }} from {json.dumps((NODE_SRC / "session-lifecycle.mjs").as_uri())};
+      let now = 1_000;
+      const record = {{ externalId: "demo", lastAccessedAt: now }};
+      const sessions = new Map([[record.externalId, record]]);
+      const activeRequests = new Map();
+      const lc = new HotSessionLifecycle({{
+        sessions, activeRequests, config: {{ idleMs: 5_000 }}, now: () => now,
+      }});
+      lc.touch(record.externalId);
+      activeRequests.set(record.externalId, "turn");
+      now = 10_000;
+      assert.equal(lc.suspendIdle(), 0);
+      assert.equal(activeRequests.delete(record.externalId), true);
+      assert.equal(lc.suspendIdle(), 0);
+      now = 14_999;
+      assert.equal(activeRequests.delete(record.externalId), false);
+      assert.equal(lc.suspendIdle(), 0);
+      now = 15_000;
+      assert.equal(lc.suspendIdle(), 1);
+    """
+    run_node(_node(), script, module=True, check=True)
+
+
 def test_concurrency_cap_and_memory_pressure_refuse_with_429_and_bilingual_copy() -> None:
     """Capacity/pressure refusals map to HTTP 429 + EN/ZH copy in Python and browser JS."""
     gw = PiGatewayClient(environ={"EASYICU_PI_API_KEY": "k"})
