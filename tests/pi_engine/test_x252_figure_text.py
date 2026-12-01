@@ -1,6 +1,7 @@
 """Synthetic regressions for figure metadata and isolated PDF stream text."""
 
 from io import BytesIO
+from struct import pack
 
 import pymupdf
 import pytest
@@ -68,3 +69,19 @@ def test_exif_decoded_fields(tmp_path, tag, value, reason):
         exif[tag] = value
         image.save(buffer, "PNG", exif=exif)
         assert _scan(tmp_path, "figures", "plot.png", buffer.getvalue()) == reason
+
+
+@pytest.mark.parametrize("order", [">", "<"])
+@pytest.mark.parametrize(("length", "reason"), [(64, None), (65, "unsafe_artifact")])
+def test_exif_user_comment_with_valid_displaced_ifd(tmp_path, order, length, reason):
+    magic, codec = (b"MM\0*", "utf-16-be") if order == ">" else (b"II*\0", "utf-16-le")
+    comment = b"UNICODE\0" + ("雪" * length).encode(codec)
+    offset = 0x10100
+    directory = pack(order + "HHHIII", 1, 37510, 7, len(comment), offset + 18, 0)
+    tiff = magic + pack(order + "I", offset) + bytes(offset - 8) + directory + comment
+    with BytesIO() as buffer, Image.new("RGB", (1, 1)) as image:
+        image.save(buffer, "PNG", exif=tiff)
+        payload = buffer.getvalue()
+    with Image.open(BytesIO(payload)) as image:
+        assert image.getexif()[37510] == comment
+    assert _scan(tmp_path, "figures", "plot.png", payload) == reason

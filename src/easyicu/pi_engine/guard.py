@@ -14,6 +14,7 @@ import zlib
 from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
+from struct import unpack_from
 from typing import Any, Iterable, get_args
 from urllib.parse import unquote, unquote_plus
 
@@ -943,7 +944,7 @@ def _decoded(value: str) -> str:
     raise ValueError
 
 
-def _png_text(raw: bytes, exif: list[str]) -> list[str]:
+def _png_text(raw: bytes, xs: list[str]) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
     shapes = rb"IHDR.{10}\0\0[\0\1]|pHYs.{8}[\0\1]|cHRM.{32}|gAMA(?!\0{4}).{4}|sRGB[\0-\3]|IEND|(?:PLTE|IDAT|tRNS|tEXt|zTXt|iTXt|eXIf).*"
     forbidden, color = set(), {b"cHRM", b"gAMA", b"sRGB"}
@@ -976,20 +977,8 @@ def _png_text(raw: bytes, exif: list[str]) -> list[str]:
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
             forbidden.add(ck)
-            a = rb"[\x09-\x0d\x20-\x7e]"
-            le = rb"(?:" + a + rb"\x00){3,}"
-            xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
-            body = re.sub(rb"^(Exif\0\0)?(II\*\0|MM\0\*)", b"", body)
-            # Skip legacy padding only before a complete, aligned raw UTF-16 payload.
-            le_pad = rb"^(?:[A-Z]\0){1,2}(?=[a-z]\0(?:[^\0]\0){2,}\Z)"
-            be_pad = rb"^(?:\0[A-Z]){1,2}(?=\0[a-z](?:\0[^\0]){2,}\Z)"
-            body = re.sub(le_pad + rb"|" + be_pad, b"", body)
-            u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
-            be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
-            wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
-            xs = exif or xs + wide
             rows = map(_NUMERIC_FIELDS.fullmatch, "\n".join(xs).splitlines())
-            invalid = any(_FIGURE_METADATA_REJECT.search(_decoded(s)) for s in xs)
+            invalid = not xs or any(_FIGURE_METADATA_REJECT.search(_decoded(s)) for s in xs)
             if sum(map(bool, rows)) > 1 or invalid or any("\0" in s for s in xs):
                 raise ValueError
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
@@ -1023,11 +1012,28 @@ def _png_lines(raw: bytes) -> list[str]:
 
     with Image.open(BytesIO(raw)) as im:
         im.load()
-        tiff = im.info.get("exif", b"")[6:]
+        tiff = im.info.get("exif", b"")[6:].removeprefix(b"Exif\0\0")
         texts = []
-        if tiff[:4] in (b"II*\0", b"MM\0*") and b"\0\0" in tiff[4:8]:
+        if "exif" in im.info:
+            order = {b"II*\0": "<", b"MM\0*": ">"}[tiff[:4]]
+            offset = unpack_from(order + "I", tiff, 4)[0]
+            if not 8 <= offset <= len(tiff) - 6:
+                raise ValueError
+            count = unpack_from(order + "H", tiff, offset)[0]
+            end = offset + 2 + 12 * count
+            if unpack_from(order + "I", tiff, end)[0]:
+                raise ValueError
+            types = {270: (2,), 37510: (1, 7)}
+            for position in range(offset + 2, end, 12):
+                tag, kind, size, start = unpack_from(order + "HHII", tiff, position)
+                if not size or kind not in types.get(tag, (1,)):
+                    raise ValueError
+                in_chunk = 8 <= start <= len(tiff) - size
+                overlaps = start < end + 4 and start + size > offset
+                if size > 4 and (not in_chunk or overlaps):
+                    raise ValueError
             exif = im.getexif()
-            if exif.keys() - {270, 37510, *range(40091, 40096)} or exif.get_ifd(-1):
+            if len(exif) != count or exif.keys() - {270, 37510, *range(40091, 40096)}:
                 raise ValueError
             for tag, value in exif.items():
                 codec = "utf-16-le"
@@ -1035,7 +1041,7 @@ def _png_lines(raw: bytes) -> list[str]:
                     value, codec = value.encode("latin1"), "ascii"
                 elif tag == 37510:
                     prefix, value = value[:8], value[8:]
-                    be = exif.endian == ">" and any(value[1::2])
+                    be = order == ">" and (any(value[1::2]) or not value[::2].isascii())
                     bom = value[:2] in (b"\xff\xfe", b"\xfe\xff")
                     wide = "utf-16" if bom else ("utf-16-be" if be else "utf-16-le")
                     codec = {b"ASCII\0\0\0": "ascii", b"UNICODE\0": wide}[prefix]
