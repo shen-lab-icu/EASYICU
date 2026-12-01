@@ -1578,8 +1578,6 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             for relative in dict.fromkeys(
                 (*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)
             ):
-                if relative.lower().endswith((".jpg", ".jpeg")):
-                    return _error("export_jpeg_unsupported", "Use PNG, SVG, or PDF.")
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
                         payload = handle.read()

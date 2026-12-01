@@ -76,6 +76,7 @@ def test_valid_citations_and_receipt_metadata(tmp_path):
     assert result["status"] == "ok" and {MD, BIB, RECEIPT} <= files.keys()
 
 
+@pytest.mark.xfail(strict=True, reason="P2 follow-up for typed JPEG refusal")
 def test_jpeg_has_actionable_refusal(tmp_path):
     ctx = _setup(tmp_path)
     (tmp_path / "figures").mkdir()

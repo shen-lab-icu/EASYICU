@@ -243,6 +243,9 @@ def _scan_text(text, ext, min_cell):
         counts = [v.strip() for k, v in cells if guard._is_count(k)]
         if ext == "|":
             counts = [v for v in counts if v not in {"—", f"<{min_cell}"}]
+        summary = ext == "|" and keys == ["group", "value"]
+        if summary and sum(row[1].strip() != "—" for row in rows) == 1 < len(rows):
+            return guard.scan_text_lines(lines, min_cell=min_cell)
         if not any(map(guard._is_count, keys)) or not all(map(str.isdecimal, counts)):
             return ["row_like"]
         if min(map(int, counts), default=min_cell) < min_cell:

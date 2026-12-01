@@ -26,7 +26,7 @@ _RUN_TIMES = {"started", "ended", "started_at", "finished_at", "ended_at"}
 
 def _mask_citations(text, ext):
     if ext != ".bib":
-        return re.sub(_PMID, "", text) if ext == ".md" else text
+        return re.sub(_PMID + r"|(?<=\]\()\.\./(?=figures/)", "", text)
     valid, entries = _parse_bibtex(text)
     allowed = []
     for _, _, data in entries:
@@ -79,10 +79,10 @@ def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
         return "export_scan_failed"
     try:  # ValueError propagates to the caller's typed refusal.
         for ext in {Path(name).suffix.lower() for name in names} - {""} or {""}:
-            hits = ["unsafe_artifact"]
+            hits, lenient = ["unsafe_artifact"], names[0].startswith(_TYPED)
             if ext in _FIGURES:  # Unparseable figure bytes fall back to the text scan.
                 hits = guard.scan_figure_file(f"f{ext}", min_cell=min_cell, payload=raw)
-            if ext == ".json" and names[0].startswith(_TYPED):
+            if ext == ".json" and lenient:
                 data = json.loads(raw, object_pairs_hook=guard._unique_pairs)
                 times = _RUN_TIMES if names[0] == "receipts/run_receipt.json" else ()
                 lines = _json_lines(data, min_cell, times if type(data) is dict else ())
@@ -90,7 +90,8 @@ def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
             elif hits == ["unsafe_artifact"]:
                 scan = _jsonl if ext == ".jsonl" else sandbox._scan_text
                 text = _mask_citations(raw.decode("utf-8-sig"), ext)
-                hits = scan(text, ".txt" if ext in _TEXT | _FIGURES else ext, min_cell)
+                ext = ".txt" if lenient or ext in _TEXT | _FIGURES else ext
+                hits = scan(text, ext, min_cell)
             if hits:
                 return "export_small_cell_blocked"
     except (CSVError, IndexError, RecursionError):
