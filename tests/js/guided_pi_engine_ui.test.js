@@ -141,7 +141,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   server.runs.piProject[1] = { ...server.runs.piProject[1], status: 'done', ended: '2026-11-25T09:30:00Z' };
   server.receipts['run-2'] = { ...server.receipts['run-2'], status: 'done', ended: '2026-11-25T09:30:00Z',
     model: { provider: 'stub-provider', id: 'new-model' },
-    engine_config: { min_cell: 20 },
+    min_cell: 20,
     database_progress: { miiv: 'done', eicu: 'failed' },
     replication: { reports: [REPLICATION, { databases: 'xy' }], incomplete: true },
     deliverables: [
@@ -192,6 +192,23 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.equal(engine.readable('results/../code/a.py'), false);
   assert.equal(engine.readable('figures/a.png'), true);
   await assert.rejects(engine.transport.loadFile('run-2', 'tables/analysis.parquet'));
+
+  const receipt = engine.state.receipts.get('run-2');
+  const results = engine.state.files.get('run-2').results;
+  const uncoercible = { valueOf: null, toString: null };
+  results.cohort_flow = [{ step: 'Below policy', n: 9 }, { step: 'At policy', n: 10 }, { step: 'Below result minimum', n: 20 }];
+  receipt.replication.reports = [{ miiv: results.cohort_flow }];
+  for (const value of ['1', uncoercible, undefined]) {
+    receipt.engine_config = { min_cell: value };
+    receipt.min_cell = value;
+    results.min_cell = 30;
+    html = engine.render({ projectId: 'piProject' });
+    assert.match(html, /Cohort flow<\/caption>.*?<td>Below result minimum<\/td><td>Suppressed<\/td>/s);
+    assert.match(html, /miiv<\/caption>.*?<td>Below policy<\/td><td>Suppressed<\/td>.*?<td>At policy<\/td><td>10<\/td>/s);
+  }
+  receipt.min_cell = 20;
+  results.min_cell = uncoercible;
+  assert.doesNotMatch(engine.render({ projectId: 'piProject' }), /<td>At policy<\/td><td>10<\/td>/);
 
   // 5. Settings toggles round-trip through GET/PUT engine-config.
   assert.equal(engine.currentProject(), 'piProject');

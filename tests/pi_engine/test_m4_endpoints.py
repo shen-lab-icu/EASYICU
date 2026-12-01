@@ -1,4 +1,5 @@
 import json
+from hashlib import sha256
 from time import time
 
 from fastapi import FastAPI
@@ -36,7 +37,7 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
     assert client.get(f"{root}/engine-config", params=project).json()["engine"] == "pi"
 
     workspace = EngineWorkspace(service.workspace_root, "project", "study")
-    run = workspace.create_run("session", "test-run", {}, EngineConfig(engine="pi"))
+    run = workspace.create_run("session", "test-run", {}, EngineConfig(engine="pi", min_cell=30))
     receipt = RunReceipt(run, {"provider": "fixture", "id": "model"}, {"pe_results_write"})
     (run.workspace / "results/result.json").write_text('{"status":"ok"}', encoding="utf-8")
     (run.workspace / "tables/private.json").write_text("{}", encoding="utf-8")
@@ -49,18 +50,20 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
         "run_id": "test-run", "status": "done",
         "started": listed[0]["started"], "ended": listed[0]["ended"],
     }]
-    document = client.get(f"{root}/engine-runs/test-run/receipt").json()
-    assert document["job_id"] == "test-run"
-    assert document["deliverables"][0]["sha256"]
+    receipt_url = f"{root}/engine-runs/test-run/receipt"
+    document = client.get(receipt_url).json()
+    assert (document["job_id"], document["min_cell"]) == ("test-run", 30)
+    assert document["deliverables"] == [{"path": "results/result.json", "review_state": "unreviewed"}]
     url = f"{root}/engine-runs/test-run/files/results/result.json"
     assert client.get(url).status_code == 404
     (run.private_dir / STATE).write_text(json.dumps({
         "pending": None, "cohort": None, "export": {
             "expires": int(time()) + 3600,
-            "files": {"results/result.json": document["deliverables"][0]["sha256"]},
+            "files": {"results/result.json": sha256(b'{"status":"ok"}').hexdigest()},
         },
     }))
     assert client.get(url).json() == {"status": "ok"}
+    assert client.get(receipt_url).json()["deliverables"] == [{"path": "results/result.json", "review_state": "approved"}]
     assert client.get(f"{root}/engine-runs/test-run/files/tables/private.json").status_code == 404
     (run.workspace / "results/result.json").write_text('{"status":"modified"}', encoding="utf-8")
     assert client.get(f"{root}/engine-runs/test-run/files/results/result.json").status_code == 404

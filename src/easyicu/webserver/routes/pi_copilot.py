@@ -7,6 +7,7 @@ from html import escape as html_escape
 import logging
 import json
 from mimetypes import guess_type
+import re
 from typing import Annotated, Literal
 from urllib.parse import quote
 
@@ -30,7 +31,9 @@ from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
 from easyicu.pi_engine.config import available_skills, validate_privacy
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.replication_artifacts import replication_run_card
+from easyicu.pi_engine.review_checkpoint import permits
 from easyicu.pi_engine.run_trust import attach_run_trust
+from easyicu.pi_engine.workspace import public_file
 from easyicu.webserver.pi_copilot import get_pi_copilot_service
 from easyicu.webserver.ideas import mining as idea_mining
 from easyicu.webserver.pi_copilot.contracts import (
@@ -745,37 +748,52 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
 def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None) -> dict:
-    def safe(value, remaining=64):
-        if not remaining:
-            return None
-        if isinstance(value, dict):
-            items = ((key, item) for key, item in value.items() if safe(key) == key)
-            return {key: safe(item, remaining - 1) for key, item in items}
-        if isinstance(value, list):
-            return [safe(item, remaining - 1) for item in value]
-        if isinstance(value, str) and value.encode(errors="ignore").decode() != value:
-            return None
-        return value
-
     resource = get_pi_copilot_service().engine_run_resource
-    run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
-    public = safe(receipt)
-    config = public.get("engine_config")
-    valid = False
-    with suppress(ValueError):
-        settings = EngineConfig.model_validate(config)
-        validate_privacy(settings.model_copy(update={"engine": "pi"}))
-        required = {"min_cell", "round_to"}
-        valid = required <= config.keys() and config == receipt["engine_config"]
-    replication_changed = public.get("replication") != receipt.get("replication")
-    if project_id or not valid or replication_changed:
-        projection = {"reports": [], "incomplete": True}
-        if project_id and valid:
-            projection = replication_run_card(run, public)
-        card = safe(projection)
-        if public != receipt or card != projection:
-            card["incomplete"] = True
-        public["replication"] = card
+    receipt = None
+    with suppress(OSError, ValueError, RecursionError):
+        run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
+    if not isinstance(receipt, dict):
+        raise HTTPException(404, detail={"error": "pi_run_not_found"})
+
+    def text(value):
+        return isinstance(value, str) and not re.search(r"[\ud800-\udfff]", value)
+
+    def fields(record, *keys):
+        return {key: record[key] for key in keys if key in record and text(record[key])}
+
+    def records(value):
+        items = value if isinstance(value, list) else ()
+        return (row for row in items if isinstance(row, dict))
+
+    public = fields(receipt, "job_id", "started", "status", "model")
+    public["run_id"] = run.name
+    public["ended"] = receipt["ended"] if text(receipt.get("ended")) else None
+    if isinstance(model := receipt.get("model"), dict):
+        public["model"] = fields(model, "provider", "id", "model")
+    if "database_progress" in receipt:
+        public["database_progress"] = receipt["database_progress"]
+    calls = records(receipt.get("tools_called"))
+    public["tools_called"] = [fields(row, "tool", "ts", "guard_status") for row in calls]
+    public["deliverables"] = []
+    folder = run.parent / ".private" / run.name
+    for item in records(receipt.get("deliverables")):
+        path, digest = item.get("path"), item.get("sha256")
+        with suppress(OSError, ValueError, RuntimeError):
+            if text(path) and public_file(run, path):
+                approved = isinstance(digest, str) and permits(folder, path, digest)
+                state = "approved" if approved else "unreviewed"
+                public["deliverables"].append(dict(path=path, review_state=state))
+    public["replication"] = {"reports": [], "incomplete": True}
+    config = receipt.get("engine_config")
+    if isinstance(config, dict) and {"min_cell", "round_to"} <= config.keys():
+        with suppress(ValueError, RecursionError):
+            settings = EngineConfig.model_validate_json(json.dumps(config))
+            validate_privacy(settings.model_copy(update={"engine": "pi"}))
+            public.update(engine=settings.engine, min_cell=settings.min_cell)
+            if project_id is not None:
+                card = replication_run_card(run, receipt)
+                json.dumps(card, ensure_ascii=False, allow_nan=False).encode()
+                public["replication"] = card
     return attach_run_trust(run, public)
 
 

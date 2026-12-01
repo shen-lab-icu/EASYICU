@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from easyicu.pi_engine import receipts, registry, tools_data, tools_methods, tools_replication
@@ -258,7 +257,7 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
         }], "incomplete": False}
         assert client.get(f"{prefix}/run/files/{relative}").status_code == 404
         assert client.get(f"{receipt_url}?project_id=other").status_code == 404
-        assert "replication" not in client.get(receipt_url).json()
+        empty = {"reports": [], "incomplete": True}
         if node := shutil.which("node"):
             subprocess.run(
                 [node, "-e", r"""
@@ -311,7 +310,16 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
         stored = receipts.read_receipt(ctx.workspace)
         for url, response in before.items():
             base_receipt = stored | ({"replication": projection} if url == scoped else {})
-            assert response.content == JSONResponse(attach_run_trust(ctx.workspace, base_receipt)).body
+            expected = attach_run_trust(ctx.workspace, base_receipt)
+            config = expected.pop("engine_config")
+            del expected["validator_findings"]
+            expected.update(engine=config["engine"], min_cell=config["min_cell"],
+                            replication=projection if url == scoped else empty,
+                            deliverables=[{"path": item["path"], "review_state": "unreviewed"} for item in valid_items])
+            assert response.json() == expected
+            changes = sorted(key for key in expected.keys() | base_receipt.keys()
+                             if key != "trust" and expected.get(key) != base_receipt.get(key))
+            print(f"Healthy {'scoped' if url == scoped else 'unscoped'} delta: {changes}")
         config = original["engine_config"]
         malformed = tuple({"engine_config": value} for value in (
             config | {"min_cell": "invalid"},
@@ -329,25 +337,19 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             *malformed,
             {"replication": {"\ud800": None}},
         )
-        repaired = (
-            {"deliverables": [invalid_digest | {"sha256": None}, *valid_items]},
-            {"notes": {"": "验证", "nested": [None, r"\ud800"]}},
-            {"engine_config": config},
-            {"engine_config": config | {"min_cell": None}},
-            *malformed,
-            {"replication": {}},
-        )
-        for metadata, replacement in zip(corrupt, repaired):
+        for metadata in corrupt:
             receipt_path.write_text(json.dumps(original | {"deliverables": valid_items} | metadata))
             after = {url: client.get(url) for url in before}
             assert [response.status_code for response in after.values()] == [200, 200]
             for url, response in after.items():
-                expected = before[url].json() | replacement
-                if url == scoped or metadata.keys() & {"engine_config", "replication"}:
-                    expected["replication"] = {
-                        "reports": projection["reports"] if url == scoped and "engine_config" not in metadata else [],
-                        "incomplete": True,
-                    }
+                expected = before[url].json()
+                if "engine_config" in metadata:
+                    del expected["engine"], expected["min_cell"]
+                    expected["replication"] = empty
+                if "deliverables" in metadata:
+                    expected["deliverables"] = expected["deliverables"][:1] + expected["deliverables"]
+                    if url == scoped:
+                        expected["replication"] = projection | {"incomplete": True}
                 assert response.json() == expected
         receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
         for url, response in before.items():
@@ -371,22 +373,29 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
         stored = json.loads(receipt_path.read_bytes())
         healthy = client.get(scoped).json()["replication"]
         assert healthy["reports"][0]["source_a"][0]["n"] == 40
-        for settings in ({"round_to": 1}, {"min_cell": 9}, {"engine": "legacy", "round_to": 1}):
-            corrupt = stored | {"engine_config": config | settings}
+        tool = {"tool": TABLE, "guard_status": "passed"}
+        for settings in ({"round_to": 1}, {"min_cell": 9}, {"engine": "legacy", "round_to": 1}, {"allow_external_figure_upload": "yes"}):
+            corrupt = stored | {"engine_config": config | settings, "tools_called": [tool | {"n_rows": 43}]}
             receipt_path.write_text(json.dumps(corrupt))
             for url in (scoped, receipt_url):
                 response = client.get(url)
                 assert response.status_code == 200
-                assert response.json()["replication"] == {"reports": [], "incomplete": True}
+                assert response.json()["replication"] == empty
+                assert response.json()["tools_called"] == [tool]
 
+        forged = {"reports": [{"source_a": synthetic_flow}], "incomplete": False}
+        receipt_path.write_text(json.dumps(stored | {"replication": forged}))
+        assert client.get(receipt_url).json()["replication"] == empty
+        assert client.get(scoped).json()["replication"] == healthy
         deep = '{"nested":[' * 300 + 'null' + ']}' * 300
         receipt_path.write_text(json.dumps(stored)[:-1] + ',"replication":' + deep + '}')
         for url in (scoped, receipt_url):
             response = client.get(url)
             assert response.status_code == 200
-            assert response.json()["replication"] == {
-                "reports": healthy["reports"] if url == scoped else [], "incomplete": True,
-            }
+            assert response.json()["replication"] == (healthy if url == scoped else empty)
+        for truncated in ('{"status":', 'null', '[]', ''):
+            receipt_path.write_text(truncated)
+            assert all(client.get(url).status_code == 404 for url in (scoped, receipt_url))
 
 
 def test_progress_ignores_invalid_or_untrusted_sidecar(run):

@@ -145,6 +145,7 @@
     return minutes ? tr(`${minutes} min ${seconds % 60} s`, `${minutes} 分 ${seconds % 60} 秒`) : tr(`${seconds} s`, `${seconds} 秒`);
   }
   const numeric = value => value != null && value !== '' && Number.isFinite(Number(value));
+  const minimum = value => Number.isSafeInteger(value) && value >= 10 ? value : 10;
   const number = (value, digits) => numeric(value) ? Number(value).toFixed(digits) : '';
   const pValue = value => !numeric(value) ? '' : Number(value) < 0.001 ? '<0.001' : Number(value).toFixed(3);
   const tableText = value => esc(value && typeof value === 'object' ? JSON.stringify(value) : value);
@@ -202,7 +203,7 @@
 
   function resultsHtml(doc, minCell) {
     if (!doc || typeof doc !== 'object') return '';
-    const flow = flowHtml(doc.cohort_flow, tr('Cohort flow', '队列流程'), Math.max(minCell, doc.min_cell || 0));
+    const flow = flowHtml(doc.cohort_flow, tr('Cohort flow', '队列流程'), Math.max(minCell, minimum(doc.min_cell)));
     const definitions = table([tr('Role', '角色'), tr('Definition', '定义'), tr('Variant', '变体'), tr('Note', '说明')],
       rows(doc.definitions).map(row => [row.role, row.key, row.variant || '', row.note || '']), tr('Definitions', '定义'));
     const estimates = table([tr('Estimate', '估计'), tr('Measure', '指标'), tr('Value (95% CI)', '值（95% CI）'), 'p', 'n', tr('Events', '事件'), tr('Method', '方法')],
@@ -229,7 +230,7 @@
     if (!items.length && !findings.length) return '';
     const isOpen = state.open.has(key);
     const files = state.files.get(run.run_id);
-    const minCell = Math.max(10, receipt?.engine_config?.min_cell || 0);
+    const minCell = minimum(receipt?.min_cell);
     const paths = new Set(items.map(item => item.path));
     const pdf = paths.has('manuscript/manuscript.pdf')
       ? `<a class="btn sm" href="${esc(fileUrl(run.run_id, 'manuscript/manuscript.pdf'))}" target="_blank" rel="noopener">${tr('Open manuscript PDF', '打开稿件 PDF')}</a>` : '';
