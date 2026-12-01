@@ -349,9 +349,19 @@ def test_local_raw_mount_checks_current_commitment(env, monkeypatch):
     config = receipt.run.config.model_copy(update={"raw_tables_mode": True})
     ctx = replace(receipt.run, config=config)
     mounted = []
+    original = next(src.glob("*.parquet"))
+    expected = original.read_bytes()
 
     def capture(argv):
-        mounted.append(str(src) in argv)
+        target = str(ctx.workspace / "raw_tables")
+        index = argv.index(target)
+        assert argv[index - 2] == "--ro-bind"
+        view = Path(argv[index - 1])
+        replacement = src / "replacement.parquet"
+        replacement.write_bytes(b"synthetic replacement")
+        replacement.replace(original)
+        assert (view / original.name).read_bytes() == expected
+        mounted.append(view)
         return 0, b'{"aggregates":{"cohort":{"n":20}}}', b""
 
     monkeypatch.setattr(sandbox, "_capture", capture)
@@ -359,4 +369,27 @@ def test_local_raw_mount_checks_current_commitment(env, monkeypatch):
     assert dispatch_recorded("pe_sandbox_run_python", args, ctx)["status"] == "ok"
     (src / DataConverter.CONVERSION_MANIFEST_FILE).write_text("{}")
     assert dispatch_recorded("pe_sandbox_run_python", args, ctx)["status"] == "error"
-    assert mounted == [True]
+    (view,) = mounted
+    assert not view.exists()
+
+
+def test_local_build_uses_verified_bytes_after_file_swap(env, monkeypatch):
+    _, src, svc = env
+    _, ctx = _run(svc, src)
+    original = next(src.glob("*.parquet"))
+    expected = original.read_bytes()
+    select_stays = tools_data._select_stays
+    views = []
+
+    def swap(population, database, source):
+        replacement = src / "replacement.parquet"
+        replacement.write_bytes(b"synthetic replacement")
+        replacement.replace(original)
+        assert (source / original.name).read_bytes() == expected
+        views.append(source)
+        return select_stays(population, database, source)
+
+    monkeypatch.setattr(tools_data, "_select_stays", swap)
+    assert pc_tools.execute_tool("pe_data_build_table", BUILD, ctx)["status"] == "ok"
+    (view,) = views
+    assert not view.exists()
