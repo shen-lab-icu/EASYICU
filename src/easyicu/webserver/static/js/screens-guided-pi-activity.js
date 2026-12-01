@@ -44,12 +44,13 @@
       const step = JSON.parse(decodeURIComponent(button.dataset.gpiOperation));
       const stage = button.dataset.gpiChecklistStage;
       if (!stage || typeof step.id !== 'string' || !step.id.trim() || step.status !== 'complete') return null;
-      if (step.kind === 'tool' && demo) return null;
-      if (step.kind === 'pipeline') {
-        if (demo ? (step.run || step.step) : (!runId || step.run !== runId || !step.step)) return null;
-      } else if (step.kind !== 'tool') return null;
       const trace = button.closest('[data-gpi-trace-key]');
       if (!trace?.dataset.gpiTraceKey) return null;
+      const pipeline = step.kind === 'pipeline';
+      if (!pipeline && step.kind !== 'tool') return null;
+      const producerRun = pipeline ? step.run : trace.dataset.gpiTraceRun;
+      if (demo ? (!pipeline || step.run || step.step)
+        : (!runId || producerRun !== runId || (pipeline && !step.step))) return null;
       const registered = demo && demo.standardResources();
       const outputs = registered ? [...new Set(step.resources.flatMap(resource => registered
         .filter(row => row.artifact === resource.artifact && row.run_id === resource.run_id).map(row => row.label)))].join(' · ') : '';
@@ -1260,7 +1261,11 @@
       const traceKey = String(row && (row.childJobId || row.id) || '');
       const expanded = longTrace && traceExpanded(traceKey);
       const bodyClass = `${longTrace ? ' is-clipped' : ''}${expanded ? ' is-expanded' : ''}`;
-      const keyAttr = traceKey ? ` data-gpi-trace-key="${esc(traceKey)}"` : '';
+      // The host uses the message job ID as its engine run ID. Legacy transcript
+      // rows without that job binding stay available in the conversation trace.
+      const traceRun = String(row?.messageJobId || '');
+      const runAttr = !row?.supersededAttempt && RUN_ID.test(traceRun) ? ` data-gpi-trace-run="${esc(traceRun)}"` : '';
+      const keyAttr = traceKey ? ` data-gpi-trace-key="${esc(traceKey)}"${runAttr}` : '';
       const failureExplained = Boolean(options && options.failureExplained);
       const causes = failureExplained ? new Map() : failureCauses(visibleSteps, row);
       if (running) {

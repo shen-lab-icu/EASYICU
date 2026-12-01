@@ -337,7 +337,7 @@ require(path.join(jsRoot, 'screens-guided-pi-header.js'));
   const activity = modules.require('activity').create({
     tr, esc: EU_HTML.esc, iconHtml: () => '', resourceName: resources.name, resourceKey: resources.key, resourceButton: resources.button,
   });
-  const text = activity.render({ id: 'turn_a', durationKnown: false, status: 'complete', steps: [
+  const text = activity.render({ id: 'turn_a', messageJobId: latest.run_id, durationKnown: false, status: 'complete', steps: [
     { id: 'record', kind: 'tool', toolName: 'pe_results_record', status: 'complete' },
     { id: 'failed', kind: 'tool', toolName: 'pe_results_record', status: 'error' },
   ] });
@@ -346,17 +346,29 @@ require(path.join(jsRoot, 'screens-guided-pi-header.js'));
   const disclosure = { tagName: 'DETAILS', hasAttribute: () => false };
   let clicks = 0;
   let focus = 0;
-  const trace = { dataset: { gpiTraceKey: 'turn_a' } };
+  const trace = { dataset: { gpiTraceKey: 'turn_a', gpiTraceRun: latest.run_id } };
   const button = { dataset: { gpiOperation: tagged[0][1], gpiChecklistStage: tagged[0][2] },
     closest: selector => selector === '[data-gpi-trace-key]' ? trace : null, parentElement: disclosure,
     click: () => clicks++, focus: () => focus++, scrollIntoView() {}, isConnected: true };
   let buttons = [button];
   global.document.querySelectorAll = () => buttons;
+  const getPanel = global.document.getElementById;
+  const widths = new Map();
+  const style = { setProperty: (key, value) => widths.set(key, value), removeProperty: key => widths.delete(key) };
+  const studyPanel = { ...getPanel('gdStudyAside'), style: {}, closest: () => ({ style }),
+    parentElement: { querySelector: () => null } };
+  const conversation = { querySelectorAll: () => buttons };
+  global.document.getElementById = id => id === 'gdPiShell' ? conversation : id === 'gdStudyAside' ? studyPanel : getPanel(id);
+  const storage = new Map();
+  global.localStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
+  storage.set('easyicu.pi.workspacePanels.v1', '{"progress":true,"results":true,"notes":true}');
   let scope = '';
-  const rail = modules.require('aside').create({ tr, esc: EU_HTML.esc, iconHtml: () => '',
-    projectId: () => 'project_current', workflow: () => workflow, taskScope: () => scope,
+  const railHost = { tr, esc: EU_HTML.esc, iconHtml: () => '',
+    projectId: () => 'project_current', taskScope: () => scope,
+    workflow: () => ({ ...workflow, stages: [...workflow.stages, { id: 'manuscript', status: 'pending' }] }),
     demoMode: () => false, shell: () => 'pi', latestRun: () => latest,
-  });
+  };
+  const rail = modules.require('aside').create(railHost);
   rail.syncProjectWorkflowAside();
   assert.match(panelBody.innerHTML, /data-gpi-checklist-disclosure="analysis"/);
   assert.match(panelBody.innerHTML, /Recorded guarded aggregate results/);
@@ -370,7 +382,32 @@ require(path.join(jsRoot, 'screens-guided-pi-header.js'));
   pressChecklist('gpiChecklistTrace');
   assert.equal(disclosure.open, true);
   assert.equal(focus, 1, 'the trace is opened and the producing operation receives focus');
+  const priorHtml = activity.render({ id: 'turn_previous', messageJobId: 'run_previous', status: 'complete', steps: [
+    { id: 'manuscript', kind: 'tool', toolName: 'pe_results_write_manuscript', status: 'complete' },
+  ] });
+  const [, oldOperation, oldStage] = /data-gpi-operation="([^"]*)" data-gpi-checklist-stage="([^"]*)"/.exec(priorHtml);
+  const previous = { ...button, dataset: { gpiOperation: oldOperation, gpiChecklistStage: oldStage },
+    closest: () => ({ dataset: { gpiTraceKey: 'turn_previous', gpiTraceRun: 'run_previous' } }) };
+  buttons = [previous, button];
+  for (const mountedRail of [rail, modules.require('aside').create(railHost)]) {
+    mountedRail.syncProjectWorkflowAside();
+    assert.match(panelBody.innerHTML, /data-gpi-checklist-disclosure="analysis"/);
+    assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure="manuscript"/);
+  }
+  buttons = [button];
+  for (const gpiTraceRun of ['run_previous', '', undefined]) {
+    trace.dataset.gpiTraceRun = gpiTraceRun;
+    rail.syncProjectWorkflowAside();
+    assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure=/, 'other or unbound tool executions have no checklist links');
+  }
+  assert.match(text, /data-gpi-trace-run="run_current"/, 'the rendered trace carries its own run binding');
+  trace.dataset.gpiTraceRun = latest.run_id;
+  global.document.querySelectorAll = () => [button];
+  buttons = [];
+  rail.syncProjectWorkflowAside();
+  assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure=/, 'outside traces do not supply producers');
   buttons = [button, button];
+  global.document.querySelectorAll = () => buttons;
   rail.syncProjectWorkflowAside();
   assert.doesNotMatch(panelBody.innerHTML, /data-gpi-checklist-disclosure=/);
   buttons = [{ ...button, dataset: { ...button.dataset, gpiOperation: '%malformed' } }];
@@ -397,6 +434,26 @@ require(path.join(jsRoot, 'screens-guided-pi-header.js'));
   assert.equal(rail.togglePanel('results'), false);
   scope = '';
   assert.match(menu(), /data-gpi-layout-toggle="results"[^>]+aria-pressed="false"/);
+  rail.togglePanel('results');
+  rail.togglePanel('progress');
+  rail.togglePanel('notes');
+  scope = 'workspace';
+  rail.syncProjectWorkflowAside();
+  assert.equal(widths.get('--gd-context-aside-width'), '0px', 'a file task with all available panels off gives back its grid track');
+  assert.equal(studyPanel.style.display, 'none');
+  assert.doesNotMatch(panelBody.innerHTML, /data-gpi-aside-section=/);
+  assert.match(menu(), /data-gpi-layout-toggle="notes"[^>]+aria-pressed="false"/);
+  rail.togglePanel('notes');
+  assert.equal(widths.has('--gd-context-aside-width'), false);
+  assert.match(panelBody.innerHTML, /data-gpi-aside-section="notes"/);
+  scope = '';
+  assert.match(menu(), /data-gpi-layout-toggle="notes"[^>]+aria-pressed="false"/);
+  assert.match(menu(), /data-gpi-layout-toggle="results"[^>]+aria-pressed="true"/);
+  scope = 'workspace';
+  assert.match(menu(), /data-gpi-layout-toggle="notes"[^>]+aria-pressed="true"/);
+  assert.deepEqual(modules.require('aside').create(railHost).layoutOptions(), { progress: false, notes: true });
+  delete global.localStorage;
+  global.document.getElementById = getPanel;
   delete global.document.querySelectorAll;
 }
 

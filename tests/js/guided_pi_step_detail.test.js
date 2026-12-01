@@ -185,7 +185,14 @@ const stepPayloads = {
     assert.equal(activity.stepLabel(baseline), tr('Build the baseline characteristics table by exposure group', '生成基线特征表（按暴露分组）'));
     assert.equal(activity.stepLabel(plans[2]), tr('Summarize the outcome distribution', '汇总结局分布'));
     const stepDetail = window.EasyICU.guidedPi.require('stepDetail');
-    assert.equal(stepDetail.checklistOutputs(stepDetail.validDetail(stepPayloads.baseline_table)), 'table_one.csv');
+    const baselinePayload = stepPayloads.baseline_table;
+    const checklistDetail = stepDetail.validDetail({ ...baselinePayload, outputs: baselinePayload.outputs.concat([
+      { name: 'unregistered.png', kind: 'figure' },
+      { name: 'unexpected.png', kind: 'table', thumbnail: PNG },
+      { name: 'malformed.png', kind: 'figure', thumbnail: 'data:image/png;base64,!!' },
+      { name: 'figure.png', kind: 'figure', thumbnail: PNG },
+    ]) });
+    assert.equal(stepDetail.checklistOutputs(checklistDetail), 'figure.png · table_one.csv');
     assert.equal(stepDetail.checklistOutputs(null), tr('No registered outputs to display.', '没有可展示的已登记输出。'));
     const producer = window.EasyICU.guidedPi.require('activity').checklistProducer;
     const producerButton = { dataset: { gpiChecklistStage: 'analysis',

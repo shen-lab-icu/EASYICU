@@ -26,27 +26,35 @@
     // capability) and has no machines, background workers, or pipelines to
     // list; the run facts it carried live on the current to-do row.
     const panelKeys = ['progress', 'results', 'notes'];
-    let visiblePanels = { progress: true, results: true, notes: true };
+    const panelsByTask = new Map();
     try {
       const saved = JSON.parse(window.localStorage.getItem(LAYOUT_KEY) || '{}');
-      panelKeys.forEach(key => { if (typeof saved[key] === 'boolean') visiblePanels[key] = saved[key]; });
+      for (const kind of ['study', 'workspace', 'synthetic', 'discussion']) {
+        const panels = saved?.[kind] ?? (kind === 'study' ? saved : null);
+        const valid = panelKeys.filter(key => typeof panels?.[key] === 'boolean');
+        if (valid.length) panelsByTask.set(kind, Object.fromEntries(valid.map(key => [key, panels[key]])));
+      }
     } catch (_) {}
     let resultSort = 'recommended';
     let resultView = 'list';
 
-    const scopedTask = () => !host.demoMode() && Boolean(host.taskScope?.());
+    const taskKind = () => (!host.demoMode() && host.taskScope?.()) || 'study';
+    const scopedTask = () => taskKind() !== 'study';
     const availablePanels = () => scopedTask() ? ['progress', 'notes'] : panelKeys;
 
     function togglePanel(key) {
-      if (!availablePanels().includes(key)) return false;
+      const visiblePanels = layoutOptions();
+      if (!Object.hasOwn(visiblePanels, key)) return false;
       visiblePanels[key] = !visiblePanels[key];
-      try { window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(visiblePanels)); } catch (_) {}
+      panelsByTask.set(taskKind(), visiblePanels);
+      try { window.localStorage.setItem(LAYOUT_KEY, JSON.stringify(Object.fromEntries(panelsByTask))); } catch (_) {}
       syncProjectWorkflowAside();
       return visiblePanels[key];
     }
 
     function layoutOptions() {
-      return Object.fromEntries(availablePanels().map(key => [key, visiblePanels[key]]));
+      const visiblePanels = panelsByTask.get(taskKind()) || panelsByTask.get('study');
+      return Object.fromEntries(availablePanels().map(key => [key, visiblePanels?.[key] ?? true]));
     }
 
     // Project notes are project memory: they live as `project_notes.md` in
@@ -242,9 +250,11 @@
     function readProducers(demo) {
       const activity = window.EasyICU.guidedPi.optional('activity');
       const producers = new Map();
-      if (!activity?.checklistProducer || !document.querySelectorAll) return producers;
-      document.querySelectorAll('[data-gpi-log] [data-gpi-checklist-stage]').forEach(button => {
-        const producer = activity.checklistProducer(button, host.latestRun?.()?.run_id, demo);
+      const conversation = document.getElementById('gdPiShell');
+      if (!activity?.checklistProducer || !conversation) return producers;
+      const runId = host.latestRun?.()?.run_id;
+      conversation.querySelectorAll('[data-gpi-log] [data-gpi-checklist-stage]').forEach(button => {
+        const producer = activity.checklistProducer(button, runId, demo);
         if (!producer) return;
         producers.set(producer.key, producers.has(producer.key) ? null : producer);
       });
@@ -309,8 +319,15 @@
       const head = aside && aside.querySelector('.gd-aside-head');
       if (!aside || !body || !head) return;
       const layout = layoutOptions();
-      const emptyPanels = Object.values(layout).some(Boolean) ? ''
-        : `<p class="gpi-aside-empty gpi-panels-empty">${tr('Choose panels from Layout above.', '可从顶部「布局」重新显示面板。')}</p>`;
+      const showPanels = Object.values(layout).some(Boolean);
+      const main = aside.closest?.('.gd-main');
+      if (main) {
+        if (showPanels) main.style.removeProperty('--gd-context-aside-width');
+        else main.style.setProperty('--gd-context-aside-width', '0px');
+        aside.style.display = showPanels ? '' : 'none';
+        const collapse = aside.parentElement.querySelector('.gd-aside-collapse');
+        if (collapse) collapse.style.display = showPanels ? '' : 'none';
+      }
       const section = (key, title, content) => {
         if (!layout[key]) return '';
         const previousSection = body.querySelector && body.querySelector(`[data-gpi-aside-section="${key}"]`);
@@ -322,7 +339,7 @@
       if (scopedTask()) {
         const progress = `<p class="gpi-aside-empty">${tr('This conversation follows your current task. A complete clinical study has its own reviewed plan and progress.', '本对话按当前任务推进；完整临床研究另有经审阅的计划与进度。')}</p>`;
         body.innerHTML = section('progress', tr('Current task', '当前任务'), draftHtml + progress)
-          + section('notes', tr('Project notes', '项目笔记'), notesPanel()) + emptyPanels;
+          + section('notes', tr('Project notes', '项目笔记'), notesPanel());
         body.oninput = event => {
           if (event.target.matches && event.target.matches('[data-gpi-project-notes]')) handleNotesInput(event.target);
         };
@@ -339,8 +356,7 @@
           : `<div class="gd-pipeline-summary" data-gpi-project-workflow-loading role="status" aria-live="polite"><div class="gd-pipeline-value">${esc(error || tr('Loading project progress…', '正在读取项目进度…'))}</div></div>`;
         body.innerHTML = section('progress', draft ? tr('Research discussion draft', '研究讨论草案') : tr('Project progress', '项目进度'), draftHtml + progress)
           + section('results', tr('Project results', '项目成果'), emptyResults)
-          + section('notes', tr('Project notes', '项目笔记'), notesPanel())
-          + emptyPanels;
+          + section('notes', tr('Project notes', '项目笔记'), notesPanel());
         body.oninput = event => {
           if (event.target.matches && event.target.matches('[data-gpi-project-notes]')) handleNotesInput(event.target);
         };
@@ -527,8 +543,7 @@
         : progress;
       body.innerHTML = section('progress', draft ? tr('Research discussion draft', '研究讨论草案') : `${tr('Project progress', '项目进度')}<small class="gpi-aside-count">${done}/${total}</small>`, draftProgress)
         + section('results', tr('Project results', '项目成果'), (results || emptyResults) + runHistoryHtml(workflow, runHistoryOpen(body, !results)))
-        + section('notes', tr('Project notes', '项目笔记'), notesPanel())
-        + emptyPanels;
+        + section('notes', tr('Project notes', '项目笔记'), notesPanel());
       bindChecklistOutputs(body, producers);
       body.oninput = event => {
         if (event.target.matches && event.target.matches('[data-gpi-project-notes]')) { handleNotesInput(event.target); return; }
