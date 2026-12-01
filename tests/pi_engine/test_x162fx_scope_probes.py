@@ -1,7 +1,9 @@
 """X162 fix round: committed synthetic versions of the codex_rvx162 reviewer probes."""
 
+import builtins
 import io
 import json
+import os
 from pathlib import Path
 import sys
 import pytest
@@ -111,3 +113,21 @@ def test_synthetic_stage_never_opens_evaluation_bank(tmp_path, monkeypatch):
     assert meta["qid"] == "DE1" and classify_scope(stage_pi.SYNTHETIC_QUESTIONS["DE1"]).decision == "in_scope"
     with pytest.raises(ValueError, match="unknown question ID"):
         stage_pi.stage_synthetic_run("ZZ9", 1, tmp_path / "run2", scratch_parent=tmp_path)
+
+
+@pytest.mark.parametrize("rel", ["harness/questions_baseline_demo.json", "harness/notes.md", "x/../harness/notes.md", "eval_design_s2432/q.json", "x/baseline_s2432/build_ref_v2/r.md", "alias.json"])
+def test_synthetic_stage_guard_refuses_eval_paths_before_open(tmp_path, monkeypatch, rel):
+    harness, stage, calls = tmp_path / "harness", type("Stage", (), dict(sha256=str, HERE=0, PROJECT=0, SOURCES=0)), []
+    for name in (*stage_pi.STAGE_FILES, "questions_baseline_demo.json", "notes.md", "../eval_design_s2432/q.json", "../x/baseline_s2432/build_ref_v2/r.md"):
+        (harness / name).parent.mkdir(parents=True, exist_ok=True)
+        (harness / name).write_text(name, encoding="utf-8")
+    (tmp_path / "alias.json").symlink_to(harness / "questions_baseline_demo.json")
+    def fake_stage_pi_run(qid, seed, root, arm):  # every open route is refused before the spied underlying opener runs
+        for route in (open, Path.read_text, Path.read_bytes, lambda p: os.open(p, os.O_RDONLY), lambda p: open(os.fsencode(p), "rb")):
+            with pytest.raises(ValueError, match="synthetic_stage_eval_path"):
+                route(tmp_path / rel)
+        return {n: (stage.HERE / n).read_text(encoding="utf-8") for n in stage_pi.STAGE_FILES}  # STAGE_FILES copied
+    for mod, name, value in ((stage_pi, "s2432_harness_dir", lambda: harness), (stage_pi, "import_s2432", lambda n: stage), (stage_pi, "stage_pi_run", fake_stage_pi_run), *((m, "open", lambda f, *a, _real=m.open, **k: calls.append(f) or _real(f, *a, **k)) for m in (builtins, io, os))):
+        monkeypatch.setattr(mod, name, value)
+    assert stage_pi.stage_synthetic_run("DE1", 1, tmp_path / "run", scratch_parent=tmp_path) == {n: n for n in stage_pi.STAGE_FILES}
+    assert not any(str(tmp_path / rel) in str(c) for c in calls) and {type(m.open) for m in (builtins, io, os)} == {type(fake_stage_pi_run)}

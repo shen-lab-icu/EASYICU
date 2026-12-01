@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import DEFAULT, patch
 import zipfile
 from easyicu.pi_engine.config import skill_files
 from sandbox_pi import REPO_ROOT, check_packet, import_s2432, private_root, s2432_harness_dir
@@ -94,6 +94,12 @@ def synthetic_harness(scratch: Path) -> Path:
 
 
 def stage_synthetic_run(qid: str, seed: int, root: Path, *, arm: str = "pi", scratch_parent: Path | None = None) -> dict:
+    def refuse_eval(f, *_, h=f"{s2432_harness_dir()}/", **__):  # LB-29: fail closed
+        p = os.path.realpath("/" if isinstance(f, int) else os.fsdecode(f)) + "/"
+        if any(x in p for x in (h, "eval_design_s2432", "baseline_s2432", "build_ref")):
+            raise ValueError("synthetic_stage_eval_path")
+        return DEFAULT
+
     s2432_stage, base_dir = import_s2432("stage"), scratch_parent or root.parent
     base_dir.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="pm7-synth-fixture-", dir=str(base_dir)) as scratch_str:
@@ -108,7 +114,7 @@ def stage_synthetic_run(qid: str, seed: int, root: Path, *, arm: str = "pi", scr
         digest = s2432_stage.sha256(archive)
         sources = {"miiv": (source, stem, "synthetic", digest), "eicu": (source, stem, "synthetic", digest)}
         harness = synthetic_harness(scratch)
-        with patch.object(s2432_stage, "HERE", harness), patch.object(s2432_stage, "PROJECT", scratch), patch.object(s2432_stage, "SOURCES", sources), patch.dict(os.environ, {"S2432_LITERATURE_PACKET": str(packet)}):
+        with patch("io.open", side_effect=refuse_eval, wraps=open), patch("builtins.open", side_effect=refuse_eval, wraps=open), patch("os.open", side_effect=refuse_eval, wraps=os.open), patch.object(s2432_stage, "HERE", harness), patch.object(s2432_stage, "PROJECT", scratch), patch.object(s2432_stage, "SOURCES", sources), patch.dict(os.environ, {"S2432_LITERATURE_PACKET": str(packet)}):
             return stage_pi_run(qid, seed, root, arm=arm)
 
 
