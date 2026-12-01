@@ -74,13 +74,16 @@ from easyicu.export_publication import (
     unpublished_reason,
     verify_member_integrity,
 )
+from easyicu.runtime import data_root as _dr
 from easyicu.runtime.memory_manager import ExtractionMemoryBudget, resolve_extraction_memory_budget
 from easyicu.outcome_availability import structural_outcome_unavailability
 from easyicu.scores.aki_profiles import renal_bundle_column_unavailability
 from easyicu.webserver import entity_ids as entity_id_contract
+from easyicu.webserver import hosted
 from easyicu.webserver import primary_cohort
 from easyicu.webserver import state_paths
 from easyicu.webserver.extraction_modules import minute_export_modules
+from fastapi import HTTPException
 
 # Core metadata tables per database — a folder that holds these (as parquet or
 # csv) is recognised as that database. Mirrors check_data_status' core_tables.
@@ -513,6 +516,34 @@ def _refuse_damaged_members(function):
     return wrapper
 
 
+def root_request_text(body: Any, field: str, *, optional: bool = False) -> str | None:
+    if optional and isinstance(body, dict) and field not in body:
+        return None
+    value = body.get(field) if isinstance(body, dict) else None
+    if isinstance(value, str) and value.strip() and not _dr._CONTROL.search(value):
+        return value.strip()
+    raise HTTPException(400, {"error": "invalid_data_root_request", "field": field})
+
+
+def _resolve_input_path(path, db=None):
+    from easyicu.webserver import settings, sources
+
+    if path:
+        hosted.require_path(path)
+    db = normalize_database_key(db).removesuffix("_demo") if db else None
+    cfg = settings.load_settings()
+    cfg = cfg.get("data_dir") if cfg.get("data_dir_confirmed") else None
+    try:
+        saved = _dr._json(sources._CONFIG_PATH, 262_144) or {}
+        removed = saved.get("removed_paths", [])
+        rows = saved.get("sources", []) if isinstance(removed, list) else []
+        rows = [row for row in rows if row["path"] not in removed]
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, RecursionError):
+        rows = ()
+    policy = dict(allow=hosted.path_allowed, exists=False)
+    return _dr.require_data_root(path, db=db, admitted=rows, cfg=cfg, **policy)["path"]
+
+
 def scan_path(raw_path: str, source_hint: Optional[str] = None) -> Dict[str, Any]:
     """Inspect a folder and report what extraction can do with it.
 
@@ -520,14 +551,10 @@ def scan_path(raw_path: str, source_hint: Optional[str] = None) -> Dict[str, Any
     ``{ok, path, db, db_key, layout, source, tables, modules, ready, size_hint}``.
     ``source`` is one of ``prepared`` | ``module`` | ``raw`` (or ``unknown``).
     """
-    from easyicu.webserver.hosted import require_path
-
-    require_path(raw_path)
-    path = Path(raw_path).expanduser()
     try:
-        path = path.resolve()
-    except OSError:
-        pass
+        path = _resolve_input_path(raw_path)
+    except _dr.DataRootError as exc:
+        return {"ok": False, "error": exc.code, "path": ""}
 
     if not _safe_dir(path):
         return {"ok": False, "error": "not_a_directory", "path": str(path)}
@@ -634,7 +661,7 @@ def scan_path(raw_path: str, source_hint: Optional[str] = None) -> Dict[str, Any
         }
 
     # Honor an explicit user hint only when it does not contradict readiness.
-    if source_hint in {"prepared", "module", "raw"} and source != "unknown":
+    if source_hint in ("prepared", "module", "raw") and source != "unknown":
         if source_hint == "raw" and parquet_count == 0:
             source = "raw"
             ready = False
@@ -683,15 +710,15 @@ def make_convert_runner(raw_path: str, database: str) -> Any:
     def runner(job: Any) -> Dict[str, Any]:
         if is_hosted():
             unavailable()
-        require_path(raw_path)
         from easyicu.io.data_converter import ConversionStatus, ConversionStopped, DataConverter
 
         # Construction can raise ValueError on a bad path/database — let it
         # propagate so JobManager marks the job failed with the message.
-        converter = DataConverter(data_path=raw_path, database=database, verbose=False)
+        path = str(_resolve_input_path(raw_path, database))
+        converter = DataConverter(data_path=path, database=database, verbose=False)
         counts = {"converted": 0, "failed": 0, "skipped": 0}
 
-        job.emit({"type": "start", "path": raw_path, "database": database})
+        job.emit({"type": "start", "path": path, "database": database})
 
         def cb(info: Dict[str, Any]) -> None:
             st = info.get("status")
@@ -2987,13 +3014,15 @@ def make_export_runner(
             out_dir=out_dir, database=database, export_format=export_format, create_run_subdir=False,
         )
 
+    requested_path = data_path
+
     def runner(job: Any) -> Dict[str, Any]:
         import json
         import shutil
         import time
         from functools import partial
 
-        require_path(data_path)
+        data_path = str(_resolve_input_path(requested_path, database))
         from easyicu.synthetic_sources import verify_source
         synthetic_input_proof = verify_source(data_path)
         if is_hosted():

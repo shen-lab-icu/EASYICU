@@ -26,6 +26,7 @@ evidence, the release remains blocked or its scope and claims must be reduced.
 - [ ] Run the supported Python and operating-system matrix.
 - [ ] Run one full exact-head CI against the frozen candidate and retain its URL
       or exported result. Focused tests do not satisfy this gate.
+- [ ] Publish only when L1 pytest, L2 Playwright web E2E, and L3 desktop `release_e2e` on both macOS and Windows are all green for the exact release SHA and a tester on a real Mac has completed every applicable HUMAN tick in [RELEASE_QA.md](release/RELEASE_QA.md). Attach the CI evidence and completed tick sheet to the release record.
 - [ ] Dev9 final aggregate: batch in-scope merges first, then dispatch CI once
       with `checkpoint_reason: final_aggregate_merge` for the exact aggregate
       SHA, and retain that run URL in the release record. A green `nightly`

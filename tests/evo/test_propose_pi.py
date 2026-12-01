@@ -104,6 +104,18 @@ def test_refuse_cases(base_skills, tmp_path, monkeypatch, capsys, mode, reason):
 DENY_MODES = ["pack", "snapshot", "symlink", "sealed", "sealed_bare", "reg"]
 
 
+def test_configured_registry_scope_denied(tmp_path, monkeypatch, capsys):
+    registry = tmp_path / "configured [registry]" / "snapshots.json"
+    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
+    args = [
+        "--skills-root", str(tmp_path / "skills"), "--snapshot", str(registry.parent)
+    ]
+    assert propose_pi.main(args) == 0
+    output = capsys.readouterr()
+    assert output.out.strip() == "[]"
+    assert output.err.strip() == "read_scope_denied"
+
+
 def _deny_run(base_skills, tmp_path, monkeypatch, capsys, *extra):
     skills = Path(shutil.copytree(base_skills, tmp_path / "skills"))
     calls = []

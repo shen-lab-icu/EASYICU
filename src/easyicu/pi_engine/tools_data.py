@@ -117,6 +117,8 @@ from .guard import safe_text
 from .receipts import write_cohort_flow
 from .receipts import read_analysis
 from .receipts import update_failed_builds
+from . import target_trial_binding as _trial_bind
+from .target_trial_clock import endpoint_clock_consistency
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -232,15 +234,32 @@ def _snapshot_cache_cutoff() -> int:
     return time.time_ns() - 1_000_000_000
 
 
-def default_snapshot_registry() -> Path:
-    return Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
-
-
 def bind_snapshot(
-    snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()
+    snapshot_id: str,
+    database: str,
+    *,
+    registry: str | Path | None = None,
+    baseline_root: str | Path | None = None,
+    excluded: tuple[Path, ...] = (),
 ) -> SnapshotEntry:
-    default = default_snapshot_registry()
-    reg = Path(os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default))
+    if registry is None:
+        registry = os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY")
+    if registry is None or not str(registry).strip():
+        raise Refused("snapshot_registry_unconfigured")
+    if baseline_root is None:
+        baseline_root = os.environ.get("PI_ENGINE_BASELINE_ROOT")
+    raw_str = str(baseline_root) if baseline_root is not None else ""
+    if not raw_str.strip():
+        raise Refused("snapshot_exclusion_unconfigured")
+    raw = Path(raw_str)
+    if (
+        raw_str != raw_str.strip()
+        or not raw.is_absolute()
+        or ".." in raw.parts
+        or re.search(r"[\x00-\x1f\x7f-\x9f]", raw_str)
+    ):
+        raise Refused("snapshot_exclusion_invalid")
+    reg = Path(registry)
     try:
         if not reg.is_absolute() or ".." in reg.parts:
             raise ValueError
@@ -282,11 +301,6 @@ def bind_snapshot(
         raise Refused("role_not_allowed")
     if entry.database != database:
         raise Refused("snapshot_database_mismatch")
-    raw = Path(
-        os.environ.get(
-            "PI_ENGINE_BASELINE_ROOT", Path.home() / "easyicu_dev9/baseline_s2432"
-        )
-    )
     baseline = Path(os.path.realpath(raw.parent)) / raw.name
     if baseline.is_relative_to(path) or (
         path.is_relative_to(baseline)
@@ -1033,8 +1047,10 @@ def _load_column(
     sofa_inputs: tuple[str, ...] = (),
 ):
     key = column.key
+    companion = _trial_bind.onset_source(key)
+    source_key = "death" if key == _trial_bind.DEATH_TIME else companion or key
     load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(
-        key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else key
+        source_key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else source_key
     )
     definition = registered_definition(load_key)
     # Composite callbacks, including scores, retain the product's regular grid.
@@ -1044,6 +1060,8 @@ def _load_column(
         else None
     )
     w = column.window
+    if (companion and not w) or (key == _trial_bind.DEATH_TIME and w):
+        raise _ColumnError("Invalid window for a trial companion.")
     if w and w.start_hours < 0 and key in _SEPSIS_CRITERIA and w.clip.start == "none":
         si = ["abx", "samp"] if suspected_infection_mode(database) == "and" else ["abx"]
         sofa_inputs = (*si, *(set(definition.sub_concepts) & {"sofa", "sofa2"}))
@@ -1133,7 +1151,7 @@ def _load_column(
                 f"through {ICU_TIME_POST_DISCHARGE_HOURS:g} hours after ICU discharge, with inclusive bounds."
             ),
         )
-    if column.window is None:
+    if column.window is None and key != _trial_bind.DEATH_TIME:
         point_stay_outcome = (
             _is_stay_outcome(key)
             and getattr(item, "dur_var", None) is None
@@ -1167,6 +1185,13 @@ def _load_column(
         hours = hours.dt.total_seconds() / 3600
     if not pd.api.types.is_numeric_dtype(hours) or pd.api.types.is_bool_dtype(hours):
         raise _ColumnError("Expected numeric ICU-relative hours.")
+    if key == _trial_bind.DEATH_TIME:
+        if getattr(item, "time_basis", None) != RELATIVE_HOURS:
+            raise _ColumnError("Expected a verified ICU-admission clock.")
+        try:
+            return _trial_bind.death_companion(frame, hours, database, id_col), record
+        except ValueError as exc:
+            raise _ColumnError(str(exc)) from exc
     if (frame[key].notna() & ~np.isfinite(hours).fillna(False)).any():
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     start, end = column.window.start_hours, column.window.end_hours
@@ -1212,6 +1237,19 @@ def _load_column(
             owner["observed"] = observed.loc[in_window].set_axis(
                 frame.loc[in_window, id_col]
             )
+    if companion:
+        if aggregation not in {"first", "min"}:
+            raise _ColumnError("Onset companions require first or min.")
+        status = frame[key]
+        if status.notna().any() and not _trial_bind.binary_domain(status):
+            raise _ColumnError("Onset requires a binary event-status stream.")
+        if record is not None and record.missing_tables:
+            raise _ColumnError("Onset requires complete treatment source capture.")
+        pos = status.eq(1).fillna(False) & in_window.fillna(False)
+        onset = hours[pos].groupby(frame.loc[pos, id_col]).min().astype(float)
+        values = onset.rename(key).rename_axis(id_col).reset_index()
+        values.attrs["pi_definition"] = owner | {"source_concept": companion, "units": "hours"}
+        return values, record
     if aggregation == "max" and concept_declares_event_status(key, definition):
         present = frame[key].eq(1) & in_window
         owner["event_hours"] = hours.loc[present].groupby(frame[id_col]).min()
@@ -1633,7 +1671,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
 
 
 def _is_stay_outcome(key: str) -> bool:
-    if key in _OUTCOMES:
+    if key in _OUTCOMES or key == _trial_bind.DEATH_TIME:
         return True
     definition = registered_definition(key)
     category = getattr(definition, "category", None)
@@ -1768,9 +1806,10 @@ def _observation_audit(table, columns, semantics, pairs):
 def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
-    if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
+    allowed = {*_OUTCOMES, _trial_bind.DEATH_TIME}
+    if any(key not in allowed and not _renal_outcome(key) for key in outcome_keys):
         return _error("outcomes must be registered outcome or renal concepts")
-    terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
+    terminal_outcomes = allowed.union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     concepts = [
@@ -1852,7 +1891,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 data={"column": outcome_concept},
             )
         if any(
-            column.window is not None and column.window.end_hours > hours
+            column.window is not None
+            and column.window.end_hours > hours
+            and not _trial_bind.onset_source(column.key)
             for column in params.concepts
         ):
             return ToolResult(
@@ -1879,7 +1920,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         database = profile.schema_database
         source = Path(ctx.source["path"])
         if ctx.source.get("binding") == "evaluator_snapshot":
-            entry = bind_snapshot(ctx.source["snapshot_id"], database)
+            entry = bind_snapshot(
+                ctx.source["snapshot_id"],
+                database,
+                registry=os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY"),
+                baseline_root=os.environ.get("PI_ENGINE_BASELINE_ROOT"),
+            )
             if source != Path(entry.path) or ctx.source[
                 "registry_entry_sha256"
             ] != canonical_sha256(entry.model_dump()):
@@ -1893,6 +1939,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     if any(
         registered_definition(column.key) is None
         and not profile.concept(column.key).defined
+        and column.key != _trial_bind.DEATH_TIME
+        and not _trial_bind.onset_source(column.key)
         for column in columns
     ):
         return _error("All columns must use exact registered concept or outcome keys.")
@@ -2367,6 +2415,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 else None
             )
             non_missing = {key: int(table[key].count()) for key in keys}
+            clock_consistency = endpoint_clock_consistency(table, hours or 0)
             audit = {}
             if ctx.private_dir:
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
@@ -2446,6 +2495,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 key: {
                     "dtype": str(table[key].dtype),
                     "non_missing": _public_count(non_missing[key], ctx),
+                    **({"clock_consistent": clock_consistency[key]}
+                       if key in clock_consistency else {}),
+                    **({"is_binary": True}
+                       if _trial_bind.DEATH_TIME in keys and _trial_bind.binary_domain(table[key])
+                       else {}),
                 }
                 for key in keys
             },

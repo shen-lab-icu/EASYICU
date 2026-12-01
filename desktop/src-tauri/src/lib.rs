@@ -234,16 +234,27 @@ fn spawn_backend(
             parent_pid.to_string(),
             "--node-bin".to_string(),
             launch.node.to_string_lossy().into_owned(),
-        ])
+        ]);
+    // Always start from an empty environment and pass only the allow-listed
+    // parent keys; with a Docker runtime its env is built from that same set.
+    let child_environment = std::env::vars_os().filter(|(key, _)| {
+        key.to_str().is_some_and(|key| {
+            let key = key.to_ascii_uppercase();
+            matches!(
+                key.as_str(),
+                "PATH" | "HOME" | "USERPROFILE" | "HOMEDRIVE" | "HOMEPATH"
+                    | "SYSTEMROOT" | "WINDIR" | "LANG" | "LANGUAGE" | "TZ" | "TMPDIR" | "TEMP" | "TMP"
+                    | "APPDATA" | "LOCALAPPDATA" | "COMSPEC" | "PATHEXT"
+            ) || key.starts_with("LC_")
+        })
+    });
+    let command = command
+        .env_clear()
+        .envs(match &launch.docker_runtime {
+            Some(runtime) => runtime_config::child_environment(runtime, child_environment),
+            None => child_environment.collect(),
+        })
         .env(DESKTOP_TOKEN_ENV, token);
-    let command = if let Some(runtime) = &launch.docker_runtime {
-        command
-            .env_clear()
-            .envs(runtime_config::child_environment(runtime, std::env::vars_os()))
-            .env(DESKTOP_TOKEN_ENV, token)
-    } else {
-        command
-    };
     #[cfg(windows)]
     let command = command.env("PYTHONDONTWRITEBYTECODE", "1");
     let (receiver, child) = command.spawn()?;

@@ -4967,6 +4967,7 @@ def test_export_source_registry_describes_and_persists_sources(
     }
 
     registered = source_store.register_source(str(miiv), active=True, crossdb=True)
+    source_store.register_source(str(eicu), active=False, crossdb=False)
     saved = source_store.save_registry(
         {
             "sources": [{"path": str(eicu), "label": "External eICU"}],
@@ -5061,14 +5062,14 @@ def test_export_source_registry_autodiscovery_includes_export_root_and_children(
     )
 
     result = source_store.load_registry()
-    paths = {source["path"] for source in result["sources"]}
+    paths = {source["path"] for source in result["candidates"]}
 
     assert str(export_root) in paths
     assert str(child_export) in paths
-    assert result["active_path"] in paths
+    assert result["active_path"] is None
 
 
-def test_export_source_registry_promotes_latest_configured_export_for_old_auto_active(
+def test_export_source_registry_keeps_legacy_active_until_new_export_is_admitted(
     tmp_path: Path,
     monkeypatch,
 ) -> None:
@@ -5100,7 +5101,7 @@ def test_export_source_registry_promotes_latest_configured_export_for_old_auto_a
 
     result = source_store.load_registry()
 
-    assert result["active_path"] == str(export_root)
+    assert result["active_path"] == str(old_child)
     assert result["active_source"] == "auto_discovered"
 
 
@@ -5117,6 +5118,8 @@ def test_export_source_registry_respects_manual_active_inside_configured_export(
         "load_settings",
         lambda: {"export_dir": str(export_root)},
     )
+    source_store.register_source(str(export_root))
+    source_store.register_source(str(child), active=False)
     saved = source_store.save_registry(
         {"sources": [str(export_root), str(child)], "active_path": str(child)}
     )
@@ -5196,6 +5199,8 @@ def test_export_source_registry_rename_and_remove_are_metadata_only(
     monkeypatch.setattr(
         source_store, "_autodiscovered_paths", lambda: [str(miiv), str(eicu)]
     )
+    source_store.register_source(str(miiv))
+    source_store.register_source(str(eicu), active=False)
 
     renamed = source_store.rename_source(str(miiv), "Primary MIIV")
     removed = source_store.remove_source(str(miiv))

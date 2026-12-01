@@ -111,13 +111,12 @@ def _read_raw() -> Dict[str, Any]:
     try:
         data = json.loads(_CONFIG_PATH.read_text(encoding="utf-8"))
         return data if isinstance(data, dict) else {}
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
         return {}
 
 
 def _write_raw(data: Dict[str, Any]) -> None:
-    # Every saved row carries its registration nonce; a row written without
-    # one (a legacy row, an autodiscovered folder) starts its registration here.
+    # Assign a nonce to newly admitted rows and older rows saved without one.
     for row in data.get("sources") or []:
         if isinstance(row, dict) and not _kept_nonce(row):
             row["registration_nonce"] = secrets.token_hex(16)
@@ -128,11 +127,16 @@ def _write_raw(data: Dict[str, Any]) -> None:
 
 
 def _norm_path(raw_path: str) -> str:
-    path = Path(str(raw_path or "").strip()).expanduser()
+    raw = str(raw_path or "").strip()
+    if not raw:
+        return ""
+    path = Path(raw)
     try:
-        path = path.resolve()
+        path = path.expanduser().resolve()
     except OSError:
         pass
+    except (RuntimeError, ValueError):
+        return ""
     return str(path)
 
 
@@ -349,10 +353,12 @@ def _source_from_path(
 
 
 def _dedup_paths(paths: Iterable[str]) -> List[str]:
+    if not isinstance(paths, Iterable) or isinstance(paths, (str, Mapping)):
+        return []
     out: List[str] = []
     seen = set()
     for raw in paths:
-        if not raw:
+        if not isinstance(raw, str):
             continue
         path = _norm_path(raw)
         if not path or path in seen:
@@ -430,24 +436,26 @@ def _autodiscovered_paths(*, planning_metadata_only: bool = False) -> List[str]:
 def load_registry(
     *, planning_metadata_only: bool = False, registered_only: bool = False,
 ) -> Dict[str, Any]:
-    """Validate saved registrations and optionally include discovered exports."""
+    """Validate saved registrations and optionally list unadmitted candidates."""
 
     raw = _read_raw()
     removed_paths = set(_raw_removed_paths(raw))
     stored = raw.get("sources") if isinstance(raw.get("sources"), list) else []
+    options = {"planning_metadata_only": True} if planning_metadata_only else {}
     by_path: Dict[str, Dict[str, Any]] = {}
     for item in stored:
-        if not isinstance(item, dict) or not item.get("path"):
+        if not isinstance(item, dict) or not isinstance(item.get("path"), str):
             continue
         if not path_allowed(item["path"], instance_owned=True):
             continue
-        if _norm_path(str(item.get("path"))) in removed_paths:
+        path = _norm_path(item["path"])
+        if not path or path in removed_paths:
             continue
         source = _source_from_path(
-            str(item.get("path")),
+            path,
             label=item.get("label"),
             registered_at=item.get("registered_at"),
-            **({"planning_metadata_only": True} if planning_metadata_only else {}),
+            **options,
         )
         source.update(_registration_fields(item))
         source.update(_kept_nonce(item))
@@ -459,17 +467,17 @@ def load_registry(
             if (source.get("summary") or {}).get("stays") is None and type(recorded_stays) is int:
                 source["summary"] = {**(source.get("summary") or {}), "stays": recorded_stays}
         by_path[source["path"]] = source
+    candidates = []
     if not registered_only:
-        for path in _autodiscovered_paths(**({"planning_metadata_only": True} if planning_metadata_only else {})):
-            if _norm_path(path) in removed_paths:
-                continue
-            by_path.setdefault(path, _source_from_path(path, **({"planning_metadata_only": True} if planning_metadata_only else {})))
+        for path in _autodiscovered_paths(**options):
+            if path not in by_path and path not in removed_paths:
+                candidates.append(_source_from_path(path, **options))
 
     sources = sorted(
         by_path.values(),
         key=lambda s: (not s.get("ok"), str(s.get("label") or "").lower()),
     )
-    for source in sources:
+    for source in (*sources, *candidates):
         source["source_kind"] = (
             "synthetic" if source.get("source_kind") == "synthetic"
             else "public_demo" if is_demo_source(source) else "own"
@@ -496,11 +504,13 @@ def load_registry(
     elif not crossdb_paths and active_path:
         crossdb_paths = [active_path]
 
+    active_source = raw.get("active_source") or "auto_discovered"
     result = {
         "ok": True,
         "sources": sources,
+        "candidates": candidates,
         "active_path": active_path,
-        "active_source": raw.get("active_source") or "auto_discovered",
+        "active_source": active_source if active_path else None,
         "crossdb_paths": crossdb_paths,
     }
     if not is_hosted():
@@ -641,7 +651,7 @@ def resolve_registered_export(
 ) -> RegisteredExportSelection:
     """Resolve an explicit or active registered export and validate it once."""
 
-    registry = load_registry()
+    registry = load_registry(registered_only=True)
     sources = [item for item in registry.get("sources") or [] if isinstance(item, dict)]
     requested = str(requested_path or "").strip()
     if requested:
@@ -699,21 +709,28 @@ def _registered_path_hash(path: str) -> str:
 
 @_registry_locked
 def save_registry(
-    patch: Dict[str, Any], *, _registered_identity: SourceIdentity | None = None,
+    patch: Dict[str, Any], *, _confirmed_path: str | None = None,
+    _registered_identity: SourceIdentity | None = None,
 ) -> Dict[str, Any]:
     raw = _read_raw()
     removed_paths = set(_raw_removed_paths(raw))
-    current = load_registry()
+    current = load_registry(registered_only=True)
     existing = {s["path"]: s for s in current["sources"]}
-    for item in patch.get("sources") or []:
+    requested_sources = patch.get("sources")
+    for item in requested_sources if isinstance(requested_sources, list) else []:
         if isinstance(item, str):
             path, label = item, None
         elif isinstance(item, dict):
             path, label = item.get("path"), item.get("label")
         else:
             continue
+        path = _norm_path(path) if isinstance(path, str) else ""
         if path:
-            source = _source_from_path(str(path), label=label)
+            if path not in existing and path != _confirmed_path:
+                return {"ok": False, "error": "source_not_registered"}
+            source = _source_from_path(path, label=label)
+            if path == _confirmed_path and not source.get("ok"):
+                return {"ok": False, "error": source.get("error"), "source": source}
             # UI patches can edit labels/selections, never manufacture release receipts.
             previous = existing.get(source["path"], {})
             source.update(_registration_fields(previous))
@@ -730,7 +747,10 @@ def save_registry(
             removed_paths.discard(source["path"])
 
     active_path = patch.get("active_path", current.get("active_path"))
-    active_path = _norm_path(active_path) if active_path else None
+    active_path = _norm_path(active_path) if isinstance(active_path, str) else None
+    valid_paths = {path for path, source in existing.items() if source.get("ok")}
+    if active_path not in valid_paths:
+        active_path = None
     if patch.get("active_source"):
         active_source = str(patch.get("active_source"))
     elif "active_path" in patch and active_path:
@@ -738,7 +758,7 @@ def save_registry(
     else:
         active_source = raw.get("active_source")
     crossdb_paths = patch.get("crossdb_paths", current.get("crossdb_paths") or [])
-    crossdb_paths = _dedup_paths(crossdb_paths)
+    crossdb_paths = [path for path in _dedup_paths(crossdb_paths) if path in valid_paths]
 
     persist_sources = [
         {
@@ -774,10 +794,15 @@ def register_source(
     A fresh registration replaces any earlier release claim at this path.
     Browser registration/patch routes never accept ``source_identity``.
     """
-    source = _source_from_path(path, label=label)
+    if not str(path or "").strip():
+        return {"ok": False, "error": "data_root_not_configured"}
+    norm = _norm_path(path)
+    if not norm:
+        return {"ok": False, "error": "invalid_export"}
+    source = _source_from_path(norm, label=label)
     if not source.get("ok"):
         return {"ok": False, "error": source.get("error"), "source": source}
-    registry = load_registry()
+    registry = load_registry(registered_only=True)
     next_paths = list(registry.get("crossdb_paths") or [])
     if crossdb and source["path"] not in next_paths:
         next_paths.append(source["path"])
@@ -790,6 +815,7 @@ def register_source(
             ),
             "crossdb_paths": next_paths,
         },
+        _confirmed_path=source["path"],
         _registered_identity=SourceIdentity.from_record({
             **source, **dict(source_identity or {}),
             "database": source.get("database"), "registration_id": source["id"],
@@ -805,7 +831,7 @@ def rename_source(path: str, label: str) -> Dict[str, Any]:
     if not clean_label:
         return {"ok": False, "error": "label_required", "path": norm}
 
-    registry = load_registry()
+    registry = load_registry(registered_only=True)
     current = next(
         (s for s in registry.get("sources", []) if s.get("path") == norm), None
     )
@@ -814,7 +840,6 @@ def rename_source(path: str, label: str) -> Dict[str, Any]:
 
     raw = _read_raw()
     stored = raw.get("sources") if isinstance(raw.get("sources"), list) else []
-    updated = False
     persist_sources: List[Dict[str, Any]] = []
     for item in stored:
         if not isinstance(item, dict) or not item.get("path"):
@@ -832,7 +857,6 @@ def rename_source(path: str, label: str) -> Dict[str, Any]:
                     **({"source_kind": "synthetic"} if current.get("source_kind") == "synthetic" else {}),
                 }
             )
-            updated = True
         else:
             persist_sources.append(
                 {
@@ -844,18 +868,6 @@ def rename_source(path: str, label: str) -> Dict[str, Any]:
                     **({"source_kind": "synthetic"} if item.get("source_kind") == "synthetic" else {}),
                 }
             )
-    if not updated:
-        persist_sources.append(
-            {
-                "path": norm,
-                "label": clean_label,
-                "registered_at": current.get("registered_at") or _now(),
-                **_registration_fields(current),
-                **_kept_nonce(current),
-                **({"source_kind": "synthetic"} if current.get("source_kind") == "synthetic" else {}),
-            }
-        )
-
     _write_raw(
         {
             "sources": persist_sources,
@@ -884,7 +896,7 @@ def rename_source(path: str, label: str) -> Dict[str, Any]:
 def acquire_path_lease(paths: Iterable[str]) -> SourcePathLease:
     """Lease the exact currently registered paths and snapshot their metadata."""
     requested = _dedup_paths(paths)
-    registry = load_registry()
+    registry = load_registry(registered_only=True)
     registered = {
         str(source.get("path")): source
         for source in registry.get("sources") or []
@@ -927,7 +939,7 @@ def remove_source(path: str) -> Dict[str, Any]:
             "lease_count": lease_count,
             "reason": "A running Cross-DB job is still reading this source.",
         }
-    registry = load_registry()
+    registry = load_registry(registered_only=True)
     current = next(
         (s for s in registry.get("sources", []) if s.get("path") == norm), None
     )

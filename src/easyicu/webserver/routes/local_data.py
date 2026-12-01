@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any, Dict
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Body, HTTPException
 
-from easyicu.webserver import dataio
+from easyicu.runtime import data_root
+from easyicu.webserver import dataio, hosted, sources
 
 router = APIRouter()
 
@@ -26,10 +27,34 @@ def fs_mkdir(body: Dict[str, Any]) -> dict:
     return result
 
 
+@router.get("/api/data/candidates")
+def data_candidates(database: str | None = None) -> dict:
+    refusal = dict(ok=False, selected=None, candidates=[])
+    if hosted.is_hosted():
+        return dict(refusal, error="candidates_unavailable_hosted")
+    try:
+        config = sources._CONFIG_PATH
+        saved = data_root._json(config, 262_144) if config.is_file() else {}
+    except (OSError, ValueError, RecursionError):
+        return dict(refusal, error="data_root_registry_invalid")
+    if not isinstance(saved, dict):
+        return dict(refusal, error="data_root_registry_invalid")
+    rows, removed = saved.get("sources", []), saved.get("removed_paths", [])
+    if not isinstance(rows, list) or not isinstance(removed, list):
+        return dict(refusal, error="data_root_registry_invalid")
+    admitted = set()
+    for row in rows:
+        path = row.get("path") if isinstance(row, dict) else None
+        if isinstance(path, str) and path not in removed:
+            admitted.add(path)
+    return data_root.discover_data_root_candidates(database, admitted=admitted)
+
+
 @router.post("/api/data/scan")
-def data_scan(body: Dict[str, Any]) -> dict:
+def data_scan(body: Any = Body(None)) -> dict:
     """Inspect a folder: detect database, layout, and extraction readiness."""
-    return dataio.scan_path(str(body.get("path", "")), body.get("source"))
+    path = dataio.root_request_text(body, "path", optional=True)
+    return dataio.scan_path(path or "", body.get("source"))
 
 
 @router.post("/api/workspace/summary")

@@ -107,11 +107,11 @@ class CodexPiGatewayPool:
             gateways = list(self._gateways.values())
         return [gateway.memory_status() for gateway in gateways]
 
-    def maintain_sessions(self, *, exclude_session_id: str = "") -> None:
+    def maintain_sessions(self, *, exclude_session_id: str = "", memory_pressure: str = "") -> None:
         with self._lock:
             gateways = list(self._gateways.values())
         for gateway in gateways:
-            gateway.maintain_sessions(exclude_session_id=exclude_session_id)
+            gateway.maintain_sessions(exclude_session_id=exclude_session_id, memory_pressure=memory_pressure)
 
 
 __all__ = ["CodexPiGatewayPool"]

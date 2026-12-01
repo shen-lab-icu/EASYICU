@@ -82,6 +82,7 @@ def _synthetic_source(root, monkeypatch):
     registry.write_text(f"[{entry.model_dump_json()}]", encoding="utf-8")
     registry.chmod(0o600)
     monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(root / "baseline"))
     bound = entry.model_dump(include={"database", "path", "snapshot_id"})
     bound.update(format="parquet", binding="evaluator_snapshot")
     bound["registry_entry_sha256"] = canonical_sha256(entry.model_dump())

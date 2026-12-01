@@ -143,7 +143,8 @@
   const numeric = value => value != null && value !== '' && Number.isFinite(Number(value));
   const number = (value, digits) => numeric(value) ? Number(value).toFixed(digits) : '';
   const pValue = value => !numeric(value) ? '' : Number(value) < 0.001 ? '<0.001' : Number(value).toFixed(3);
-  const table = (headers, body, caption) => body.length ? `<table class="gpi-engine-table">${caption ? `<caption>${esc(caption)}</caption>` : ''}<thead><tr>${headers.map(head => `<th scope="col">${esc(head)}</th>`).join('')}</tr></thead><tbody>${body.map(cells => `<tr>${cells.map(cell => `<td>${esc(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
+  const tableText = value => esc(value && typeof value === 'object' ? JSON.stringify(value) : value);
+  const table = (headers, body, caption) => body.length ? `<table class="gpi-engine-table">${caption ? `<caption>${esc(caption)}</caption>` : ''}<thead><tr>${headers.map(head => `<th scope="col">${esc(head)}</th>`).join('')}</tr></thead><tbody>${body.map(cells => `<tr>${cells.map(cell => `<td>${tableText(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
   const chip = status => GUARD[status]
     ? `<span class="gpi-engine-chip is-${status}">${esc(tr(...GUARD[status]))}</span>`
     : `<span class="gpi-engine-chip">${esc(status || tr('unknown', '未知'))}</span>`;
@@ -162,7 +163,7 @@
     return `<div class="gpi-engine-progress" role="status" aria-live="polite">
       <div class="gpi-engine-head"><strong>${tr('Research run', '研究运行')} · ${esc(label)}</strong>
         <time>${esc(durationText((receipt && receipt.started) || run.started, (receipt && receipt.ended) || run.ended))}</time>
-        ${receipt && receipt.model ? `<small>${esc(receipt.model)}</small>` : ''}${cancel}</div>
+        ${receipt && receipt.model ? `<small>${esc(receipt.model)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}
       <details class="gpi-engine-tools" data-gpi-engine-open="${esc(key)}" ${state.open.has(key) ? 'open' : ''}>
         <summary>${tr(`${tools.length} tool calls`, `${tools.length} 次工具调用`)} · ${counts.map(([name, count]) => `${count} ${esc(tr(...GUARD[name]))}`).join(' · ')}</summary>
         ${list ? `<ol>${list}</ol>` : `<p>${tr('No tool calls yet.', '尚无工具调用。')}</p>`}

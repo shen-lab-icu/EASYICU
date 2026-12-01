@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from csv import Error as CsvError
 import hashlib
 import hmac
@@ -28,6 +28,7 @@ from easyicu.pi_engine import (
     registry as pi_engine_registry,
 )
 from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.publication_skills import bind_publication_skills
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
@@ -124,7 +125,6 @@ from .projections import (
     project_transcript,
     reject_sensitive_message,
 )
-from .user_visible_text import project_tool_receipt, sanitize_user_visible_text
 from .replay_store import PiConversationReplayStore
 from .session_storage import SessionStorageMaintenance
 from .run_authority import (
@@ -388,15 +388,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         exclude_session_id: str = "",
     ) -> Dict[str, Any]:
         status = self.memory_admission.status()
-        if status.get("pressure") in {"soft", "emergency"}:
-            selected_gateway = gateway or self.gateway
-            if selected_gateway is self.gateway:
-                maintain = getattr(self.gateway, "maintain_sessions", None)
-                if callable(maintain):
-                    maintain(exclude_session_id=exclude_session_id)
-            maintain_pool = getattr(self.codex_gateway_pool, "maintain_sessions", None)
-            if callable(maintain_pool):
-                maintain_pool(exclude_session_id=exclude_session_id)
+        pressure = str(status.get("pressure") or "")
+        if pressure in {"soft", "emergency"}:
+            kw = {"exclude_session_id": exclude_session_id, "memory_pressure": pressure}
+            selected, pool = gateway or self.gateway, self.codex_gateway_pool
+            if selected not in getattr(pool, "_gateways", {}).values():
+                if callable(fn := getattr(selected, "maintain_sessions", None)):
+                    fn(**kw)
+            if callable(fn := getattr(pool, "maintain_sessions", None)):
+                fn(**kw)
         return self.memory_admission.require_capacity()
 
     def resource_status(self) -> Dict[str, Any]:
@@ -1802,12 +1802,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             workspace.create_run(record.session_id, run_id, source, config),
             pi_engine_registry.all_tools(config),
         )
-        return RunReceipt(
+        receipt = RunReceipt(
             run,
             model,
             {s.name for s in specs},
             {s.name for s in specs if s.group in {"validators", "numeric_audit"}},
         )
+        bind_publication_skills(receipt, settings.load_settings())
+        return receipt
 
     def create_session(
         self,
@@ -2147,11 +2149,31 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         transcript_limit: int = 100,
         account_models: Optional[list[str]] = None,
         open_model: Optional[str] = None,
+        reservation: Optional[ExitStack] = None,
     ) -> Dict[str, Any]:
         gateway = self._conversation_gateway(record)
+        pin = {}
+        if reservation is not None:
+            pin = {"reservation": secrets.token_hex(16)}
+            stopped = threading.Event()
+
+            def renew() -> None:
+                # Cover host work before delivery. The sidecar also protects in-flight turns.
+                while not stopped.wait(15):
+                    with suppress(OSError, PiCopilotError):
+                        gateway.request("session.renew", pin, timeout=5)
+
+            def release() -> None:
+                stopped.set()
+                with suppress(OSError, PiCopilotError):
+                    gateway.request("session.release", pin, timeout=5)
+
+            reservation.callback(release)
+            threading.Thread(target=renew, daemon=True).start()
         state_params: Dict[str, Any] = {
             "session_id": record.session_id,
             "transcript_limit": max(1, min(200, int(transcript_limit))),
+            **pin,
         }
         if transcript_cursor is not None:
             state_params["transcript_cursor"] = str(transcript_cursor)
@@ -2174,6 +2196,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             {
                 "session_id": record.session_id,
                 "session_file": record.pi_session_file,
+                **pin,
+                # model_params starts from the conversation model and, on an
+                # account connection, validates it against the live catalog.
                 **model_params,
                 "thinking_level": resolve_thinking_level(record.thinking_level),
                 "agent_mode": record.agent_mode,
@@ -3151,9 +3176,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             source_error_entry_id=source_error_entry_id,
         )
 
-    def send_message(
+    def send_message(self, session_id: str, **kwargs: Any) -> Dict[str, Any]:
+        with ExitStack() as reservation:
+            return self._send_message(session_id, reservation, **kwargs)
+
+    def _send_message(
         self,
         session_id: str,
+        reservation: ExitStack,
         *,
         project_id: str,
         message: str,
@@ -3417,7 +3447,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
             if host_study_extraction:
                 message_intent = HOST_STUDY_EXTRACTION_INTENT
-        opened_state = self._ensure_open(record)
+        opened_state = self._ensure_open(record, reservation=reservation)
         if (
             not engine_pi
             and record.agent_mode == "research"
@@ -3558,6 +3588,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 raise RuntimeError(
                     str(start_abort.get("error") or "pi_message_setup_failed")
                 )
+            with delivery_reservation:
+                return run_message(job)
+
+        def run_message(job: jobs.Job) -> Dict[str, Any]:
             active_tool_context = tool_context
             if active_tool_context is None:
                 raise RuntimeError("pi_message_tool_context_missing")
@@ -3587,26 +3621,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             def emit(event: Dict[str, Any]) -> None:
                 if job.cancel_requested:
                     return
-                if event.get("type") == "thinking_delta":
+                from .projections import project_browser_pi_event
+
+                browser_event = project_browser_pi_event(event)
+                if browser_event is None:
                     return
-                if event.get("type") == "tool_end":
-                    event = project_tool_receipt(event)
-                # Best effort on the live stream: a token split across two
-                # deltas still slips through, but the authoritative transcript
-                # replaces this text at turn end and is sanitized in full. Done
-                # here rather than in the shared job event transport, which
-                # carries every kind of job and must not learn a Copilot rule.
-                if event.get("type") == "text_delta" and isinstance(
-                    event.get("delta"), str
-                ):
-                    event = {
-                        **event,
-                        "delta": sanitize_user_visible_text(
-                            event["delta"], fragment=True
-                        ),
-                    }
-                job.emit({"type": "pi_event", "event": event})
-                projected = project_pi_replay_event(event)
+                job.emit({"type": "pi_event", "event": browser_event})
+                projected = project_pi_replay_event(browser_event)
                 if projected is None:
                     return
                 if (
@@ -3936,6 +3957,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         )
                 except PiCopilotError:
                     pass
+                delivery_reservation.close()
                 pending_retirement = False
                 with self._lock:
                     if self._active_message_jobs.get(record.session_id) == job.id:
@@ -4067,6 +4089,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     self._active_message_jobs.pop(record.session_id, None)
             start_gate.set()
             raise
+        delivery_reservation = reservation.pop_all()
         start_gate.set()
         return {
             "ok": True,

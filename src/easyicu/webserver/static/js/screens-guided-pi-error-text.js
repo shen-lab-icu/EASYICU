@@ -276,6 +276,24 @@
       if (error.code === 'codex_auth_url_invalid') {
         return tr('The sign-in link was blocked because it is not a valid OpenAI authorization address.', '登录链接不是有效的 OpenAI 授权地址，已被拦截。');
       }
+      if (error.code === 'codex_auth_executable_missing') {
+        return tr(
+          'Codex was not found. Install it (npm i -g @openai/codex), set its path in Settings if available, or enter an API key under “API connection” (DeepSeek preselected).',
+          '未找到 Codex。请安装 Codex（npm i -g @openai/codex），或在设置中填写已有的 Codex 路径（若有此选项），也可改用「API 连接」填入 API key（默认选择 DeepSeek）。',
+        );
+      }
+      if (error.code === 'codex_auth_executable_override_invalid') {
+        return tr(
+          'EASYICU_CODEX_EXECUTABLE must point to an executable codex program. Fix or clear it, then restart EasyICU.',
+          '环境变量 EASYICU_CODEX_EXECUTABLE 必须指向可执行的 codex 程序。请改正或清除它，然后重启 EasyICU。',
+        );
+      }
+      if (error.code === 'codex_auth_app_server_start_failed') {
+        return tr(
+          'The Codex program could not start. Reinstall the latest EasyICU, or switch to “API connection” and enter an API key.',
+          'Codex 程序无法启动。请重新安装最新版 EasyICU，或改用「API 连接」填入 API key。',
+        );
+      }
       // The host's answer to a repeated or stale job-starting decision
       // (webserver/host_action_jobs.py); the page reloads its projection.
       if (error.code === 'host_action_in_progress') {
@@ -291,6 +309,12 @@
       // The Web memory admission (pi_copilot/resource_lifecycle.py): nothing was sent.
       if (error.code === 'pi_web_memory_pressure') {
         return tr('EasyICU is busy finishing other work and did not send this message. Wait a minute, then send it again.', 'EasyICU 正忙于处理其他任务，这条消息没有发送。请稍等一分钟再发送。');
+      }
+      if (error.code === 'pi_shell_session_capacity') {
+        return tr('All Copilot session slots are currently active. Wait for a running turn to finish, then try again.', '当前所有研究助手会话槽位都在运行中。请等待一轮回复完成后再试。');
+      }
+      if (error.code === 'pi_shell_memory_pressure') {
+        return tr('EasyICU is under memory pressure and could not open or run this session. Wait for current work to finish, then try again.', 'EasyICU 当前内存压力较高，暂无法打开或运行该会话。请等待当前任务完成后再试。');
       }
       if (error.code === 'study_job_running') {
         return tr('Another task of this study is running or starting. Wait for it to finish, then choose again.', '本研究的另一个任务正在运行或准备中，请等它结束后再选择。');

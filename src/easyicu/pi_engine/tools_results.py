@@ -1317,7 +1317,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     tex_path.write_text(scaffold_to_latex(
                         markdown=pdf_md, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
-                        figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
+                        figure_paths=pdf_figures, draft_watermark=True, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
                     if not rendered.success:

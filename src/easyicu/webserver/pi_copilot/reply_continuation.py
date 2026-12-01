@@ -2,14 +2,14 @@
 from __future__ import annotations
 
 import threading
+from contextlib import ExitStack
 from typing import Any, Mapping
 
 from easyicu.webserver import jobs
 
 from .contracts import PiCopilotError, ToolExecutionContext, utc_now
 from .gateway import DEFAULT_REQUEST_TIMEOUT_SECONDS
-from .projections import project_pi_replay_event, project_transcript, reject_sensitive_message
-from .user_visible_text import sanitize_user_visible_text
+from .projections import project_browser_pi_event, project_pi_replay_event, project_transcript, reject_sensitive_message
 
 
 def public_state(value: Any) -> dict[str, Any]:
@@ -160,8 +160,9 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
         if session_id in service._busy_sessions or session_id in service._dispatching_followups:
             raise PiCopilotError("pi_session_busy", "This session already has active work.", status_code=409)
         service._busy_sessions.add(session_id)
+    reservation = ExitStack()
     try:
-        state = service._ensure_open(record)
+        state = service._ensure_open(record, reservation=reservation)
         continuation = project_recovery_state(service, record, state)
         if not continuation.get("available"):
             raise PiCopilotError(str(continuation.get("reason_code") or "pi_reply_continuation_unavailable"), "This reply cannot be continued safely.", status_code=409)
@@ -170,7 +171,7 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
         if continuation["recovery_kind"] != recovery_kind:
             raise PiCopilotError("pi_workspace_recovery_action_mismatch", "Use the recovery action verified for this failed attempt.", status_code=409)
         gateway = service._conversation_gateway(record, refresh_account=True)
-        service._admit_new_work(gateway=gateway)
+        service._admit_new_work(gateway=gateway, exclude_session_id=session_id)
         qa = validation_context(service, record, state.get("reply_continuation") or {})
         requested_actions = _retry_actions(service, record, continuation) if recovery_kind == "retry_unstarted" else frozenset()
         tool_context = ToolExecutionContext(
@@ -181,6 +182,7 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
             workspace=service.workspace, extension_registry=service.extension_registry, runtime_qa_store=service.runtime_qa,
         ) if recovery_kind == "retry_unstarted" else None
     except Exception:
+        reservation.close()
         with service._lock:
             service._busy_sessions.discard(session_id)
         raise
@@ -206,12 +208,11 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
                 **({"recovery_kind": "retry_unstarted"} if recovery_kind == "retry_unstarted" else {}))
 
             def emit(event: dict[str, Any]) -> None:
-                if event.get("type") == "thinking_delta":
+                browser_event = project_browser_pi_event(event)
+                if browser_event is None:
                     return
-                if event.get("type") == "text_delta":
-                    event = {**event, "delta": sanitize_user_visible_text(str(event.get("delta") or ""), fragment=True)}
-                job.emit({"type": "pi_event", "event": event})
-                projected = project_pi_replay_event(event)
+                job.emit({"type": "pi_event", "event": browser_event})
+                projected = project_pi_replay_event(browser_event)
                 if projected is not None:
                     service.replay_store.append_event(session_id=session_id, project_id=project_id, job_id=job.id, event=projected)
 
@@ -239,6 +240,7 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
                 reply = ""
             status = "cancelled" if job.cancel_requested else "done"
         finally:
+            reservation.close()
             try:
                 finished = service._get_record(session_id)
                 if finished.active_message_job_id == job.id:
@@ -269,11 +271,13 @@ def _recover_reply(service: Any, session_id: str, *, project_id: str, source_err
         with service._lock:
             service._active_message_jobs[session_id] = job.id
     except jobs.JobCapacityError as exc:
+        reservation.close()
         with service._lock:
             service._busy_sessions.discard(session_id)
         raise PiCopilotError("job_capacity_reached", "EasyICU cannot continue another reply right now.", status_code=429,
                              details={"max_running": exc.max_running, "running": exc.running}) from exc
     except Exception:
+        reservation.close()
         with service._lock:
             service._busy_sessions.discard(session_id)
         raise

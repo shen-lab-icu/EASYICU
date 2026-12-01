@@ -12,16 +12,21 @@ import os
 import queue
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
+from io import BufferedReader
 from pathlib import Path
 from typing import Any
 
+from ...state_paths import state_root
 from ..authority.secret_redaction import redact_text_secrets
 from .subprocess_env import CODEX_APP_SERVER_EXECUTABLE_ENV
+from .subprocess_env import build_provider_subprocess_env
 
 
 _CHATGPT_APP_CODEX = Path("/Applications/ChatGPT.app/Contents/Resources/codex")
@@ -30,6 +35,8 @@ _CHATGPT_APP_CODEX_CLI = Path(
 )
 _CODEX_NAME = "codex.exe" if os.name == "nt" else "codex"
 _LOGIN_SHELL_TIMEOUT_SECONDS = 5.0
+_SETTING_INVALID = "codex_auth_executable_setting_invalid"
+_VERSION = re.compile(rb"codex(?:-cli)? ([0-9]+\.[0-9]+\.[0-9]+)(?=\s|$)")
 
 
 def bundled_codex_executable() -> Path | None:
@@ -251,6 +258,73 @@ def codex_failure_is_transient(exc: BaseException) -> bool:
     return isinstance(diagnostic, Mapping) and codex_diagnostic_is_transient(diagnostic)
 
 
+def selected_codex_path(raw: str) -> Path:
+    text = re.sub(r"""^(["'])(.*)\1$""", r"\2", raw.strip())
+    try:
+        path = Path(text).expanduser()
+    except RuntimeError:
+        raise CodexAppServerError("not_found") from None
+    if not path.is_absolute() or not path.exists():
+        raise CodexAppServerError("not_found")
+    if not _usable(path) or (os.name == "nt" and path.suffix.lower() != ".exe"):
+        raise CodexAppServerError("not_executable")
+    return path
+
+
+def find_installed_codex() -> Path:
+    """Find a local candidate after an explicit request from the picker."""
+    candidates = (_CHATGPT_APP_CODEX, _CHATGPT_APP_CODEX_CLI, *_installed_codex_candidates())
+    for candidate in candidates:
+        with suppress(CodexAppServerError):
+            return selected_codex_path(str(candidate))
+    found = _login_shell_codex()
+    if found is None:
+        raise CodexAppServerError("not_found")
+    return selected_codex_path(str(found))
+
+
+def probe_codex_version(path: Path, timeout: float = 5) -> str:
+    windows = os.name == "nt"
+    env = build_provider_subprocess_env("codex", required_keys=("SYSTEMROOT",))
+    env["PATH"] = codex_child_path(str(path), env)
+    process = subprocess.Popen(
+        [str(path), "--version"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        env=env,
+        start_new_session=not windows,
+        creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0,
+    )
+    data = bytearray()
+
+    def read() -> None:
+        with BufferedReader(process.stdout.raw, 1) as stream:
+            data.extend(stream.read(4096))
+        if len(data) < 4096:
+            process.wait()
+
+    reader = threading.Thread(target=read, daemon=True)
+    reader.start()
+    reader.join(timeout)
+    timed_out = reader.is_alive()
+    if timed_out or len(data) == 4096:
+        with suppress(OSError, subprocess.TimeoutExpired):
+            if windows:
+                taskkill = Path(env["SYSTEMROOT"]) / "System32" / "taskkill.exe"
+                command = [str(taskkill), "/F", "/T", "/PID", str(process.pid)]
+                quiet = dict(stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+                subprocess.run(command, timeout=1, **quiet)
+            else:
+                os.killpg(process.pid, signal.SIGKILL)
+        process.kill()
+        process.wait()
+        raise CodexAppServerError("timeout" if timed_out else "no_version")
+    if process.returncode == 0 and (match := _VERSION.match(data)):
+        return match[1].decode("ascii")
+    raise CodexAppServerError("no_version")
+
+
 def _resolved_executable(path: Path, *, error_code: str) -> str:
     try:
         resolved = path.resolve(strict=True)
@@ -292,10 +366,19 @@ def resolve_codex_app_server_executable(
         bundled = bundled_codex_executable()
         if _usable(bundled):
             return str(bundled.resolve())
-
-    for chatgpt_codex in (_CHATGPT_APP_CODEX, _CHATGPT_APP_CODEX_CLI):
-        if chatgpt_codex.is_file() and os.access(chatgpt_codex, os.X_OK):
-            return str(chatgpt_codex.resolve())
+        if os.environ.get("EASYICU_HOSTED") != "1":
+            mod = sys.modules.get("easyicu.webserver.settings")
+            try:
+                default = state_root() / "webserver_settings.json"
+                file = getattr(mod, "_CONFIG_PATH", default)
+                text = file.read_text("utf-8").lstrip()
+                data, _ = json.JSONDecoder().raw_decode(text)
+                if (raw := data.get("codex_executable_path")) is not None:
+                    return str(selected_codex_path(raw))
+            except FileNotFoundError:
+                pass
+            except (AttributeError, OSError, ValueError, CodexAppServerError):
+                raise CodexAppServerError(_SETTING_INVALID) from None
 
     executable = shutil.which(
         configured_text,
@@ -303,17 +386,6 @@ def resolve_codex_app_server_executable(
     )
     if executable is not None:
         return str(Path(executable).resolve())
-    if configured_text != "codex":
-        raise CodexAppServerError("codex_auth_executable_missing")
-    # An app opened from Finder or the Start menu inherits a minimal PATH.
-    # These are absolute, unresolved locations: a launcher script there
-    # (npm, nvm) finds its interpreter beside it (see codex_child_path).
-    for candidate in _installed_codex_candidates():
-        if _usable(candidate):
-            return str(candidate)
-    found = _login_shell_codex()
-    if _usable(found):
-        return str(found)
     raise CodexAppServerError("codex_auth_executable_missing")
 
 

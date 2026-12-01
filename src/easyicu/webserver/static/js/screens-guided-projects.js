@@ -126,12 +126,12 @@
 
   // The global nav's Projects button collapses or restores the project rail;
   // the project heading remains the control for switching projects.
-  function showProjects() {
+  function showProjects(expand = false) {
     const main = document.querySelector('.gd-main.gpi-workspace');
     if (!main) return;
-    const collapsed = !main.classList.contains('gd-project-rail-collapsed');
+    const collapsed = !expand && !main.classList.contains('gd-project-rail-collapsed');
     const picker = document.querySelector('#gdResearchProjectRail .gd-project-picker');
-    if (collapsed && picker) picker.open = false;
+    if (picker && (expand || collapsed)) picker.open = expand;
     setProjectRailCollapsed(collapsed);
     main.classList.toggle('gd-project-rail-collapsed', collapsed);
   }

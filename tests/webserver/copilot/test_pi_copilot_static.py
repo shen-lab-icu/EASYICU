@@ -463,7 +463,7 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "state.projectLoading = false" in shell
     assert "function setProjectDiscoveryLoading(active)" in shell
     assert "return window.EU_API.loadGuidedDrafts" in guided
-    assert "await openGuidedProjectMemory" in guided
+    assert "await window.EU_API.openGuidedProject({ draft_id: rememberedId" in guided
     assert "const draftsReady = loadGuidedDrafts()" in guided
     assert "Promise.allSettled([Promise.resolve(draftsReady), piReady]).then(() => openHostedLandingProject(piOwner)).finally" in guided
     assert guided.index("piOwner.mount(root.querySelector('#gdPiShell'))") < guided.index(
@@ -2209,7 +2209,8 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     assert "project_dir" not in continuity
     assert "EU_GUIDED_PROJECT_CONTINUITY.remember" in guided
     assert "continuity.remembered()" in guided
-    assert "openGuidedProjectMemory(rememberedRow, null, 'draft')" in guided
+    assert "result.session?.draft_id !== rememberedId" in guided
+    assert "err.status !== 404 || err.code !== 'guided_draft_not_found'" in guided
 
 
 def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:

@@ -219,5 +219,14 @@
     });
   }
 
-  window.EasyICU.guidedPi.declare('runTrust', { sectionHtml, problemButtonHtml, replayButtonHtml, replayRefusal, recordsHtml, openConversation, loadRun });
+  const CHIP_DEFS = [['local_compute', 'Runs on your computer', '在本机运行'], ['network_off_during_analysis', 'Network off during analysis', '分析期间断网'], ['read_only_data', 'Read-only data', '数据只读挂载']];
+  function piChipsHtml(trust) {
+    const chips = trust && typeof trust === 'object' ? (trust.chips || trust) : null;
+    if (!chips || typeof chips !== 'object') return '';
+    const items = CHIP_DEFS.filter(([k]) => chips[k] === true).map(([k, en, zh]) => [k, tr(en, zh), '']);
+    const sha = typeof chips.spec_sha256 === 'string' && /^[0-9a-f]{64}$/.test(chips.spec_sha256) ? chips.spec_sha256 : '';
+    if (sha) items.push(['spec_sha256', tr(`Spec sha256 ${sha.slice(0, 12)}`, `方案 sha256 ${sha.slice(0, 12)}`), sha]);
+    return items.length ? `<div class="gpi-trust-chips" data-gpi-trust-chips>${items.map(([k, text, tip]) => `<span class="gpi-trust-chip" data-gpi-trust-chip="${k}"${tip ? ` title="${esc(tip)}"` : ''}>${esc(text)}</span>`).join('')}</div>` : '';
+  }
+  window.EasyICU.guidedPi.declare('runTrust', { sectionHtml, problemButtonHtml, replayButtonHtml, replayRefusal, recordsHtml, openConversation, loadRun, piChipsHtml });
 })();

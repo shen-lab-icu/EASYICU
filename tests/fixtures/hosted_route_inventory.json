@@ -1368,6 +1368,18 @@
     "write_owner": "Read-only handler or in-memory response; no filesystem destination."
   },
   {
+    "method": "GET",
+    "route": "/api/data/candidates",
+    "fields": [
+      "query:database"
+    ],
+    "reaches": "routes.local_data.data_candidates; local only: runtime.data_root._json and discover_data_root_candidates",
+    "protection": "hosted returns candidates_unavailable_hosted before registry or scan; local reads saved coordinates and a bounded layout probe without file lists or row reads",
+    "guarded_fields": [],
+    "writes": "none",
+    "write_owner": "Read-only candidate probe; never creates folders, registers sources, or mutates settings."
+  },
+  {
     "method": "POST",
     "route": "/api/data/scan",
     "fields": [
@@ -2264,6 +2276,24 @@
     "protection": "refused non-display settings when hosted",
     "writes": "instance home",
     "write_owner": "settings and study_contexts atomically replace their fixed state_paths metadata files. Hosted settings accept display fields only."
+  },
+  {
+    "method": "POST",
+    "route": "/api/settings/codex-path",
+    "fields": ["body:path"],
+    "reaches": "system.post_codex_path -> last Test binding -> local settings store",
+    "protection": "administrator route refused before dispatch: unavailable_when_hosted",
+    "writes": "refused on hosted",
+    "write_owner": "settings.update_settings owns the local settings file; Save performs no executable probe."
+  },
+  {
+    "method": "POST",
+    "route": "/api/settings/codex-path/validate",
+    "fields": ["body:path"],
+    "reaches": "system.post_codex_path -> codex_app_server.probe_codex_version -> selected local executable",
+    "protection": "administrator route refused before dispatch: unavailable_when_hosted",
+    "writes": "refused on hosted",
+    "write_owner": "The selected local executable owns its own actions; hosted.guard_request refuses the probe."
   },
   {
     "method": "POST",

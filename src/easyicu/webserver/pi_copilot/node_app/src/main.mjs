@@ -204,6 +204,7 @@ const sessions = new Map();
 const planAuthority = Symbol.for("easyicu.pi.planDigest");
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
+globalThis.__easyicuRunReceiptPath = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runReceiptPath) return r.runReceiptPath; return ""; };
 globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
 const activeRequestBySession = new Map();
 const sessionLifecycle = new HotSessionLifecycle({
@@ -1487,7 +1488,7 @@ function sessionState(record, options = {}) {
 }
 
 async function createSession(params) {
-  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "account_models", "preferences", "pi_engine"]), "pi_session_create_invalid");
+  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "account_models", "preferences", "pi_engine", "reservation"]), "pi_session_create_invalid");
   const externalId = boundedText(params.session_id, 160).trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(externalId)) {
     throw Object.assign(new Error("invalid external session id"), { code: "pi_session_id_invalid" });
@@ -1515,8 +1516,22 @@ async function createSession(params) {
       throw Object.assign(new Error("Copilot session extension activation cannot change"), { code: "pi_session_extension_scope_mismatch" });
     }
     sessionLifecycle.touch(externalId);
-    return sessionState(existing);
+    const state = sessionState(existing);
+    sessionLifecycle.pin(externalId, params.reservation);
+    return state;
   }
+  sessionLifecycle.reserveOpen(externalId, params.reservation);
+  try {
+    const [record, state] = await openSession(params, { externalId, agentMode, piEngine, language, extensionSnapshot, preferences });
+    sessions.set(externalId, record);
+    return state;
+  } finally {
+    sessionLifecycle.opening.delete(externalId);
+    if (!sessions.has(externalId)) sessionLifecycle.pins.delete(params.reservation);
+  }
+}
+
+async function openSession(params, { externalId, agentMode, piEngine, language, extensionSnapshot, preferences }) {
   const modelRuntime = await getModelRuntime(params.account_models, params.model);
   const { runtime, config } = modelRuntime;
   const selected = conversationModel(modelRuntime, params.model);
@@ -1675,13 +1690,10 @@ async function createSession(params) {
           ? limitQuickAnswerToolStream(stream) : stream;
       },
     );
-    sessions.set(externalId, record);
-    sessionLifecycle.enforceHotLimit({ excludeSessionId: externalId });
-    return sessionState(record);
+    return [record, sessionState(record)];
   } catch (error) {
     try { unsubscribe?.(); } catch {}
     try { session.dispose(); } catch {}
-    sessions.delete(externalId);
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
     throw error;
   }
@@ -2001,11 +2013,15 @@ async function handleRequest(request) {
       assertExactKeys(params, new Set(), "pi_runtime_memory_invalid");
       return { pid: process.pid, ...sessionLifecycle.status() };
     case "runtime.maintain": {
-      assertExactKeys(params, new Set(["exclude_session_id"]), "pi_runtime_maintain_invalid");
+      assertExactKeys(params, new Set(["exclude_session_id", "memory_pressure"]), "pi_runtime_maintain_invalid");
       const excludeSessionId = boundedText(params.exclude_session_id, 160).trim();
+      const memoryPressure = boundedText(params.memory_pressure, 32).trim();
+      if (memoryPressure && !["normal", "soft", "emergency"].includes(memoryPressure)) {
+        throw Object.assign(new Error("invalid memory_pressure signal"), { code: "pi_runtime_maintain_invalid" });
+      }
       sessionLifecycle.suspendIdle({ excludeSessionId });
       sessionLifecycle.enforceHotLimit({ excludeSessionId });
-      sessionLifecycle.relieveMemoryPressure({ excludeSessionId });
+      sessionLifecycle.relieveMemoryPressure({ excludeSessionId, pressure: memoryPressure });
       return { pid: process.pid, ...sessionLifecycle.status() };
     }
     case "session.create":
@@ -2032,7 +2048,7 @@ async function handleRequest(request) {
     case "session.regenerate":
       return await regenerateSession(requestId, params);
     case "session.state": {
-      assertExactKeys(params, new Set(["session_id", "transcript_cursor", "transcript_limit"]), "pi_session_state_invalid");
+      assertExactKeys(params, new Set(["session_id", "transcript_cursor", "transcript_limit", "reservation"]), "pi_session_state_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
       if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
       sessionLifecycle.touch(record.externalId);
@@ -2041,11 +2057,19 @@ async function handleRequest(request) {
       if (!Number.isInteger(transcriptLimit) || transcriptLimit < 1 || transcriptLimit > 200) {
         throw Object.assign(new Error("invalid transcript limit"), { code: "pi_transcript_limit_invalid" });
       }
-      return sessionState(record, {
+      const state = sessionState(record, {
         transcriptCursor: params.transcript_cursor,
         transcriptLimit,
       });
+      sessionLifecycle.pin(record.externalId, params.reservation);
+      return state;
     }
+    case "session.renew":
+      assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
+      return { renewed: sessionLifecycle.renew(params.reservation) };
+    case "session.release":
+      assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
+      return { released: sessionLifecycle.pins.delete(params.reservation) };
     case "session.set_model": {
       assertExactKeys(params, new Set(["session_id", "model", "account_models"]), "pi_session_model_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
@@ -2142,6 +2166,7 @@ async function shutdown() {
   try { rmSync(temporaryModelDir, { recursive: true, force: true }); } catch {}
 }
 
+sessionLifecycle.startIdleSweep();
 const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
 reader.on("line", (line) => { void handleLine(line); });
 reader.on("close", () => { void shutdown().finally(() => process.exit(0)); });
