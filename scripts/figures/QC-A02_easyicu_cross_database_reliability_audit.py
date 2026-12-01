@@ -376,8 +376,8 @@ VERIFIED_FINDINGS: tuple[dict[str, Any], ...] = (
         "status": "open",
         "evidence": (
             "A bare server Python currently imports EasyICU from "
-            "/home/zhuhb/project/ricu_to_python/pyricu (144 concepts), whereas "
-            "PYTHONPATH=/home/zhuhb/workspace/phd-thesis/EASYICU/src imports the "
+            "<pyricu-checkout> (144 concepts), whereas "
+            "PYTHONPATH=<repo>/src imports the "
             "current repository (251 concepts)."
         ),
         "root_cause": "An older installation precedes the Git checkout on sys.path.",
