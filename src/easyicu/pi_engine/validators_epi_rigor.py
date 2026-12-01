@@ -30,7 +30,7 @@ _DISCLOSURE = (
 )
 _EXTERNAL_STUDY = (
     r"(?i:\b(?:prior|previous|earlier|other|another|published|separate)[\s-]+"
-    r"(?:(?!(?:a|an|and|as|at|by|for|from|in|of|on|or|our|that|the|this|to|with)\b)"
+    r"(?:(?!(?:a|an|and|as|at|by|for|from|in|of|on|or|our|that|the|this|to|with)\s)"
     r"[a-z]+(?:-[a-z]+)*\s+)*(?:work|stud(?:y|ies)|trials?|research|analys(?:is|es)|articles?)\b)|"
     r"\b(?!(?:A|An|The|This|Our|That|Current|Present)\b)[A-Z][\w-]*\s+(?i:study|trial)\b"
 )

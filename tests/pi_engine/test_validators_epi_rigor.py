@@ -351,6 +351,12 @@ def test_explicit_assumption_disclosures_are_recognized(run, text):
             True,
             id="prior-randomized-trial",
         ),
+        pytest.param(
+            "A prior in-hospital trial used IPTW. The study assumed positivity.",
+            True,
+            id="prior-in-hospital-trial",
+        ),
+        ("A prior in-hospital trial used IPTW. The present study assumed positivity.", False),
         (
             "A previous double-blind pragmatic trial used IPTW. The study assumed positivity.",
             True,
