@@ -11,6 +11,7 @@ from .builder_definitions import _public_version as _pub, is_definition_record
 from .contracts import ResultsDocument, ToolContext
 from .discovery_safeguards import latest_protocol
 from .registry import all_tools
+from .tools_data import BuildTableParams, _output_names
 from .validators import _resolve_db
 from .validators_w2 import _count_range, _measure
 
@@ -29,12 +30,14 @@ def _records(rows: object, key: str) -> bool:
     )
 
 
-def _valid_window(window):
+def _valid_window(window, want=...):
     if not isinstance(window, dict) or window.get("basis") not in _WINDOW_BASES:
-        return window == "stay-level"
+        return window == "stay-level" and want in (None, ...)
     start, end = window.get("start_hours"), window.get("end_hours", False)
     bounds = (start,) if end is None else (start, end)
     finite = all(type(x) in (int, float) and abs(x) < float("inf") for x in bounds)
+    if want is not ...:
+        return want and start == want.start_hours and end == want.end_hours
     return finite and (end is None or start < end)
 
 
@@ -136,8 +139,10 @@ def bound_findings(
         ):
             yield "evidence_unavailable"
             continue
+        modeled = (terms | {target}) - {None}
+        keys = [r["key"] for r in build["definitions"]]
         definitions = {r["key"]: r for r in build["definitions"]}
-        if (terms | {target}) - {None, *definitions} or not all(
+        if any(keys.count(k) != 1 for k in modeled) or not all(
             is_definition_record({"population_rules": {}, **r})
             and (r["key"] not in terms | {target} or _valid_window(r["window"]))
             for r in definitions.values()
@@ -193,6 +198,10 @@ def bound_findings(
             ):
                 yield "definition_mismatch"
         if call["tool"] in _FIXED:
+            windows = {k: definitions[k]["window"] for k in modeled}
+            if len({w["basis"] for w in windows.values() if isinstance(w, dict)}) > 1:
+                yield "evidence_unavailable"
+                continue
             outcome = definitions.get(target, {}).get("window")
             for term in terms:
                 exposure = definitions.get(term, {}).get("window")
@@ -204,5 +213,13 @@ def bound_findings(
                     end, start = exposure.get("end_hours"), outcome.get("start_hours")
                     if end is None or end > start:
                         yield "outcome_before_exposure"
+                        break
+            else:
+                table = BuildTableParams.model_validate(call["table"])
+                columns = [*table.concepts, *table.outcome_columns()]
+                expected = dict(zip(_output_names(columns), columns, strict=True))
+                for key in modeled:
+                    if not _valid_window(windows[key], expected[key].window):
+                        yield "evidence_unavailable"
     if any(tokens and index not in checked for index, (_, tokens) in enumerate(pins)):
         yield "evidence_unavailable"
