@@ -3923,9 +3923,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     params.update(_hg.run_guard_params(engine_receipt.run, extra))
 
                     def cancel_engine_turn() -> None:
+                        nonlocal engine_receipt
                         active_tool_context.invalidate_authority("pi_message_cancelled")
                         with self._lock:
                             if paused := self._engine_reviews.pop(job.id, None):
+                                if job.cancel_reason == "server_shutdown":
+                                    with suppress(ValueError):
+                                        engine_receipt.read_paused()
+                                        engine_receipt = None
+                                        return
                                 paused[-1](review.CANCELLED)
 
                         def _abort() -> None:

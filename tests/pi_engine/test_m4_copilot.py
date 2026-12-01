@@ -498,18 +498,23 @@ def _wait_for(condition):
     assert condition()
 
 
-@pytest.mark.parametrize("case", ["confirm", "cancel", "expired", "stale", "mismatch", "digest", "parallel", "lost", "corrupt"])
+@pytest.mark.parametrize("case", ["confirm", "cancel", "expired", "stale", "mismatch", "digest", "parallel", "lost", "corrupt", "empty", "export", "abort"])
 def test_restart_exact_review_invocation(offline_sidecar, tmp_path, monkeypatch, case):
-    from threading import Event
+    from concurrent.futures import ThreadPoolExecutor
+    from subprocess import Popen
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
+    from test_m1c_results import COMPLETE_MANUSCRIPT
 
-    from easyicu.pi_engine import review_checkpoint as review
+    from easyicu.pi_engine import cancel, review_checkpoint as review, tools_results
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.pi_engine.receipts import dispatch_recorded
     from easyicu.pi_engine import registry
+    from easyicu.research_agent.canonical_json import canonical_sha256
     from easyicu.webserver import settings
+    from easyicu.webserver.app import _release_web_deployment_lease
+    from easyicu.webserver.pi_copilot import service as copilot_service
     from easyicu.webserver.routes import pi_copilot
 
     tool = "pe_data_measure"
@@ -520,22 +525,39 @@ def test_restart_exact_review_invocation(offline_sidecar, tmp_path, monkeypatch,
         if offered:
             return offered
         attempts.append(True)
-        return ToolResult(status="ok", summary="Synthetic measurement accepted.")
+        files = []
+        if case == "export":
+            name = "results/synthetic.json"
+            marker = ctx.workspace / name
+            marker.parent.mkdir(exist_ok=True)
+            marker.write_text('{"n": 20}', encoding="utf-8")
+            files = [name]
+        return ToolResult(status="ok", summary="Synthetic measurement accepted.", files=files)
 
     module = ModuleType("easyicu.pi_engine.tools_x298_fixture")
     module.TOOLS = (ToolSpec(tool, "data", "Measure synthetic input.", Measure, measure),)
     monkeypatch.setitem(sys.modules, module.__name__, module)
-    monkeypatch.setattr(registry, "_TOOL_MODULES", ("tools_x298_fixture",))
+    modules = ("tools_x298_fixture", "tools_results") if case == "export" else ("tools_x298_fixture",)
+    monkeypatch.setattr(registry, "_TOOL_MODULES", modules)
 
     def execute(name, arguments, context):
-        result = dispatch_recorded(name, arguments, context.pi_engine_receipt.run)
+        run = context.pi_engine_receipt.run
+        if name == "pe_export_package":
+            assert dispatch_recorded("pe_results_record", {"question": "Synthetic cohort", "database": "eicu"}, run)["status"] == "ok"
+            manuscript = run.workspace / "manuscript"
+            manuscript.mkdir(exist_ok=True)
+            (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+            (manuscript / "manuscript.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            (manuscript / "references.bib").write_text("")
+        result = dispatch_recorded(name, arguments, run)
         host_outcomes.append(result.get("error_code"))
         return result
 
     fixture = tmp_path / "node_app/src/model-fixture.mjs"
     fixture.write_text(
         r"""
-import { appendFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
+import { setTimeout as wait } from "node:timers/promises";
 globalThis.fetch = async (input, init) => {
   const url = typeof input === "string" || input instanceof URL ? String(input) : input.url;
   if (url !== "http://127.0.0.1:1/v1/chat/completions") throw new Error("Unconfigured fixture endpoint.");
@@ -545,34 +567,42 @@ globalThis.fetch = async (input, init) => {
   appendFileSync(new URL("./calls.txt", import.meta.url), resumed ? "resume\n" : "initial\n");
   const accepted = resumed && (CANCEL ? JSON.parse(last.content).error_code === "review_cancelled"
                                      : JSON.parse(last.content).status === "ok");
-  if (resumed && (last.tool_call_id !== "fixture_call" || !accepted
+  const exporting = resumed && EXPORT && last.tool_call_id === "fixture_call";
+  const exported = resumed && EXPORT && last.tool_call_id === "fixture_export";
+  if (resumed && ((!exported && last.tool_call_id !== "fixture_call") || !accepted
       || body.messages.at(-2)?.tool_calls?.[0]?.id !== last.tool_call_id
       || body.messages.filter(message => message.role === "user").length !== 1
       || body.model !== "synthetic")) throw new Error("Continuation diverged.");
   if (resumed && LOST) throw new Error("Synthetic response lost.");
+  if (resumed && ABORT) {
+    const marker = new URL("./provider-waiting", import.meta.url);
+    writeFileSync(marker, "waiting");
+    await wait(7000, null, { signal: init?.signal ?? input.signal });
+  }
   const call = { index: 0, id: "fixture_call", type: "function",
     function: { name: "pe_data_measure", arguments: '{"enabled":true}' } };
-  const delta = resumed ? { content: "Exact synthetic continuation." } : {
+  const delta = exporting ? {role: "assistant", tool_calls: [{...call, id: "fixture_export",
+      function: {name: "pe_export_package", arguments: "{}"}}]}
+    : resumed ? { content: "Exact synthetic continuation." } : {
     role: "assistant", tool_calls: PARALLEL ? [call, {...call, id: "fixture_sibling", index: 1}] : [call],
   };
   const chunk = { id: "fixture", object: "chat.completion.chunk", created: 1, model: body.model,
-    choices: [{ index: 0, delta, finish_reason: resumed ? "stop" : "tool_calls" }] };
+    choices: [{ index: 0, delta, finish_reason: resumed && !exporting ? "stop" : "tool_calls" }] };
   return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
     {headers: {"Content-Type": "text/event-stream"}});
 };
 """.replace("PARALLEL", json.dumps(case == "parallel")).replace("LOST", json.dumps(case == "lost"))
-        .replace("CANCEL", json.dumps(case == "cancel")),
+        .replace("CANCEL", json.dumps(case == "cancel"))
+        .replace("EXPORT", json.dumps(case == "export")).replace("ABORT", json.dumps(case == "abort")),
         encoding="utf-8",
     )
     old, gateway = offline_sidecar, offline_sidecar.gateway
     load_settings = settings.load_settings
     monkeypatch.setattr(settings, "load_settings", lambda: load_settings() | {"copilot_enabled": True})
     monkeypatch.setattr(gateway, "_tool_executor", execute)
-    paused_cleanup = Event()
-    prompt_finished = Event()
     request = gateway.request
 
-    def hold_old_worker(method, *args, **kwargs):
+    def observe_old_worker(method, *args, **kwargs):
         try:
             state = request(method, *args, **kwargs)
             if method == "session.prompt":
@@ -582,12 +612,10 @@ globalThis.fetch = async (input, init) => {
             if method == "session.prompt":
                 assistant_outcomes.append(getattr(error, "code", type(error).__name__))
             raise
-        finally:
-            if method == "session.prompt":
-                prompt_finished.set()
-                paused_cleanup.wait(timeout=40)
 
-    monkeypatch.setattr(gateway, "request", hold_old_worker)
+    monkeypatch.setattr(gateway, "request", observe_old_worker)
+    monkeypatch.setattr(copilot_service, "_SERVICE", old)
+    monkeypatch.setattr(jobs, "MANAGER", jobs.JobManager())
     project = "synthetic-recovery"
     study = study_contexts.upsert_context({"title": project})["id"]
     old.project_store.bind(project, study)
@@ -603,15 +631,14 @@ globalThis.fetch = async (input, init) => {
         job_id = response.json()["job_id"]
         job = jobs.MANAGER.get(job_id)
         try:
-            _wait_for(lambda: job_id in old._engine_reviews or prompt_finished.is_set()
-                      or job.status in {"done", "failed", "cancelled"})
+            _wait_for(lambda: job_id in old._engine_reviews or job.status != "running")
             assert job_id in old._engine_reviews, (host_outcomes, assistant_outcomes, job.status)
             url = f"/api/copilot/pi/engine-runs/{job_id}/review?project_id={project}"
             card = client.get(url).json()
             assert card["kind"] == "cohort"
-            process = gateway._process
-            process.stdin.close()
-            process.wait(timeout=5)
+            run = old._engine_reviews[job_id][0].run
+            _release_web_deployment_lease()
+            _wait_for(lambda: job.status != "running")
             fresh_gateway = PiGatewayClient(
                 app_dir=gateway.app_dir, session_dir=gateway.session_dir, cwd=gateway.cwd,
                 environ=gateway.environ, tool_executor=execute,
@@ -620,7 +647,7 @@ globalThis.fetch = async (input, init) => {
             fresh = PiCopilotService(gateway=fresh_gateway, store_path=old.store_path)
             monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: fresh)
             try:
-                folder = old._engine_reviews[job_id][0].run.private_dir
+                folder = run.private_dir
                 if case == "expired":
                     expiry = review.load(folder)["pending"]["expires"]
                     monkeypatch.setattr(review, "time", lambda: expiry)
@@ -643,6 +670,40 @@ globalThis.fetch = async (input, init) => {
                 decision = {"action": "cancel" if case == "cancel" else "confirm", "digest": card["digest"]}
                 def post(payload):
                     return client.post(url, json=payload, headers=headers).json()
+                if case == "empty":
+                    path = folder / review.PROVIDER_CONTEXT
+                    saved = {"messages": [], "tool_call_id": "fixture_call"}
+                    path.write_text(json.dumps(dict(saved, digest=canonical_sha256(saved))))
+                    assert client.get(url).json() == {"error_code": "pi_review_resume_mismatch"}
+                    assert not attempts
+                    return
+                if case in {"export", "abort"}:
+                    with ThreadPoolExecutor(max_workers=1) as pool:
+                        resumed = pool.submit(post, decision)
+                        if case == "export":
+                            _wait_for(lambda: job_id in fresh._engine_reviews or resumed.done())
+                            export = client.get(url).json()
+                            assert export["kind"] == "export"
+                            assert not (run.workspace / tools_results._EXPORT_RECEIPT).exists()
+                            assert post({"action": "confirm", "digest": export["digest"]}) == {"error_code": None}
+                            assert (run.workspace / tools_results._EXPORT_RECEIPT).is_file()
+                        else:
+                            _wait_for(fixture.with_name("provider-waiting").is_file)
+                            with Popen([sys.executable, "-c", "import time; time.sleep(30)"], start_new_session=True) as child:
+                                try:
+                                    assert cancel.record_process(run.workspace, child.pid, child.pid)
+                                    endpoint = f"/api/copilot/pi/sessions/{sid}/abort"
+                                    payload = {"project_id": project, "message_job_id": job_id}
+                                    assert client.post(endpoint, json=payload | {"message_job_id": "wrong-job"}).status_code == 409
+                                    aborted = client.post(endpoint, json=payload).json()
+                                    assert aborted["cancel_requested"] and aborted["pi_aborted"]
+                                    child.wait(timeout=5)
+                                finally:
+                                    if child.poll() is None:
+                                        child.terminate()
+                        assert resumed.result(timeout=10) == {"error_code": None}
+                    assert fresh._get_record(sid).last_turn_status == ("done" if case == "export" else "cancelled")
+                    return
                 if case in {"confirm", "cancel", "lost"}:
                     assert client.get(url).json() == card
                     for invalid in ({}, {"action": "confirm"}, decision | {"digest": ""}, decision | {"changes": {}}, decision | {"action": "edit"}):
@@ -668,5 +729,5 @@ globalThis.fetch = async (input, init) => {
             finally:
                 fresh.close()
         finally:
-            paused_cleanup.set()
+            old.close()
             _wait_for(lambda: job.status in {"done", "failed", "cancelled"})
