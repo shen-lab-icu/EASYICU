@@ -74,6 +74,7 @@
   // Only callers targeting the same identity may share it.
   let guidedSessionRequest = null;
   let selectedGuidedDraft = null;
+  let guidedRestoreNeedsChoice = false;
   let pendingGuidedGoal = null;
   let guidedFrontdoorSeedText = null;
   let guidedDraftRemoval = null;
@@ -1941,14 +1942,26 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       const continuity = window.EU_GUIDED_PROJECT_CONTINUITY;
       const piProjectOwner = window.EasyICU.guidedPi.require('project');
       const requestedId = piProjectOwner.requestedProjectId();
-      if (requestedId === null || (requestedId && await restoreGuidedProject(requestedId) === false)) {
-        if (requestedId) continuity?.forget(requestedId);
-        if (!selectedGuidedDraft && piProjectOwner.requestedProjectId() === requestedId) {
-          piProjectOwner.syncLocation('', '');
+      if (requestedId) {
+        guidedRestoreNeedsChoice = true;
+        const restored = await restoreGuidedProject(requestedId);
+        if (restored === true) guidedRestoreNeedsChoice = false;
+        if (restored !== false || selectedGuidedDraft || piProjectOwner.requestedProjectId() !== requestedId) return;
+        if (continuity?.remembered() === requestedId) continuity.forget(requestedId);
+        piProjectOwner.syncLocation('', '');
+        const main = document.querySelector('.gd-main');
+        if (main?.classList.contains('gd-project-rail-collapsed')) {
+          window.EU_GUIDED_PROJECTS?.setProjectRailCollapsed(false);
+          main.classList.remove('gd-project-rail-collapsed');
         }
+        const picker = document.querySelector('#gdSessions .gd-project-picker');
+        if (picker) picker.open = true;
+        return;
       }
+      if (requestedId === null) piProjectOwner.syncLocation('', '');
+      if (guidedRestoreNeedsChoice) return;
       const rememberedId = continuity?.remembered();
-      if (rememberedId && rememberedId !== requestedId && await restoreGuidedProject(rememberedId) === false) {
+      if (rememberedId && await restoreGuidedProject(rememberedId) === false) {
         continuity.forget(rememberedId);
       }
     }).catch(err => {
@@ -3000,7 +3013,8 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     if (!hosted || !hosted.active()) return;
     // The rail rendered before /api/capabilities answered; show its hosted form.
     renderGuidedFolderControls();
-    if (selectedGuidedDraft) return;
+    if (selectedGuidedDraft || guidedRestoreNeedsChoice
+        || window.EasyICU.guidedPi.require('project').requestedProjectId()) return;
     const bound = piOwner && piOwner.historyContext ? piOwner.historyContext().projectId : '';
     if (bound || !window.EU_API || !window.EU_API.createGuidedDraft) return;
     try {

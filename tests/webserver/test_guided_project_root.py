@@ -1,8 +1,10 @@
 """New local projects go to a visible Documents/EasyICU folder, named after them."""
 
-from pathlib import Path
+import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -188,14 +190,44 @@ def test_automatic_project_restore_uses_the_confirmed_real_workspace(tmp_path, m
     assert restore() == blocked
     project.symlink_to(target, target_is_directory=True)
     assert restore() == blocked
+    project.unlink()
+    workspace.rmdir()
+    workspace.symlink_to(outside, target_is_directory=True)
+    assert restore() == blocked
     assert registry.read_bytes() == before
     assert not (target / "guided_copilot_session.json").exists()
     assert client.post(endpoint, json={"project_dir": str(project)}).json()["ok"]
-    settings.update_settings({"project_dir": str(outside), "first_run_completed": False})
+    settings.update_settings({"project_dir": str(workspace), "first_run_completed": False})
     assert restore(foreign["id"]) == blocked
     settings.update_settings({"first_run_completed": True})
     restored = restore(foreign["id"])
     assert restored["opened"] and restored["session"]["draft_id"] == foreign["id"]
+    restored = restore()
+    assert restored["opened"] and restored["session"]["project_dir"] == str(target)
+    assert restored["session"]["draft_id"] == local["id"]
+    session_file = target / "guided_copilot_session.json"
+    session_file.write_bytes(b"\xff")
+    assert restore()["session"]["id"] == restored["session"]["id"]
+    session_file.write_text("{", encoding="utf-8")
+    assert restore()["session"]["id"] == restored["session"]["id"]
+
+    marker = target / "guided_draft.json"
+    marker.unlink()
+    assert restore() == blocked
+    marker.write_text("{", encoding="utf-8")
+    assert restore() == blocked
+    marker.unlink()
+    marker.symlink_to(session_file)
+    assert restore() == blocked
+    marker.unlink()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(marker)
+        assert restore() == blocked
+        marker.unlink()
+    os.link(session_file, marker)
+    assert restore() == blocked
+    registry.write_text(json.dumps({"drafts": [local, local]}), encoding="utf-8")
+    assert restore() == blocked
 
 
 def test_guided_create_refuses_absent_real_home_parent(isolated_projects):

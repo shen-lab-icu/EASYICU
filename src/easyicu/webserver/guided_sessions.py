@@ -676,8 +676,11 @@ def _automatic_project_dir(draft_id: Any) -> Path | None:
         if not candidate.is_absolute() or not workspace.is_absolute():
             return None
         candidate = candidate.resolve(strict=True)
-        workspace = workspace.resolve(strict=True)
-        if workspace not in candidate.parents or not candidate.is_dir():
+        resolved_workspace = workspace.resolve(strict=True)
+        # Local Settings stores the canonical directory when it is confirmed.
+        if settings is not None and resolved_workspace != workspace:
+            return None
+        if resolved_workspace not in candidate.parents or not candidate.is_dir():
             return None
         require_instance_path(candidate)
         for name in ("guided_draft.json", "guided_copilot_session.json"):
@@ -735,7 +738,7 @@ def _read_project_session(project_dir: Path) -> Dict[str, Any] | None:
     path = _session_file(project_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) and data.get("id") else None
 

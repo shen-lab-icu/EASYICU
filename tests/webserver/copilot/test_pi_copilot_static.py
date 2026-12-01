@@ -2211,7 +2211,8 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     assert "continuity?.remembered()" in guided and "await restoreGuidedProject(rememberedId)" in guided
 
 
-def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
+@pytest.mark.parametrize("case", ["ordinary_restore", "foreign_url_shows_project_list"])
+def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) -> None:
     node = shutil.which("node")
     if not node:
         pytest.skip("node is required for the project continuity contract")
@@ -2222,10 +2223,14 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
       const key = 'easyicu_guided_active_project:v1';
       const noop = () => {};
       const owner = { init: noop, restoreSlot: noop };
-      async function startup(query, pointer, checked, opened, hosted = false) {
+      async function startup(query, pointer, checked, opened, hosted = false, refresh = false) {
         const drafts = [{ id: 'foreign' }, { id: 'inside' }];
+        if (hosted && query) drafts[1].updated_at = '2026-11-30';
         const storage = new Map(pointer ? [[key, pointer]] : []);
         const requests = [], binds = [];
+        const listeners = new Map();
+        const picker = { open: false, dataset: { projectId: '' } };
+        const rail = { querySelector: () => picker };
         let finish;
         const ready = new Promise(resolve => { finish = resolve; });
         const location = { href: 'https://example.invalid/?ui=idea' + query + '#guided' };
@@ -2233,10 +2238,14 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
           URL, location, t: value => value, icon: noop,
           history: { replaceState: (_, __, url) => { location.href = new URL(url, location.href).href; } },
           localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
-          EU_HTML: {}, EU_GUIDED_CONTRACTS: {}, EU_GUIDED_IDEA: owner, EU_GUIDED_REVIEW: owner,
+          EU_HTML: { esc: String }, EU_GUIDED_CONTRACTS: { fmtRunTime: () => '' }, EU_GUIDED_IDEA: owner, EU_GUIDED_REVIEW: owner,
           EU_GUIDED_EXTRACT: owner, EU_GUIDED_PIPELINE: owner, EU_GUIDED_STARTUP: { finish },
           EU_AGENT_STUDY_CONTEXT: { createRunChannel: () => ({}) },
-          document: { addEventListener: noop, getElementById: () => null },
+          document: {
+            addEventListener: (key, fn) => listeners.set(key, fn),
+            getElementById: id => id === 'gdSessions' ? rail : null,
+            querySelector: selector => selector === '#gdSessions .gd-project-picker' ? picker : null,
+          },
           setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
           EU_API: {
             loadGuidedDrafts: async () => ({ drafts }), createGuidedDraft: noop,
@@ -2249,7 +2258,7 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
         });
         context.window = context;
         const load = name => vm.runInContext(fs.readFileSync(process.argv[1] + '/screens-guided' + name + '.js', 'utf8'), context);
-        for (const name of ['-pi-modules', '-pi-project', '-project-continuity', '-pi-hosted', '']) load(name);
+        for (const name of ['-pi-modules', '-pi-project', '-project-continuity', '-pi-hosted', '-projects', '']) load(name);
         const modules = context.EasyICU.guidedPi, project = modules.require('project');
         modules.declare('shell', { mount: noop, isActive: () => true, bindProject: ({ id }) => {
           binds.push(id);
@@ -2258,24 +2267,37 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace() -> None:
         context.SCREENS.guided.afterRender({ querySelector: () => ({ addEventListener: noop }) });
         assert.deepEqual(binds, []);
         await ready;
+        if (refresh) {
+          listeners.get('easyicu:guided-projects-refresh')();
+          await new Promise(resolve => setImmediate(resolve));
+        }
         const params = new URL(location.href).searchParams;
         assert.equal(params.get('pi_project'), opened || null);
         assert.equal(params.get('pi_session'), query === '&pi_project=inside&pi_session=last' ? 'last' : null);
         assert.deepEqual(requests.map(body => body.draft_id), checked);
         assert.ok(requests.every(body => body.automatic_restore === true && !('project_dir' in body)));
         assert.deepEqual([...new Set(binds)], opened ? [opened] : []);
-        assert.deepEqual([...storage.values()], opened ? [opened] : []);
+        assert.deepEqual([...storage.values()], opened ? [opened] : pointer === 'inside' ? [pointer] : []);
+        if (process.argv[2] === 'foreign_url_shows_project_list') {
+          assert.match(rail.innerHTML, /data-project-id="inside"/);
+          assert.equal(picker.open, true);
+        }
       }
       (async () => {
+        if (process.argv[2] === 'foreign_url_shows_project_list') {
+          await startup('&pi_project=foreign&pi_session=last', 'inside', ['foreign'], null, false, true);
+          await startup('&pi_project=foreign&pi_session=last', null, ['foreign'], null, true);
+          await startup('&pi_project=foreign%2Fpath', 'inside', [], null);
+          return;
+        }
         await startup('&pi_project=foreign&pi_session=last', 'foreign', ['foreign'], null);
         await startup('&pi_project=inside&pi_session=last', null, ['inside'], 'inside');
-        await startup('&pi_project=foreign', 'inside', ['foreign', 'inside'], 'inside');
         await startup('&pi_project=', 'inside', ['inside'], 'inside');
         await startup('&pi_project=inside&pi_project=foreign', null, [], null);
         await startup('', 'foreign', ['foreign'], null);
         await startup('', null, ['foreign'], null, true);
       })().then(() => console.log('startup cases completed')).catch(error => { console.error(error); process.exitCode = 1; });
-    """, str(STATIC / "js"), timeout=15)
+    """, str(STATIC / "js"), case, timeout=15)
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "startup cases completed"
 
