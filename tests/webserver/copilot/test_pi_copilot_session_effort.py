@@ -17,6 +17,7 @@ from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.webserver.copilot.pi_copilot_contract_fixtures import (
     FakeGateway,
+    seal_synthetic_session,
     study_state as study_state,
 )
 
@@ -110,6 +111,7 @@ def test_session_store_reads_pre_effort_menu_sessions_at_the_default_level(
 def test_effort_level_is_a_per_session_choice_that_defaults_to_medium(
     tmp_path: Path,
     study_state: dict[str, Any],
+    monkeypatch,
 ) -> None:
     """The thinking level is requested per session and changed between turns.
 
@@ -120,7 +122,7 @@ def test_effort_level_is_a_per_session_choice_that_defaults_to_medium(
     the session's own level, and switchable through the bridge with the
     effective (model-clamped) level written back to the record.
     """
-    gateway = FakeGateway()
+    gateway = FakeGateway(session_dir=tmp_path / "sessions")
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
 
     defaulted = service.create_session(
@@ -153,6 +155,7 @@ def test_effort_level_is_a_per_session_choice_that_defaults_to_medium(
 
     # A reopen after the sidecar forgot the session carries the record's level.
     record = service._get_record(requested["session_id"])
+    record = seal_synthetic_session(monkeypatch, record, gateway.session_dir / "effort.jsonl")
     original_request = gateway.request
 
     def forgetful(method, params, **kwargs):

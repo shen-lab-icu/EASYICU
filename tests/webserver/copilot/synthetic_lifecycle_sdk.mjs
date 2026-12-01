@@ -1,4 +1,5 @@
 // Substitute only SDK imports. The sidecar and its stdin transport run unchanged.
+import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { register } from "node:module";
 import { join } from "node:path";
@@ -10,12 +11,14 @@ if (process.env.POLICY_TEST_SDK_PRELOAD === "1") {
   Object.defineProperty(performance, "now", { value: () => now() + (existsSync(clock) ? Number(readFileSync(clock, "utf8")) : 0) });
   register(import.meta.url);
 }
+const extensionLoader = new URL("./core/extensions/loader.js", import.meta.url).href;
 export function resolve(specifier, context, next) {
-  if (["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox", "typebox/value"].includes(specifier)) {
+  if (specifier === extensionLoader || ["@earendil-works/pi-ai", "@earendil-works/pi-coding-agent", "typebox", "typebox/value"].includes(specifier)) {
     return { shortCircuit: true, url: import.meta.url };
   }
   return next(specifier, context);
 }
+export const loadExtensions = async () => ({ extensions: [] });
 export class InMemoryCredentialStore {}
 const unused = () => {};
 export const Type = new Proxy({ Unsafe: schema => schema }, { get: (target, name) => target[name] ?? unused });
@@ -26,9 +29,15 @@ export { unused as createExtensionRuntime, unused as discoverAndLoadExtensions,
 export const SettingsManager = { inMemory: () => ({}) };
 export const sessionEntryToContextMessages = entry => [entry.message];
 export const SessionManager = { open: file => {
-  const messages = JSON.parse(readFileSync(file, "utf8") || "[]");
-  const entries = () => messages.map((message, index) => ({ type: "message", id: String(index), message }));
-  return { file, messages, buildContextEntries: entries, getBranch: entries, getEntries: entries, appendCustomEntry() {} };
+  const rows = readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map(line => JSON.parse(line));
+  const header = rows.shift() ?? { type: "session", id: randomUUID() };
+  const messages = rows.map(row => row.message);
+  const entries = () => messages.map((message, index) => ({
+    type: "message", id: String(index), parentId: index ? String(index - 1) : null, message,
+  }));
+  const persist = () => writeFileSync(file, [header, ...entries()].map(row => JSON.stringify(row)).join("\n") + "\n");
+  if (!rows.length) persist();
+  return { file, sessionId: header.id, messages, persist, buildContextEntries: entries, getBranch: entries, getEntries: entries, appendCustomEntry() {} };
 } };
 export const ModelRuntime = { create: async () => ({
   getModel: (provider, id) => ({ provider, id }), setRuntimeApiKey() {},
@@ -41,7 +50,7 @@ export async function createAgentSession({ model, sessionManager: manager, tools
     for (let attempt = 0; !existsSync(signal("sdk-release")) && attempt < 500; attempt++) await delay(10);
   }
   return { session: {
-    model, messages: manager.messages, sessionFile: manager.file, agent: {},
+    model, sessionId: manager.sessionId, messages: manager.messages, sessionFile: manager.file, agent: {},
     getSessionStats: () => ({ tokens: { total: 0 }, assistantMessages: 0 }),
     getActiveToolNames: () => tools, setActiveToolsByName() {},
     subscribe: callback => { emit = callback; return () => {}; }, dispose() {},
@@ -73,7 +82,7 @@ export async function createAgentSession({ model, sessionManager: manager, tools
       this.messages.push({ role: "user", content: text }, {
         role: "assistant", stopReason: "stop", content: [{ type: "text", text: "Ready." }],
       });
-      writeFileSync(manager.file, JSON.stringify(this.messages));
+      manager.persist();
     },
   } };
 }

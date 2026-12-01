@@ -355,7 +355,7 @@ def test_real_host_tool_invalidates_before_request_and_captures_only_fresh_recei
         ['easyicu_update_study_context', {{model_schema:null,host_mutating:true,execution_mode:'sequential'}}],
         ['easyicu_inspect_workflow', {{model_schema:null,host_mutating:false,execution_mode:'parallel'}}],
       ]);
-      const request = async (session, name) => {{
+      const request = async (session, _toolCallId, name) => {{
         assert.equal(session, 's1');
         if (name === 'easyicu_update_study_context') {{
           assert.equal(state(memory.context([]).messages[0]).status, 'unavailable');
@@ -390,7 +390,7 @@ def test_real_host_tool_fences_concurrent_reads_and_keeps_rebind_pending(read_fi
       ]);
       const readers = [];
       let finishUpdate;
-      const request = (session, name) => new Promise((resolve) => {{
+      const request = (session, _toolCallId, name) => new Promise((resolve) => {{
         if (name === 'easyicu_update_study_context') finishUpdate = resolve;
         else readers.push(resolve);
       }});

@@ -20,6 +20,7 @@ from easyicu.webserver.pi_copilot.projections import project_browser_pi_event
 from easyicu.webserver.pi_copilot.resource_lifecycle import WebMemoryAdmission, WebMemoryPolicy
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.support.node import run_node
+from tests.webserver.copilot.pi_copilot_contract_fixtures import seal_synthetic_session
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 NODE_SRC = REPO_ROOT / "src/easyicu/webserver/pi_copilot/node_app/src"
@@ -68,6 +69,7 @@ def test_idle_sweep_suspends_hot_session_and_next_message_resumes_persisted_stat
     class _FakeGateway:
         environ = {"EASYICU_PI_PROVIDER": "easyicu-local", "EASYICU_PI_API_KEY": "k"}
         declared_cwd = tmp_path / "ws"
+        session_dir = tmp_path / "sessions"
 
         def request(self, method: str, params: dict[str, Any], **_kw: Any) -> dict[str, Any]:
             calls.append((method, dict(params)))
@@ -84,10 +86,11 @@ def test_idle_sweep_suspends_hot_session_and_next_message_resumes_persisted_stat
     (tmp_path / "ws").mkdir()
     monkeypatch.setattr(settings, "load_settings", lambda: {"ai_enabled": True})
     svc = PiCopilotService(store_path=tmp_path / "store.json", gateway=_FakeGateway())
-    rec = PiSessionRecord(session_id="pi_resume_1", project_id="proj_1", pi_session_file=persisted_file)
+    rec = PiSessionRecord(session_id="pi_resume_1", project_id="proj_1", pi_session_id="synthetic-journal")
+    rec = seal_synthetic_session(monkeypatch, rec, Path(persisted_file))
     state = svc._ensure_open(rec)
-    assert [m for m, _ in calls] == ["session.state", "session.create"]
-    assert calls[1][1]["session_file"] == persisted_file and state["message_count"] == 2 and "pi_resume_1" in hot
+    assert [m for m, _ in calls] == ["session.state", "session.state", "session.create"]
+    assert calls[2][1]["session_file"] == persisted_file and state["message_count"] == 2 and "pi_resume_1" in hot
 
 
 def test_idle_window_starts_when_long_host_turn_finishes() -> None:

@@ -85,7 +85,7 @@ def test_service_keeps_state_five_seconds_after_ready(sidecar, monkeypatch):
     monkeypatch.setattr(gateway, "_request_started", record)
     PiCopilotService._ensure_open(
         SimpleNamespace(_conversation_gateway=lambda r: gateway),
-        SimpleNamespace(session_id="synthetic"),
+        SimpleNamespace(session_id="synthetic", pi_session_file=None),
     )
     assert [m for m, _ in calls] == ["runtime.status", "session.state"]
     assert calls[1] == ("session.state", 5)

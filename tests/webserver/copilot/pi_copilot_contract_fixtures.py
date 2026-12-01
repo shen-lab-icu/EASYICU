@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from pathlib import Path
 from typing import Any
 
@@ -68,6 +69,19 @@ def allow_unrelated_message_test(
         confirmation_mode="legacy_session",
     )
     service._save_record(record)
+
+
+def seal_synthetic_session(monkeypatch, record, journal):
+    from easyicu.webserver.pi_copilot import session_seal
+
+    seals = journal.parent.parent / "session-seals"
+    seals.mkdir(mode=0o700, exist_ok=True)
+    monkeypatch.setattr(session_seal, "_store", lambda: seals)
+    monkeypatch.setattr(session_seal, "_host_key", lambda: bytes(32))
+    journal.parent.mkdir(mode=0o700, exist_ok=True)
+    journal.write_text(json.dumps({"type": "session", "id": record.pi_session_id}) + "\n")
+    session_seal.seal(record.session_id, journal.parent, journal.name, initial=True)
+    return record.model_copy(update={"pi_session_file": str(journal)})
 
 
 class FakeGateway:

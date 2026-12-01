@@ -2334,27 +2334,28 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             model_params.update(self._account_model_params(
                 record.research_provider, open_model or record.conversation_provider.model, account_models
             ))
-        opened = reopen_session(
-            gateway,
-            state_params,
-            {
-                "session_id": record.session_id,
-                "session_file": record.pi_session_file,
-                **pin,
-                # model_params starts from the conversation model and, on an
-                # account connection, validates it against the live catalog.
-                **model_params,
-                "thinking_level": resolve_thinking_level(record.thinking_level),
-                "agent_mode": record.agent_mode,
-                "language": record.language,
-                "preferences": record.preferences.model_dump(),
-                "extension_snapshot": record.extension_activation.model_dump(
-                    mode="json"
-                ),
-                **self._engine_session_params(config),
-            },
-            record, self.workspace_root, config, self.replay_store,
-        )
+        create_params = {
+            "session_id": record.session_id,
+            "session_file": record.pi_session_file,
+            **pin,
+            # model_params starts from the conversation model and, on an
+            # account connection, validates it against the live catalog.
+            **model_params,
+            "thinking_level": resolve_thinking_level(record.thinking_level),
+            "agent_mode": record.agent_mode,
+            "language": record.language,
+            "preferences": record.preferences.model_dump(),
+            "extension_snapshot": record.extension_activation.model_dump(
+                mode="json"
+            ),
+            **self._engine_session_params(config),
+        }
+        if record.pi_session_file is None and record.pi_session_id is None:
+            opened = gateway.request("session.create", create_params, timeout=30)
+        else:
+            opened = reopen_session(
+                gateway, state_params, create_params, record, self.workspace_root, config, self.replay_store,
+            )
         if transcript_cursor is None and int(transcript_limit) == 100:
             return opened
         return gateway.request("session.state", state_params, timeout=5)

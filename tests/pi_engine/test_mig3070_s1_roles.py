@@ -170,7 +170,7 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
     bad_timing = dispatch("pe_validators_timing", timing, ctx)
     assert bad_timing["status"] == "ok"
     assert {f["code"] for f in bad_timing["data"]["findings"]} == {
-        "post_time_zero_eligibility"
+        "post_time_zero_eligibility", "cohort_predicate_window_mismatch",
     }
 
     _write_build(24.0)

@@ -135,7 +135,10 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     assert "CONNECT.focusDialog(state.host)" in owner
 
     click = events.split("state.host.addEventListener('click', event => {", 1)[1]
-    assert click.lstrip().startswith("if (CONNECT && CONNECT.handleClick(event)) return;")
+    assert [line.strip() for line in click.splitlines() if line.strip()][:2] == [
+        "if (fromOutgoingPanel(event)) return;",
+        "if (CONNECT && CONNECT.handleClick(event)) return;",
+    ]
     assert "if (CONNECT && CONNECT.handleKeydown(event)) return;" in events
 
     summary = provider.split("function renderBindingSummary(options)", 1)[1]
