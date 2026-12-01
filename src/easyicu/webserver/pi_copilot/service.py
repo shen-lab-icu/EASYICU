@@ -3932,7 +3932,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     )
                 if engine_pi and job.cancel_requested:
                     raise RuntimeError("pi_message_cancelled_before_delivery")
-                state = conversation_gateway.request(
+                from easyicu.pi_engine.scope_gate import hosted_scope
+
+                mode = record.agent_mode
+                scope_input = (provider_text, mode, run_state, engine_receipt, emit)
+                refused = hosted_scope(*scope_input) if engine_pi else None
+                state = refused or conversation_gateway.request(
                     method,
                     params,
                     timeout=COPILOT_MESSAGE_TIMEOUT_SECONDS,

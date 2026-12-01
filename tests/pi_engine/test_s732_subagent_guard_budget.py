@@ -128,6 +128,7 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
     settings.update(dict.fromkeys(("api_key", "proxy_env", "node_bin", "pi_modules")))
     config = gateway_pi.EngineConfig(subagents=True)
     with gateway_pi.PiGateway("", config=config, **settings) as gateway:
+        gateway.scope_checked = True  # X162: budget turns carry no user prompt
 
         def dispatch(role):
             tool = "pe_data_sources" if role in {"c", "n"} else "subagent"
