@@ -60,9 +60,8 @@ def migrate(journals: Path) -> None:
     store = _store()
     if os.path.lexists(store / MARKER):
         return
-    names = sorted(
-        p.name for p in journals.glob("*.jsonl") if p.is_file() and _has_turns(p)
-    )
+    candidates = () if any(store.glob("*.json")) else journals.glob("*.jsonl")
+    names = sorted(p.name for p in candidates if p.is_file() and _has_turns(p))
     with AnchoredDirectory.open(store) as directory:
         try:
             _publish_once(directory, MARKER, json.dumps(names).encode())

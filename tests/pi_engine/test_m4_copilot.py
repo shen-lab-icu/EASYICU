@@ -26,6 +26,13 @@ class Measure(BaseModel):
     enabled: bool
 
 
+@pytest.fixture(autouse=True)
+def synthetic_seal_key(monkeypatch):
+    from easyicu.webserver.pi_copilot import session_seal
+
+    monkeypatch.setattr(session_seal, "_host_key", lambda: bytes(32))
+
+
 @pytest.fixture
 def offline_sidecar(tmp_path, monkeypatch):
     dependencies = Path(os.environ.get("PM4_PI_NODE_MODULES", str(_PINNED_DEPS)))
@@ -364,6 +371,34 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
 def _private(path):
     path.mkdir(mode=0o700, exist_ok=True)
     return path
+
+
+def test_migration_retry_after_first_seal_refuses_late_journals(tmp_path, monkeypatch):
+    from easyicu.webserver.pi_copilot import session_seal
+    from easyicu.webserver.pi_copilot.session_storage import SessionStorageMaintenance
+
+    store = _private(tmp_path / "seals")
+    monkeypatch.setattr(session_seal, "_store", lambda: store)
+    journals = _private(tmp_path / "journals")
+    marker = store / session_seal.MARKER
+
+    def unavailable(*_):
+        raise OSError("synthetic marker publication failure")
+
+    with monkeypatch.context() as start:
+        start.setattr(session_seal, "_publish_once", unavailable)
+        SessionStorageMaintenance(journals)
+    assert not marker.exists()
+
+    header = b'{"type":"session"}\n'
+    session_seal.seal_bytes("s-sealed", header)
+    late = journals / "late.jsonl"
+    raw = header + b'{"type":"message","id":"late"}\n'
+    late.write_bytes(raw)
+    SessionStorageMaintenance(journals)
+    assert json.loads(marker.read_bytes()) == []
+    with pytest.raises(ValueError, match="pi_session_seal_missing"):
+        session_seal.committed_size("s-late", journals, late.name, raw)
 
 
 def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):
