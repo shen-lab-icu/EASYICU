@@ -33,7 +33,8 @@ from . import tools_results as delivery
 from .builder_context import population_context_from_build
 from .builder_definitions import _resolve_public_definition_id
 from .discovery_safeguards import _db, latest_protocol
-from .project_extension import recipe_extension_schema
+from .methods_ext import _survival_table_binding as survival
+from .project_extension import recipe_extension_schema, replay_extension_arguments
 from .registry import _schema_at, all_tools
 from .replication_artifacts import replication_artifacts
 
@@ -195,10 +196,19 @@ def _recipe(ctx, document, journal, database):
         if any(row.get(field) is not None for field in _PROTOCOL_FIELDS):
             raise Refusal(_FROZEN)
         effective = row["effective_arguments"]
+        table = row["table"]
         if tool == _EXT:
-            if row["table"] is None:
-                continue
             args = effective["params"]
+            if table is None:
+                if effective["method"] not in survival.SURVIVAL_BUILD_KEY_METHODS:
+                    continue
+                path = survival.resolve_build_table(
+                    ctx, args["table_path"], journal=journal
+                )
+                if not path:
+                    raise ValueError
+                table = journal["tables"][path]
+                args = args | {"table_path": path}
         cutoff = row["builder_definition_count"]
         if type(cutoff) is not int or not 0 < cutoff <= len(paths):
             raise ValueError
@@ -208,7 +218,7 @@ def _recipe(ctx, document, journal, database):
             raise ValueError
         if seen.get(path) != i:
             names[i] = f"t{len(disclosures) + 1}"
-            calls.append([_BUILD, row["table"] | {"name": names[i]}])
+            calls.append([_BUILD, table | {"name": names[i]}])
             disclosures.append(builds[i])
             seen[path] = i
         portable = {"table_path": f"tables/{names[i]}.parquet"}
@@ -533,6 +543,8 @@ def _replay(root, work):
         "project", "project", work, source, config, work / "guard"
     )
     for tool, args in recipe["calls"]:
+        if tool == _EXT:
+            args = replay_extension_arguments(args, ctx)
         if (result := receipts.dispatch_recorded(tool, args, ctx))["status"] != "ok":
             raise Refusal("project_replay_failed")
         if tool == _BUILD:
