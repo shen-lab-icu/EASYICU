@@ -423,3 +423,27 @@ def test_real_host_tool_fences_concurrent_reads_and_keeps_rebind_pending(read_fi
       memory.endTurn(); memory.beginTurn([receipt(3, 'source-NEW')]);
       assert.equal(state(memory.context([]).messages[0]).status, 'current');
     """)
+
+
+@pytest.mark.parametrize("data", [
+    ["pe_spec_freeze", "succeeded"],
+    ["Patient Jane Doe, lactate 9.1", "succeeded"],
+    ["pe_spec_freeze", "succeeded", "Jane Doe"],
+    ["pe_spec_freeze", "Jane Doe"],
+    [["pe_spec_freeze"], "succeeded"],
+    "free text Jane Doe",
+    {"tool": "pe_spec_freeze", "outcome": "succeeded", "note": "Jane Doe"},
+])
+def test_reflection_memory_restores_only_its_fixed_schema(data) -> None:
+    _check(f"""
+      const data = {json.dumps(data)};
+      const sessionManager = {{getBranch: () => [{{customType: 'easyicu.reflection-memory/1', data}}]}};
+      const messages = [{{role: 'user', content: 'Continue', timestamp: 2}}];
+      const out = new ResearchContextMemory({{now: () => 10}}).extension().handlers.get('context')[0](
+        {{messages}}, {{sessionManager}}).messages;
+      const memory = out.find((message) => message.customType === 'easyicu.reflection-memory/1').content;
+      assert.ok(!memory.includes('Jane Doe'));
+      const valid = data.length === 2 && data[0] === 'pe_spec_freeze' && data[1] === 'succeeded';
+      assert.equal(memory.includes('"tool":"pe_spec_freeze"'), valid);
+      assert.equal(memory.includes('reflection_memory_dropped'), !valid);
+    """)

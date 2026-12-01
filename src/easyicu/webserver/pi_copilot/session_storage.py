@@ -11,11 +11,19 @@ import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Iterable, Optional
+
+from easyicu.pi_engine.discovery_safeguards import assert_plan_lock_byte_identity
+from easyicu.pi_engine.guard import _reject_constant, _unique_pairs
+from easyicu.pi_engine.review_checkpoint import _INVALID, PlanLockIntegrityError
+from easyicu.pi_engine.tools_results import _open_artifact, _write_artifact
+from easyicu.pi_engine.workspace import EngineWorkspace
 
 from easyicu.webserver.hosted import require_instance_path
 
-from .contracts import PiCopilotError
+from . import session_seal
+from .contracts import PiCopilotError, utc_now
 
 
 DEFAULT_ORPHAN_GRACE_SECONDS = 7 * 24 * 60 * 60
@@ -68,6 +76,10 @@ class SessionStorageMaintenance:
         self.session_dir = Path(session_dir).expanduser().absolute()
         self.quarantine_root = self.session_dir / "quarantine"
         self.grace_seconds = max(60, int(grace_seconds))
+        try:
+            session_seal.migrate(self.session_dir)
+        except (OSError, ValueError):
+            pass  # No marker: every unsealed journal is refused.
 
     def inventory(
         self,
@@ -303,6 +315,99 @@ class SessionStorageMaintenance:
             temporary.replace(destination / "manifest.json")
         finally:
             temporary.unlink(missing_ok=True)
+
+
+_REOPEN_LOCK = Lock()
+
+
+def reopen_session(gateway, state, params, record, workspace_root, config, replay):
+    with _REOPEN_LOCK:
+        try:
+            return gateway.request("session.state", state, timeout=5)
+        except PiCopilotError as exc:
+            if exc.code != "pi_session_not_open":
+                raise
+        _recover(gateway.session_dir, record, workspace_root, config, replay)
+        return gateway.request("session.create", params, timeout=30)
+
+
+def _recover(root, record, workspace_root, config, replay):
+    try:
+        path = Path(record.pi_session_file)
+        if path.parent != root or path.suffix != ".jsonl":
+            raise ValueError
+        with _open_artifact(root, path.name) as handle:
+            raw = handle.read()
+        size = session_seal.committed_size(record.session_id, root, path.name, raw)
+        options = dict(object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+        lines = raw[:size].decode().split("\n")[:-1]  # JSON may hold U+2028.
+        header, *rows = [json.loads(line, **options) for line in lines]
+        if (header["type"], header["id"]) != ("session", record.pi_session_id):
+            raise ValueError
+        seen = {None}
+        for row in rows:
+            key, parent = row["id"], row["parentId"]
+            if type(key) is not str or key in seen or parent not in seen:
+                raise ValueError
+            seen.add(key)
+        if config.engine == "pi":
+            sid, pid = record.session_id, record.project_id
+            study = record.binding.study_context_id or ""
+            workspace = EngineWorkspace(workspace_root, pid, study)
+            turns = replay.snapshot(session_id=sid, project_id=pid)["turns"]
+            seen.discard(None)
+            jobs = {
+                row["job_id"] for row in turns if row.get("assistant_entry_id") in seen
+            }
+            for job in jobs | ({record.last_message_job_id} - {None}):
+                run = workspace.create_run(sid, job, {}, config, reopen=True)
+                assert_plan_lock_byte_identity(run)
+        # Sidecar output past the host commit is discarded, never trusted; a typed
+        # host note (byte count only) records the cut, and the seal covers it.
+        if size < len(raw):
+            # A crash before the reseal keeps the original count in the seal.
+            discarded = session_seal.pending(record.session_id)
+            if discarded is None:
+                discarded = len(raw) - size
+            session_seal.seal_bytes(record.session_id, raw[:size], discarded)
+            note = dict(
+                type="custom",
+                customType="easyicu.recovered-discarded-tail/1",
+                parentId=rows[-1]["id"] if rows else None,
+                id=secrets.token_hex(16),
+                timestamp=utc_now(),
+                data={
+                    "code": "recovered_discarded_tail",
+                    "discarded_bytes": discarded,
+                },
+            )
+            kept = raw[:size] + json.dumps(note).encode() + b"\n"
+            _write_artifact(root, path.name, kept)
+            session_seal.seal_bytes(record.session_id, kept, discarded=discarded)
+    except PlanLockIntegrityError as exc:
+        raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
+    except _INVALID as exc:
+        raise PiCopilotError(
+            "pi_session_resume_invalid", "Saved Pi session is invalid.", status_code=409
+        ) from exc
+
+
+def seal_journal(gateway, record, *, initial=False):
+    """Seal the committed journal (initial: header only, before the first turn)."""
+    root, file = getattr(gateway, "session_dir", None), record.pi_session_file
+    if root is None or not file or Path(file).parent != Path(root):
+        return
+    try:
+        session_seal.seal(
+            record.session_id, Path(root), Path(file).name, initial=initial
+        )
+    except (OSError, ValueError) as exc:
+        if not initial:  # A turn the seal cannot cover fails, typed.
+            raise PiCopilotError(
+                "pi_session_seal_failed",
+                "Pi session journal could not be sealed.",
+                status_code=409,
+            ) from exc
 
 
 __all__ = [

@@ -2,6 +2,7 @@
 // only a fresh, bounded host receipt can populate this projection.
 import { ATTACHED_SKILL_MARKER, MENTION_MARKER } from "./attached-skills.mjs";
 const CUSTOM_TYPE = "easyicu_current_research_state_v1";
+const MEMORY = "easyicu.reflection-memory/1";
 const SCHEMA = "easyicu.pi-current-research-state/1";
 const LANGUAGE_MARKER = "\n\n[EASYICU_INTERNAL_RESPONSE_LANGUAGE_V1]\n";
 const OWNER_MARKER = "\n\n[EASYICU_CURRENT_TURN_OWNER_CONTEXT_V1]\n";
@@ -26,6 +27,17 @@ const GUIDANCE = [
 
 const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 const validId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(value);
+
+// Reflection memory restores only a fixed schema; anything else becomes a typed notice.
+function reflectionMemory(data) {
+  if (data === undefined || (Array.isArray(data) && !data.length)) return undefined;
+  const [tool, outcome, ...rest] = Array.isArray(data) ? data : [];
+  if (!Array.isArray(data) || rest.length || typeof tool !== "string" || !/^pe_[a-z0-9_]{1,64}$/.test(tool)
+    || !["succeeded", "failed"].includes(outcome)) {
+    return { notice: "reflection_memory_dropped" };
+  }
+  return { kind: "tool_outcome", tool, outcome };
+}
 
 function withoutHistoricalOwnerContext(value) {
   if (typeof value !== "string") return value;
@@ -192,15 +204,19 @@ export class ResearchContextMemory {
     }
   }
 
-  context(messages) {
+  context(messages, reflection) {
     const cleaned = (Array.isArray(messages) ? messages : [])
-      .filter((message) => message?.role !== "custom" || message.customType !== CUSTOM_TYPE);
+      .filter((message) => message?.role !== "custom" || ![CUSTOM_TYPE, MEMORY].includes(message.customType));
     // Preserve the latest prompt's exact host markers for deterministic response
     // finalizers, and never insert between an assistant call and its tool result.
     const latestPrompt = cleaned.findLastIndex((message) => message?.role === "user"
       || (message?.role === "custom" && message.customType === "easyicu_host_transition"));
     const projected = cleaned.map((message, index) => index < latestPrompt
       ? contextMessage(message) : message);
+    if (reflection) projected.splice(Math.max(0, latestPrompt), 0, {
+      role: "custom", customType: MEMORY, display: false, timestamp: this.now(),
+      content: `Prior Pi tool outcomes for reflection only. Revalidate current evidence: ${JSON.stringify(reflection)}`,
+    });
     if (!this.#active) return { messages: projected };
     projected.splice(Math.max(0, latestPrompt), 0, {
       role: "custom", customType: CUSTOM_TYPE, display: false,
@@ -216,7 +232,20 @@ export class ResearchContextMemory {
     return {
       path, resolvedPath: path, hidden: true,
       sourceInfo: { path, source: "inline", scope: "temporary", origin: "top-level" },
-      handlers: new Map([["context", [(event) => this.context(event.messages)]]]),
+      handlers: new Map([
+        ["agent_before_settle", [(event, { sessionManager }) => {
+          if (event.outcome !== "completed" || !sessionManager.getSessionFile()) return;
+          const latest = sessionManager.getBranch().findLast(({ message }) =>
+            message?.role === "toolResult" && /^pe_[a-z0-9_]{1,64}$/.test(message.toolName));
+          const result = latest?.message;
+          const data = result ? [result.toolName, result.isError ? "failed" : "succeeded"] : [];
+          return { entries: [{ type: "custom", customType: MEMORY, data }] };
+        }]],
+        ["context", [(event, { sessionManager } = {}) => {
+          const saved = sessionManager?.getBranch().findLast(entry => entry.customType === MEMORY);
+          return this.context(event.messages, reflectionMemory(saved?.data));
+        }]],
+      ]),
       tools: new Map(), messageRenderers: new Map(), commands: new Map(),
       flags: new Map(), shortcuts: new Map(),
     };

@@ -27,6 +27,13 @@ class Measure(BaseModel):
     enabled: bool
 
 
+@pytest.fixture(autouse=True)
+def synthetic_seal_key(monkeypatch):
+    from easyicu.webserver.pi_copilot import session_seal
+
+    monkeypatch.setattr(session_seal, "_host_key", lambda: bytes(32))
+
+
 @pytest.fixture
 def offline_sidecar(tmp_path, monkeypatch):
     dependencies = Path(os.environ.get("PM4_PI_NODE_MODULES", str(_PINNED_DEPS)))
@@ -114,6 +121,22 @@ globalThis.fetch = async (input, init) => {
       if (releaseRequestedTurn) releaseRequestedTurn();
       else await new Promise(resolve => { releaseRequestedTurn = resolve; });
     }
+  }
+  if (userText.includes("X208 interrupted")) {
+    writeFileSync(new URL("./crash-ready", import.meta.url), "ready");
+    await wait(30000);
+  }
+  if (userText.includes("X208 recovered")) {
+    const reflection = body.messages.find(message => JSON.stringify(message.content).includes(
+        "Prior Pi tool outcomes for reflection only",
+    ));
+    const restored = JSON.stringify(reflection?.content ?? "");
+    const verified = restored.includes("pe_spec_freeze") && restored.includes("succeeded")
+      && !JSON.stringify(body.messages).includes("X208 interrupted");
+    const chunk = {id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
+      choices: [{index: 0, delta: {content: verified ? "Synthetic restored conversation." : "Invalid restore."}, finish_reason: "stop"}]};
+    return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+      {headers: {"Content-Type": "text/event-stream"}});
   }
   if (userText.includes("Synthetic questionnaire")) return questionnaireResponse(body, userText);
           const system = body.messages.find(message => message.role === "system")?.content;
@@ -295,6 +318,210 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monke
         {**include_pdf, "include": ["figures", "manuscript_pdf"]}, {**include_pdf, "exclude": ""},
     ):
         assert selected(sid, neutral) == ["article_preview"]
+
+
+def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
+    from easyicu.pi_engine.contracts import EngineConfig
+    from easyicu.webserver.pi_copilot import session_seal
+    from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+    from tests.support.native_demo_export import _native_demo
+    from tools.pi_engine.stub_model_pi import build_rounds
+
+    service, project = offline_sidecar, "synthetic-resume"
+    demo, _ = _native_demo(tmp_path / "demo")
+    study = study_contexts.upsert_context({
+        "title": project, "data_source": {"path": str(demo), "database": "eicu_demo"},
+    })
+    service.project_store.bind(project, study["id"])
+    service.set_engine_config(project, EngineConfig(engine="pi"))
+    (_, spec), _ = build_rounds({"pe_spec_freeze", "pe_methods_logistic"})
+    staged_app = tmp_path / "node_app/src"
+    (staged_app / "freeze.json").write_text(json.dumps(spec))
+    sid = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
+    service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
+    run_id = _send_and_wait(service, sid, project, "Synthetic questionnaire hosted freeze")
+    baseline = service.get_session(sid, project_id=project)["session"]["transcript"]
+    assert any(row["role"] == "assistant" for row in baseline)
+    journal = Path(service._get_record(sid).pi_session_file)
+    seal = session_seal._store() / session_seal._name(sid)
+    committed = journal.read_bytes()
+    assert b"easyicu.reflection-memory/1" in committed
+    assert not list(journal.parent.glob("*.resume"))  # The sidecar no longer seals.
+    turn = service.send_message(sid, project_id=project, message="X208 interrupted")
+    job = jobs.MANAGER.get(turn["job_id"])
+    deadline = time.monotonic() + 15
+    while not (staged_app / "crash-ready").exists() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert (staged_app / "crash-ready").exists()
+    crashed = service.gateway._process
+    crashed.kill()
+    crashed.wait(timeout=5)
+    while job.status == "running" and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert job.status == "failed"
+    interrupted = journal.read_bytes()
+    assert interrupted.startswith(committed) and len(interrupted) > len(committed)
+    service = PiCopilotService(gateway=service.gateway, store_path=service.store_path)
+    monkeypatch.setattr(service, "_provider_gate", lambda **_: {})
+
+    def refuses(code, journal_bytes=interrupted):
+        journal.write_bytes(journal_bytes)
+        with pytest.raises(PiCopilotError) as error:
+            service.get_session(sid, project_id=project)
+        assert error.value.code == code
+        assert str(journal) not in json.dumps(error.value.detail)
+        assert journal.read_bytes() == journal_bytes  # Refused before any side effect.
+
+    # A modified committed entry (or a shortened commit) is refused, whatever the tail holds.
+    for malformed in (
+        b"",
+        committed[: committed.rfind(b"\n", 0, -1) + 1],
+        interrupted.replace(b'"succeeded"', b'"failed"', 1),
+    ):
+        refuses("pi_session_resume_invalid", malformed)
+    saved = seal.read_bytes()
+    size = json.loads(saved)["size"]
+    forged = (
+        {"size": size, "mac": hashlib.sha256(committed[:size]).hexdigest()},  # plain hash
+        {"size": size, "mac": session_seal._mac("other-session", committed[:size])},
+    )
+    for body in forged:
+        seal.write_text(json.dumps(body))
+        refuses("pi_session_resume_invalid")
+    seal.unlink()
+    refuses("pi_session_resume_invalid")  # Missing seal after a failed turn.
+    seal.symlink_to(journal)
+    refuses("pi_session_resume_invalid")
+    seal.unlink()
+    seal.write_bytes(saved)
+
+    root, _ = service.engine_run_resource(run_id)
+    plan = root / "results/specs" / f"{spec['idea_id']}.json"
+    original = plan.read_bytes()
+    plan.write_bytes(original + b" ")
+    refuses("plan_lock_mismatch")
+    plan.write_bytes(original)
+
+    # Crash between sidecar settle and host commit: the uncommitted tail is discarded.
+    # A crash between the note write and its reseal keeps the original count.
+    journal.write_bytes(interrupted)
+    seal_bytes = session_seal.seal_bytes
+    monkeypatch.setattr(session_seal, "seal_bytes", lambda s, b, p=None, **_: (
+        seal_bytes(s, b, p) if p is not None else (_ for _ in ()).throw(OSError())))
+    with pytest.raises(PiCopilotError):
+        service.get_session(sid, project_id=project)
+    monkeypatch.setattr(session_seal, "seal_bytes", seal_bytes)
+    reopened = service.get_session(sid, project_id=project)["session"]
+    recovered = journal.read_bytes()
+    assert recovered.startswith(committed) and b"X208 interrupted" not in recovered
+    note = json.loads(recovered[len(committed):])
+    assert note["customType"] == "easyicu.recovered-discarded-tail/1"
+    notice = {
+        "code": "recovered_discarded_tail",
+        "discarded_bytes": len(interrupted) - len(committed),
+    }
+    assert note["data"] == notice
+    assert reopened["recovery_notice"] == notice
+    assert json.loads(seal.read_bytes())["size"] == len(recovered)  # The host note is sealed.
+    assert reopened["transcript"] == baseline
+    assert "reflection-memory" not in json.dumps(reopened)
+    assert str(journal) not in json.dumps(reopened)
+    recovery_seal = json.loads(seal.read_bytes())
+    for invalid in (None, True, -1, 1.5, "7", {"unexpected": "synthetic"}):
+        seal.write_text(json.dumps({**recovery_seal, "discarded_bytes": invalid}))
+        session = service.get_session(sid, project_id=project)["session"]
+        assert session["recovery_notice"] is None
+    seal.write_text(json.dumps(recovery_seal))
+    _send_and_wait(service, sid, project, "X208 recovered")
+    restored = service.get_session(sid, project_id=project)["session"]
+    assert "Synthetic restored conversation." in json.dumps(restored["transcript"])
+    assert restored["recovery_notice"] == notice
+    assert json.loads(seal.read_bytes())["size"] == len(journal.read_bytes())  # Commit advanced it.
+    sealed_turn = journal.read_bytes()
+
+    def crash_at_replay_commit(**turn):
+        if turn["status"] == "done":
+            raise RuntimeError("synthetic crash at the replay commit")
+        return finish_turn(**turn)
+
+    finish_turn = service.replay_store.finish_turn
+    monkeypatch.setattr(service.replay_store, "finish_turn", crash_at_replay_commit)
+    turn = service.send_message(sid, project_id=project, message="X208 recovered, sealed")
+    while jobs.MANAGER.get(turn["job_id"]).status == "running":
+        time.sleep(0.02)
+    grown = journal.read_bytes()
+    assert grown.startswith(sealed_turn) and len(grown) > len(sealed_turn)
+    service.gateway._process.kill()
+    service.gateway._process.wait(timeout=5)
+    service = PiCopilotService(gateway=service.gateway, store_path=service.store_path)
+    monkeypatch.setattr(service, "_provider_gate", lambda **_: {})
+    kept = service.get_session(sid, project_id=project)["session"]["transcript"]
+    assert "X208 recovered, sealed" in json.dumps(kept) and journal.read_bytes() == grown  # Sealed rows kept.
+    service._dispose_gateway_session(service.gateway, session_id=sid, session_file=str(journal))
+    assert not seal.exists()  # The seal retires with its journal.
+
+
+def _private(path):
+    path.mkdir(mode=0o700, exist_ok=True)
+    return path
+
+
+def test_migration_retry_after_first_seal_refuses_late_journals(tmp_path, monkeypatch):
+    from easyicu.webserver.pi_copilot import session_seal
+    from easyicu.webserver.pi_copilot.session_storage import SessionStorageMaintenance
+
+    store = _private(tmp_path / "seals")
+    monkeypatch.setattr(session_seal, "_store", lambda: store)
+    journals = _private(tmp_path / "journals")
+    marker = store / session_seal.MARKER
+
+    def unavailable(*_):
+        raise OSError("synthetic marker publication failure")
+
+    with monkeypatch.context() as start:
+        start.setattr(session_seal, "_publish_once", unavailable)
+        SessionStorageMaintenance(journals)
+    assert not marker.exists()
+    header = b'{"type":"session"}\n'
+    session_seal.seal_bytes("s-sealed", header)
+    raw = header + b'{"type":"message","id":"late"}\n'
+    (journals / "late.jsonl").write_bytes(raw)
+    SessionStorageMaintenance(journals)
+    assert json.loads(marker.read_bytes()) == []
+    with pytest.raises(ValueError, match="pi_session_seal_missing"):
+        session_seal.committed_size("s-late", journals, "late.jsonl", raw)
+
+
+def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):
+    from types import SimpleNamespace as NS
+
+    from easyicu.webserver.pi_copilot import session_seal
+    from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+    from easyicu.webserver.pi_copilot.session_storage import seal_journal
+
+    monkeypatch.setattr(session_seal, "_store", lambda: _private(tmp_path / "seals"))
+    journals = tmp_path / "journals"
+    journals.mkdir()
+    old, new = journals / "old.jsonl", journals / "new.jsonl"
+    old.write_bytes(b'{"type":"session"}\n{"type":"message","id":"a"}\n')
+    new.write_bytes(b'{"type":"session"}\n{"type":"model_change","id":"b"}\n')
+    raw = old.read_bytes()
+    with pytest.raises(ValueError, match="pi_session_seal_missing"):
+        session_seal.committed_size("s-old", journals, old.name, raw)  # Never writes the marker.
+    session_seal.migrate(journals)  # Service start.
+    assert session_seal.committed_size("s-old", journals, old.name, raw) == len(raw)
+    new.write_bytes(raw)  # Later journals never join the marker.
+    with pytest.raises(ValueError, match="pi_session_seal_missing"):
+        session_seal.committed_size("s-new", journals, new.name, raw)
+    session_seal.seal("s-new", journals, new.name, initial=True)
+    assert session_seal.committed_size("s-new", journals, new.name, raw) == raw.index(b"\n") + 1
+    new.write_bytes(raw.replace(b"session", b"forged", 1))
+    with pytest.raises(PiCopilotError) as error:  # A modified commit is never re-sealed.
+        seal_journal(NS(session_dir=journals), NS(session_id="s-new", pi_session_file=str(new)))
+    assert error.value.code == "pi_session_seal_failed"
+    new.write_bytes(raw[: raw.index(b"\n") + 1] + b'{"type":"message","id":"c"}\n')
+    session_seal.seal("s-new", journals, new.name)
+    assert session_seal.committed_size("s-new", journals, new.name, new.read_bytes()) == len(new.read_bytes())
 
 
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(

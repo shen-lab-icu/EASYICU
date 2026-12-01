@@ -731,7 +731,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             return
         try:
             candidate.unlink()
-        except OSError:
+            from . import session_seal
+
+            session_seal.drop(session_id)  # The seal retires with its journal.
+        except (OSError, ValueError):
             pass
 
     def _flush_pending_retirement(self, session_id: str) -> None:
@@ -2213,6 +2216,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         open_model: Optional[str] = None,
         reservation: Optional[ExitStack] = None,
     ) -> Dict[str, Any]:
+        from .session_storage import reopen_session, seal_journal
+
         gateway = self._conversation_gateway(record)
         pin = {}
         if reservation is not None:
@@ -2240,21 +2245,22 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if transcript_cursor is not None:
             state_params["transcript_cursor"] = str(transcript_cursor)
         try:
-            return gateway.request(
-                "session.state",
-                state_params,
-                timeout=5,
-            )
+            state = gateway.request("session.state", state_params, timeout=5)
         except PiCopilotError as exc:
             if exc.code != "pi_session_not_open":
                 raise
+        else:
+            seal_journal(gateway, record, initial=True)
+            return state
+        config = self._engine_config_for_session(record)
         model_params = {"model": record.conversation_model} if record.conversation_model else {}
         if record.uses_unified_model_connection:
             model_params.update(self._account_model_params(
                 record.research_provider, open_model or record.conversation_provider.model, account_models
             ))
-        opened = gateway.request(
-            "session.create",
+        opened = reopen_session(
+            gateway,
+            state_params,
             {
                 "session_id": record.session_id,
                 "session_file": record.pi_session_file,
@@ -2269,9 +2275,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 "extension_snapshot": record.extension_activation.model_dump(
                     mode="json"
                 ),
-                **self._engine_session_params(self._engine_config_for_session(record)),
+                **self._engine_session_params(config),
             },
-            timeout=30,
+            record, self.workspace_root, config, self.replay_store,
         )
         if transcript_cursor is None and int(transcript_limit) == 100:
             return opened
@@ -4015,6 +4021,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                                 or "pi_model_provider_error"
                             )
                         )
+                from .session_storage import seal_journal
+
+                # Seal before the host commit; a sealed turn without a replay
+                # receipt is reconciled as interrupted, never discarded.
+                seal_journal(conversation_gateway, refreshed)
                 refreshed.active_message_job_id = None
                 refreshed.last_turn_status = (
                     "cancelled" if job.cancel_requested else "done"
@@ -7203,6 +7214,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         replay_cursor: Optional[str] = None,
         replay_limit: int = 48,
     ) -> Dict[str, Any]:
+        from .session_seal import recovery_notice
+
         state = gateway_state or {}
         replay = (
             self.replay_store.snapshot(
@@ -7279,6 +7292,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # browser, and therefore never reach the next-step buttons the
             # front end parses out of this same text.
             "transcript": transcript,
+            "recovery_notice": recovery_notice(record.session_id) or None,
             "reply_continuation": project_recovery_state(self, record, state),
             "quick_answer_offer_retry_available": (
                 record.agent_mode == "research"
