@@ -315,6 +315,11 @@ def _scan_text(text, ext, min_cell):
             return r
         cells = [(k, v) for row in rows for k, v in zip(keys, row, strict=True)]
         counts = [v.strip() for k, v in cells if guard._is_count(k)]
+        if ext == "|":
+            counts = [v for v in counts if v not in {"—", f"<{min_cell}"}]
+        summary = ext == "|" and keys == ["group", "value"]
+        if summary and sum(row[1].strip() != "—" for row in rows) == 1 < len(rows):
+            return guard.scan_text_lines(lines, min_cell=min_cell)
         if not any(map(guard._is_count, keys)) or not all(map(str.isdecimal, counts)):
             return ["row_like"]
         if min(map(int, counts), default=min_cell) < min_cell:
@@ -322,7 +327,7 @@ def _scan_text(text, ext, min_cell):
         lines = counts + [f"{k}={v}" for k, v in cells]
     elif ext in {".txt", ".md"} and "\x00" not in text:
         if sum(map(bool, map(guard._NUMERIC_FIELDS.fullmatch, lines))) > 1:
-            return ["row_like"]
+            return ["row_like", *guard.scan_text_lines(lines, min_cell=min_cell)]
         key = r''' *["']?[\w.-]+(?:,? [\w.-]+)?["']? *'''
         pattern = rf"(?m)^((?:{key})?([,;\t|]){key}(?:\2{key})*)\n+(?:.*\2.*$\n?)+"
         text = re.sub(r"(?m)^[ :|-]+$\n|^ *\||\| *$|^ +(?=\d)|^ (?=\S)", "", text)
@@ -330,7 +335,7 @@ def _scan_text(text, ext, min_cell):
         for m in re.finditer(pattern, aligned):
             rows = [r for r in m[0].splitlines() if r.count(m[2]) == m[1].count(m[2])]
             if len(rows) > 1 and (hits := _scan_text("\n".join(rows), m[2], min_cell)):
-                return hits
+                return hits + guard.publication_hits(lines, min_cell=min_cell)
         if _suffixed_time(re.findall(r"[\w.-]+(?=\W*\s*[:=])", text)):
             return ["timestamp_blocked"]
         return guard.publication_hits([line.rstrip() + "=" for line in lines], min_cell=min_cell)

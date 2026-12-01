@@ -557,8 +557,11 @@ def scan_deliverables_smalln(run: Path) -> str:
     if not _collection_certified(run):
         return "unavailable"
     smalln_scan, deliv = import_s2432("smalln_scan"), run / "work/deliverables"
-    json_files = [p for p in sorted(deliv.rglob("*.json")) if p.is_file() and not p.is_symlink()] if deliv.is_dir() and not deliv.is_symlink() else []
-    if not json_files:
+    ok = not (run / "work").is_symlink() and not deliv.is_symlink() and deliv.is_dir()
+    json_files = sorted(deliv.rglob("*.json")) if ok else []
+    if not json_files or any(_nonreg(p) for p in json_files):
+        return "unavailable"
+    if any(p.is_symlink() for p in deliv.rglob("*")):
         return "unavailable"
     try:
         return "flagged" if any(smalln_scan.scan(json.loads(_read_safe(p)[0])) for p in json_files) else "clear"

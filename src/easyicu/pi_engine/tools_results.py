@@ -1606,6 +1606,10 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
 
     with _workspace_lock(ctx.workspace):
         assert_plan_lock_byte_identity(ctx)
+        from .export_scan import _MESSAGES, _MSG, scan_export_bytes, scan_export_workspace
+
+        if ref := scan_export_workspace(ctx.workspace, ctx.config.min_cell):
+            return _error(*ref)
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
@@ -1627,6 +1631,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     if relative in _OPTIONAL_DELIVERABLES:
                         continue
                     raise
+                if code := scan_export_bytes(payload, ctx.config.min_cell, relative):
+                    return _error(code, _MESSAGES.get(code, _MSG))
                 if Path(relative).suffix.lower() in _PDF_FIGURES | {".svg"}:
                     if scan_figure_file(relative, min_cell=ctx.config.min_cell, payload=payload):
                         raise ValueError("unsafe_artifact")
