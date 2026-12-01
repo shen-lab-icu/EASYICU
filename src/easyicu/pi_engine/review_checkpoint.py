@@ -255,7 +255,7 @@ def _seal_run_input(ctx, state, item):
         export = {"files": item["files"], "analysis": _analysis_digest(ctx)}
     body = {
         "scope": item["context"],
-        "recipe": canonical_sha256([prior.get("recipe"), item["call"]]),
+        "recipe": canonical_sha256([prior.get("recipe"), item["revision"], item["call"]]),
         "cohorts": canonical_sha256(state["memberships"]),
         "evidence": evidence,
         "private_evidence": private,
@@ -280,9 +280,8 @@ def assert_run_input(ctx, state=None, *, fresh_review=False):
         if state is None:
             state = load(ctx.private_dir)
         seal = state["input_seal"].copy()
-        if marker != sha256_bytes(b"approved") or seal.pop(
-            "digest"
-        ) != canonical_sha256(seal):
+        digest = seal.pop("digest")
+        if digest != canonical_sha256(seal) or marker != sha256_bytes(digest.encode()):
             raise ValueError
         if seal["scope"] != _scope(ctx):
             raise ValueError
@@ -518,10 +517,10 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     )
                     _record_membership(state, item)
                     state[item["kind"]] = item
-                    first_approval = "input_seal" not in state
                     _seal_run_input(ctx, state, item)
-                    if first_approval:
-                        _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, b"approved")
+                    _write_artifact(
+                        ctx.workspace, INPUT_SEAL_MARKER, state["input_seal"]["digest"].encode()
+                    )
                 state["pending"] = None
             if item or state["pending"]:
                 directory.replace_bytes(

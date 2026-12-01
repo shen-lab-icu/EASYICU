@@ -57,6 +57,19 @@ def test_approved_recipe_reuses_without_exposing_private_authority(approved_run)
     assert str(ctx.source["path"]) not in json.dumps(seal)
 
 
+def test_recorded_results_require_the_current_approval(approved_run):
+    ctx = approved_run
+    checkpoint = ctx.private_dir / review_checkpoint.STATE
+    prior = checkpoint.read_bytes()
+    assert confirm(ctx, pause(ctx, args=ARGS | {"name": "second"})["digest"]) == {
+        "code": None
+    }
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+
+    checkpoint.write_bytes(prior)
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+
+
 @pytest.mark.parametrize(
     "change", ["source", "dictionary", "code", "configuration", "run"]
 )
