@@ -315,6 +315,11 @@
       if (keyInput) keyInput.value = '';
     }
 
+    function forgetRefusedCredential(form) {
+      forgetCredential(form);
+      forgetCredential(providerForm(state.host));
+    }
+
     // A changed service clears the credential (it was typed for the other
     // service) and the model list; a changed address or protocol clears
     // only the list, which then belongs to another endpoint.
@@ -386,6 +391,7 @@
         if (error && error.code === 'pi_provider_model_list_unavailable' && values.api_transport === 'openai-completions') {
           state.modelCatalog = { signature: signature(values), models: [], recommended: '', manual: true };
         } else {
+          forgetRefusedCredential(form);
           forgetFailedLogin(error);
           state.error = errorText(error);
         }
@@ -424,6 +430,7 @@
         }
         state.error = '';
       } catch (error) {
+        forgetRefusedCredential(form);
         const reported = error && error.details && error.details.available_models;
         if (Array.isArray(reported) && state.modelCatalog) state.modelCatalog = { ...state.modelCatalog, models: reported.map(String) };
         forgetFailedLogin(error);
