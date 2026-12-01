@@ -258,6 +258,31 @@ def _text_columns(count):
         ),
         pytest.param(_text_columns(10), None, id="normalized-header"),
         pytest.param(_text_columns(5), "small_cell", id="normalized-small-cell"),
+        pytest.param(
+            {
+                "observations": {
+                    "first": {"measure_a": 88, "measure_b": 65},
+                    "second": {"measure_a": 92},
+                }
+            },
+            "row_like",
+            id="ragged-text-rows",
+        ),
+        pytest.param(
+            {
+                "observations": {
+                    "measure_a": {"first": 88, "second": 92},
+                    "measure_b": {"first": 65},
+                }
+            },
+            "row_like",
+            id="ragged-text-columns",
+        ),
+        pytest.param(
+            {"summary": {"N": {"group": "N", "n": 20}, "Y": {"group": "Y", "n": 30}}},
+            None,
+            id="count-like-text-index",
+        ),
     ],
 )
 def test_export_json_text_indexes(tmp_path, body, refusal):

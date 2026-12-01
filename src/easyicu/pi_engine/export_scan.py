@@ -59,27 +59,30 @@ def _json_table(data):
         case {"columns": _, "data": _} | {"columns": _, "rows": _}:
             raise ValueError("row_like")
         case dict() if data and all(isinstance(v, dict) for v in data.values()):
-            first = next(iter(data.values()))
-            keys = first.keys()
-            if keys and all(
-                isinstance(cell, dict)
-                for record in data.values()
-                for cell in record.values()
-            ):
+            records = list(data.values())
+            cells = (cell for record in records for cell in record.values())
+            if all(isinstance(cell, dict) for cell in cells):
                 return data  # Scan nested tables at their own level.
-            rectangular = all(v.keys() == keys for v in data.values())
-            if all(map(str.isdecimal, keys)) or any(
-                guard._is_count(guard._normalize(key)) for key in data
+            keys = set().union(*records)
+            headers = {guard._normalize(key) for key in keys}
+            labels = {name.rsplit("_", 1)[-1] for name in headers}
+            has_label = bool(labels & (guard._LABELS | {"measure"}))
+            named_rows = has_label and any(map(guard._is_count, headers))
+            numeric_index = all(map(str.isdecimal, data))
+            shared_index = len(keys) < sum(map(len, records))
+            if not named_rows and (
+                all(map(str.isdecimal, keys)) or (shared_index and not numeric_index)
             ):
-                if not rectangular:
-                    raise ValueError("row_like")
-                rows = [{c: v[k] for c, v in data.items()} for k in keys]
-                return {"index": list(keys), "rows": rows}
-            flat_record = not any(isinstance(v, (dict, list)) for v in first.values())
-            if (rectangular and (len(data) > 1 or flat_record)) or all(
-                map(str.isdecimal, data)
-            ):
-                return {"index": list(data), "rows": list(data.values())}
+                rows = {}
+                for column, vector in data.items():
+                    for index, cell in vector.items():
+                        rows.setdefault(index, {})[column] = cell
+                return {"index": list(rows), "rows": list(rows.values())}
+            flat_record = all(
+                not isinstance(cell, (dict, list)) for cell in records[0].values()
+            )
+            if len(records) > 1 or flat_record or numeric_index:
+                return {"index": list(data), "rows": records}
         case dict() if all(isinstance(v, list) for v in data.values()):
             vectors = (col for k, col in data.items() if k not in guard._INTERVALS)
             if any(
