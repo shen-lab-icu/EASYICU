@@ -1267,11 +1267,11 @@ def _tool(verb, description, params, run):
 
 TOOLS: tuple[ToolSpec, ...] = (
     _tool("describe", "Table 1 or prevalence.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Grouped Kaplan-Meier (declared times), log-rank test.", TableParams[KMSpec], _km),
+    _tool("km", "Grouped Kaplan-Meier, declared times, log-rank test.", TableParams[KMSpec], _km),
     _tool("cox", "Cox + PH test. Numeric covariates, optional strata/patient clustering, admission/landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Complete-case logistic. Numeric covariates, relative tables/Parquet. Match risk set/landmark h from ICU admission.",
+    _tool("logistic", "Complete-case logistic. Numeric covariates, tables/*.parquet. Match risk set/landmark h from ICU admission.",
           RegressionParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Complete-case linear coefficients/CIs. Numeric covariates, relative tables/Parquet.",
+    _tool("linear", "Complete-case linear coefficients/CIs. Numeric covariates, tables/*.parquet.",
           RegressionParams[LinearSpec], partial(_regression, kind="linear")),
     _tool("landmark", "Grouped Kaplan-Meier from landmark h. Exposure known by then.",
           TableParams[LandmarkSpec], _landmark),

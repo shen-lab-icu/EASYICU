@@ -61,5 +61,5 @@ def _external(params, ctx):
     }
 
 
-TOOLS = (tool("external_validation", "Frozen model evaluation on reviewed external cohort bindings.",
+TOOLS = (tool("external_validation", "Frozen model on reviewed external cohort bindings.",
               TableParams[External], _external),)

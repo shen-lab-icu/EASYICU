@@ -2,6 +2,7 @@
 from __future__ import annotations
 import ast
 from collections import defaultdict, deque
+from collections.abc import Iterable
 import hashlib
 import json
 import math
@@ -11,6 +12,7 @@ import stat
 from typing import Any
 from easyicu.pi_engine.flow_projection import flow_with_denominators
 from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
+from easyicu.runtime.platform_compat import SecureDirectory
 from sandbox_pi import import_s2432
 
 REQUIRED_S2432_SECTIONS = ("cohort_flow", "definition_keys", "exposure_summaries", "outcomes", "estimates", "intervals", "missing_reasons")
@@ -284,11 +286,27 @@ def _write_analysis(run, replay, dest):
     return _atomic_write_bytes(dest, ("\n".join(parts) + "\n").encode())
 
 
+def _remove_uncertified(deliv: Path, names: Iterable[str]) -> None:
+    try:
+        with SecureDirectory(deliv) as directory:
+            for name in names:
+                try:
+                    if stat.S_ISREG(directory.stat(name).st_mode):
+                        directory.unlink(name)
+                except FileNotFoundError:
+                    continue
+    except (FileNotFoundError, NotADirectoryError):
+        return
+
+
 def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
     work, deliv = run / "work", run / "work/deliverables"
-    digests = _certified_digests(work)
-    if not digests or any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (work, deliv)):
+    safe_paths = not any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (work, deliv))
+    digests = _certified_digests(work) if safe_paths else {}
+    if not digests:
         out = {Path(r).name: False for r in (*_CERTIFIED, "analysis.py", "run.log")}
+        if safe_paths:
+            _remove_uncertified(deliv, out)
         out["withheld"] = dict.fromkeys(out, "deliverable_unverified")
         return out | {"next_action": _UNVERIFIED_ACTION}
     deliv.mkdir(parents=True, exist_ok=True)

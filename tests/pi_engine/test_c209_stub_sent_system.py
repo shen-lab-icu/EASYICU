@@ -5,13 +5,16 @@ import json
 import os
 from pathlib import Path
 import runpy
-import shlex
 import subprocess
 import sys
 from threading import Lock
 from types import SimpleNamespace
 
 import pytest
+from tests.support.pi_launch import (
+    private_pi_tmp_path as private_pi_tmp_path,
+    run_synthetic_pi,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools/pi_engine"
@@ -40,7 +43,7 @@ def _translated_metadata(request, directory):
 
 
 def _launch_with_capture():
-    sys.argv = sys.argv[2:]  # The runner passes -B, launch_pi.py, then the run arguments.
+    sys.argv = sys.argv[1:]  # The capture script receives the launcher path and its arguments.
     capture = Path(os.environ["C209_CAPTURE"])
     handle_model = gateway_pi._PiGatewayHandler._handle_model
 
@@ -67,19 +70,12 @@ def _stub_turn(node_bin, *, lock=None, turns=None, **system_parts):
     return gateway, request
 
 
-def test_stub_de1_receipt_records_first_request(tmp_path):
-    capture, run, wrapper = (tmp_path / name for name in ("metadata.json", "stub", "python-wrapper"))
-    wrapper.write_text(
-        f'#!/bin/sh\nexec {shlex.quote(sys.executable)} -B {shlex.quote(__file__)} "$@"\n',
-        encoding="utf-8",
+def test_stub_de1_receipt_records_first_request(private_pi_tmp_path):
+    capture, run = (private_pi_tmp_path / name for name in ("metadata.json", "stub"))
+    result = run_synthetic_pi(
+        run, env={**os.environ, "C209_CAPTURE": str(capture)}, capture_script=__file__,
     )
-    wrapper.chmod(0o700)
-    result = subprocess.run(
-        [str(TOOLS / "run_engine_pi.sh"), "DE1", str(run), "--stub", "--synthetic"],
-        env={**os.environ, "PI_ENGINE_PYTHON": str(wrapper), "C209_CAPTURE": str(capture)},
-        cwd=ROOT, capture_output=True, timeout=120,
-    )
-    assert result.returncode == 0
+    assert result.returncode == 0, result.stderr
     digest, size = json.loads(capture.read_text(encoding="utf-8"))
     receipt = json.loads((run / "work/receipts/run_receipt.json").read_text(encoding="utf-8"))
     identity = receipt["engine_identity"]

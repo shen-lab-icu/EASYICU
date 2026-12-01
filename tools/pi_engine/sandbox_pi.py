@@ -1,5 +1,6 @@
 """Agent bwrap mount plan and leak self-test for engine=pi."""
 from __future__ import annotations
+from collections.abc import Mapping
 import importlib
 import json
 import os
@@ -113,7 +114,9 @@ def leak_probe(bwrap_prefix: list[str], patterns: list[str], *, python_bin: str 
         return False
 
 
-def compute_leak_probe(run: Path, stage: dict, config: EngineConfig) -> bool:
+def compute_leak_probe(
+    run: Path, stage: dict, config: EngineConfig, source: Mapping[str, str]
+) -> bool:
     work = (run / "work").resolve()
     tables = pi_sandbox._input(work / "tables", directory=True)
     raw = pi_sandbox._input((run / "data" / stage["raw_directory"]).resolve()) if config.raw_tables_mode else None
@@ -124,7 +127,8 @@ def compute_leak_probe(run: Path, stage: dict, config: EngineConfig) -> bool:
         script = stage_dir / "probe.py"
         script.write_text("pass\n", encoding="utf-8")
         (stage_dir / "code" / script.name).touch()
-        cmd = pi_sandbox._command(work, tables, raw, stage_dir, script)
+        mounts = pi_sandbox._table_mounts(tables, source)
+        cmd = pi_sandbox._command(work, mounts, raw, stage_dir, script)
         return leak_probe(cmd[: cmd.index("--")], compute_hidden_paths(), python_bin=sys.executable)
 
 

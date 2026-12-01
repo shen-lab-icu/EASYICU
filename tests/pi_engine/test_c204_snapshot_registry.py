@@ -17,6 +17,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.research_agent.canonical_json import canonical_sha256
+from tests.support.pi_launch import private_pi_tmp_path as private_pi_tmp_path
 
 
 def _write(path, doc):
@@ -70,8 +71,8 @@ class Fixture:
 
 
 @pytest.fixture
-def fixture(tmp_path, monkeypatch):
-    snapshot = tmp_path / "private-snapshot"
+def fixture(private_pi_tmp_path, monkeypatch):
+    snapshot = private_pi_tmp_path / "private-snapshot"
     snapshot.mkdir()
     parquet = snapshot / "fixture.parquet"
     pd.DataFrame({"synthetic": [True] * 21}).to_parquet(parquet)
@@ -85,9 +86,10 @@ def fixture(tmp_path, monkeypatch):
         "manifest": {parquet.name: hashlib.sha256(parquet.read_bytes()).hexdigest()},
     }
     study = {"snapshot_id": entry["snapshot_id"], "database": "miiv", "check_ids": []}
-    built = Fixture(tmp_path, entry, study)
+    built = Fixture(private_pi_tmp_path, entry, study)
     monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(built.register()))
-    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(private_pi_tmp_path / "baseline"))
+    monkeypatch.setenv("TMPDIR", str(private_pi_tmp_path))
     monkeypatch.setattr(evo.launcher(), "run_engine_pi", lambda *_args, **_kwargs: 1)
     return built
 
@@ -639,10 +641,12 @@ def test_non_stub_catalog_ceiling_precedes_write(tmp_path, monkeypatch):
 
 
 def test_real_launch_records_evaluator_binding_with_oversized_stub_catalog(
-    tmp_path, monkeypatch
+    private_pi_tmp_path, monkeypatch
 ):
     launch = evo.launcher()
-    task, skills, attempt = (tmp_path / name for name in ("task", "skills", "attempt"))
+    task, skills, attempt = (
+        private_pi_tmp_path / name for name in ("task", "skills", "attempt")
+    )
     task.mkdir()
     (skills / "rules").mkdir(parents=True)
     (task / "prompt.md").write_text("Analyze the synthetic fixture.")

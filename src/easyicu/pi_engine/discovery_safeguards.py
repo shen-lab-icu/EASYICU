@@ -1011,12 +1011,12 @@ TOOLS = (
     ToolSpec(
         "pe_spec_freeze",
         "safeguards",
-        "Freeze. Copy the requested endpoints from the user's question. Amend using new idea_id.",
+        "Freeze. Copy endpoints requested in user's question. Amend with new idea_id.",
         Spec,
         _freeze,
         True,
     ),
-    ToolSpec("pe_spec_confirm", "safeguards", "Run declared negative control and confirm frozen spec on independent databases.", Idea, _confirm, True),
+    ToolSpec("pe_spec_confirm", "safeguards", "Run declared negative control. Confirm frozen spec on independent DBs.", Idea, _confirm, True),
     ToolSpec("pe_ledger_summary", "safeguards", "Summarize discovery attempts/deviations.", _Params, _report),
     ToolSpec("pe_validators_discovery", "safeguards", "Check disclosure against discovery ledger.", Disclosure, _validate),
 )

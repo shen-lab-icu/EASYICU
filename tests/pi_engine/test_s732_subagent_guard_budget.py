@@ -6,11 +6,14 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from types import SimpleNamespace
 import pytest
 from tests.support.node import run_node
+from tests.support.pi_launch import (
+    private_pi_tmp_path as private_pi_tmp_path,
+    run_synthetic_pi,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS_PI_DIR = REPO_ROOT / "tools/pi_engine"
@@ -46,22 +49,22 @@ def test_149_subagent_refuses_spawn_without_guard_hook(tmp_path, kind):
 
 
 
-def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path, monkeypatch) -> None:
+def test_150_stub_synthetic_budget_set_and_unset(private_pi_tmp_path: Path, monkeypatch) -> None:
     env_unset = {k: v for k, v in os.environ.items() if k != "EASYICU_PI_TOKEN_BUDGET"}
-    run_unset, run_cap = tmp_path / "DE1", tmp_path / "run_cap"
-    r0 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_unset), "--stub", "--synthetic"], env=env_unset, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
+    run_unset, run_cap = private_pi_tmp_path / "DE1", private_pi_tmp_path / "run_cap"
+    r0 = run_synthetic_pi(run_unset, env=env_unset)
     assert r0.returncode == 0, r0.stderr
     m0, rec0 = json.loads((run_unset / "meter.json").read_text()), json.loads((run_unset / "work/receipts/run_receipt.json").read_text())
     assert m0["cap_hit"] is False and m0["cap_kind"] is None and m0["launch_error"] is None and "stop_reason" not in rec0
     # An unset budget must not be forwarded to the sandboxed runner.
     monkeypatch.delenv("EASYICU_PI_TOKEN_BUDGET", raising=False)
     command = sandbox_pi.agent_command(
-        tmp_path, tmp_path, tmp_path, tmp_path,
-        system_prompt_file=tmp_path / "system_prompt.md",
-        tool_catalog_file=tmp_path / "tool_catalog.json",
+        private_pi_tmp_path, private_pi_tmp_path, private_pi_tmp_path, private_pi_tmp_path,
+        system_prompt_file=private_pi_tmp_path / "system_prompt.md",
+        tool_catalog_file=private_pi_tmp_path / "tool_catalog.json",
     )
     assert "EASYICU_PI_TOKEN_BUDGET" not in command
-    r1 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_cap), "--stub", "--synthetic"], env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"}, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
+    r1 = run_synthetic_pi(run_cap, env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"})
     assert r1.returncode == 124, r1.stderr
     m1, rec1 = json.loads((run_cap / "meter.json").read_text()), json.loads((run_cap / "work/receipts/run_receipt.json").read_text())
     reason = "provider_budget_exhausted"
@@ -77,7 +80,7 @@ def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path, monkeypatch) ->
 
 
 @pytest.mark.parametrize("malformed", [b'{"stop_', b"[]", b"\xff"])
-def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
+def test_completed_run_with_bad_receipt(private_pi_tmp_path, monkeypatch, malformed):
     monkeypatch.setenv("EASYICU_PI_TOKEN_BUDGET", "300000")
     monkeypatch.setattr(launch_pi.os, "sched_setaffinity", lambda *_: None)
     monkeypatch.setattr(gateway_pi, "build_rounds", lambda _: [("pe_export_package", {})])
@@ -88,7 +91,7 @@ def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
         return {"status": "ok", "data": {"analysis_status": "completed"}}
 
     monkeypatch.setattr(gateway_pi.PiGateway, "dispatch_tool", complete)
-    root = tmp_path / "DE1"
+    root = private_pi_tmp_path / "DE1"
     assert launch_pi.run_engine_pi("DE1", root, stub=True, synthetic=True) == 0
     assert "stop_reason" not in json.loads((root / "work/receipts/run_receipt.json").read_bytes())
     meter = json.loads((root / "meter.json").read_bytes())

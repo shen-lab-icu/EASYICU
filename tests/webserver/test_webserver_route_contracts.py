@@ -664,9 +664,27 @@ def _router_routes(router) -> list[APIRoute]:
     return [route for route in router.routes if isinstance(route, APIRoute)]
 
 
+def _registered_api_routes(routes, prefix=""):
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route, prefix + route.path
+        elif (included := getattr(route, "original_router", None)) is not None:
+            yield from _registered_api_routes(
+                included.routes, prefix + route.include_context.prefix
+            )
+
+
+def _route_triplets(routes):
+    return [
+        (method, path, route.name)
+        for route, path in _registered_api_routes(routes)
+        for method in sorted(route.methods or set())
+    ]
+
+
 def _router_registration_indices(router) -> list[int]:
     """Support both eager and lazy FastAPI ``include_router`` versions."""
-    endpoints = {route.endpoint for route in _router_routes(router)}
+    endpoints = {route.endpoint for route, _ in _registered_api_routes(router.routes)}
     indices = [
         index
         for index, route in enumerate(app.routes)
@@ -683,34 +701,14 @@ def _router_registration_index(router) -> int:
 
 
 def _assert_router_contract(router, expected: list[tuple]) -> None:
-    routes = _router_routes(router)
-    endpoints = {route.endpoint for route in routes}
-    actual = [
-        (method, route.path, route.name)
-        for route in routes
-        for method in sorted(route.methods or set())
-    ]
-    eager_app_routes = [
-        route
-        for route in app.routes
-        if isinstance(route, APIRoute) and route.endpoint in endpoints
-    ]
-    eager_app_actual = [
-        (method, route.path, route.name)
-        for route in eager_app_routes
-        for method in sorted(route.methods or set())
-    ]
     registration_indices = _router_registration_indices(router)
+    mounted = [app.routes[index] for index in registration_indices]
 
-    assert actual == expected
-    if eager_app_routes:
-        assert eager_app_actual == expected
-    else:
-        assert len(registration_indices) == 1
-        assert (
-            getattr(app.routes[registration_indices[0]], "original_router", None)
-            is router
-        )
+    assert _route_triplets(router.routes) == expected
+    assert _route_triplets(mounted) == expected
+    if not any(isinstance(route, APIRoute) for route in mounted):
+        assert len(mounted) == 1
+        assert getattr(mounted[0], "original_router", None) is router
     assert registration_indices == list(
         range(
             registration_indices[0],

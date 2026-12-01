@@ -17,7 +17,7 @@ from typing import Any
 from deliverables_bridge import bridge_deliverables, scan_deliverables_smalln, write_run_receipt
 from easyicu.pi_engine import sandbox as pi_sandbox
 from easyicu.pi_engine.contracts import EngineConfig
-from gateway_pi import DEFAULT_MODEL, BudgetStopHandler, PiGateway
+from gateway_pi import DEFAULT_MODEL, BudgetStopHandler, PiGateway, bound_source
 from provider_budget import ProviderBudgetStop
 from sandbox_pi import REPO_ROOT, TOOLS_DIR, agent_command, compute_leak_probe, import_s2432, leak_probe, node_binary, pi_node_modules, private_root, stop_started, target_paths
 from stage_pi import stage_pi_run, stage_synthetic_run
@@ -213,7 +213,9 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             (root / name).mkdir(mode=0o700)
         bridge = root / "bridge"
         cmd = agent_command(root, bridge, node_bin, modules, system_prompt_file=prompt_path, tool_catalog_file=catalog_path, pi_skills_dir=skills_dir, model=model, effort="medium", max_nudges=0 if stub else 8, subagents=config.subagents, bound_db=stage.get("db"), questionnaire_enabled="questionnaire" not in config.disabled_tools)
-        agent_hidden, compute_hidden = leak_probe(cmd[: cmd.index("--")], target_paths()), compute_leak_probe(root, stage, config)
+        source = bound_source(root, stage) if source_override is None else source_override
+        agent_hidden = leak_probe(cmd[: cmd.index("--")], target_paths())
+        compute_hidden = compute_leak_probe(root, stage, config, source)
         meter_mod.write_json(root / "leak_check.json", {"agent_hidden": agent_hidden, "compute_hidden": compute_hidden})
         if not agent_hidden or not compute_hidden:
             raise LaunchError("leak_self_test_failed")

@@ -7,6 +7,7 @@ import sys
 
 import fitz
 import pytest
+from tests.support.pi_launch import private_pi_tmp_path as private_pi_tmp_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
 import deliverables_bridge as db  # noqa: E402
@@ -43,15 +44,17 @@ def test_withheld_removed_and_not_collected(tmp_path: Path, mode: str):
         (d / "result_tables.json").write_text(json.dumps({**_S, "outcomes": {"a": 1}}))
     else:
         [(d / Path(r).name).write_bytes((w / r).read_bytes()) for r in _CERT[:2]]
+        for name in _ALL[3:]:
+            (d / name).write_text("synthetic")
     res = db.bridge_deliverables(tmp_path, {}, {})
-    chk = ("result_tables.json",) if mode == "tampered" else _ALL[:3]
+    chk = ("result_tables.json",) if mode == "tampered" else _ALL
     assert all(not res[n] and not (d / n).exists() for n in chk)
     assert all(res["withheld"][n] == _WHY for n in chk)
     assert not _s24("collect").collect_run(tmp_path)["five_artifacts_valid"]
 
 
 @pytest.mark.parametrize("target", ["work", "deliverables"])
-def test_symlinked_ancestors_withhold_all(tmp_path: Path, target: str):
+def test_symlinked_ancestors_withhold_all(tmp_path: Path, target: str, monkeypatch):
     ext, run = tmp_path / "ext", tmp_path / "run"
     w = _seed(tmp_path / "s" if target == "work" else run)
     link = (run / "work") if target == "work" else (w / "deliverables")
@@ -59,6 +62,11 @@ def test_symlinked_ancestors_withhold_all(tmp_path: Path, target: str):
     (w if target == "work" else link).rename(ext)
     link.symlink_to(ext)
     snap = {p.name: p.read_bytes() for p in ext.rglob("*") if p.is_file()}
+
+    def unexpected_certification_read(_work):
+        pytest.fail("Unsafe ancestors must be refused before reading the receipt")
+
+    monkeypatch.setattr(db, "_certified_digests", unexpected_certification_read)
     res = db.bridge_deliverables(run, {}, {})
     assert res["next_action"] and all(res["withheld"][k] == _WHY for k in _ALL)
     assert {p.name: p.read_bytes() for p in ext.rglob("*") if p.is_file()} == snap
@@ -89,9 +97,8 @@ def test_tainted_receipts_fail_closed(tmp_path: Path):
         assert not any((d / n).exists() for n in _ALL[:3])
 
 
-def test_launch_pi_records_withheld_in_receipt(tmp_path: Path, monkeypatch):
-    run, m = tmp_path / "pi-DE1-wh", monkeypatch.setattr
-    m(launch_pi, "private_root", lambda _p: True)
+def test_launch_pi_records_withheld_in_receipt(private_pi_tmp_path: Path, monkeypatch):
+    run, m = private_pi_tmp_path / "pi-DE1-wh", monkeypatch.setattr
     m(_s24("launch"), "cpu_slot", lambda: [0])
     m(launch_pi.os, "sched_setaffinity", lambda *a: None)
     m(gateway_pi, "build_rounds", lambda _t: [("pe_data_describe", {})])

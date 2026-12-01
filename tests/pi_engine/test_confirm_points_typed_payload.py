@@ -11,6 +11,7 @@ import sys
 import pytest
 
 from tests.support.node import run_node
+from tests.support.pi_launch import private_pi_tmp_path as private_pi_tmp_path
 from tools.pi_engine.sandbox_pi import pi_node_modules
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -216,9 +217,9 @@ def test_finalizer_preserves_seeded_confirmations(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("source_mode", ["default", "disabled", "library", "unset"])
-def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_mode) -> None:
+def test_default_route_launched_catalog_and_e2e_headless_typed_receipt(private_pi_tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source_mode) -> None:
     disabled = source_mode == "disabled"
-    run_dir = tmp_path / "e2e_default_route"
+    run_dir = private_pi_tmp_path / "e2e_default_route"
     meter = launch_pi.import_s2432("meter")
     verify = meter.verify_stage
     def verify_stage(root, stage):
