@@ -1562,8 +1562,9 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
       if (!tool) continue;
       tool.definition.executionMode = "sequential";
       const execute = tool.definition.execute;
+      const deliverablesAuthority = Symbol.for("easyicu.pi.requestedDeliverables");
       tool.definition.execute = (...args) => {
-        const { runReceiptPath, boundDatabases, frozenPlans } = sessions.get(externalId) ?? {};
+        const { runReceiptPath, boundDatabases, frozenPlans, requestedDeliverables } = sessions.get(externalId) ?? {};
         if (args[1]?.confirm_point === "data_source" && !boundDatabases?.split(",").some(db => db.trim()))
           throw new Error("No database is authorized for this turn.");
         const bindings = {
@@ -1577,13 +1578,24 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
           else process.env[key] = value;
         };
         const previousPlan = globalThis[planAuthority];
+        const previousDeliverables = globalThis[deliverablesAuthority];
+        const keys = Array.isArray(requestedDeliverables?.include) && Array.isArray(requestedDeliverables.exclude)
+          ? [...requestedDeliverables.include, ...requestedDeliverables.exclude] : [];
+        const kinds = ["article_preview", "manuscript_pdf", "references"];
+        const valid = keys.length && Object.keys(requestedDeliverables).sort().join() === "exclude,include"
+          && new Set(keys).size === keys.length && keys.every(key => kinds.includes(key));
         try {
           globalThis[planAuthority] = [...(frozenPlans ?? [])].at(-1);
+          globalThis[deliverablesAuthority] = valid ? Object.freeze({
+            include: Object.freeze([...requestedDeliverables.include]),
+            exclude: Object.freeze([...requestedDeliverables.exclude]),
+          }) : undefined;
           for (const [key, value] of Object.entries(bindings)) setEnv(key, value);
           // The headless questionnaire accesses the environment synchronously.
           return execute(...args);
         } finally {
           globalThis[planAuthority] = previousPlan;
+          globalThis[deliverablesAuthority] = previousDeliverables;
           for (const [key, value] of previous) setEnv(key, value);
         }
       };
@@ -1699,7 +1711,7 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1741,6 +1753,7 @@ async function promptSession(requestId, params) {
       record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
       record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
       record.boundDatabases = boundedText(params.bound_db, 1024).trim();
+      record.requestedDeliverables = params.requested_deliverables;
       appendPromptOrigin(record, params.message_origin);
       await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnAttachments));
       if (!intent) await repairDraftOnce(record, message, cancellationRevision);
@@ -1784,6 +1797,7 @@ async function promptSession(requestId, params) {
     record.runPidsFile = "";
     record.runReceiptPath = "";
     record.boundDatabases = "";
+    delete record.requestedDeliverables;
     delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
@@ -1820,7 +1834,7 @@ function regenerateTarget(record, userEntryId) {
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
@@ -1877,6 +1891,7 @@ async function regenerateSession(requestId, params) {
     if (record.piEngine) record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
     if (record.piEngine) record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
     if (record.piEngine) record.boundDatabases = boundedText(params.bound_db, 1024).trim();
+    if (record.piEngine) record.requestedDeliverables = params.requested_deliverables;
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
     if (navigation.cancelled) {
       throw Object.assign(new Error("regenerate branch navigation was cancelled"), { code: "pi_regenerate_cancelled" });
@@ -1900,6 +1915,7 @@ async function regenerateSession(requestId, params) {
     record.runPidsFile = "";
     record.runReceiptPath = "";
     record.boundDatabases = "";
+    delete record.requestedDeliverables;
     delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
