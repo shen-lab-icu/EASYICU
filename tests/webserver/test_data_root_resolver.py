@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -226,6 +227,7 @@ def test_candidates_api_lists_os_locations_counts_only_without_selecting(tmp_pat
     assert resolve_data_root(env={}) is None
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses os.mkfifo to trap a hosted manifest probe")
 def test_hosted_candidates_and_validation_fail_closed(tmp_path, monkeypatch):
     home, allowed, outside = tmp_path / "home", tmp_path / "allowed", tmp_path / "outside"
     _make_synthetic_db(home / ".local/share/easyicu/mimic", "mimic")
@@ -284,6 +286,7 @@ def test_existing_admitted_registration_in_sources_json_works_without_migration(
     assert any(c["path"] == str(saved.resolve()) and c["admitted"] is True for c in body["candidates"])
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Uses POSIX filesystem FIFOs for candidate discovery")
 def test_candidates_skips_symlinks_and_fifos_without_hanging(tmp_path):
     root, outside = tmp_path / "root", tmp_path / "outside"
     root.mkdir()
@@ -387,7 +390,13 @@ def test_picker_reports_invalid_registry_shape(tmp_path, monkeypatch):
     assert response.json()["error"] == "data_root_registry_invalid"
 
 
-@pytest.mark.parametrize("unsafe", ["table_link", "layout_link", "fifo", "hardlink", "fence"])
+@pytest.mark.parametrize("unsafe", [
+    "table_link",
+    "layout_link",
+    pytest.param("fifo", marks=pytest.mark.skipif(sys.platform == "win32", reason="os.mkfifo requires POSIX")),
+    "hardlink",
+    "fence",
+])
 def test_resolver_refuses_unsafe_descendants_before_schema_read(tmp_path, monkeypatch, unsafe):
     selected = _make_synthetic_db(tmp_path / "allowed", "eicu")
     outside = _make_synthetic_db(tmp_path / "outside", "eicu")
