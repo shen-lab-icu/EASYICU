@@ -1188,12 +1188,23 @@ def _pdf_lines(doc: Any, clip: Any) -> list[str]:
         doc.xref_set_key(probe.xref, "Resources", resources)
         doc.xref_set_key(probe.xref, "Contents", f"{xref} 0 R")
         probe = doc.reload_page(probe)
-        drawn = "".join(chr(c[0]) for s in probe.get_texttrace() for c in s["chars"])
+        paints = []
+        previous = -2
+        for span in probe.get_texttrace():
+            sequence = span["seqno"]
+            if sequence > previous + 1:
+                paints.append("\n")
+            paints.extend(chr(char[0]) for char in span["chars"])
+            previous = sequence
+        drawn = "".join(paints)
         text = probe.get_text(clip=clip)
         matches = "".join(drawn.split()) == "".join(text.split())
-        if re.search(r"[\ufffd\0]", drawn) or not matches:
+        digits = re.findall(r"\d+", drawn) == re.findall(r"\d+", text)
+        if re.search(r"[\ufffd\0]", drawn) or not matches or not digits:
             raise ValueError
-        lines.append(text)
+        if any(_NUMERIC_FIELDS.fullmatch(view) for view in (text, drawn)):
+            raise ValueError  # unlabelled numeric stream
+        lines.extend((text, drawn))
     doc.delete_page(-1)
     return lines + (_svg_lines(x, svg=False) if (x := doc.get_xml_metadata()) else [])
 

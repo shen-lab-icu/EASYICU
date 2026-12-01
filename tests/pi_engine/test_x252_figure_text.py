@@ -10,9 +10,17 @@ from tests.pi_engine.test_x165_pubscan_fx import _imshow, _scan
 
 
 @pytest.mark.parametrize(
-    ("tail", "reason"), [("3", "small_cell"), ("0", None), ("\0", "unsafe_artifact")]
+    ("prefix", "tail", "spacing", "reason"),
+    [
+        ("n=", "3", 0, "small_cell"),
+        ("n=3", "0", 0, None),
+        ("n=", "\0", 0, "unsafe_artifact"),
+        ("cou", "nt=3", 3, "small_cell"),
+        ("n=", "30", 3, "unsafe_artifact"),
+        ("", "30", 0, "unsafe_artifact"),
+    ],
 )
-def test_pdf_appearance_spans(tmp_path, tail, reason):
+def test_pdf_appearance_spans(tmp_path, prefix, tail, spacing, reason):
     with pymupdf.open() as doc:
         page = doc.new_page()
         page.insert_text((40, 40), "Aggregate n=20")
@@ -23,8 +31,10 @@ def test_pdf_appearance_spans(tmp_path, tail, reason):
             appearance,
             f"<</Type/XObject/Subtype/Form/BBox[0 0 8 8]/Resources {resources}>>",
         )
-        prefix = "n=3" if tail == "0" else "n="
-        ops = f"BT /helv 9 Tf 1000 1000 Td <{prefix.encode().hex()}> Tj /cour 9 Tf <{tail.encode().hex()}> Tj ET"
+        ops = (
+            f"BT /helv 9 Tf 1000 1000 Td <{prefix.encode().hex()}> Tj "
+            f"/cour 9 Tf {spacing} Tc <{tail.encode().hex()}> Tj ET"
+        )
         doc.update_stream(appearance, ops.encode())
         annot = page.add_rect_annot(pymupdf.Rect(0, 0, 8, 8))
         doc.xref_set_key(annot.xref, "AP", f"<</N {appearance} 0 R>>")
