@@ -72,7 +72,7 @@ def test_only_assistant_turns_are_rewritten() -> None:
         {
             "role": "assistant",
             "content": [{"type": "text", "text": "运行 `run_271251946725` 已失败。"}],
-            "entry_id": "a1",
+            "entry_id": "1a2b3c4d",
         },
     ]
 
@@ -80,7 +80,7 @@ def test_only_assistant_turns_are_rewritten() -> None:
 
     assert projected[0]["content"][0]["text"] == "run_271251946725 怎么了？"
     assert projected[1]["content"][0]["text"] == "运行已失败。"
-    assert projected[1]["entry_id"] == "a1"
+    assert projected[1]["entry_id"] == "1a2b3c4d"
 
 
 def test_exact_legacy_formal_plan_action_is_projected_concisely() -> None:
