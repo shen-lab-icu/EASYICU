@@ -42,8 +42,22 @@ def _utc_now() -> str:
 
 
 def read_receipt(run: Path) -> dict[str, Any] | None:
+    from .replication_artifacts import read_replication_progress
+
     path = public_file(run, RECEIPT_FILE)
-    return json.loads(path.read_bytes()) if path else None
+    if path is None:
+        return None
+    receipt = json.loads(path.read_bytes())
+    if not isinstance(receipt, dict):
+        return receipt
+    receipt.pop("database_progress", None)
+    if states := read_replication_progress(run):
+        terminal = receipt.get("status") in ("done", "failed", "cancelled", "refused")
+        receipt["database_progress"] = {
+            db: "failed" if terminal and state in {"queued", "running"} else state
+            for db, state in states.items()
+        }
+    return receipt
 
 
 def _checkpoint_json(root, path):

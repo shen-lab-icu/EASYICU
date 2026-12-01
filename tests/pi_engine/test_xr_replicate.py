@@ -3,14 +3,24 @@ from dataclasses import replace
 from contextlib import nullcontext
 import json
 import math
+import os
 from pathlib import Path
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
-from easyicu.pi_engine import receipts, registry, tools_data, tools_methods
+from easyicu.pi_engine import receipts, registry, tools_data, tools_methods, tools_replication
+from easyicu.pi_engine.builder_definitions import definition_record
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from easyicu.pi_engine.run_trust import attach_run_trust
+from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.webserver import demo_source_storage as storage
+from easyicu.webserver.pi_copilot.service import PiCopilotService
+from easyicu.webserver.routes import pi_copilot
 
 RUN = "pe_replicate_across_dbs"
 CHECK = "pe_validators_replication"
@@ -147,9 +157,286 @@ def test_suppression_and_guarded_artifact(run):
     assert all(row["status"] != "blocked" for row in relevant)
 
 
-def test_guard_withholds_unsafe_artifact_before_writing(run, monkeypatch):
-    from easyicu.pi_engine import tools_replication
+def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch):
+    ctx, _ = run
+    service = PiCopilotService(store_path=ctx.workspace / "copilot.json")
+    service.workspace_root = ctx.workspace / "workspace"
+    service.project_store.bind("project", "study")
+    service.project_store.bind("other", "other-study")
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    workspace = EngineWorkspace(service.workspace_root, "project", "study")
+    ctx = workspace.create_run(ctx.session_id, ctx.run_id, ctx.source, ctx.config)
+    writer = receipts.RunReceipt(ctx, {"provider": "stub", "id": "stub-model"}, {RUN})
+    specs = tools_data.TOOLS
+    build = next(tool.run for tool in specs if tool.name == TABLE)
+    flows = {
+        db: {
+            "source_icu_stays": {"n": n},
+            "age": {"n": n - 4, "excluded": 4},
+            "eligible": {"n": n - 34, "excluded": 30},
+            "analysis": {"n": n - 44, "excluded": 10},
+        }
+        for db, n in (("source_a", 80), ("source_b", 90))
+    }
 
+    def build_flow(params, target):
+        result = build(params, target)
+        result.data.update(
+            definitions=[definition_record("population", {})],
+            cohort_flow=flows[target.source["database"]],
+        )
+        return result
+
+    monkeypatch.setattr(tools_data, "TOOLS", tuple(
+        replace(spec, run=build_flow) if spec.name == TABLE else spec for spec in specs
+    ))
+    seed(ctx)
+    flows["source_a"] = {"source_icu_stays": {"n": 120}}
+    table_args = receipts.read_analysis(ctx)["tables"]["tables/cohort.parquet"]
+    assert receipts.dispatch_recorded(TABLE, table_args, ctx)["status"] == "ok"
+    replay = tools_replication._replicate
+    seen = []
+
+    def observe(database, *args):
+        seen.append(receipts.read_receipt(ctx.workspace)["database_progress"])
+        return replay(database, *args)
+
+    monkeypatch.setattr(tools_replication, "_replicate", observe)
+    answer = replicate(ctx, databases=["source_b"])
+    writer.record_tool(RUN, answer)
+    receipt = receipts.read_receipt(ctx.workspace)
+    assert seen == [{"source_a": "done", "source_b": "running"}]
+    assert receipt["database_progress"] == {"source_a": "done", "source_b": "done"}
+    assert receipt["deliverables"][0]["path"] == answer["files"][0]
+    artifact = json.loads((ctx.workspace / answer["files"][0]).read_bytes())
+    assert answer["guard"] == "passed"
+    assert artifact == answer["data"]
+    left = artifact["primary_cohort_flow"]
+    right = artifact["databases"]["source_b"]["cohort_flow"]
+    assert [flow[0]["n"] for flow in (left, right)] == [80, 90]
+    for flow in (left, right):
+        assert flow[1]["step"] == "age"
+        assert flow[1]["excluded"] is None
+        assert flow[3]["excluded"] is None
+
+    seen.clear()
+    invalid = registry.dispatch(RUN, {"databases": ["unknown"]}, ctx)
+    assert invalid["error_code"] == "unknown_database"
+    assert receipts.read_receipt(ctx.workspace)["database_progress"] == receipt["database_progress"]
+    replicate(ctx, databases=["SOURCE_B ", "source_f", "source_b"])
+    assert seen == [
+        {"source_a": "done", "source_b": "running", "source_f": "queued"},
+        {"source_a": "done", "source_b": "done", "source_f": "running"},
+    ]
+    assert receipts.read_receipt(ctx.workspace)["database_progress"]["source_f"] == "failed"
+
+    def abort(*_):
+        raise OSError("Synthetic execution error.")
+
+    monkeypatch.setattr(tools_replication, "_replicate", abort)
+    failed = registry.dispatch(RUN, {"databases": ["source_b", "source_c"]}, ctx)
+    assert failed["error_code"] == "pe_tool_failed" and not failed["files"]
+    assert receipts.read_receipt(ctx.workspace)["database_progress"] == {
+        "source_a": "done", "source_b": "failed", "source_c": "failed",
+    }
+
+    writer.finish("done")
+    prefix = "/api/copilot/pi/engine-runs"
+    receipt_url = f"{prefix}/run/receipt"
+    scoped = f"{receipt_url}?project_id=project"
+    relative = answer["files"][0]
+    path = ctx.workspace / relative
+    with TestClient(FastAPI(routes=pi_copilot.router.routes), raise_server_exceptions=False) as client:
+        responses = {url: client.get(url).json() for url in (
+            "/api/copilot/pi/engine-config?project_id=project", f"{prefix}?project_id=project", scoped,
+        )}
+        projection = responses[scoped]["replication"]
+        assert projection == {"reports": [{
+            db: [{k: cell[k] for k in ("step", "n", "excluded")} for cell in flow]
+            for db, flow in (("source_a", left), ("source_b", right))
+        }], "incomplete": False}
+        assert client.get(f"{prefix}/run/files/{relative}").status_code == 404
+        assert client.get(f"{receipt_url}?project_id=other").status_code == 404
+        empty = {"reports": [], "incomplete": True}
+        if node := shutil.which("node"):
+            subprocess.run(
+                [node, "-e", r"""
+const assert = require('node:assert/strict');
+const responses = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+global.window = { fetch: async url => {
+  assert.ok(Object.hasOwn(responses, url), url);
+  return { ok: true, json: async () => responses[url] };
+} };
+for (const name of ['screens-guided-pi-modules', 'html-escape', 'screens-guided-pi-engine'])
+  require('./src/easyicu/webserver/static/js/' + name + '.js');
+const engine = window.EasyICU.guidedPi.require('piEngine');
+(async () => {
+  engine.render({ projectId: 'project' });
+  await engine.load('project');
+  engine.state.open.add('deliverables:run');
+  await engine.loadDeliverables('run');
+  const html = engine.render({ projectId: 'project' });
+  assert.match(html, /Research run · Complete/);
+  assert.match(html, /<td>source_b<\/td><td>Did not complete<\/td>/);
+  assert.match(html, /<caption>source_a<\/caption>.*<caption>source_b<\/caption>/s);
+  assert.doesNotMatch(html, /could not be read/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""],
+                cwd=Path(__file__).resolve().parents[2], input=json.dumps(responses), text=True, check=True,
+            )
+        receipt_path = ctx.workspace / receipts.RECEIPT_FILE
+        original = json.loads(receipt_path.read_bytes())
+        valid_items = original.pop("deliverables")
+        invalid = [None, 1, "", [], {}, {"sha256": "a" * 64}, {"path": relative}]
+        invalid += [valid_items[0] | {"path": value} for value in (7, " ")]
+        invalid += [valid_items[0] | {"sha256": value} for value in (None, "", "bad")]
+        cases = [({"deliverables": items}, []) for items in ([None], None, {}, [])]
+        cases.append(({}, []))
+        cases += [
+            ({"deliverables": [bad, *valid_items]}, projection["reports"]) for bad in invalid
+        ]
+        cases.append(({"deliverables": [*valid_items, None]}, projection["reports"]))
+        for metadata, reports in cases:
+            receipt_path.write_text(json.dumps(original | metadata))
+            response = client.get(scoped)
+            assert response.status_code == 200
+            public = response.json()
+            assert public["status"] == responses[scoped]["status"] == "done"
+            assert public["database_progress"] == responses[scoped]["database_progress"]
+            incomplete = metadata.get("deliverables") != []
+            assert public["replication"] == {"reports": reports, "incomplete": incomplete}
+        receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
+        before = {url: client.get(url) for url in (receipt_url, scoped)}
+        stored = receipts.read_receipt(ctx.workspace)
+        for url, response in before.items():
+            base_receipt = stored | ({"replication": projection} if url == scoped else {})
+            expected = attach_run_trust(ctx.workspace, base_receipt)
+            config = expected.pop("engine_config")
+            del expected["model"]
+            expected.update(engine=config["engine"], min_cell=config["min_cell"],
+                            unavailable_deliverables=0,
+                            replication=projection if url == scoped else empty,
+                            deliverables=[dict(path=item["path"], bytes=item["bytes"],
+                                               review_state="unreviewed", available=False) for item in valid_items])
+            assert response.json() == expected
+            changes = sorted(key for key in expected.keys() | base_receipt.keys()
+                             if key != "trust" and expected.get(key) != base_receipt.get(key))
+            print(f"Healthy {'scoped' if url == scoped else 'unscoped'} delta: {changes}")
+        config = original["engine_config"]
+        malformed = tuple({"engine_config": value} for value in (
+            config | {"min_cell": "invalid"},
+            {key: value for key, value in config.items() if key != "min_cell"},
+            {key: value for key, value in config.items() if key != "round_to"},
+            None,
+            {},
+        ))
+        invalid_digest = valid_items[0] | {"sha256": "\ud800"}
+        corrupt = (
+            {"deliverables": [invalid_digest, *valid_items]},
+            {"notes": {"": "验证", "\ud800": True, "nested": ["\udfff", r"\ud800"]}},
+            {"engine_config": config | {"\udfff": True}},
+            {"engine_config": config | {"min_cell": "\ud800"}},
+            *malformed,
+            {"replication": {"\ud800": None}},
+        )
+        for metadata in corrupt:
+            receipt_path.write_text(json.dumps(original | {"deliverables": valid_items} | metadata))
+            after = {url: client.get(url) for url in before}
+            assert [response.status_code for response in after.values()] == [200, 200]
+            for url, response in after.items():
+                expected = before[url].json()
+                if "engine_config" in metadata:
+                    del expected["engine"], expected["min_cell"]
+                    expected["replication"] = empty
+                if "deliverables" in metadata:
+                    if url == scoped:
+                        expected["replication"] = projection | {"incomplete": True}
+                assert response.json() == expected
+        receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
+        for url, response in before.items():
+            assert client.get(url).content == response.content
+        for index, excluded in ((1, 4), (2, 30), (3, 10)):
+            artifact["primary_cohort_flow"][index]["excluded"] = excluded
+        path.write_text(json.dumps(artifact))
+        assert client.get(scoped).json()["replication"] == {"reports": [], "incomplete": True}
+        writer.record_tool(RUN, answer)
+        flow = client.get(scoped).json()["replication"]["reports"][0]["source_a"]
+        assert [flow[i]["excluded"] for i in (1, 3)] == ["<10", "suppressed"]
+        bad_flows = ({"primary_cohort_flow": [{"step": "Eligible", "n": n}]} for n in (40.0, True, "2026-01-01"))
+        for change in ({"databases": "xy"}, {"databases": None}, *bad_flows):
+            path.write_text(json.dumps(artifact | change))
+            writer.record_tool(RUN, answer)
+            assert client.get(scoped).json()["replication"] == {"reports": [], "incomplete": True}
+
+        synthetic_flow = [{"step": "source_icu_stays", "n": 43}]
+        path.write_text(json.dumps(artifact | {"primary_cohort_flow": synthetic_flow}))
+        writer.record_tool(RUN, answer)
+        stored = json.loads(receipt_path.read_bytes())
+        healthy = client.get(scoped).json()["replication"]
+        assert healthy["reports"][0]["source_a"][0]["n"] == 40
+        tool = {"tool": TABLE, "guard_status": "passed"}
+        for settings in ({"round_to": 1}, {"min_cell": 9}, {"engine": "legacy", "round_to": 1}, {"allow_external_figure_upload": "yes"}):
+            corrupt = stored | {"engine_config": config | settings, "tools_called": [tool | {"n_rows": 43}]}
+            receipt_path.write_text(json.dumps(corrupt))
+            for url in (scoped, receipt_url):
+                response = client.get(url)
+                assert response.status_code == 200
+                assert response.json()["replication"] == empty
+                assert response.json()["tools_called"] == [tool]
+
+        forged = {"reports": [{"source_a": synthetic_flow}], "incomplete": False}
+        receipt_path.write_text(json.dumps(stored | {"replication": forged}))
+        assert client.get(receipt_url).json()["replication"] == empty
+        assert client.get(scoped).json()["replication"] == healthy
+        deep = '{"nested":[' * 300 + 'null' + ']}' * 300
+        receipt_path.write_text(json.dumps(stored)[:-1] + ',"replication":' + deep + '}')
+        for url in (scoped, receipt_url):
+            response = client.get(url)
+            assert response.status_code == 200
+            assert response.json()["replication"] == (healthy if url == scoped else empty)
+        for truncated in ('{"status":', 'null', '[]', ''):
+            receipt_path.write_text(truncated)
+            assert all(client.get(url).status_code == 404 for url in (scoped, receipt_url))
+
+
+def test_progress_ignores_invalid_or_untrusted_sidecar(run):
+    ctx, _ = run
+    receipts.RunReceipt(ctx, {}, {RUN})
+    path = ctx.workspace / "receipts/replication_progress.json"
+    full = '{"source_b":"done"}'.ljust(4096)
+    path.write_text(full)
+    assert receipts.read_receipt(ctx.workspace)["database_progress"] == {"source_b": "done"}
+    for body in (
+        "", "null", '{"source_b":', '{"source_b":"done","source_b":"failed"}',
+        '{"source_b":"unexpected"}', '{"unregistered":"done"}', full + "x",
+    ):
+        path.write_text(body)
+        assert "database_progress" not in receipts.read_receipt(ctx.workspace)
+    path.unlink()
+    other = ctx.workspace / "outside.json"
+    other.write_text('{"source_b":"done"}')
+    for link in (lambda: path.symlink_to(other), lambda: os.link(other, path), lambda: os.mkfifo(path)):
+        link()
+        assert "database_progress" not in receipts.read_receipt(ctx.workspace)
+        path.unlink()
+
+
+def test_headless_demo_binding_projects_versioned_source(monkeypatch, tmp_path):
+    spec = next(spec for spec in storage.SOURCES if spec.database == "miiv")
+    monkeypatch.setattr(storage, "source_paths", lambda _: SimpleNamespace(raw=tmp_path / "demo"))
+    monkeypatch.setattr(storage, "verified_public_demo_raw", lambda _: spec)
+    source = tools_replication.bind_demo_source("miiv")
+    assert source is not None and source["release"] == spec.version
+    ctx = ToolContext("session", "run", tmp_path, source, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
+    answer = receipts.dispatch_recorded("pe_data_sources", {}, ctx)
+    assert answer["status"] == "ok" and answer["guard"] == "passed"
+    bound = answer["data"]["bound_source"]
+    assert bound["database"] == "miiv_demo" and bound["binding"] == "public_demo"
+    assert spec.version in bound["label"] and bound["source_id"] == spec.id
+    assert {"release", "path"}.isdisjoint(bound)
+
+
+def test_guard_withholds_unsafe_artifact_before_writing(run, monkeypatch):
     ctx, _ = run
     seed(ctx)
     monkeypatch.setattr(tools_replication, "_coverage", lambda *_: {"patient_id": "absent"})

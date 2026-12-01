@@ -163,9 +163,11 @@ test('run rendering escapes artifact cells and preserves manuscript prose and mi
       'engine-config': { engine: 'pi', disabled_tool_groups: [], disabled_tools: [], disabled_skills: [] },
       'engine-runs': [{ run_id: 'r1', status: 'done' }],
       'engine-runs/r1/receipt': {
-        run_id: 'r1', status: 'done', tools_called: [], validator_findings: [{ code: 'number_unbound' }],
-        deliverables: files.map(path => ({ path, sha256: 'a', bytes: 100 })),
-        trust: { chips: { local_compute: true }, usage: { calls: 14, tokens: 162256, cost_usd: 2.31 }, held_back_count: 1 },
+        run_id: 'r1', job_id: 'r1', status: 'done', engine: 'pi', min_cell: 10, tools_called: [],
+        replication: { reports: [], incomplete: true },
+        validator_findings: [{ code: 'number_unbound', severity: 'error', fix_hint: 'Verify value, unit and precision.' }],
+        deliverables: files.map(path => ({ path, review_state: 'approved', available: true, bytes: 100 })),
+        trust: { chips: { local_compute: true, network_off_during_analysis: null, read_only_data: null, spec_sha256: null } },
       },
       ['engine-runs/r1/files/' + files[0]]: {
         estimates: [

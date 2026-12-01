@@ -593,6 +593,8 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
     if params.model_fields_set - {"strategy"}:
         return _error("These inputs require the availability strategy.")
     profile = _profile(ctx)
+    _, source_label = bound_source_info(ctx.source)
+    release = ctx.source.get("release")
     supplied_format = ctx.source.get("format")
     source_format = (
         supplied_format
@@ -608,14 +610,20 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
                 "format": source_format,
                 **(
                     {
-                        "label": bound_source_info(ctx.source)[1],
+                        "label": source_label,
                         **{
                             k: ctx.source[k]
-                            for k in ("binding", "release", "source_id")
+                            for k in ("binding", "source_id")
                             if ctx.source.get(k)
                         },
+                        # A bare numeric version is rejected as numeric text.
+                        **(
+                            {"release": release}
+                            if isinstance(release, str) and release and safe_text(release)
+                            else {}
+                        ),
                     }
-                    if bound_source_info(ctx.source)[1]
+                    if source_label
                     else {}
                 ),
             },

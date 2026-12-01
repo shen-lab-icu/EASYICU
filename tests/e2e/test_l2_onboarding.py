@@ -214,8 +214,7 @@ def answer_and_receipt(page, expect, shot, session, job, answer):
     page.locator(f'[data-gpi-engine-open="tools:{job}"] summary').click()
     receipt = get(page, f"{PI}/engine-runs/{job}/receipt")
     assert (receipt["job_id"], receipt["status"]) == (job, "done")
-    config = receipt["engine_config"]
-    assert (config["min_cell"], config["round_to"]) == (10, 10)
+    assert (receipt["engine"], receipt["min_cell"]) == ("pi", 10)
     opened = get(page, session)["session"]
     assert opened["last_message_job_id"] == job
     assert "MIMIC-IV" in opened["data_source_authorization"]["source"]["label"]
