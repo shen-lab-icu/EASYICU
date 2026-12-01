@@ -46,6 +46,20 @@ export async function createAgentSession({ model, sessionManager: manager, tools
     getActiveToolNames: () => tools, setActiveToolsByName() {},
     subscribe: callback => { emit = callback; return () => {}; }, dispose() {},
     async prompt(text) {
+      if (model.id.startsWith("opaque-")) {
+        const tool = customTools.find(tool => tool.name === "easyicu_inspect_context");
+        const calls = [...model.id.slice("opaque-".length)].map(suffix => ({
+          toolCallId: "x".repeat(160) + suffix, toolName: tool.name,
+        }));
+        for (const event of calls) emit({ type: "tool_execution_start", ...event });
+        for (const event of calls.reverse()) {
+          emit({ type: "tool_execution_update", ...event });
+          const result = await tool.execute(event.toolCallId, {});
+          if (result.isError) throw new Error(result.details.code);
+          emit({ type: "tool_execution_end", ...event, result });
+          this.messages.push({ role: "toolResult", ...event, ...result });
+        }
+      }
       if (model.id === "delayed") {
         const tool = customTools.find(tool => tool.name === "easyicu_inspect_context");
         emit({ type: "tool_execution_start", toolCallId: "sdk-call", toolName: tool.name });

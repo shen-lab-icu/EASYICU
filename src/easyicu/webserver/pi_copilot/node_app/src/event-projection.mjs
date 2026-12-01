@@ -392,6 +392,11 @@ function toolReceipt(result) {
   };
 }
 
+function opaqueToolCallId(value) {
+  // Keep the same key as the host request and the replay transcript.
+  return typeof value === "string" ? value : "";
+}
+
 export function normalizePiEvent(event) {
   if (!event || typeof event !== "object") return undefined;
   const at = eventTimestamp(["message_end", "turn_end"].includes(event.type) ? {} : event, {
@@ -419,7 +424,7 @@ export function normalizePiEvent(event) {
     return {
       type: "tool_start",
       at,
-      tool_call_id: boundedText(event.toolCallId, 160),
+      tool_call_id: opaqueToolCallId(event.toolCallId),
       tool_name: boundedText(event.toolName, 160),
     };
   }
@@ -427,7 +432,7 @@ export function normalizePiEvent(event) {
     return {
       type: "tool_progress",
       at,
-      tool_call_id: boundedText(event.toolCallId, 160),
+      tool_call_id: opaqueToolCallId(event.toolCallId),
       tool_name: boundedText(event.toolName, 160),
     };
   }
@@ -436,7 +441,7 @@ export function normalizePiEvent(event) {
     return {
       type: "tool_end",
       at,
-      tool_call_id: boundedText(event.toolCallId, 160),
+      tool_call_id: opaqueToolCallId(event.toolCallId),
       tool_name: boundedText(event.toolName, 160),
       is_error: Boolean(
         event.isError === true || receipt.status === "blocked" || receipt.status === "failed",
@@ -500,7 +505,7 @@ export function projectTranscriptMessage(message) {
       timestamp,
       content: [{
         type: "tool_result",
-        tool_call_id: boundedText(message.toolCallId, 160),
+        tool_call_id: opaqueToolCallId(message.toolCallId),
         tool_name: boundedText(message.toolName, 160),
         is_error: Boolean(
           message.isError || receipt.status === "blocked" || receipt.status === "failed",
@@ -520,7 +525,7 @@ export function projectTranscriptMessage(message) {
     } else if (item.type === "toolCall") {
       parts.push({
         type: "tool_call",
-        tool_call_id: boundedText(item.id, 160),
+        tool_call_id: opaqueToolCallId(item.id),
         tool_name: boundedText(item.name, 160),
       });
     }
