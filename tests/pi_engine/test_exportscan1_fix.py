@@ -4,9 +4,12 @@ import os
 from pathlib import Path
 import signal
 import sys
+from importlib import import_module
 
 import fitz
 import pytest
+from tests.support import pi_launch
+from tests.support.pi_launch import private_pi_tmp_path as private_pi_tmp_path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
 import deliverables_bridge as db  # noqa: E402
@@ -35,33 +38,126 @@ def _seed(run: Path, cert: bool = True, raw=None) -> Path:
     return w
 
 
-@pytest.mark.parametrize("mode", ["tampered", "preplaced"])
-def test_withheld_removed_and_not_collected(tmp_path: Path, mode: str):
-    w, d = _seed(tmp_path, mode == "tampered"), tmp_path / "work/deliverables"
-    (tmp_path / "stage.json").write_text('{"qid":"DE1","arm":"pi","db":"miiv"}')
-    if mode == "tampered":
-        (d / "result_tables.json").write_text(json.dumps({**_S, "outcomes": {"a": 1}}))
+def _invalidate_receipt(work: Path, mode: str) -> None:
+    receipt = work / "receipts/deliverables.json"
+    if mode == "missing":
+        receipt.unlink(missing_ok=True)
     else:
-        [(d / Path(r).name).write_bytes((w / r).read_bytes()) for r in _CERT[:2]]
+        receipt.write_text('{"files":[{"path":"../escape","sha256":"invalid"}]}')
+
+
+@pytest.mark.parametrize("mode", ["missing", "tainted"])
+def test_withholds_foreign_artifacts_and_only_removes_owned(tmp_path: Path, mode: str):
+    foreign_run, owned_run = tmp_path / "foreign", tmp_path / "owned"
+    foreign, owned = _seed(foreign_run), _seed(owned_run)
+    for relative in _CERT[:2]:
+        (foreign / "deliverables" / Path(relative).name).write_bytes((foreign / relative).read_bytes())
+    (foreign / "deliverables/analysis.py").write_text("pass\n")
+    (foreign / "deliverables/run.log").write_text("synthetic\n")
+    before = {file.name: (file.stat().st_ino, file.read_bytes())
+              for file in (foreign / "deliverables").iterdir()}
+    assert set(before) == set(_ALL)
+    assert all(db.bridge_deliverables(owned_run, {}, {}).get(n) for n in _ALL)
+
+    for run, work in ((foreign_run, foreign), (owned_run, owned)):
+        _invalidate_receipt(work, mode)
+        res = db.bridge_deliverables(run, {}, {})
+        assert all(not res[n] and res["withheld"][n] == _WHY for n in _ALL)
+
+    assert {file.name: (file.stat().st_ino, file.read_bytes())
+            for file in (foreign / "deliverables").iterdir()} == before
+    assert (owned / _CERT[2]).is_file()
+    assert all(not (owned / "deliverables" / n).exists() for n in set(_ALL) - {"result_tables.json"})
+
+
+@pytest.mark.parametrize("change", ["replaced", "edited", "hardlinked", "changed_digest", "corrupt_provenance"])
+def test_owned_artifact_is_preserved_without_matching_proof(tmp_path: Path, change: str):
+    work = _seed(tmp_path)
+    assert db.bridge_deliverables(tmp_path, {}, {})["analysis.py"]
+    target = work / "deliverables/analysis.py"
+    if change == "replaced":
+        replacement = work / "replacement.py"
+        replacement.write_bytes(target.read_bytes())
+        replacement.replace(target)
+    elif change == "edited":
+        target.write_bytes(b"#" + target.read_bytes()[1:-1] + b" ")
+    elif change == "hardlinked":
+        os.link(target, work / "other.py")
+    elif change == "changed_digest":
+        provenance = tmp_path / db._PROVENANCE
+        record = json.loads(provenance.read_text())
+        record[target.name][-1] = "0" * 64
+        provenance.write_text(json.dumps(record))
+    else:
+        (tmp_path / db._PROVENANCE).write_text("{")
+    snapshot = target.stat().st_ino, target.read_bytes()
+    _invalidate_receipt(work, "missing")
+    assert not db.bridge_deliverables(tmp_path, {}, {})["analysis.py"]
+    assert (target.stat().st_ino, target.read_bytes()) == snapshot
+
+
+def test_digest_mismatch_preserves_foreign_results(tmp_path: Path):
+    work = _seed(tmp_path)
+    target = work / _CERT[2]
+    data = json.dumps({**_S, "outcomes": {"synthetic": 20}})
+    target.write_text(data)
     res = db.bridge_deliverables(tmp_path, {}, {})
-    chk = ("result_tables.json",) if mode == "tampered" else _ALL[:3]
-    assert all(not res[n] and not (d / n).exists() for n in chk)
-    assert all(res["withheld"][n] == _WHY for n in chk)
-    assert not _s24("collect").collect_run(tmp_path)["five_artifacts_valid"]
+    assert not res[target.name] and res["withheld"][target.name] == _WHY
+    assert target.read_text() == data
+
+
+def test_certification_does_not_replace_foreign_analysis(tmp_path: Path):
+    work = _seed(tmp_path)
+    target = work / "deliverables/analysis.py"
+    target.write_text("# independently produced script\n")
+    res = db.bridge_deliverables(tmp_path, {}, {})
+    assert not res[target.name] and res["withheld"][target.name] == _WHY
+    assert target.read_text() == "# independently produced script\n"
+
+
+@pytest.mark.parametrize("target", ["run", "work", "deliverables"])
+def test_symlinked_ancestors_withhold_all(tmp_path: Path, target: str, monkeypatch):
+    ext, run = tmp_path / "ext", tmp_path / "run"
+    w = _seed(run)
+    link = {"run": run, "work": run / "work", "deliverables": w / "deliverables"}[target]
+    link.rename(ext)
+    link.symlink_to(ext)
+    snap = {p.name: p.read_bytes() for p in ext.rglob("*") if p.is_file()}
+
+    def unexpected_certification_read(_work):
+        pytest.fail("Unsafe ancestors must be refused before reading the receipt")
+
+    monkeypatch.setattr(db, "_certified_digests", unexpected_certification_read)
+    res = db.bridge_deliverables(run, {}, {})
+    assert res["next_action"] and set(res["withheld"].values()) == {"deliverable_path_unsafe"}
+    assert set(res["withheld"]) == set(_ALL)
+    assert {p.name: p.read_bytes() for p in ext.rglob("*") if p.is_file()} == snap
 
 
 @pytest.mark.parametrize("target", ["work", "deliverables"])
-def test_symlinked_ancestors_withhold_all(tmp_path: Path, target: str):
-    ext, run = tmp_path / "ext", tmp_path / "run"
-    w = _seed(tmp_path / "s" if target == "work" else run)
-    link = (run / "work") if target == "work" else (w / "deliverables")
-    link.parent.mkdir(exist_ok=True)
-    (w if target == "work" else link).rename(ext)
-    link.symlink_to(ext)
-    snap = {p.name: p.read_bytes() for p in ext.rglob("*") if p.is_file()}
+def test_swapped_directories_refused_after_pinned_receipt_open(tmp_path: Path, monkeypatch, target: str):
+    run, other = tmp_path / "run", tmp_path / "other"
+    work, replacement_work = _seed(run), _seed(other)
+    original = work if target == "work" else work / target
+    replacement = replacement_work if target == "work" else replacement_work / target
+    parked = tmp_path / "parked"
+    original_receipts = (work / "receipts").stat()
+    real_open = os.open
+    reads = []
+
+    def swap_on_receipt(name, *args, **kwargs):
+        if Path(name).name == "deliverables.json":
+            original.rename(parked)
+            replacement.rename(original)
+            reads.append(os.path.samestat(os.fstat(kwargs["dir_fd"]), original_receipts))
+        return real_open(name, *args, **kwargs)
+
+    monkeypatch.setattr(db.os, "open", swap_on_receipt)
     res = db.bridge_deliverables(run, {}, {})
-    assert res["next_action"] and all(res["withheld"][k] == _WHY for k in _ALL)
-    assert {p.name: p.read_bytes() for p in ext.rglob("*") if p.is_file()} == snap
+    assert reads == [True]
+    assert set(res["withheld"].values()) == {"deliverable_path_unsafe"}
+    assert not any(res[n] for n in _ALL)
+    assert not list(run.rglob("analysis.py")) and not list(parked.rglob("analysis.py"))
 
 
 def test_destination_swapped_to_symlink_no_redirect(tmp_path: Path, monkeypatch):
@@ -75,8 +171,9 @@ def test_destination_swapped_to_symlink_no_redirect(tmp_path: Path, monkeypatch)
         return real(data)
 
     monkeypatch.setattr(db.hashlib, "sha256", _swap)
-    db.bridge_deliverables(tmp_path, {}, {})
-    assert out.read_bytes() == b"SECRET" and not dst.is_symlink()
+    res = db.bridge_deliverables(tmp_path, {}, {})
+    assert out.read_bytes() == b"SECRET" and dst.is_symlink()
+    assert not res[dst.name] and res["withheld"][dst.name] == _WHY
 
 
 def test_tainted_receipts_fail_closed(tmp_path: Path):
@@ -84,20 +181,80 @@ def test_tainted_receipts_fail_closed(tmp_path: Path):
     bad += [[{"path": "manuscript/x", "sha256": "x"}], ["x"], "x"]
     for i, raw in enumerate(bad):
         d = _seed(tmp_path / f"c{i}", raw=raw) / "deliverables"
+        original = (d / "result_tables.json").read_bytes()
         res = db.bridge_deliverables(tmp_path / f"c{i}", {}, {})
         assert all(res["withheld"][n] == _WHY for n in _ALL[:3])
-        assert not any((d / n).exists() for n in _ALL[:3])
+        assert not any((d / n).exists() for n in _ALL[:2])
+        assert (d / "result_tables.json").read_bytes() == original
 
 
-def test_launch_pi_records_withheld_in_receipt(tmp_path: Path, monkeypatch):
-    run, m = tmp_path / "pi-DE1-wh", monkeypatch.setattr
-    m(launch_pi, "private_root", lambda _p: True)
+@pytest.mark.parametrize("raw", ["", "{", "null", '{"files":[]}', '{"files":[],"files":[]}'])
+def test_incomplete_receipts_withhold_before_writing(tmp_path: Path, raw: str):
+    work = _seed(tmp_path)
+    (work / "receipts/deliverables.json").write_text(raw)
+    res = db.bridge_deliverables(tmp_path, {}, {})
+    assert res["withheld"] == dict.fromkeys(_ALL, _WHY)
+    assert set(p.name for p in (work / "deliverables").iterdir()) == {"result_tables.json"}
+
+
+@pytest.mark.parametrize("configured", [False, True])
+def test_launcher_rejected_root_requires_private_fallback(tmp_path, monkeypatch, request, configured):
+    fallback = tmp_path / "configured"
+    fallback.mkdir(mode=0o700)
+    monkeypatch.setattr(pi_launch, "private_root", lambda path: path != tmp_path)
+    monkeypatch.setattr(Path, "home", lambda: fallback)
+    if configured:
+        monkeypatch.setenv("EASYICU_PI_TEST_PRIVATE_ROOT", str(fallback))
+        scratch = request.getfixturevalue("private_pi_tmp_path")
+        assert scratch.parent == fallback and scratch.is_dir()
+    else:
+        monkeypatch.delenv("EASYICU_PI_TEST_PRIVATE_ROOT", raising=False)
+        with pytest.raises(pytest.fail.Exception, match="unit-owned scratch"):
+            request.getfixturevalue("private_pi_tmp_path")
+        assert not list(fallback.iterdir())
+
+
+@pytest.mark.parametrize("mode", ["certified", "missing", "tainted", "withheld", "changed_artifact", "changed_analysis"])
+def test_collection_requires_certification_and_bridge_receipt(tmp_path: Path, monkeypatch, mode: str):
+    work = _seed(tmp_path)
+    bridged = db.bridge_deliverables(tmp_path, {}, {})
+    assert all(bridged[n] for n in _ALL)
+    if mode in {"missing", "tainted"}:
+        _invalidate_receipt(work, mode)
+    elif mode == "changed_artifact":
+        (work / _CERT[2]).write_text("{}")
+    elif mode == "changed_analysis":
+        (work / "deliverables/analysis.py").write_text("pass\n")
+    receipt = {"engine": "pi"}
+    if mode == "withheld":
+        receipt["withheld"] = {"result_tables.json": _WHY}
+    db.write_run_receipt(tmp_path, receipt)
+    calls = []
+
+    def collect(run):
+        calls.append(run)
+        return {"five_artifacts_valid": True}
+
+    _s24("collect")
+    monkeypatch.setattr(import_module("collect"), "collect_run", collect)
+    result = _s24("collect").collect_run(tmp_path)
+    if mode == "certified":
+        assert result == {"five_artifacts_valid": True} and calls == [tmp_path]
+    else:
+        assert result is None and not calls
+        assert db.scan_deliverables_smalln(tmp_path) == "unavailable"
+
+
+def test_launch_pi_records_withheld_in_receipt(private_pi_tmp_path: Path, monkeypatch):
+    run, m = private_pi_tmp_path / "pi-DE1-wh", monkeypatch.setattr
     m(_s24("launch"), "cpu_slot", lambda: [0])
     m(launch_pi.os, "sched_setaffinity", lambda *a: None)
     m(gateway_pi, "build_rounds", lambda _t: [("pe_data_describe", {})])
-    launch_pi.run_engine_pi("DE1", run, stub=True, synthetic=True, skip_collect=True)
+    launch_pi.run_engine_pi("DE1", run, stub=True, synthetic=True)
     rec = json.loads((run / "work/receipts/run_receipt.json").read_text())
     assert rec["withheld"]["result_tables.json"] == _WHY and rec["next_action"]
+    assert not (run / "collect.json").exists()
+    assert json.loads((run / "meter.json").read_text())["small_cells"] == "unavailable"
 
 
 @pytest.mark.parametrize("kind", ["src", "dst", "read"])
@@ -126,6 +283,9 @@ def test_hardlinked_destination_relinked_safely(tmp_path: Path):
     assert db.bridge_deliverables(tmp_path, {}, {})["result_tables.json"]
     assert dst.stat().st_nlink == 1 and not os.path.samefile(dst, out)
     assert out.read_bytes() == orig
+    _invalidate_receipt(dst.parent.parent, "missing")
+    assert not db.bridge_deliverables(tmp_path, {}, {})["result_tables.json"]
+    assert not dst.exists() and out.read_bytes() == orig
 
 
 @pytest.mark.parametrize("name", ["manuscript.pdf", "run.log", "analysis.py"])

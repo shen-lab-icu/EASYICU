@@ -112,7 +112,7 @@ def _run(args: _Params, ctx: ToolContext) -> ToolResult:
 _TOOL = ToolSpec(
     "pe_methods_ext",
     "methods",
-    "Use list, describe:<key>, or key.",
+    "list, describe:<key>, or key.",
     _Params,
     _run,
     True,

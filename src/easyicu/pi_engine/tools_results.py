@@ -1744,19 +1744,19 @@ TOOLS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "pe_results_write_manuscript", "results",
-        "Saved aggregates to section prose (Markdown/PDF/BibTeX).",
+        "Saved aggregates into prose (Markdown/PDF/BibTeX).",
         WriteManuscriptParams, _write_manuscript, mutating=True,
     ),
     ToolSpec(
         "pe_literature_search",
         "literature",
-        "Find BibTeX keys/abstract snippets in staged offline packet and built-in catalog.",
+        "BibTeX keys/abstract snippets in staged offline packet and built-in catalog.",
         LiteratureSearchParams,
         _search_literature,
     ),
     ToolSpec(
         "pe_export_package", "export",
-        "Final deliverables + SHA-256/sizes. Fill missing aggregate exposure/outcome summaries and interval metadata.",
+        "Final deliverables, SHA-256/sizes. Fill missing aggregate exposure/outcome summaries and interval metadata.",
         ExportPackageParams, _export, mutating=True,
     ),
 )

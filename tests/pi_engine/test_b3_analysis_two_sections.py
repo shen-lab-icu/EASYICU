@@ -95,6 +95,8 @@ def test_tool_only_export_has_two_sections(export):
 
 
 def test_mixed_export_uses_ordered_successful_sandbox_records(export):
+    existing = export.write()
+    stale = existing.read_bytes()
     last = export.sandbox("last", "print('last-success')\n", 5)
     invalid = export.sandbox("invalid", "def malformed(\n", 3, error="sandbox_failed")
     failed = export.sandbox(
@@ -105,11 +107,8 @@ def test_mixed_export_uses_ordered_successful_sandbox_records(export):
         "print('unrecorded-body')\n", encoding="utf-8"
     )
 
-    existing = export.work / "deliverables/analysis.py"
-    existing.parent.mkdir(exist_ok=True)
-    existing.write_text("# stale export\n", encoding="utf-8")
-
     source = export.write().read_text(encoding="utf-8")
+    assert existing.read_bytes() != stale
     agent = source.partition(AGENT + "\n")[2]
     assert agent, "the recorded scripts were not exported"
     assert agent.index(f"# --- {first} ---") < agent.index(f"# --- {last} ---")
