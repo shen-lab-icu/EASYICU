@@ -1677,10 +1677,9 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
           return await record.usageLedger.track(
             () => originalStreamFunction(model, context, guardedProviderOptions(model.api, options)),
             reservation, pricing, () => {
-              if (record.runReceiptPath && requestId && activeRequestBySession.get(externalId) === requestId) {
-                emit({ kind: "event", request_id: requestId, session_id: externalId,
-                  event: { type: "model_usage", model_usage: record.usageLedger.runUsage(model.id, record.budgetGuard) } });
-              }
+              if (!record.runReceiptPath || !requestId || activeRequestBySession.get(externalId) !== requestId) return;
+              emit({ kind: "event", request_id: requestId, session_id: externalId,
+                event: { type: "model_usage", model_usage: record.usageLedger.runUsage(model.id, record.budgetGuard) } });
             },
           );
         }, {
