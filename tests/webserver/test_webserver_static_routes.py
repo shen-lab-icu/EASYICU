@@ -136,7 +136,7 @@ def test_native_shell_language_icon_is_stateful() -> None:
     assert "window.setLang(val);" in settings_js
     assert "window.EU_LANG = val;" not in settings_js
     assert "saveSetting('data_mode'" not in i18n_js
-    assert "js/i18n.js?v=20261130-firstrun3c" in index_html
+    assert "js/i18n.js?v=20261201-s3161" in index_html
     assert "js/api.js?v=20261201-59c0191e3ce6" in index_html
 
 
