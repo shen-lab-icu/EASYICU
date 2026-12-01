@@ -121,10 +121,14 @@ def test_owner_context_marker_is_shared_with_the_prompt_builder() -> None:
     assert f"const OWNER_CONTEXT_MARKER = {marker};" in entrypoint
     assert "`\\n\\n[EASYICU_CURRENT_TURN_OWNER_CONTEXT_V1]\\n${boundedText(JSON.stringify(receipts), 24000)}`" in entrypoint
     # The researcher's text precedes every host section; attached Skills, then mentioned objects, come last.
-    # e77c36678 composes both once per turn (turnAttachments) so the Pi engine path delivers them too.
     assert "return `${message}${HOST_LANGUAGE_MARKER}${requirement}${currentContext}${sourceContext}${transition}${turnAttachments}`;" in entrypoint
-    composed = "const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);"
-    assert entrypoint.count(composed) == 2  # promptSession and regenerateSession
+    legacy_attachments = "attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects)"
+    prompt, regenerate = entrypoint.split("async function regenerateSession(", 1)
+    assert f"const turnAttachments = {legacy_attachments};" in prompt
+    assert "methodPinPrompt(params.method_pin) + piTurnContext(params.turn_context)" in prompt
+    assert "modelPrompt(message, record.language, [], \"\", undefined, turnContext)" in prompt
+    assert f": {legacy_attachments};" in regenerate
+    assert "record.piEngine ? methodPinPrompt(pin) + piTurnContext(params.turn_context)" in regenerate
 
 
 MIMIC_IV = {"database": "miiv", "label": "MIMIC-IV", "reference_release": "3.1"}

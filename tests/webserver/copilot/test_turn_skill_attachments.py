@@ -264,7 +264,7 @@ def test_project_defaults_are_frozen_at_creation_and_drafts_can_detach(service):
     assert not legacy.default_attached_skills and not legacy.draft_attached_skills
 
 
-def test_attached_user_skill_reaches_one_turn_and_its_receipts(service, registry):
+def test_attached_user_skill_reaches_one_turn_and_its_receipts(service, registry, research_engine):
     installed = _install(registry)
     ref = {"source": "user", "id": installed["name"], "digest": installed["digest"]}
     _session(service)  # Initialize the project before its defaults are edited.

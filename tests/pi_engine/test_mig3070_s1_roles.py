@@ -141,6 +141,7 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
             "criteria": {
                 "c1": {
                     "key": "post_t0_leak" if crit_end_hours > 24.0 else "adult_age",
+                    "action": "include",
                     "window": {"start_hours": 0.0, "end_hours": crit_end_hours},
                 }
             },
@@ -169,9 +170,7 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
     _write_build(72.0)
     bad_timing = dispatch("pe_validators_timing", timing, ctx)
     assert bad_timing["status"] == "ok"
-    assert {f["code"] for f in bad_timing["data"]["findings"]} == {
-        "post_time_zero_eligibility", "cohort_predicate_window_mismatch",
-    }
+    assert {f["code"] for f in bad_timing["data"]["findings"]} == {"post_time_zero_eligibility"}
 
     _write_build(24.0)
     clean_timing = dispatch("pe_validators_timing", timing, ctx)

@@ -413,7 +413,8 @@ def test_copilot_message_owner_wires_only_latest_next_step_to_send_or_focus() ->
     log = owner.split("data-gpi-log>", 1)[1].split("data-gpi-dismiss-error", 1)[0]
     assert "${dataConsentHtml}" in log and "${continuation}" in log
     assert "const dataConsentRequired = showHostDecision && requiresConsent" in owner
-    assert "if (await continueAfterDataSourceConfirmation()) return true;" in data_binding_owner
+    assert "if (await continueConfirmedSource(options)) return true;" in data_binding_owner
+    assert "return continueAfterDataSourceConfirmation();" in data_binding_owner
     next_actions = _read("js/screens-guided-pi-next-actions.js")
     assert "查看数据准备确认" in next_actions
     assert "只会先汇总数据准备所需的最少信息" in next_actions
