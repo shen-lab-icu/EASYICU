@@ -8,7 +8,7 @@
   padding:16px;
   background:var(--bg,#fafaf7);
 }
-.gd-main.gd-startup-active{
+.gd-main:has(> .gd-startup-shield){
   position:relative;
   overflow:hidden;
 }

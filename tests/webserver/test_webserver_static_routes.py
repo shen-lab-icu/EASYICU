@@ -37,7 +37,7 @@ def test_boot_and_slash_composer_assets_resolve_through_the_static_route() -> No
         ("js/app-boot-watchdog.js", "20261117-boot1"),
         ("js/app.js", "20261117-boot1"),
         ("js/api.js", "20261201-d54bf2d3ebaf"),
-        ("css/guided-startup.css", "20261117-boot1"),
+        ("css/guided-startup.css", "20261201-e786232743f5"),
         ("js/screens-guided-pi-slash-menu.js", "20261028-slash1"),
         ("css/guided-pi-composer-menus.css", "20261102-ui1"),
     ):

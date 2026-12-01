@@ -141,6 +141,8 @@ def test_workflow_demo_loads_without_forbidden_resources(restore_server):
     ("hosted", "en"), ("retry-budget", "en"),
     ("hosted-refusal-shows-picker", "en"), ("hosted-failure-shows-retry", "en"),
     ("hosted-rerender-waits-for-remembered-open", "en"),
+    ("late-settings-translate-retry", "en"), ("late-settings-translate-retry", "zh"),
+    ("locale-switch-translates-retry", "en"), ("locale-switch-translates-retry", "zh"),
 ])
 def test_guided_restore_browser(restore_server, scenario, lang, tmp_path, monkeypatch):
     playwright = pytest.importorskip("playwright.async_api")
@@ -159,9 +161,12 @@ async def _browser(playwright, url, scenario, lang):
         first_open_status = HOSTED_FIRST_OPEN_FAILURES.get(scenario)
         first_hosted_project = scenario == "hosted" or first_open_status is not None
         hosted_rerender = scenario == "hosted-rerender-waits-for-remembered-open"
+        translates_retry = scenario in {"late-settings-translate-retry", "locale-switch-translates-retry"}
+        late_settings = scenario == "late-settings-translate-retry"
+        next_language = "zh" if lang == "en" else "en"
         remembered = "" if first_hosted_project else "ghost" if missing else "saved"
         await page.add_init_script(f"""
-            localStorage.setItem('easyicu_lang', {lang!r});
+            if ({json.dumps(not late_settings)}) localStorage.setItem('easyicu_lang', {lang!r});
             if (!sessionStorage.seeded && {remembered!r}) localStorage.setItem({KEY!r}, {remembered!r});
             sessionStorage.seeded = '1';
         """)
@@ -169,6 +174,7 @@ async def _browser(playwright, url, scenario, lang):
         retry = False
         hang = asyncio.Event()
         remembered_open, finish_remembered_open = asyncio.Event(), asyncio.Event()
+        release_settings = asyncio.Event()
         console = []
         page.on("console", lambda msg: console.append(msg.text) if msg.text.startswith("[guided-startup]") else None)
         session = {"session_id": "conversation", "agent_mode": "research", "language": lang, "transcript": []}
@@ -180,6 +186,9 @@ async def _browser(playwright, url, scenario, lang):
             nonlocal project_lists, session_lists
             path = route.request.url.split("?", 1)[0].removeprefix(url)
             method = route.request.method
+            if late_settings and path == "/api/settings":
+                await release_settings.wait()
+                return await route.fulfill(json={"first_run_completed": True, "language": next_language})
             if path == "/api/guided/drafts/list":
                 project_lists += 1
                 if scenario in {"slow", "capped"}:
@@ -196,6 +205,8 @@ async def _browser(playwright, url, scenario, lang):
                     return await route.fulfill(status=503, json={"detail": "transient"})
                 if first_open_status:
                     return await route.fulfill(status=first_open_status, json={"detail": {"error": "guided_project_restore_unavailable"} if first_open_status == 403 else "transient"})
+                if translates_retry and project == remembered:
+                    return await route.fulfill(status=503, json={"detail": "transient"})
                 if missing and project == "ghost":
                     return await route.continue_()
                 if project == "saved" and scenario in OPEN_FAILURES:
@@ -237,7 +248,7 @@ async def _browser(playwright, url, scenario, lang):
                     return await route.fulfill(json={"sources": []} if scenario == "registry" else {"ok": True, "draft": ROWS[0]})
             elif not (scenario in {"artifact", "evidence"} and ("/artifacts/" if scenario == "artifact" else "/evidence/") in path):
                 body = {
-                    "/api/capabilities": {"deployment": {"hosted": first_hosted_project or hosted_rerender}},
+                    "/api/capabilities": {"deployment": {"hosted": first_hosted_project or hosted_rerender or translates_retry}},
                     "/api/settings": {"first_run_completed": True, "language": lang},
                     "/api/workspaces/registry": {"sources": []},
                     "/api/copilot/pi/status": {"runtime": runtime},
@@ -246,12 +257,17 @@ async def _browser(playwright, url, scenario, lang):
             hang.set()
 
         await page.route("**/api/**", respond)
+        if late_settings and lang == "zh":
+            async def serve_chinese_startup(route):
+                response = await route.fetch()
+                await route.fulfill(response=response, body=(await response.text()).replace('<html lang="en">', '<html lang="zh-CN">', 1))
+            await page.route(url + "/", serve_chinese_startup)
         query = "?pi_project=invalid%20project" if scenario == "invalid-url" else ""
         if scenario in {"artifact", "evidence"}:
             digest = "a" * 64
             query = f"?pi_project=saved&pi_session=conversation&pi_view={scenario}&pi_view_run=run&pi_view_artifact=article_report.json&pi_view_sha={digest}&pi_view_evidence=item&pi_view_evidence_sha={digest}"
         await page.goto(url + "/" + query + "#guided")
-        if first_open_status or hosted_rerender:
+        if first_open_status or hosted_rerender or translates_retry:
             if hosted_rerender:
                 await asyncio.wait_for(remembered_open.wait(), timeout=7)
                 await page.evaluate("window.__euRender()")
@@ -261,7 +277,13 @@ async def _browser(playwright, url, scenario, lang):
                 await page.locator(NOTICE).wait_for()
                 assert await page.locator(PICKER).evaluate("picker => picker.open")
             else:
-                await page.locator(FAILED).get_by_text("Retry").wait_for()
+                await page.locator(FAILED).get_by_text("Retry" if lang == "en" else "重试", exact=True).wait_for()
+                if translates_retry:
+                    if late_settings:
+                        release_settings.set()
+                    else:
+                        await page.evaluate("lang => setLang(lang)", next_language)
+                    await page.locator(FAILED).get_by_text("重试" if lang == "en" else "Retry", exact=True).wait_for(timeout=2500)
             assert await page.locator(PICKER).get_attribute("data-project-id") == ""
             assert await page.evaluate(f"localStorage.getItem({KEY!r})") == (remembered or None)
         elif missing or scenario in {"invalid-url", "slow", "capped", "stale"}:

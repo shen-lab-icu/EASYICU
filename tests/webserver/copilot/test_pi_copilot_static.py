@@ -478,12 +478,32 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "return state.startupPromise || Promise.resolve();" in shell
     assert "window.EU_GUIDED_STARTUP" in startup
     assert "data-guided-startup-shield" in startup
-    assert ".gd-main.gd-startup-active" in startup_css
+    assert ".gd-main:has(> .gd-startup-shield)" in startup_css
     assert ".gd-startup-shield" in startup_css
-    assert "css/guided-startup.css?v=20261117-boot1" in index
-    assert "js/screens-guided-startup.js?v=20261117-startup1" in index
+    assert "css/guided-startup.css?v=20261201-e786232743f5" in index
+    assert "js/screens-guided-startup.js?v=20261201-9299a8995a8c" in index
     assert index.index("js/screens-guided-startup.js") < index.index("js/screens-guided.js")
     assert "gd-startup" not in _read("css/guided-projects.css")
+
+
+@pytest.mark.parametrize("action", ["retry", "choose"])
+def test_guided_failure_survives_remount_until_recovery_action(action: str) -> None:
+    run_node(shutil.which("node") or "node", r"""
+      const assert = require('node:assert/strict');
+      const events = {}, recovery = [];
+      global.document = { addEventListener: (name, handle) => { events[name] = handle; }, querySelectorAll: () => [] };
+      global.window = { location: { reload: () => recovery.push('retry') },
+        EU_GUIDED_PROJECTS: { showProjects: () => recovery.push('choose') } };
+      require(process.argv[1] + '/html-escape.js');
+      require(process.argv[1] + '/screens-guided-startup.js');
+      const startup = window.EU_GUIDED_STARTUP, t = en => en, action = process.argv[2];
+      startup.begin();
+      startup.fail('guided_startup_request_failed', new Error());
+      assert.match(startup.markup(t), /data-guided-startup-failed="guided_startup_request_failed"/);
+      events.click({ target: { closest: () => ({ dataset: { guidedStartupAction: action } }) } });
+      assert.deepEqual(recovery, [action]);
+      assert.equal(startup.markup(t), '');
+    """, str(STATIC / "js"), action, check=True)
 
 
 def test_new_research_conversation_keeps_chat_open_until_data_is_needed() -> None:
