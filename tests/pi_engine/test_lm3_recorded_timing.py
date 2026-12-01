@@ -132,4 +132,11 @@ def test_discharge_ceiling_is_future_eligibility(source):
     window = {"start_hours": -12, "end_hours": 0}
     _build(ctx, name="losmax", population={"los_max_hours": 48}, concepts=[dict(_EXPOSURE, window=window, aggregation="mean")])
     _record(ctx)
-    assert _codes(ctx, from_records=True) == {"post_time_zero_eligibility"}
+    origin = "icu_admission"
+    anchored = dict(window, origin=origin)
+    windows = {
+        fx._EXPOSURE: anchored,
+        "time_anchor:operational_definition": anchored,
+        "time_anchor:observation_window": anchored,
+    }
+    assert _codes(ctx, from_records=True, time_zero=origin, windows=windows) == {"post_time_zero_eligibility"}

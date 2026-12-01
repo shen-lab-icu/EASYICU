@@ -62,13 +62,11 @@ from .validators import (
     _results_unreadable,
     _text,
 )
+from .validators_time_anchor import normalize_anchor, time_anchor_findings
 
 
 class _Window(_NoParams):
-    origin: str = Field(
-        min_length=1,
-        description="Time anchor, using the declared study time-zero label.",
-    )
+    origin: str = Field(description="Time anchor, using the declared study time-zero label.")
     start_hours: FiniteFloat
     end_hours: FiniteFloat = Field(
         description="Measurement end and first availability (h from origin)."
@@ -250,9 +248,9 @@ def _definition_keys(document: ResultsDocument, role: str) -> set[str]:
 
 
 def _valid_window(window: _Window, time_zero: str) -> bool:
-    return window.end_hours >= window.start_hours and _normalized(
+    return window.end_hours >= window.start_hours and normalize_anchor(
         window.origin
-    ) == _normalized(time_zero)
+    ) == normalize_anchor(time_zero)
 
 
 def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_Finding]:
@@ -263,7 +261,7 @@ def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_F
             "Supply the start and end in chronological order.",
             pointer,
         )
-    if _normalized(window.origin) != _normalized(time_zero):
+    if normalize_anchor(window.origin) != normalize_anchor(time_zero):
         yield _issue(
             "time_anchor_mismatch",
             "A measurement window uses a different anchor from study time zero.",
@@ -338,6 +336,7 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
 def _timing(
     document: ResultsDocument, params: _TimingCheckParams, ctx: ToolContext
 ) -> Iterator[_Finding]:
+    yield from time_anchor_findings(document, params)
     if params.from_records or not params.time_zero:
         try:
             yield from _recorded_timing(document, params, ctx)
