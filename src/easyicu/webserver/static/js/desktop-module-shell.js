@@ -35,6 +35,8 @@
   function rail(active) {
     // Research workflows are a tab of Skills, so the Skills item stays current there.
     const moduleActive = isDataRoute(active) ? 'extraction' : active;
+    const languageLabel = window.EU_LANG === 'zh' ? 'EN' : '中';
+    const languageAction = tr('switch to Chinese', '切换到英文');
     return `<nav class="euh-rail" aria-label="${tr('EasyICU navigation', 'EasyICU 导航')}">
       <button type="button" class="euh-brand" data-nav="entry" title="EasyICU" aria-label="EasyICU">${icon('spark', 19)}</button>
       ${navItem(moduleActive, 'projects', 'folder', 'Projects', '项目')}
@@ -44,7 +46,7 @@
       <div data-update-slot></div>
       ${navItem(moduleActive, 'tutorial', 'help', 'Help', '帮助')}
       ${navItem(moduleActive, 'settings', 'gear', 'Settings', '设置')}
-      <button type="button" class="euh-rail-item" data-lang-toggle title="${tr('Switch language', '切换语言')}" aria-label="${tr('Switch language', '切换语言')}">${icon('globe', 18)}<span>${window.EU_LANG === 'zh' ? 'EN' : '中'}</span></button>
+      <button type="button" class="euh-rail-item" data-lang-toggle title="${tr('Switch language', '切换语言')}" aria-label="${languageLabel} — ${languageAction}">${icon('globe', 18)}<span>${languageLabel}</span></button>
     </nav>`;
   }
 

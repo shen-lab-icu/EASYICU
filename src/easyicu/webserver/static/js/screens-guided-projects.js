@@ -225,6 +225,8 @@
 
   function renderShellRail(ctx) {
     const { t, icon } = helpers(ctx);
+    const languageLabel = window.EU_LANG === 'zh' ? 'EN' : '中';
+    const languageAction = t('switch to Chinese', '切换到英文');
     return `
       <button class="gd-rail-restore" type="button" data-project-rail-toggle aria-label="${t('Show research projects', '显示研究项目栏')}" title="${t('Show research projects', '显示研究项目栏')}">${icon('chevron', 14)}</button>
       <aside class="gd-rail" id="gdResearchProjectRail">
@@ -237,7 +239,7 @@
           <div data-update-slot></div>
           <button type="button" class="gpi-global-item" data-open="tutorial" title="${t('Help', '帮助')}">${icon('help', 18)}<span>${t('Help', '帮助')}</span></button>
           <button type="button" class="gpi-global-item" data-open="settings" title="${t('Settings', '设置')}">${icon('gear', 18)}<span>${t('Settings', '设置')}</span></button>
-          <button type="button" class="gpi-global-item" data-lang-toggle title="${t('Switch language', '切换语言')}">${icon('globe', 18)}<span>${window.EU_LANG === 'zh' ? 'EN' : '中'}</span></button>
+          <button type="button" class="gpi-global-item" data-lang-toggle title="${t('Switch language', '切换语言')}" aria-label="${languageLabel} — ${languageAction}">${icon('globe', 18)}<span>${languageLabel}</span></button>
         </nav>
         <div class="gd-rail-top">
           <div class="gd-rail-heading">
@@ -252,8 +254,8 @@
           <div class="gd-rail-utils" aria-label="${t('Guided Copilot utilities', '研究引导工具')}">
             <button class="gd-utilbtn" type="button" data-open="entry" title="${t('New conversation in this project', '在当前项目新建对话')}" aria-label="${t('New conversation', '新建对话')}">${icon('plus', 14)}</button>
             <button class="gd-utilbtn" type="button" data-open="settings" title="${t('Settings', '设置')}" aria-label="${t('Settings', '设置')}">${icon('gear', 14)}</button>
-            <button class="gd-utilbtn lang" type="button" data-lang-toggle title="${t('Switch language', '切换语言')}" aria-label="${t('Switch language', '切换语言')}">
-              ${icon('globe', 14)} <span>${window.EU_LANG === 'zh' ? 'EN' : '中'}</span>
+            <button class="gd-utilbtn lang" type="button" data-lang-toggle title="${t('Switch language', '切换语言')}" aria-label="${languageLabel} — ${languageAction}">
+              ${icon('globe', 14)} <span>${languageLabel}</span>
             </button>
           </div>
           <button class="btn sm block gd-data-workspace" data-open="extraction">${icon('grid', 13)} ${t('Data workspace', '数据工作台')}</button>
