@@ -8,6 +8,7 @@ from hashlib import sha256
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, EngineConfig, Estimate, ResultTable
 from .guard import _count, _safe_files
+from .readiness import READINESS_FILE
 from .receipts import RECEIPT_FILE, _ANALYSIS_FILE, _checkpoint_json, read_receipt
 from .receipts import endpoint_labels
 from .registry import all_tools
@@ -67,7 +68,7 @@ def _release_records(run):
     paths = [row["path"] for row in _rows(receipt["deliverables"])]
     _require(_safe_files(paths) and len(paths) == len(set(paths)))
     for row in receipt["deliverables"]:
-        _require(_DELIVERABLE.fullmatch(row["path"]))
+        _require(row["path"] == READINESS_FILE or _DELIVERABLE.fullmatch(row["path"]))
         _require(re.fullmatch("[a-f0-9]{64}", row["sha256"]))
         _require(type(row["bytes"]) is int and row["bytes"] >= 0)
     yield RECEIPT_FILE, receipt

@@ -11,7 +11,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from easyicu.pi_engine import state_upgrade
+from easyicu.pi_engine import readiness, state_upgrade
 from easyicu.pi_engine.contracts import EngineConfig, Estimate
 from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.receipts import (
@@ -485,10 +485,10 @@ def test_archive_lists_linear_fit_with_guarded_counts(archived_run):
         dict(treatment=treatment, response=[x + x % 3 for x in treatment])
     ).to_parquet(run.workspace / table)
     RunReceipt(run, {}, ()).finish("done")
-    arguments = dict(
-        table_path=table, model=dict(outcome="response", covariates=["treatment"])
+    model = dict(outcome="response", covariates=["treatment"])
+    result = dispatch_recorded(
+        "pe_methods_linear", dict(table_path=table, model=model), run
     )
-    result = dispatch_recorded("pe_methods_linear", arguments, run)
     assert result["data"]["estimates"][0]["n"] == "<13"
     marker.unlink()
     assert client.get(LIST_URL, params=PROJECT).json()[0]["upgrade_state"] == REQUIRED
@@ -513,10 +513,8 @@ def test_archive_validates_guarded_estimate_without_rewriting_counts(
     data = dict(n=40, estimates=[estimate], tables=[])
     safe, guard = guard_output({"status": "ok", "data": data}, run)
     assert tuple(safe["data"]["estimates"][0][key] for key in ("n", "events")) == counts
-    arguments = dict(
-        table_path="tables/synthetic.parquet",
-        model=dict(outcome="response", covariates=["treatment"]),
-    )
+    model = dict(outcome="response", covariates=["treatment"])
+    arguments = dict(table_path="tables/synthetic.parquet", model=model)
     record_analysis(run, "pe_methods_logistic", arguments, safe | {"guard": guard})
     path = run.workspace / JOURNAL
     original = path.read_bytes()
@@ -526,6 +524,21 @@ def test_archive_validates_guarded_estimate_without_rewriting_counts(
         path.write_bytes(original)
     assert client.get(REVIEW_URL, params=PROJECT).json()["error_code"] == REQUIRED
     assert path.read_bytes() == original
+
+
+def test_archive_downloads_registered_readiness_with_matching_bytes(archived_run):
+    run, client = archived_run
+    tool = "pe_validators_flow"
+    result = dict(status="ok", guard="passed", data={}, files=[])
+    receipt = RunReceipt(run, {}, {tool})
+    receipt.record_tool(tool, readiness.record_readiness(tool, run, lambda: result))
+    receipt.finish("done")
+    path = run.workspace / readiness.READINESS_FILE
+    download = f"{ARCHIVE_URL}/files/{readiness.READINESS_FILE}"
+    response = client.get(download)
+    assert response.status_code == 200 and response.content == path.read_bytes()
+    path.write_bytes(b" " + response.content)
+    assert client.get(download).status_code == 404
 
 
 @pytest.mark.parametrize(
