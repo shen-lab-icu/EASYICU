@@ -94,7 +94,7 @@ def test_full_protocol_round_trips_and_schema_describes_endpoints(ctx):
     )
     assert spec.keys() <= tool["parameters"]["properties"].keys()
     assert (
-        "copy the requested endpoints from the user's question"
+        "copy endpoints requested in user's question"
         in tool["description"].lower()
     )
     assert _freeze(ctx, spec)["status"] == "ok"
