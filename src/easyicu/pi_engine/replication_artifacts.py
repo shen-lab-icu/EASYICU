@@ -143,7 +143,19 @@ def replication_run_card(run: Path, receipt: dict) -> dict:
     ctx = ToolContext("", run.name, run, {}, config, run / "guard_log.jsonl")
     registered = {entry.name for entry in get_packaged_registry()}
     limit = 4 << 20
-    for item in receipt["deliverables"]:
+    deliverables = receipt.get("deliverables")
+    if not isinstance(deliverables, list):
+        return {"reports": [], "incomplete": True}
+    for item in deliverables:
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and item["path"].strip()
+            and isinstance(item.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+        ):
+            projection["incomplete"] = True
+            continue
         path = item["path"]
         directory, _, filename = path.rpartition("/")
         if directory != _DIRECTORY or not _ARTIFACT_NAME.fullmatch(filename):

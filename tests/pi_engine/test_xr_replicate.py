@@ -245,7 +245,7 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
     scoped = f"{receipt_url}?project_id=project"
     relative = answer["files"][0]
     path = ctx.workspace / relative
-    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+    with TestClient(FastAPI(routes=pi_copilot.router.routes), raise_server_exceptions=False) as client:
         responses = {url: client.get(url).json() for url in (
             "/api/copilot/pi/engine-config?project_id=project", f"{prefix}?project_id=project", scoped,
         )}
@@ -283,6 +283,28 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
 """],
                 cwd=Path(__file__).resolve().parents[2], input=json.dumps(responses), text=True, check=True,
             )
+        receipt_path = ctx.workspace / receipts.RECEIPT_FILE
+        original = json.loads(receipt_path.read_bytes())
+        valid_items = original.pop("deliverables")
+        invalid = [None, 1, "", [], {}, {"sha256": "a" * 64}, {"path": relative}]
+        invalid += [valid_items[0] | {"path": value} for value in (7, " ")]
+        invalid += [valid_items[0] | {"sha256": value} for value in (None, "", "bad")]
+        cases = [({"deliverables": items}, []) for items in ([None], None, {}, [])]
+        cases.append(({}, []))
+        cases += [
+            ({"deliverables": [bad, *valid_items]}, projection["reports"]) for bad in invalid
+        ]
+        cases.append(({"deliverables": [*valid_items, None]}, projection["reports"]))
+        for metadata, reports in cases:
+            receipt_path.write_text(json.dumps(original | metadata))
+            response = client.get(scoped)
+            assert response.status_code == 200
+            public = response.json()
+            assert public["status"] == responses[scoped]["status"] == "done"
+            assert public["database_progress"] == responses[scoped]["database_progress"]
+            incomplete = metadata.get("deliverables") != []
+            assert public["replication"] == {"reports": reports, "incomplete": incomplete}
+        receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
         for index, excluded in ((1, 4), (2, 30), (3, 10)):
             artifact["primary_cohort_flow"][index]["excluded"] = excluded
         path.write_text(json.dumps(artifact))
