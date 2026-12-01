@@ -15,6 +15,7 @@ _TOTAL_LABELS = {"all", "all_groups", "grand_total", "overall", "total"}
 _GROUP_COLUMNS = {"group", "group_label", "label"}
 _ROLE_LABELS = _TOTAL_LABELS | {"exposure_level", "level"}
 _COUNT_AFFIX = re.compile(r"^((number|no|count|n)_of_|total_|n_)+|(_(count|n|total))+$")
+_DENOMINATOR_ALIASES = _DENOMINATORS - {"stays", "patients"}
 
 
 def _is_whole_count(value: object) -> bool:
@@ -49,7 +50,8 @@ def has_unlabelled_total(table: ResultTable) -> bool:
         counts = tuple(
             int(Decimal(v)) if isinstance(v, str) else int(v) for v in values
         )
-        measure = "n" if name in _DENOMINATORS - {"stays", "patients"} else measure
+        if name in _DENOMINATOR_ALIASES or measure in _DENOMINATOR_ALIASES:
+            measure = "n"
         key = (measure, counts)
         if key in evidence:
             continue
