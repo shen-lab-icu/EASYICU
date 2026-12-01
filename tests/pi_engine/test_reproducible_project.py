@@ -433,11 +433,19 @@ def test_bound_survival_receipt_refuses_inconsistent_binding(native):
         assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
 
 
-def test_duplicate_analysis_journal_keys_refuse_native_and_portable_calls(native):
+@pytest.mark.parametrize("method", ["evalue", "event_time_reconciliation"])
+def test_analysis_journal_parsing_respects_native_survival_scope(native, method):
     ctx, _ = native
     journal = read_analysis(ctx)
     args = _reconciliation(build_table_key(journal["tables"]["tables/analysis.parquet"]))
     raw = (path := ctx.workspace / "receipts/analysis_calls.json").read_text()
+    if method == "evalue":
+        path.write_text('{"tables": {}, ' + raw[1:])
+        args = dict(method=method, params=dict(estimate=2, estimate_type="rr"))
+        result = dispatch_recorded("pe_methods_ext", args, ctx)
+        assert (result["status"], result["guard"]) == ("ok", "passed")
+        assert read_analysis(ctx)["analyses"][-1]["arguments"] == args
+        return
     for invalid in (raw.rstrip()[:-1], "", "null", "{}", '{"tables": {}, ' + raw[1:]):
         path.write_text(invalid)
         result = dispatch_recorded("pe_methods_ext", args, ctx)

@@ -385,12 +385,14 @@ def record_analysis(
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
         return
+    from .methods_ext import _survival_table_binding as survival
     from .registry import all_tools
 
     labels = endpoint_labels(arguments) if name.startswith("pe_methods_") else {}
+    binds_survival = selector in survival.SURVIVAL_BUILD_KEY_METHODS
 
     with _ANALYSIS_LOCK:
-        journal = read_analysis(ctx, strict=True)
+        journal = read_analysis(ctx, strict=binds_survival)
         if advisory_method:
             journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
             if labels:
@@ -477,9 +479,7 @@ def record_analysis(
             else:
                 path = typed["params"].get("table_path") if is_ext else typed["table_path"]
                 if is_ext:
-                    from .methods_ext import _survival_table_binding as survival
-
-                    if selector in survival.SURVIVAL_BUILD_KEY_METHODS:
+                    if binds_survival:
                         path = survival.resolve_build_table(ctx, path, journal=journal)
                         if not path:
                             raise ValueError("Missing canonical survival table")
