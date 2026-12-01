@@ -626,7 +626,11 @@
         if (dataSourceAction) {
           const database = typeof DATA_CONSENT.databaseFromEvent === 'function' ? DATA_CONSENT.databaseFromEvent(event) : '';
           const sourceId = typeof DATA_CONSENT.sourceIdFromEvent === 'function' ? DATA_CONSENT.sourceIdFromEvent(event) : '';
-          authorizeDataSource(dataSourceAction, database || sourceId ? { database, sourceId } : undefined);
+          if (event.target.closest('[data-gpi-official-demo]')) {
+            authorizeDataSource(dataSourceAction, { database, sourceId, officialDemo: true });
+          } else {
+            authorizeDataSource(dataSourceAction, database || sourceId ? { database, sourceId } : undefined);
+          }
           return;
         }
         if (MESSAGE_ACTIONS.handleClick(event)) return;
@@ -736,6 +740,8 @@
           STARTERS.filter(state.host, event.target.value); return;
         }
         if (event.target.matches('[data-gpi-input]')) {
+          // A manual edit in this conversation supersedes its pending suggestion.
+          STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
           state.draft = event.target.value;
           if (state.composerErrorSessionId && String(state.draft || '').trim()) {
             state.composerErrorSessionId = '';
@@ -834,8 +840,29 @@
       });
     }
 
+    function restoreComposer() {
+      slash?.restore();
+      const sessionId = state.session?.session_id;
+      if (!sessionId || !state.host?.querySelector('[data-gpi-input]')) return;
+      const project = projectId(), revision = state.sessionSelectionRevision;
+      const restore = () => {
+        if (project !== projectId() || revision !== state.sessionSelectionRevision
+          || sessionId !== state.session?.session_id) return;
+        const input = state.host?.querySelector('[data-gpi-input]');
+        const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, state.creating);
+        if (!question) return;
+        state.draft = question;
+        state.focusComposerUntil = Date.now() + 3000;
+        input.value = question;
+      };
+      // Startup can still clear the previous conversation's draft after
+      // session creation paints its composer.
+      if (state.startupPromise) void state.startupPromise.then(restore, restore);
+      else restore();
+    }
+
     return Object.freeze({ dismissHeaderOverflow, wire, openResource, openResourceButton, referenceResource, revealPendingReview,
-      captureComposer: () => slash?.capture(), restoreComposer: () => slash?.restore() });
+      captureComposer: () => slash?.capture(), restoreComposer });
   }
 
   window.EasyICU.guidedPi.declare('events', { create });
