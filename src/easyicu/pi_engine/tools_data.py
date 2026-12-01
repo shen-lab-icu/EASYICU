@@ -1905,7 +1905,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
         try:
             run, hf = _hf.authorize(ctx.source, database, params.include_patient_key)
         except _hf.Refused as exc:
-            return _error(str(exc), str(exc))
+            data = {"cause": exc.cause} if exc.cause else {}  # value-free lower code
+            return _error(str(exc), str(exc)).model_copy(update={"data": data})
     if any(
         column.key not in hospital
         and registered_definition(column.key) is None

@@ -33,6 +33,8 @@ _MAX_ARTIFACTS = 128
 _WRITABLE = ("code", "results", "figures")
 _ACTIVE_WORKSPACE: ContextVar[Path | None] = ContextVar("_ACTIVE_WORKSPACE", default=None)
 _FORBIDDEN_INPUT = re.compile(r"^(?:baseline_s2432|sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)[_.-])", re.I)
+_FOLLOWUP = re.compile(rb"\b(?:%b)\b" % b"|".join(k.encode() for k in hf.KEYS))
+_WITHHELD: ContextVar[dict] = ContextVar("_WITHHELD")
 
 
 class _Params(BaseModel):
@@ -75,22 +77,20 @@ def _table_mounts(root: Path, source) -> list[str]:
     """Stage tables/ read-only without follow-up tables whose authority fails now."""
     import pyarrow.parquet as pq
 
-    held = {}
-    for path in filter(Path.is_file, sorted(root.rglob("*.parquet"))):
+    held, argv = _WITHHELD.get({}), ["--dir", str(root)]
+    for path in filter(Path.is_file, sorted(root.rglob("*"))):
         try:
-            if hf.META in (meta := pq.read_schema(path).metadata or {}):
-                hf.reopen(meta[hf.META], source)
+            with path.open("rb") as handle:  # any name: parquet stamp or column words
+                head = handle.read(1 << 16)
+            meta = pq.read_schema(path).metadata or {} if head[:4] == b"PAR1" else {}
+            if hf.META in meta or head[:4] != b"PAR1" and _FOLLOWUP.search(head):
+                hf.reopen(meta.get(hf.META), source)
+            argv += ["--ro-bind", str(path), str(path)]  # per file, never the live dir
         except Exception as exc:  # refused or unreadable: fail closed
             held[path] = str(exc) if isinstance(exc, hf.Refused) else "table_unreadable"
 
-    def mounts(src: Path) -> list[str]:
-        if not any(p.is_relative_to(src) for p in held):
-            return ["--ro-bind", str(src), str(src)]
-        kept = [mounts(c) for c in sorted(src.iterdir()) if c not in held]
-        return sum(kept, ["--dir", str(src)])
-
     note = {p.relative_to(root.parent).as_posix(): c for p, c in held.items()}
-    return [*mounts(root), "--setenv", "EASYICU_WITHHELD_TABLES", json.dumps(note)]
+    return [*argv, "--setenv", "EASYICU_WITHHELD_TABLES", json.dumps(note)]
 
 
 def _command(
@@ -369,6 +369,12 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
     return ToolResult(status="ok", summary="Sandbox computation completed.", data=data, files=files)
 
 
+def _counted(params: _Params, ctx: ToolContext) -> ToolResult:
+    _WITHHELD.set(held := {})  # fresh per call; _table_mounts fills it
+    (result := _run(params, ctx)).data |= {"withheld_tables": len(held)} if held else {}
+    return result
+
+
 TOOLS = (
     ToolSpec(
         name="pe_sandbox_run_python",
@@ -379,7 +385,7 @@ TOOLS = (
             "Never print rows, head(), describe-style min/max."
         ),
         params=_Params,
-        run=_run,
+        run=_counted,
         mutating=True,
     ),
 )
