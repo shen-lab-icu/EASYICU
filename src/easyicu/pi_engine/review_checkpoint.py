@@ -122,10 +122,12 @@ def _source_digest(path):
     return canonical_sha256(files)
 
 
-def _scope(ctx):
+def _scope(ctx, *, replay=False):
     config = ctx.config.model_dump_json()
     paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
     scope = [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
+    if replay:
+        scope = [dict(ctx.source), *map(str, paths[:2])]
     code = definitions._code_digest(definitions._package_root())
     dictionary = definitions._packaged_dictionary_fingerprint.__wrapped__()
     return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
@@ -255,6 +257,7 @@ def _seal_run_input(ctx, state, item):
         export = {"files": item["files"], "analysis": _analysis_digest(ctx)}
     body = {
         "scope": item["context"],
+        "replay_scope": _scope(ctx, replay=True),
         "recipe": canonical_sha256([prior.get("recipe"), item["revision"], item["call"]]),
         "cohorts": canonical_sha256(state["memberships"]),
         "evidence": evidence,
@@ -265,7 +268,7 @@ def _seal_run_input(ctx, state, item):
     state["input_seal"] = dict(body, digest=canonical_sha256(body))
 
 
-def assert_run_input(ctx, state=None, *, fresh_review=False):
+def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=None):
     try:
         try:
             marker = _artifact_digest(ctx.workspace, INPUT_SEAL_MARKER)
@@ -274,7 +277,7 @@ def assert_run_input(ctx, state=None, *, fresh_review=False):
                 # Pre-seal runs in review-off mode do not consume review state.
                 with suppress(*_INVALID):
                     state = load(ctx.private_dir)
-            if state is None or "input_seal" not in state:
+            if replay_reference is None and (state is None or "input_seal" not in state):
                 return
             raise
         if state is None:
@@ -283,7 +286,10 @@ def assert_run_input(ctx, state=None, *, fresh_review=False):
         digest = seal.pop("digest")
         if digest != canonical_sha256(seal) or marker != sha256_bytes(digest.encode()):
             raise ValueError
-        if seal["scope"] != _scope(ctx):
+        if replay_reference is not None:
+            if marker != replay_reference or seal["replay_scope"] != _scope(ctx, replay=True):
+                raise ValueError
+        elif seal["scope"] != _scope(ctx):
             raise ValueError
         if ctx.source.get("binding") == "evaluator_snapshot":
             from .tools_data import _profile, bind_snapshot
@@ -324,6 +330,27 @@ def assert_run_input(ctx, state=None, *, fresh_review=False):
         raise RunInputIntegrityError(
             "Approved run inputs failed integrity verification."
         ) from exc
+
+
+def replay_approval_reference(run):
+    if run is not None:
+        try:
+            return _artifact_digest(run / "work", INPUT_SEAL_MARKER)
+        except FileNotFoundError:
+            if "input_seal" in load(run / "private"):
+                raise RunInputIntegrityError(INPUT_MISMATCH) from None
+
+
+def verify_replay_approval(script, reference, ctx, staged):
+    origin = Path(script).resolve().parent.parent
+    if origin.name == "work":
+        origin = origin.parent
+    source = ctx.source if staged is None else dict(ctx.source, path=str(origin / "data" / staged))
+    original = replace(ctx, workspace=origin / "work", private_dir=origin / "private", source=source)
+    try:
+        assert_run_input(original, replay_reference=reference)
+    except RunInputIntegrityError:
+        raise SystemExit(INPUT_MISMATCH) from None
 
 
 def _extension_table_paths(ctx, args):

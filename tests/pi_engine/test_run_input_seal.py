@@ -2,8 +2,10 @@
 
 import json
 import os
+import runpy
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -203,6 +205,41 @@ def test_recorded_replay_checks_the_original_evidence_even_with_review_off(
     assert (
         dispatch("pe_methods_ext", arguments, ctx)["error_code"] == "plan_lock_mismatch"
     )
+
+
+@pytest.mark.parametrize("missing", ["plan", "checkpoint", "marker", "source"])
+def test_generated_replay_requires_its_originating_approval(context, tmp_path, missing):
+    from gateway_pi import PiGateway
+
+    ctx = context
+    assert confirm(ctx, pause(ctx, FREEZE, PROPOSAL)["digest"]) == {"code": None}
+    script = ctx.workspace / "code/pe_tool_replay.py"
+    gateway = SimpleNamespace(
+        call_log=[{"tool": FREEZE, "arguments": PROPOSAL}],
+        source=ctx.source,
+        run=ctx.workspace.parent,
+    )
+    PiGateway.write_replay(gateway, script)
+    assert str(ctx.source["path"]) not in script.read_text()
+    assert str(ctx.private_dir) not in script.read_text()
+    replay = runpy.run_path(str(script))["main"]
+    target = tmp_path / "first-replay"
+    target.mkdir()
+    replay(target, ctx.source["path"])
+    assert (target / "results/specs/review.json").is_file()
+
+    evidence = {
+        "plan": ctx.workspace / "results/specs/review.json",
+        "checkpoint": ctx.private_dir / review_checkpoint.STATE,
+        "marker": ctx.workspace / review_checkpoint.INPUT_SEAL_MARKER,
+        "source": Path(ctx.source["path"]) / "patient.parquet",
+    }
+    evidence[missing].unlink()
+    target = tmp_path / "next-replay"
+    target.mkdir()
+    with pytest.raises(SystemExit, match=f"^{MISMATCH}$"):
+        replay(target, ctx.source["path"])
+    assert list(target.iterdir()) == []
 
 
 def test_frozen_run_keeps_the_handoff_evidence_that_supplied_its_plan(context):
