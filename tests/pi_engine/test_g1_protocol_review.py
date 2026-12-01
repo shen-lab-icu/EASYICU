@@ -5,6 +5,7 @@ from easyicu.pi_engine import discovery_safeguards as safeguards
 from easyicu.pi_engine import registry
 from easyicu.pi_engine.config import EngineConfig
 from easyicu.pi_engine.contracts import ToolContext
+from tests.support.pi_plan_locks import with_plan_authority
 
 _UNSAFE = "subject_id: SYNTHETIC"
 _COLUMNS = {"response", "control", "stratum", "duration", _UNSAFE}
@@ -13,14 +14,14 @@ _COLUMNS = {"response", "control", "stratum", "duration", _UNSAFE}
 @pytest.fixture
 def ctx(tmp_path, monkeypatch):
     monkeypatch.setattr(safeguards, "registered_variant_ids", lambda: _COLUMNS)
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         "session",
         "run",
         tmp_path,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
         tmp_path / "guard.log",
-    )
+    ))
 
 
 def _spec(tool, model, *, covariates=()):

@@ -205,13 +205,13 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
     sid, prefix = first["session_id"], "Synthetic questionnaire hosted"
     action = "reuse_project_source"
     service.authorize_data_source(sid, project_id=project, action=action)
-    run = _send_and_wait(service, sid, project, f"{prefix} freeze")
+    run = _send_and_wait(service, sid, project, f"{prefix} freeze for ICU")
     root, receipt = service.engine_run_resource(run)
     sha256 = sha256_file(root / "results/specs" / f"{spec['idea_id']}.json")
     digest = canonical_sha256([run, [["database", db], ["format", "auto"]], sha256])
     assert [c["payload"]["plan_digest"] for c in receipt["confirmations"]] == [digest]
     for target in (sid, other["session_id"]):
-        run = _send_and_wait(service, target, project, f"{prefix} reuse")
+        run = _send_and_wait(service, target, project, f"{prefix} reuse for ICU")
         assert not service.engine_run_resource(run)[1].get("confirmations")
 
 
@@ -265,7 +265,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     session = service.create_session(project_id=project, external_llm_opt_in=True)["session"]
     session_id = session["session_id"]
     assert service.gateway.request("session.state", {"session_id": session_id})["enabled_tools"] == ["pe_data_measure"]
-    unconfirmed_id = _send_and_wait(service, session_id, project, "Probe the tool before selecting a source.")
+    unconfirmed_id = _send_and_wait(service, session_id, project, "Probe the ICU tool before selecting a source.")
     assert not calls
     receipts_dir = study.settings_file.parent / "runs"
     blocked = json.loads((receipts_dir / unconfirmed_id / "receipts/run_receipt.json").read_bytes())
@@ -273,7 +273,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert blocked["status"] == "failed"
     service.authorize_data_source(session_id, project_id=project, action="reuse_project_source")
 
-    run_id = _send_and_wait(service, session_id, project, "Run the synthetic study using the confirmed demo.")
+    run_id = _send_and_wait(service, session_id, project, "Run the synthetic ICU study using the confirmed demo.")
     assert calls == [(True, "miiv_demo", str(demo))]
     receipt_path = receipts_dir / run_id / "receipts/run_receipt.json"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
@@ -283,7 +283,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert receipt["model"]["id"] == "synthetic"
     assert receipt["status"] == "done"
 
-    turn_id = _send_and_wait(service, session_id, project, "Synthetic questionnaire authorized")
+    turn_id = _send_and_wait(service, session_id, project, "Synthetic questionnaire authorized for ICU")
     confirmations = json.loads((receipts_dir / turn_id / "receipts/run_receipt.json").read_bytes())
     assert [entry["payload"] for entry in confirmations["confirmations"]] == [{"databases": ["miiv_demo"]}]
 
@@ -292,7 +292,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert service.gateway.request("session.state", {"session_id": session_id})["enabled_tools"] == []
 
     turn = service.send_message(
-        session_id, project_id=project, message="Wait for the cancellation fixture.",
+        session_id, project_id=project, message="Wait for the ICU cancellation fixture.",
         message_origin="typed",
     )
     job = jobs.MANAGER.get(turn["job_id"])
@@ -386,7 +386,7 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
     monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
     with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
         response = client.post(f"/api/copilot/pi/sessions/{sid}/message", json={
-            "project_id": project, "message": "Synthetic questionnaire hosted freeze review route", "message_origin": "typed",
+            "project_id": project, "message": "Synthetic questionnaire hosted freeze review route for ICU", "message_origin": "typed",
         })
         assert response.is_success
         job_id = response.json()["job_id"]
@@ -418,8 +418,11 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         assert saved.stat().st_mode & 0o777 == 0o600
         context = json.loads(saved.read_text())
         assert context["tool_call_id"] == "call_freeze"
-        assert context["messages"][-1]["role"] == "assistant"
-        assert any(block.get("tool_call_id") == "call_freeze" for block in context["messages"][-1]["content"])
+        assistant = context["messages"][-1]
+        assert assistant["role"] == "assistant"
+        assert [block for block in assistant["content"] if block["type"] == "tool_call"] == [
+            {"type": "tool_call", "tool_name": "pe_spec_freeze"}
+        ]
         refused = {"error_code": review.REFUSED}
         if action == "expired":
             expires = review.load(folder)["pending"]["expires"]
@@ -465,16 +468,21 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         assert [row["run_id"] for row in service.list_engine_runs(project)] == [job_id]
         assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
         events, _ = job.events_since(0)
-        streamed = "".join(event.get("event", {}).get("delta", "") for event in events)
+        completed_text = [
+            "".join(event["text_blocks"])
+            for item in events
+            if (event := item.get("event", {})).get("type") == "message_end"
+            and event.get("text_blocks")
+        ]
         if action == "cancel":
             assert final["status"] == "cancelled" and not spec_path.exists()
-            assert "Synthetic review cancelled." in streamed
+            assert completed_text[-1:] == ["Synthetic review cancelled."]
         else:
             assert final["status"] == "done" and spec_path.is_file()
             assert json.loads(spec_path.read_text())["population"]["age_min"] == (50 if action == "edit" else 40)
             digest = canonical_sha256([job_id, [["database", "eicu_demo"], ["format", "auto"]], sha256_file(spec_path)])
             assert [c["payload"]["plan_digest"] for c in final["confirmations"]] == [digest]
-            assert "Synthetic confirmation turn ended." in streamed
+            assert completed_text[-1:] == ["Synthetic confirmation turn ended."]
 
 
 def _wait_for(condition):

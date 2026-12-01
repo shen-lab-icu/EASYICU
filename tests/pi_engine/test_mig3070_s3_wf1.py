@@ -10,6 +10,7 @@ import pandas as pd
 from easyicu.pi_engine import config, contracts, receipts, registry, workspace
 from easyicu.pi_engine import tools_data, tools_replication, tools_results
 from easyicu.pi_engine.builder_definitions import definition_record
+from easyicu.pi_engine.readiness import READINESS_FILE, is_public_readiness
 from easyicu.research_agent.reporting import pdf_render
 
 _ESTIMATE_FIELDS = (
@@ -134,13 +135,17 @@ def test_wf1_protocol_cohort_analysis_replication_reporting_chain(
     assert rep["data"]["primary"]["estimate"] == estimate["estimate"]
 
     est_val = estimate["estimate"]
+    detail = "We evaluated the prespecified association in a synthetic ICU cohort. " * 3
     secs = {
         "title": "WF1 Integrated Acute Kidney Injury Study",
-        "abstract": f"Estimated odds ratio was {est_val:.2f} [@vincent_sofa_1996].",
-        "introduction": "Lactate reflects ICU hypoperfusion [@vincent_sofa_1996].",
-        "methods": "Frozen protocol evaluated lactate across MIMIC-IV and eICU.",
-        "results": f"Primary logistic odds ratio was {est_val:.2f}.",
-        "discussion": "Consistent replication across synthetic ICU cohorts.",
+        "abstract": "\n\n".join(
+            f"**{label}:** {detail}" for label in ("Background", "Methods", "Results", "Conclusions")
+        ),
+        "introduction": "Lactate reflects ICU hypoperfusion [@vincent_sofa_1996]. " + detail,
+        "methods": "Frozen protocol evaluated lactate across MIMIC-IV and eICU. " + detail,
+        "results": f"Primary logistic odds ratio was {est_val:.2f}. " + detail,
+        "discussion": "Consistent replication across synthetic ICU cohorts. " + detail,
+        "conclusion": detail,
         "limitations": "Synthetic demonstration cohort.",
     }
     ms = receipts.dispatch_recorded(
@@ -155,6 +160,8 @@ def test_wf1_protocol_cohort_analysis_replication_reporting_chain(
     manifest_rel = next(f for f in exp["files"] if f.endswith(".json"))
     manifest = json.loads((ctx.workspace / manifest_rel).read_text(encoding="utf-8"))
     assert manifest["analysis_status"] == "completed"
-    assert set([*ms["files"], *rep["files"]]) <= {
-        row["path"] for row in manifest["files"]
-    }
+    assert READINESS_FILE in ms["files"]
+    assert is_public_readiness((ctx.workspace / READINESS_FILE).read_bytes())
+    manifest_paths = {row["path"] for row in manifest["files"]}
+    assert READINESS_FILE not in manifest_paths
+    assert (set(ms["files"]) - {READINESS_FILE}) | set(rep["files"]) <= manifest_paths

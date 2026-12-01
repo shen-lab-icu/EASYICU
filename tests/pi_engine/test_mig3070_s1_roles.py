@@ -14,6 +14,7 @@ from easyicu.pi_engine.builder_context import population_context_from_build
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.discovery_safeguards import latest_protocol
 from easyicu.pi_engine.registry import all_tools, dispatch
+from tests.support.pi_plan_locks import with_plan_authority
 
 AGENTS_DIR = Path(__file__).parents[2] / "src/easyicu/pi_engine/agents"
 READM = "icu_stay_is_readmission"
@@ -26,7 +27,7 @@ def _ctx(tmp_path: Path) -> ToolContext:
     ws = root / "ws"
     ws.mkdir(parents=True, exist_ok=True)
     cfg = EngineConfig(engine="pi")
-    return ToolContext("s1", "r1", ws, {"database": "miiv"}, cfg, root / "g.jsonl")
+    return with_plan_authority(ToolContext("s1", "r1", ws, {"database": "miiv"}, cfg, root / "g.jsonl"))
 
 
 def _ep(
@@ -155,15 +156,25 @@ def test_s3052_001_002_planner_semantics_handoff(tmp_path: Path) -> None:
             json.dumps({"builder_definitions": [build], "analyses": []}), "utf-8"
         )
 
+    window = WIN24 | {"origin": "icu_landmark"}
+    timing = {
+        "from_records": True,
+        "time_zero": "icu_landmark",
+        "windows": {
+            "lact": window,
+            "time_anchor:operational_definition": window,
+            "time_anchor:observation_window": window,
+        },
+    }
     _write_build(72.0)
-    bad_timing = dispatch("pe_validators_timing", {"from_records": True}, ctx)
+    bad_timing = dispatch("pe_validators_timing", timing, ctx)
     assert bad_timing["status"] == "ok"
     assert {f["code"] for f in bad_timing["data"]["findings"]} == {
         "post_time_zero_eligibility"
     }
 
     _write_build(24.0)
-    clean_timing = dispatch("pe_validators_timing", {"from_records": True}, ctx)
+    clean_timing = dispatch("pe_validators_timing", timing, ctx)
     assert clean_timing["status"] == "ok" and clean_timing["data"]["findings"] == []
 
 

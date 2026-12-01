@@ -70,6 +70,46 @@ def aggregate(ctx, *, estimates=True, flow=True):
     )
 
 
+@pytest.mark.parametrize("stage", ["reset", "publication"])
+def test_recorded_results_reports_readiness_write_failure(ctx, monkeypatch, stage):
+    receipt = ctx.workspace / ARTIFACT
+    results = ctx.workspace / "results/result_tables.json"
+    if stage == "reset":
+        observed(ctx, SCIENTIFIC, CLEAN)
+        assert matrix(ctx)["gates"]["scientific_block"] == "passed"
+        load = readiness._load
+
+        def obstruct_after_load(root):
+            # The directory replaces the receipt between reading and reset.
+            prior = load(root)
+            receipt.unlink()
+            receipt.mkdir()
+            return prior
+
+        monkeypatch.setattr(readiness, "_load", obstruct_after_load)
+    else:
+        receipt.mkdir(parents=True)
+
+    result = aggregate(ctx)
+    ran = stage == "publication"
+    assert result["data"]["readiness_error"] == {
+        "code": "pe_readiness_receipt_failed",
+        "dispatch_ran": ran,
+    }
+    assert receipt.is_dir()
+    assert results.is_file() == ran
+    if ran:
+        assert (result["status"], result["guard"]) == ("ok", "passed")
+        assert result["files"] == ["results/result_tables.json"]
+        assert json.loads(results.read_bytes())["question"] == (
+            "Summarize the synthetic contrast"
+        )
+    else:
+        assert (result["status"], result["guard"]) == ("error", "blocked")
+        assert result["error_code"] == "pe_readiness_receipt_failed"
+        assert result["files"] == []
+
+
 def manuscript(ctx):
     assert aggregate(ctx)["status"] == "ok"
     assert dispatch_recorded(SCIENTIFIC, {}, ctx)["status"] == "ok"

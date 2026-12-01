@@ -566,7 +566,9 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
             return True
         if value.lstrip().startswith(("{", "[", '"')):
             with suppress(json.JSONDecodeError):
-                decoded = strict_json(value)
+                # Embedded prose can quote nonfinite values. Reject duplicate
+                # keys so a later field cannot hide media in an earlier field.
+                decoded = json.loads(value, object_pairs_hook=_unique_pairs)
                 deny = _has_binary_input(decoded, key, depth=depth)
                 return deny or _has_encoded_media(_joined_text(decoded))
         for pattern in (r'"([^"]*)"', rf"{_B64}{{24,}}"):

@@ -12,6 +12,7 @@ import pytest
 from easyicu.pi_engine import sandbox
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.webserver import demo_source_storage as storage
+from test_b3_analysis_two_sections import certify_export
 
 SANDBOX = "pe_sandbox_run_python"
 TOOLS = Path(__file__).resolve().parents[2] / "tools" / "pi_engine"
@@ -27,6 +28,7 @@ def export(tmp_path, monkeypatch):
     work = tmp_path / "work"
     (work / "tables").mkdir(parents=True)
     (work / "code").mkdir()
+    certify_export(work)
 
     def build(calls=(), source=None, stage=None, journal=""):
         gateway = SimpleNamespace(

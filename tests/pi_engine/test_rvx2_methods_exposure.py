@@ -4,10 +4,11 @@ from test_g7_methods_renderer import call, render as render, section
 from easyicu.pi_engine import discovery_safeguards, tools_results, validators_w2b
 from easyicu.pi_engine.builder_definitions import render_definitions
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from tests.support.pi_plan_locks import with_plan_authority
 
 @pytest.fixture
 def ctx(tmp_path):
-    return ToolContext("synthetic", "synthetic", tmp_path, {"database": "mimiciv"}, EngineConfig(engine="pi"), tmp_path / "guard")
+    return with_plan_authority(ToolContext("synthetic", "synthetic", tmp_path, {"database": "mimiciv"}, EngineConfig(engine="pi"), tmp_path / "guard"))
 
 def _freeze(ctx, monkeypatch, exposure=None, trial=None):
     monkeypatch.setattr(discovery_safeguards, "_registered", lambda *_: True)

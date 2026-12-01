@@ -162,10 +162,13 @@ def test_flow_steps_follow_selection_order(source):
     legacy = dispatch(BUILD, dict(ARGS, name="legacy", population=population, landmark_hours=None), source)
     assert [row["n_remaining"] for row in receipts.private_flow(source.private_dir, "legacy")["cohort_flow"]] == [47, 43, 43, 29, 27]
     assert legacy["data"]["cohort_flow"]["los"]["n"] == 40
-    long_name = "a_" * 32
+    long_name = "a_" * 24
     longest = dispatch(BUILD, {**ARGS, "name": long_name}, source)
     assert longest["guard"] == "passed"
     assert f"results/cohort_flow_{long_name}.json" in longest["files"]
+    oversized = dispatch(BUILD, {**ARGS, "name": long_name + "a"}, source)
+    assert oversized["error_code"] == "pe_invalid_arguments"
+    assert oversized["files"] == []
 
 
 def test_private_file_is_owner_only_and_run_scoped(source, tmp_path):
@@ -226,6 +229,9 @@ def test_private_aggregates_stay_out_of_outputs(source, monkeypatch):
     tool_dir = Path(__file__).resolve().parents[2] / "tools/pi_engine"
     monkeypatch.syspath_prepend(str(tool_dir))
     bridge = import_module("deliverables_bridge")
+    from test_b3_analysis_two_sections import certify_export
+
+    certify_export(source.workspace)
     # The sandbox script above gives the bridge a real workspace artifact to collect.
     bridge.bridge_deliverables(source.workspace.parent, {}, {})
     delivered = source.workspace / "deliverables"

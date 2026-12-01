@@ -153,7 +153,7 @@ def test_pi_engine_rejects_legacy_batch_tool_before_admission(conversation, rese
     assert replay["multi_database_batches"] == []
 
 
-@pytest.mark.parametrize("text", ["yes", "在 MIMIC-IV 里也跑一下亚组分析"])
+@pytest.mark.parametrize("text", ["yes, use the ICU cohort", "在 MIMIC-IV 里也跑一下亚组分析"])
 def test_ordinary_text_goes_to_the_conversation_without_host_batch_routing(conversation, text):
     _, gateway, _, dispatched, _ = conversation
     send(conversation, text)

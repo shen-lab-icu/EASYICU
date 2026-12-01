@@ -94,7 +94,7 @@ def host(service, tmp_path, monkeypatch):
 
 
 def send(service, sid, **kwargs):
-    result = service.send_message(sid, project_id="synthetic-project", message="Explain the synthetic setup.", **kwargs)
+    result = service.send_message(sid, project_id="synthetic-project", message="Explain the synthetic ICU study setup.", **kwargs)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         job = jobs.MANAGER.get(result["job_id"])

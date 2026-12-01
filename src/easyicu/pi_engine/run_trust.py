@@ -45,8 +45,18 @@ def record_sandbox_launch(
         return
     flags = argv[1 : argv.index("--")]
     mounts = list(zip(flags, flags[1:], flags[2:]))
-    tables = str(workspace / "tables")
-    data_read_only = _read_only_mount(mounts, tables, tables)
+    tables = workspace / "tables"
+    table_mounts = [
+        (flag, source, target)
+        for flag, source, target in mounts
+        if flag in {"--ro-bind", "--bind", "--dev-bind"}
+        and Path(target).is_relative_to(tables)
+    ]
+    pairs = set(zip(flags, flags[1:]))
+    isolated_tables = {("--dir", str(tables)), ("--remount-ro", "/")} <= pairs
+    data_read_only = (
+        isolated_tables or ("--ro-bind", str(tables), str(tables)) in table_mounts
+    ) and all(flag == "--ro-bind" and source == target for flag, source, target in table_mounts)
     if raw is not None:
         target = workspace / "raw_tables"
         data_read_only &= any(

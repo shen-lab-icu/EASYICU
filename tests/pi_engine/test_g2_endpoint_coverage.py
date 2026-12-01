@@ -14,6 +14,7 @@ from easyicu.pi_engine.contracts import (
 )
 from easyicu.pi_engine.receipts import read_analysis, record_analysis
 from easyicu.pi_engine.registry import catalog, dispatch
+from tests.support.pi_plan_locks import with_plan_authority
 
 METHOD = "pe_methods_logistic"
 MODEL = {"outcome": "response", "covariates": ["intervention"]}
@@ -28,14 +29,14 @@ def ctx(tmp_path):
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
         (tmp_path / "manuscript" / name).write_text("% Synthetic artifact\n" if name.endswith(".bib") else "Synthetic artifact")
     (tmp_path / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         "session",
         "run",
         tmp_path,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
         tmp_path / "guard",
-    )
+    ))
 
 
 def estimate(name="main", **kwargs):

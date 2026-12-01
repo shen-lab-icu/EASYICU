@@ -8,6 +8,7 @@ from test_g4_builder_options import BUILD, _build, _definition
 
 from easyicu.pi_engine import definition_variants, discovery_safeguards, tools_data
 from easyicu.pi_engine.receipts import RunReceipt, read_receipt
+from tests.support.pi_plan_locks import with_plan_authority
 
 synthetic = test_g4_builder_options.synthetic
 
@@ -69,6 +70,7 @@ AGE = {"age": "raw_anchor_age"}
 )
 def test_freeze_advises_only_stated_definitions(synthetic, monkeypatch, question, pin):
     ctx, _ = synthetic
+    ctx = with_plan_authority(ctx)
     monkeypatch.setattr(discovery_safeguards, "_registered", lambda *_: True)
     result = _freeze(ctx, {**_protocol(), "question": question})
     assert result["status"] == "ok"
@@ -102,6 +104,7 @@ def test_item_set_descriptor_is_order_independent(monkeypatch):
 
 def test_build_advice_requires_explicit_pin_for_disclosure(synthetic, monkeypatch):
     ctx, _ = synthetic
+    ctx = with_plan_authority(ctx)
     monkeypatch.setattr(discovery_safeguards, "_registered", lambda *_: True)
     question = "Define sepsis with absolute SOFA at least 2."
     assert _freeze(ctx, {**_protocol(), "question": question})["status"] == "ok"

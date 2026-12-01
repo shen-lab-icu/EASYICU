@@ -14,6 +14,7 @@ import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
+from test_b3_analysis_two_sections import certify_export
 from test_m1c_results import COMPLETE_MANUSCRIPT
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -209,6 +210,7 @@ def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, mo
     (tmp_path / "guard.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in guards), encoding="utf-8",
     )
+    certify_export(tmp_path / "work")
     bridged = bridge_deliverables(tmp_path, {}, {})
     deliverables = tmp_path / "work/deliverables"
     analysis = deliverables / "analysis.py"
@@ -261,6 +263,7 @@ def test_deliverable_analysis_excludes_unparseable_drafts(tmp_path):
     (tmp_path / "guard.jsonl").write_text(
         "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
     )
+    certify_export(tmp_path / "work")
     bridge_deliverables(tmp_path, {}, {})
     analysis = (tmp_path / "work" / "deliverables" / "analysis.py").read_text(encoding="utf-8")
     ast.parse(analysis)

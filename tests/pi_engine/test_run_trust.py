@@ -38,7 +38,7 @@ def _get(client, resource="receipt"):
     return response.json()
 
 
-@pytest.mark.parametrize("profile", ["desktop", "hosted", "server", "failed", "network", "writable"])
+@pytest.mark.parametrize("profile", ["desktop", "hosted", "server", "failed", "network", "writable", "writable_file"])
 def test_launch_record_is_run_bound(run, monkeypatch, profile):
     ctx, receipt, client = run
     assert not any(_get(client)["trust"]["chips"].values())
@@ -47,13 +47,18 @@ def test_launch_record_is_run_bound(run, monkeypatch, profile):
     if profile == "server":
         monkeypatch.delenv("EASYICU_DEPLOYMENT")
     command = sandbox._command
+    table = ctx.workspace / "tables/synthetic.txt"
+    table.write_text("Synthetic aggregate.\n")
 
     def build(*args):
         argv = command(*args)
         if profile == "network":
             argv.insert(3, "--share-net")
         if profile == "writable":
-            argv[argv.index(str(ctx.workspace / "tables")) - 1] = "--bind"
+            index = argv.index(str(table)) - 1
+            argv[index:index] = ["--bind", str(table.parent), str(table.parent)]
+        if profile == "writable_file":
+            argv[argv.index(str(table)) - 1] = "--bind"
         return argv
 
     if profile != "desktop":
@@ -70,10 +75,11 @@ def test_launch_record_is_run_bound(run, monkeypatch, profile):
         return
     (path,) = records
     record = json.loads(path.read_bytes())
-    assert record == dict(run_id="run-1", sandbox_used=True, network_unshared=profile != "network", data_read_only=profile != "writable")
+    read_only = profile not in {"writable", "writable_file"}
+    assert record == dict(run_id="run-1", sandbox_used=True, network_unshared=profile != "network", data_read_only=read_only)
     assert _get(client)["trust"]["chips"] == dict(
         local_compute=None if profile in {"hosted", "server"} else True,
-        network_off_during_analysis=profile != "network", read_only_data=profile != "writable", spec_sha256=None,
+        network_off_during_analysis=profile != "network", read_only_data=read_only, spec_sha256=None,
     )
     for change in ({"run_id": "run-other"}, {"sandbox_used": 1}, {"network_unshared": []}):
         path.write_text(json.dumps(record | change))
@@ -124,7 +130,9 @@ def test_optional_metadata_and_guarded_table_artifact(run, monkeypatch):
         tables=[dict(id="overall", title="Synthetic", columns=["Value"], rows=[[{"html": "<em>canary</em>"}]])]), ctx)
     assert result["status"] == "ok" and result["guard"] == "passed"
     receipt.record_tool("pe_results_record", result)
-    assert _get(client, "files/results/result_tables.json")["tables"][0]["rows"] == [[{"html": "<em>canary</em>"}]]
+    aggregate = json.loads((ctx.workspace / "results/result_tables.json").read_bytes())
+    assert aggregate["tables"][0]["rows"] == [[{"html": "<em>canary</em>"}]]
+    assert client.get("/api/copilot/pi/engine-runs/run-1/files/results/result_tables.json").status_code == 404
     path = ctx.workspace / "receipts/run_receipt.json"
     path.write_text(json.dumps(_get(client) | dict(spec_sha256="a" * 64, usage={"tokens": 24},
                     validator_findings=[{"code": []}], withheld={"draft": "missing"})))

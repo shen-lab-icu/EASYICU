@@ -10,6 +10,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
+from tests.support.pi_plan_locks import with_plan_authority
 
 
 @pytest.fixture
@@ -19,14 +20,14 @@ def ctx(tmp_path):
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
         (tmp_path / "manuscript" / name).write_text("% synthetic\n" if name.endswith(".bib") else "synthetic")
     (tmp_path / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         "session",
         "run",
         tmp_path,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
         tmp_path / "guard",
-    )
+    ))
 
 
 def estimate(key="fit_response_term", **overrides):
@@ -391,7 +392,7 @@ def test_g2b_sandbox_receipt_keeps_published_contract(ctx, monkeypatch):
     args = {"code": "pass"}
     assert dispatch_recorded(name, {**args, "endpoint_id": "e1", "roles": {"outcome": "icu_death"}}, ctx)["status"] == "error"
     assert dispatch_recorded(name, args, ctx)["status"] == "ok"
-    assert read_analysis(ctx)["analyses"] == [{"tool": name}]
+    assert read_analysis(ctx)["analyses"] == [{"tool": name, "sandbox_script": None}]
 
 
 def test_g2b_primary_endpoint_sections(ctx, monkeypatch):

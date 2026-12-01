@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import time
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -66,13 +67,13 @@ _RETIRED_SHARD3_MODULES = frozenset(
     }
 )
 
-_ALLOWED_PREFLIGHT_HELPERS = frozenset(
-    {
-        "_lossy_numeric_coercion_findings",
-        "_scalar_cast_before_reduction_findings",
-        "_single_imputation_findings",
-    }
-)
+_ALLOWED_PREFLIGHT_CALLS = Counter([
+    "src/easyicu/pi_engine/repairs/registry.py:advisories:_lossy_numeric_coercion_findings",
+    "src/easyicu/pi_engine/repairs/registry.py:advisories:_scalar_cast_before_reduction_findings",
+    "src/easyicu/pi_engine/validators_w2b.py:_coercion:_lossy_numeric_coercion_findings",
+    "src/easyicu/pi_engine/validators_w2b.py:_coercion:_scalar_cast_before_reduction_findings",
+    "src/easyicu/pi_engine/validators_w2b.py:_imputation:_single_imputation_findings",
+])
 
 _STUB_MODEL_JS = """
 const stubChunk = (content) => ({
@@ -311,12 +312,13 @@ def test_s3054_rows_55_to_67_pi_engine_imports_no_retired_plumbing_and_catalog_i
     """Static import & live catalog boundary for retired shard-3 legacy modules."""
     roots = (_REPO_ROOT / "src/easyicu/pi_engine", _REPO_ROOT / "tools/pi_engine")
     retired_imports: list[str] = []
-    preflight_attrs: set[str] = set()
+    preflight_attrs: Counter[str] = Counter()
 
     for root in roots:
         for py_file in sorted(root.rglob("*.py")):
             rel = py_file.relative_to(_REPO_ROOT).as_posix()
             tree = ast.parse(py_file.read_text(encoding="utf-8"))
+            parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
@@ -337,24 +339,20 @@ def test_s3054_rows_55_to_67_pi_engine_imports_no_retired_plumbing_and_catalog_i
                     and isinstance(node.value, ast.Name)
                     and node.value.id == "preflight"
                 ):
-                    preflight_attrs.add(f"{rel}:{node.attr}")
+                    owner = parents[node]
+                    while not isinstance(owner, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Module)):
+                        owner = parents[owner]
+                    name = "<module>" if isinstance(owner, ast.Module) else owner.name
+                    preflight_attrs[f"{rel}:{name}:{node.attr}"] += 1
 
     assert not retired_imports, (
         f"Retired shard-3 modules imported in pi_engine: {retired_imports}"
     )
 
-    # Row 59: preflight.py is accessed ONLY for the 3 extracted scientific checks in validators_w2b
-    assert preflight_attrs, (
-        "expected extracted scientific preflight helpers in validators_w2b.py"
-    )
-    unexpected_preflight = {
-        item
-        for item in preflight_attrs
-        if not item.startswith("src/easyicu/pi_engine/validators_w2b.py:")
-        or item.split(":", 1)[1] not in _ALLOWED_PREFLIGHT_HELPERS
-    }
-    assert not unexpected_preflight, (
-        f"Unexpected preflight callers: {unexpected_preflight}"
+    # Row 59: preflight is limited to the scientific checks and their repair callers.
+    assert preflight_attrs == _ALLOWED_PREFLIGHT_CALLS, (
+        f"Unexpected preflight callers: {preflight_attrs - _ALLOWED_PREFLIGHT_CALLS}; "
+        f"missing: {_ALLOWED_PREFLIGHT_CALLS - preflight_attrs}"
     )
 
     # Live pi_engine catalog registers only pe_-prefixed tools

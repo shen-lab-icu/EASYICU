@@ -1,4 +1,3 @@
-import hashlib
 import json
 from dataclasses import asdict, replace
 from types import SimpleNamespace
@@ -16,13 +15,12 @@ from easyicu.research_agent.bibliographic_metadata import CitationRecord
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.research_agent.literature import LiteratureBundle
 from test_g4bb2_builder_audits import attach_context
+from tests.support.pi_plan_locks import freeze_protocol, with_plan_authority
 
 SCRIPT = {"script_path": "code/analysis.py"}
 TABLE = "tables/synthetic.parquet"
 RESULTS = "results/result_tables.json"
 JOURNAL = "receipts/analysis_calls.json"
-SPEC = "results/specs/study.json"
-BINDINGS = "receipts/discovery.jsonl"
 TOOLS = (
     "aggregations",
     "nominal_groups",
@@ -69,11 +67,29 @@ def ctx(tmp_path):
 
 
 @pytest.fixture
-def records(ctx):
+def record_protocol():
     args = {
         "table_path": TABLE,
         "model": {"outcome": "endpoint", "covariates": ["marker"]},
     }
+    return {
+        "idea_id": "study",
+        "discovery_db": "miiv",
+        "population": {},
+        "outcome": {"key": "endpoint"},
+        "exposure": {"key": "marker"},
+        "covariates": [],
+        "method": {"tool": "pe_methods_logistic", "arguments": args},
+        "question": "Does the marker predict the endpoint?",
+        "sensitivity_variants": [
+            {"id": "alternative", "axis": "outcome_definition", "change": "alternate"}
+        ],
+    }
+
+
+@pytest.fixture
+def records(ctx, record_protocol):
+    args = record_protocol["method"]["arguments"]
     definitions = [
         {"key": "population", "population_rules": {"icu_stays": "all"}},
         {
@@ -149,34 +165,13 @@ def records(ctx):
             "estimates": [estimate],
         },
     )
-    protocol = {
-        "idea_id": "study",
-        "discovery_db": "miiv",
-        "population": {},
-        "outcome": {"key": "endpoint"},
-        "exposure": {"key": "marker"},
-        "covariates": [],
-        "method": {
-            "tool": "pe_methods_logistic",
-            "arguments": args,
-        },
-        "question": "Does the marker predict the endpoint?",
-        "sensitivity_variants": [
-            {
-                "id": "alternative",
-                "axis": "outcome_definition",
-                "change": "alternate",
-            }
-        ],
-    }
-    write_protocol(ctx, protocol)
     write(
         ctx,
         SCRIPT["script_path"],
         "data['marker'].mean()\nmodel = ols('endpoint ~ group', data=data)\nKMeans().fit(data[['marker']])\n",
     )
     context = {
-        "research_question": protocol["question"],
+        "research_question": record_protocol["question"],
         "cohort": {"cohort_name": "synthetic", "database": "miiv", "n_stays": 100},
         "target_outcome": "endpoint",
         "primary_exposure": "marker",
@@ -229,23 +224,6 @@ def population_records(ctx, records):
     return records
 
 
-def write_protocol(ctx, protocol):
-    payload = json.dumps(protocol)
-    write(ctx, SPEC, payload)
-    write(
-        ctx,
-        BINDINGS,
-        json.dumps(
-            {
-                "event": "freeze",
-                "idea_id": "study",
-                "sha256": hashlib.sha256(payload.encode()).hexdigest(),
-            }
-        )
-        + "\n",
-    )
-
-
 @pytest.mark.parametrize("adapter", TOOLS)
 def test_missing_record(ctx, adapter):
     selectors = (
@@ -268,7 +246,9 @@ def test_missing_record(ctx, adapter):
         ("method_definitions", {}),
     ],
 )
-def test_context_inputs(ctx, records, adapter, selectors):
+def test_context_inputs(ctx, records, record_protocol, adapter, selectors):
+    ctx = with_plan_authority(ctx)
+    freeze_protocol(ctx, record_protocol, synthetic_keys={"marker", "endpoint"})
     context, _ = records
     expected = call(ctx, adapter, {**selectors, "context": context})
     assert {item["code"] for item in expected} == {
@@ -352,7 +332,7 @@ def test_event_semantics(ctx, kind, counts, code):
 )
 def test_native_event_audit(ctx, monkeypatch, mode):
     ctx.source["path"] = str(ctx.workspace)
-    ctx = replace(ctx, private_dir=ctx.workspace)
+    ctx = with_plan_authority(ctx) if mode == "frozen" else replace(ctx, private_dir=ctx.workspace)
     stays = list(range(24))
     values = {"remifentanil": [True] * 13 + [False] * 11, "hr": [-1] + [None] * 23}
     demo = SimpleNamespace(database="miiv")
@@ -482,10 +462,41 @@ def test_population_context_physiologic_zeros(ctx, population_records):
     assert [item["code"] for item in stale] == ["validator_input_missing"]
 
 
-def test_missing_protocol_file_is_advisory(ctx, records):
-    (ctx.workspace / SPEC).unlink()
+def test_absent_protocol_is_advisory(ctx, records):
     findings = call(ctx, "event_semantics", {"from_records": True})
     assert [item["code"] for item in findings] == ["validator_input_missing"]
+
+
+def test_deleted_frozen_protocol_is_advisory(ctx, records, record_protocol):
+    ctx = with_plan_authority(ctx)
+    frozen = freeze_protocol(
+        ctx, record_protocol, synthetic_keys={"marker", "endpoint"}
+    )
+    (spec,) = frozen["files"]
+    anchor = ctx.private_dir / "plan_locks/study.json"
+    receipts.write_cohort_flow(
+        ctx.workspace,
+        "synthetic",
+        [],
+        {
+            "n_rows": 100,
+            "observation_semantics_audit": {
+                "marker": {"event_time_before_origin_n": 10}
+            },
+        },
+        private_dir=ctx.private_dir,
+    )
+    args = {"from_records": True}
+    assert [item["code"] for item in call(ctx, "event_semantics", args)] == [
+        "event_time_before_origin"
+    ]
+
+    (ctx.workspace / spec).unlink()
+    assert anchor.is_file()
+    findings = call(ctx, "event_semantics", args)
+    assert [(item["code"], item["severity"]) for item in findings] == [
+        ("validator_input_missing", "warning")
+    ]
 
 
 def test_event_findings_are_deduplicated_across_receipt_formats(ctx):

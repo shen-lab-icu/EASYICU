@@ -105,7 +105,7 @@ def test_a_turn_that_binds_a_registered_export_ends_the_selection_unconfirmed(
     service = _service(tmp_path, gateway)
     session_id = _selecting(service)
 
-    authorization = _turn(service, session_id, "就用你推荐的那一份")
+    authorization = _turn(service, session_id, "就用你推荐的那一份 eICU 数据")
 
     # The conversation's choice is not a confirmation: the researcher still
     # confirms this source on the host's own card.
