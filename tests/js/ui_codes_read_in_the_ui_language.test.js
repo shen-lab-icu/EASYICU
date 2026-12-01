@@ -18,6 +18,16 @@ function errorOwner() {
   return window.EasyICU.guidedPi.require('errorText');
 }
 
+test('an identifier refusal gives aggregate-only guidance in the UI language', () => {
+  const owner = errorOwner();
+  const error = { code: 'pi_message_phi_risk', message: 'synthetic-debug-detail', status: 400 };
+  const chinese = owner.create({ tr: zh }).errorText(error);
+  const english = owner.create({ tr: en }).errorText(error);
+  assert.match(chinese, /请仅使用汇总后的研究元数据。/);
+  assert.match(english, /Use aggregate study metadata instead\./);
+  assert.doesNotMatch(`${chinese}\n${english}`, /synthetic-debug-detail|pi_message_phi_risk/);
+});
+
 // The detail a refused POST /api/settings carries (settings.py SettingsValidationError).
 function rejectedSave(code, reason) {
   const error = new Error(`data_dir: ${reason}`);
