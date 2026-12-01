@@ -5,9 +5,10 @@ from collections.abc import Iterator
 
 from easyicu.research_agent.mcp_policy import is_identifier_column
 
-from .builder_definitions import _public_version as _pub
+from .builder_definitions import _public_version as _pub, is_definition_record
 from .contracts import ResultsDocument, ToolContext
 from .discovery_safeguards import latest_protocol
+from .registry import all_tools
 from .validators import _resolve_db
 from .validators_w2 import _count_range, _measure
 
@@ -36,6 +37,7 @@ def bound_findings(
             bad |= "estimates" in call
         else:
             args = call.get("effective_arguments")
+            bad |= not call["tool"].startswith("pe_methods_")
             bad |= not isinstance(args, dict) or not args.get("table_path")
             bad |= not _records(call.get("estimates"), "id")
             bad |= (
@@ -45,6 +47,7 @@ def bound_findings(
         yield "evidence_unavailable"
         return
     pins = [(d, _PIN.findall(d.note or "")) for d in doc.definitions]
+    methods = {s.name: s.params for s in all_tools(ctx.config)}
     checked = set()
     for item in doc.estimates:
         if not item.supported:
@@ -61,6 +64,7 @@ def bound_findings(
             continue
         call, row = matches[0]
         args = call["effective_arguments"]
+        methods[call["tool"]].model_validate(args)
         path, model = args.get("table_path"), args.get("model", {})
         covs = model.get("covariates") or () if isinstance(model, dict) else None
         ok_m = isinstance(covs, (list, tuple, set)) and row.get("measure") is not None
@@ -76,6 +80,8 @@ def bound_findings(
             continue
         for key in ("n", "events"):
             actual, reported = row.get(key), getattr(item, key)
+            if reported is not None and type(actual) is not int:
+                yield "evidence_unavailable"
             if type(actual) is int and reported is not None:
                 lo, hi = _count_range(actual, ctx.config.round_to)
                 if not lo <= reported <= hi:
@@ -107,15 +113,25 @@ def bound_findings(
             not build
             or build.get("source_binding", "") != source
             or not build["definitions"]
+            or not _records([build.get("population_context")], "generation")
+            or not _records([build.get("concept_dict_fingerprint")], "concept_dict_sha")
         ):
             yield "evidence_unavailable"
             continue
         definitions = {r["key"]: r for r in build["definitions"]}
+        if (terms | {target}) - {None, *definitions} or not all(
+            is_definition_record({"population_rules": {}, **r})
+            for r in definitions.values()
+        ):
+            yield "evidence_unavailable"
+            continue
         for index, (definition, tokens) in enumerate(pins):
             executed = definitions.get(definition.variant) or definitions.get(
                 definition.key
             )
             if not executed:
+                if definition.absence_coded_negative:
+                    yield "evidence_unavailable"
                 continue
             checked.add(index)
             identity, _, default = executed.get("definition_id", "").partition("@")

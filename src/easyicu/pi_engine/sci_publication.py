@@ -56,7 +56,7 @@ def review_manuscript(ctx, document, markdown, artifacts=None, *, stage="manuscr
             return refusal(_UNAVAILABLE, stage)
         for kind, text in (("pdf", audit._pdf_text(pdf)), ("bibtex", bib.decode())):
             if text.strip() and (
-                rule := next(text_findings(text, ctx, kind=kind), None)
+                rule := next(text_findings(text, ctx, kind=kind, bib=bib), None)
             ):
                 return refusal(rule, stage)
         parts = (document.model_dump_json().encode(), evidence, md, pdf, bib)

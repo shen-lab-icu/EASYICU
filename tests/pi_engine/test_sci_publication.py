@@ -1,5 +1,6 @@
 """Synthetic publication review checks using the native analysis journal."""
 
+import json
 import shutil
 import subprocess
 from dataclasses import replace
@@ -351,7 +352,7 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
     doc = run()
     c1 = CitationRecord(
         key="singer2016",
-        title="Sepsis-3",
+        title="Sepsis-3 consensus definitions and recommendations for clinical research",
         authors=["Singer M"],
         venue="JAMA",
         year="2016",
@@ -394,9 +395,31 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
         ("bibtex", bib.replace("SOFA", "SOFA\nnote = {PMID: 26903338},")),
         ("bibtex", bib.replace("pubmed.ncbi.nlm.nih.gov", "example.com")),
         ("bibtex", bib.replace("PMID: 26903338", "PMID: 26903338; subject_id: 74123")),
+        ("bibtex", bib.replace("PMID: 8844239", "Unrelated note prose PMID: 8844239")),
     )
     for kind, text in bad:
         assert list(text_findings(text, ctx, kind=kind)) == ["aggregate_disclosure"]
+
+    for references, staged in (
+        (
+            r"\section*{References}\hspace*{2em}Supplementary prose PMID: 741234.",
+            b"",
+        ),
+        (
+            r"\section*{References}\hspace*{2em}Supplementary prose PMID: 8844239.",
+            bib.encode(),
+        ),
+        (
+            r"\begin{thebibliography}{99}\bibitem{unrelated} Supplementary prose PMID: 8844239.\end{thebibliography}",
+            bib.encode(),
+        ),
+    ):
+        candidate = {**artifacts, _BIB: staged, _PDF: _pdf(tmp_path, references)}
+        _checked(
+            review_manuscript(ctx, doc, _MARKDOWN, candidate),
+            ctx,
+            "aggregate_disclosure",
+        )
 
 
 def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
@@ -425,6 +448,39 @@ def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
         {"analyses": [], "builder_definitions": ["not_a_dict"]},
     ):
         assert list(bound_findings(empty, ctx, bad)) == ["evidence_unavailable"]
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["model", "covariates", "generation", "digest", "definition", "count", "tool"],
+)
+def test_matching_incomplete_receipts_are_unavailable(native, missing):
+    ctx, run = native
+    doc, journal = run(overlap=True), read_analysis(ctx)
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "outcome_before_exposure")
+    [call], [build] = journal["analyses"], journal["builder_definitions"]
+    if missing == "model":
+        call["effective_arguments"].pop("model")
+    elif missing == "covariates":
+        call["effective_arguments"]["model"].pop("covariates")
+    elif missing == "generation":
+        build["population_context"].pop("generation")
+    elif missing == "digest":
+        build["concept_dict_fingerprint"].pop("concept_dict_sha")
+    elif missing == "count":
+        call["estimates"][0].pop("n")
+    elif missing == "tool":
+        call["tool"] = "pe_methods_unrecorded"
+    else:
+        index = next(
+            i for i, d in enumerate(build["definitions"]) if d["key"] == "lact"
+        )
+        build["definitions"][index] = {"key": "lact"}
+        doc.definitions[0].note = None
+        doc.definitions[0].absence_coded_negative = True
+    path = ctx.workspace / "receipts/analysis_calls.json"
+    path.write_text(json.dumps(journal))
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
 
 
 def test_aggregate_small_cells_undeclared_profile_and_flow_monotonicity(native):
@@ -495,6 +551,7 @@ def test_dx2d_definition_versions_and_pinned_definitions(native):
     lcol.pop("definition_versions")
 
     sep3 = {
+        **lact,
         "key": "sep3",
         "source_concept": "sep3",
         "definition_id": "sep3@v1",
@@ -525,6 +582,7 @@ def test_variant_lookup_timing_shorthand_and_population_pins(native):
 
     build["definitions"].append(
         {
+            **lact,
             "key": "sepsis3",
             "definition_id": "sepsis3@2016",
             "rule_elements": {"code_list": _cl("2016")},
@@ -544,10 +602,12 @@ def test_psm_iptw_and_open_ended_window_overlap(native, tool):
     lact = next(r for r in build["definitions"] if r["key"] == "lact")
     out = next(r for r in build["definitions"] if r["key"] == "synthetic_signal")
     call["tool"] = tool
+    build["definitions"].append({**lact, "key": "adjustment", "window": "stay-level"})
     call["effective_arguments"]["model"] = {
         "treatment": "lact",
         "outcome": "synthetic_signal",
-        "covariates": [],
+        "covariates": ["adjustment"],
+        "effect": "odds_ratio",
     }
     b = "hours_from_icu_admission"
     lact["window"] = {"basis": b, "start_hours": 0, "end_hours": 48}

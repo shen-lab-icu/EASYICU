@@ -5,6 +5,7 @@ from collections.abc import Iterator
 
 from . import guard, validators
 from .contracts import ResultsDocument, ToolContext
+from .tools_results import _parse_bibtex
 from .validators_w2 import _count_range, _PlausibilityParams, _plausibility, _rate_scale
 
 _COUNT_CODES = {"negative_result_count", "events_exceed_n"}
@@ -26,11 +27,22 @@ _BIB_ID = re.compile(
 _BIB_ENTRY = re.compile(r"@[a-z]+\s*\{\s*[^,\s{}]+\s*,", re.I)
 _BIB_FIELD = re.compile(r"(doi|url|note)\s*=\s*\{(.*)\},?", re.I)
 _BIB_BRACE = re.compile(r"\\.|[{}]")
+_PDF_LINES = re.compile(r"(?m)^ *\[\d+\] +\S.*(?:\n {3,}(?!\[\d+\])\S.*)*|^.*")
 
 
-def _citation_lines(text: str, kind: str) -> Iterator[str]:
+def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
     depth, bibliography = 0, False
-    for line in text.splitlines():
+    valid, entries = _parse_bibtex(bib.decode()) if kind == "pdf" else (False, [])
+    tails = []
+    for _, _, f in entries if valid else ():
+        ident = "doi:" + f["doi"] if "doi" in f else f.get("note", "").split("; ")[0]
+        parts = [f.get(k, "").strip("{}") for k in ("title", "journal", "year")]
+        if parts[0] and _BIB_ID.fullmatch(ident):
+            tails.append(
+                " " + ". ".join(filter(None, [*parts, ident.replace(" ", "")]))
+            )
+    suffixes = tuple(tails)
+    for line in _PDF_LINES.findall(text) if tails else text.splitlines():
         stripped = line.strip()
         if kind == "bibtex":
             field = _BIB_FIELD.fullmatch(stripped) if depth == 1 else None
@@ -40,18 +52,19 @@ def _citation_lines(text: str, kind: str) -> Iterator[str]:
             if field:
                 name, value = field.groups()
                 tagged = f"doi:{value}" if name.lower() == "doi" else value
-                if name.lower() == "note" or _BIB_ID.fullmatch(tagged):
-                    line = _BIB_ID.sub("", tagged)
+                pieces = tagged.split("; ") if name.lower() == "note" else [tagged]
+                line = "; ".join(p for p in pieces if not _BIB_ID.fullmatch(p))
         elif kind == "pdf" and stripped:
-            if bibliography and re.match(r"^\s*\[\d+\]\s+|^ {3,}\S", line):
-                line = _BIB_ID.sub("", line)
+            if bibliography and re.match(r"^\[\d+\] ", stripped):
+                if " ".join(stripped.split()).rstrip(".").endswith(suffixes):
+                    line = re.sub(_BIB_ID.pattern + r"\.?\s*\Z", "", line)
             else:
                 bibliography = stripped.casefold() in (
                     "references",
                     "bibliography",
                     "参考文献",
                 )
-        yield line
+        yield from line.splitlines()
 
 
 def aggregate_findings(doc: ResultsDocument, ctx: ToolContext) -> Iterator[str]:
@@ -92,7 +105,7 @@ def aggregate_findings(doc: ResultsDocument, ctx: ToolContext) -> Iterator[str]:
 
 
 def text_findings(
-    text: str, ctx: ToolContext, *, kind: str = "markdown"
+    text: str, ctx: ToolContext, *, kind: str = "markdown", bib: bytes = b""
 ) -> Iterator[str]:
     if (
         not isinstance(text, str)
@@ -101,7 +114,7 @@ def text_findings(
     ):
         yield "evidence_unavailable"
     elif next(validators._metadata_privacy(text, ""), None) or guard.scan_text_lines(
-        _citation_lines(text, kind), min_cell=ctx.config.min_cell
+        _citation_lines(text, kind, bib), min_cell=ctx.config.min_cell
     ):
         yield "aggregate_disclosure"
 
