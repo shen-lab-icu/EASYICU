@@ -4,82 +4,17 @@ import json
 import os
 from dataclasses import replace
 
-import pandas as pd
 import pytest
-from test_m1c_results import COMPLETE_MANUSCRIPT  # train41 disclosure checks need full sections
 
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine import review_checkpoint
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.reproducible_project import ARCHIVE
 from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, pending, transact
-from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
-from easyicu.research_agent.canonical_json import canonical_sha256
-
-BUILD = "pe_data_build_table"
-EXPORT = "pe_export_package"
-ARGS = {"name": "review", "population": {"age_min": 40}, "concepts": [{"key": "age"}]}
-
-
-@pytest.fixture
-def context(tmp_path, monkeypatch):
-    source = tmp_path / "source"
-    source.mkdir(mode=0o700)
-    pd.DataFrame(
-        {"patientunitstayid": range(100, 144), "age": range(36, 80)}
-    ).to_parquet(source / "patient.parquet", index=False)
-    entry = SnapshotEntry(
-        snapshot_id="review-synthetic",
-        database="eicu",
-        release="synthetic",
-        restriction="synthetic",
-        role="evolve",
-        path=str(source),
-        manifest=input_hashes(source),
-    )
-    registry = tmp_path / "snapshots.json"
-    registry.write_text(json.dumps([entry.model_dump()]))
-    registry.chmod(0o600)
-    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
-    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
-    work = tmp_path / "work"
-    private = tmp_path / "private"
-    private.mkdir(mode=0o700)
-    work.mkdir(mode=0o700)
-    return ToolContext(
-        "pi-synthetic-review",
-        "synthetic-review",
-        work,
-        {
-            "database": "eicu",
-            "path": str(source),
-            "format": "parquet",
-            "binding": "evaluator_snapshot",
-            "snapshot_id": entry.snapshot_id,
-            "registry_entry_sha256": canonical_sha256(entry.model_dump()),
-        },
-        EngineConfig(engine="pi"),
-        work / "guard_log.jsonl",
-        private_dir=private,
-        review_mode="interactive",
-    )
-
-
-def decide(ctx, decision):
-    return {"code": transact(ctx, decision=decision).get("error_code")}
-
-
-def confirm(ctx, digest):
-    return decide(ctx, {"action": "confirm", "digest": digest})
-
-
-def pause(ctx, tool=BUILD, args=ARGS):
-    result = dispatch_recorded(tool, args, ctx)
-    assert result.get("error_code") == REQUIRED
-    assert result["guard"] == "passed"
-    return pending(ctx.private_dir)
-
+from tests.support.cohort_membership_support import (
+    ARGS, BUILD, COMPLETE_MANUSCRIPT, EXPORT, confirm, decide, pause,
+)
+from tests.support.cohort_membership_support import context as context
 
 def flow_totals(card):
     return [row[3] for row in card["flow"]["rows"] if type(row[3]) is int]
@@ -346,6 +281,99 @@ def test_cancel_clears_pending_without_build(context):
     assert decide(context, {"action": "cancel", "digest": card["digest"]}) == {"code": None}
     assert pending(context.private_dir) is None
     assert not (context.workspace / "tables/review.parquet").exists()
+
+
+@pytest.mark.parametrize("interrupted", [True, False])
+def test_review_dispatch_restart_state(context, tmp_path, monkeypatch, interrupted):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from easyicu.pi_engine import receipts
+    from easyicu.pi_engine.workspace import EngineWorkspace
+    from easyicu.webserver.pi_copilot.contracts import (
+        AuthorityBinding,
+        PiSessionRecord,
+        ToolExecutionContext,
+    )
+    from easyicu.webserver.pi_copilot.service import PiCopilotService
+    from easyicu.webserver.routes import pi_copilot
+
+    project, study = "synthetic-project", "synthetic-study"
+    root = tmp_path / "copilot-workspace"
+    gateway = SimpleNamespace(declared_cwd=root, close=lambda: None)
+    service_args = dict(gateway=gateway, store_path=tmp_path / "copilot.json")
+    service = PiCopilotService(**service_args)
+    service.project_store.bind(project, study)
+    record = PiSessionRecord(
+        session_id=context.session_id,
+        project_id=project,
+        binding=AuthorityBinding(study_context_id=study),
+        last_message_job_id=context.run_id,
+    )
+    service._save_record(record)
+    workspace = EngineWorkspace(root, project, study)
+    run = replace(
+        workspace.create_run(
+            context.session_id, context.run_id, {}, context.config,
+            review_mode="interactive",
+        ),
+        source=context.source,
+    )
+    writer = receipts.RunReceipt(run, {}, {BUILD})
+    card = pause(run)
+    digest = review_checkpoint.save_provider_context(
+        run.private_dir, [{"role": "assistant", "content": []}], "synthetic-call",
+    )
+    writer.finish("paused")
+    released = []
+    service._engine_reviews[run.run_id] = (
+        writer, ToolExecutionContext(session=record), digest, lambda: True,
+        released.append,
+    )
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    dispatch = receipts.dispatch_unpaused
+    attempts = []
+
+    def dispatch_once(*args):
+        attempts.append(True)
+        result = dispatch(*args)
+        if interrupted:
+            assert result["status"] == "ok"
+            raise OSError("Synthetic failure after dispatch")
+        return result
+
+    monkeypatch.setattr(receipts, "dispatch_unpaused", dispatch_once)
+    url = f"/api/copilot/pi/engine-runs/{run.run_id}/review?project_id={project}"
+    headers = {"Origin": "http://testserver"}
+    decision = {"action": "confirm", "digest": card["digest"]}
+    refused = {"error_code": REFUSED}
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        assert client.post(url, json=decision | {"digest": ""}, headers=headers).json() == refused
+        assert attempts == []
+        response = client.post(url, json=decision, headers=headers).json()
+        assert (run.workspace / "tables/review.parquet").is_file()
+        if interrupted:
+            assert response["error_code"] == "pi_review_resume_uncertain"
+            assert response["required_action"] == "verify_prior_effects"
+            assert released == []
+        else:
+            assert response == {"error_code": None}
+            assert [result["guard"] for result in released] == ["passed"]
+
+        restarted = PiCopilotService(**service_args)
+        monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: restarted)
+        expected = response if interrupted else refused
+        assert client.get(url).json() == expected
+        assert client.post(url, json=decision, headers=headers).json() == expected
+        assert client.get(url.replace(project, "other-project")).json() == refused
+        record.last_message_job_id = "another-synthetic-run"
+        restarted._save_record(record)
+        assert client.get(url).json() == refused
+        assert attempts == [True]
+        restarted.close()
+    service.close()
 
 
 @pytest.mark.parametrize("age_min", [76, 100])

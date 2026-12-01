@@ -11,6 +11,7 @@ import pytest
 from pydantic import ValidationError
 
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT
 
 
 RESULTS = "results/result_tables.json"
@@ -29,12 +30,6 @@ ESTIMATE = {
     "id": "contrast", "label": "Synthetic contrast", "measure": "mean_difference",
     "method": "sample mean difference", "estimate": 0.5, "ci_low": 0.2, "ci_high": 0.8, "n": 40,
 }
-_PROSE = "We checked the synthetic results against aggregate estimates. " * 3
-COMPLETE_MANUSCRIPT = "## Abstract\n\n" + "".join(
-    f"**{label}:** {_PROSE}\n\n" for label in ("Background", "Methods", "Results", "Conclusions")
-) + "".join(f"## {section}\n\n{_PROSE}\n\n" for section in ("Methods", "Results", "Discussion", "Conclusion"))
-
-
 @pytest.fixture
 def ctx(tmp_path):
     return ToolContext(

@@ -3,11 +3,13 @@
 import hashlib
 import json
 import os
+import re
+from collections.abc import Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import replace
 from math import lcm
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from time import time
 from uuid import uuid4
 
@@ -19,6 +21,7 @@ from easyicu.research_agent.authority.filesystem import (
 )
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
 
+from . import cohort_membership
 from .contracts import ToolResult
 from .guard import _reject_constant, _unique_pairs, guard_output
 
@@ -62,17 +65,18 @@ def load(folder):
         with _open_artifact(folder, STATE) as handle:
             raw = handle.read(262145)
     except FileNotFoundError:
-        return dict(pending=None, cohort=None, export=None)
+        return dict(pending=None, cohort=None, export=None, memberships={})
     state = json.loads(
         raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
     )
     if (
         len(raw) > 262144
         or not isinstance(state, dict)
-        or state.keys() != {"pending", "cohort", "export"}
+        or state.keys() - {"memberships"} != {"pending", "cohort", "export"}
+        or not isinstance(state.setdefault("memberships", {}), dict)
     ):
         raise ValueError("Invalid review state.")
-    for item in state.values():
+    for item in (state["pending"], state["cohort"], state["export"]):
         if item is not None and type(item["expires"]) is not int:
             raise ValueError("Invalid review expiry.")
     canonical_sha256(state)
@@ -121,9 +125,35 @@ def _scope(ctx):
     return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
 
 
-def offer(ctx, kind, tool, args, binding, display, files=None):
+def offer(ctx, kind, tool, args, binding, display, files=None, *, membership=None):
     state, approved = active.get()
     call = [tool, args, canonical_sha256(binding)]
+    if approved and kind == "cohort":
+        try:
+            context = _scope(ctx)
+            if ctx.source.get("binding") == "evaluator_snapshot":
+                from .tools_data import _profile, bind_snapshot
+
+                entry = bind_snapshot(ctx.source["snapshot_id"], _profile(ctx).schema_database)
+                if canonical_sha256(entry.model_dump()) != ctx.source["registry_entry_sha256"]:
+                    return cohort_membership.refusal()
+        except _INVALID:
+            return cohort_membership.refusal()
+    else:
+        context = approved["context"] if approved else _scope(ctx)
+    if kind == "cohort":
+        if membership is None:
+            return cohort_membership.refusal()
+        prior = state["memberships"].get(membership["path"])
+        previous_build = prior and tool == "pe_data_build_table" and (
+            prior["frozen"] or prior["membership"]["selector"] == membership["selector"]
+        )
+        if any(
+            expected
+            and (expected.get("membership") != membership or expected["context"] != context)
+            for expected in (approved, prior if previous_build else None)
+        ):
+            return cohort_membership.refusal()
     if approved and approved["call"] == call:
         return None
     if kind == "cohort":
@@ -135,8 +165,10 @@ def offer(ctx, kind, tool, args, binding, display, files=None):
             return _result(REFUSED)
         display = guarded["data"]
     item = dict(kind=kind, call=call, display=display, files=files or {})
+    if membership is not None:
+        item["membership"] = membership
     state["pending"] = dict(
-        item, context=_scope(ctx), expires=int(time()) + 86400, revision=uuid4().hex
+        item, context=context, expires=int(time()) + 86400, revision=uuid4().hex
     )
     return _result(REQUIRED)
 
@@ -154,7 +186,91 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def transact(ctx, tool=None, args=None, *, decision=None):
+def _extension_table_paths(ctx, args):
+    from pydantic import ValidationError
+
+    from .methods_ext import registry
+    from .methods_ext._survival_table_binding import resolve_build_table
+
+    try:
+        call = registry._Params.model_validate(args)
+        if call.introspection:
+            return
+        methods, _ = registry.discover()
+        if (method := methods.get(call.method)) is None:
+            return
+        params = method.params_model.model_validate(
+            call.params, context={"min_cell": ctx.config.min_cell}
+        )
+    except ValidationError:
+        return  # Dispatch reports the schema error.
+    for field in (
+        "table_path", "training_table_path", "frozen_path", "trajectory_path", "followup_path"
+    ):
+        if isinstance(path := getattr(params, field, None), str):
+            if field == "table_path" and path.startswith("build-"):
+                path = resolve_build_table(ctx, path)
+            if path:
+                yield path
+
+
+def _valid_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def _analysis_handoff(ctx, state, tool, args):
+    latest_files = (state["cohort"] or {}).get("files", {})
+    approvals = state["memberships"]
+    if not (approvals or latest_files) or not isinstance(args, Mapping):
+        return
+    paths = (
+        _extension_table_paths(ctx, args)
+        if tool == "pe_methods_ext"
+        else (args.get("table_path"),)
+    )
+    scope = None
+    try:
+        for path in {PurePosixPath(path).as_posix() for path in paths if isinstance(path, str)}:
+            if path not in approvals and path not in latest_files:
+                continue
+            approval = approvals[path]
+            membership = approval["membership"]
+            if not (
+                membership["path"] == path
+                and _valid_digest(membership["selector"])
+                and _valid_digest(membership["digest"])
+                and approval["artifact"]
+            ):
+                break
+            scope = scope or _scope(ctx)
+            if (
+                approval["context"] != scope
+                or approval["artifact"] != _artifact_digest(ctx.workspace, path)
+            ):
+                break
+        else:
+            return
+    except _INVALID:
+        pass
+    return dict(cohort_membership.refusal().model_dump(), guard="blocked")
+
+
+def _record_membership(state, item):
+    if item["kind"] != "cohort":
+        return
+    membership = item["membership"]
+    path = membership["path"]
+    prior = state["memberships"].get(path) or {}
+    frozen = item["call"][0] == "pe_spec_freeze" or prior.get("frozen", False)
+    artifact = item["files"].get(path)
+    if artifact is None and prior.get("membership") == membership and prior["context"] == item["context"]:
+        artifact = prior["artifact"]
+    state["memberships"][path] = dict(
+        context=item["context"], membership=membership, frozen=frozen, artifact=artifact
+    )
+
+
+def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
@@ -198,6 +314,10 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 return dict(
                     _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
                 )
+            if isinstance(tool, str) and tool.startswith("pe_methods_") and (
+                refusal := _analysis_handoff(ctx, state, tool, args)
+            ):
+                return refusal
             if tool == "pe_export_package" and action != "cancel":
                 try:
                     files = state["cohort"]["files"]
@@ -211,6 +331,8 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                         STATE, json.dumps(state, allow_nan=False).encode()
                     )
                     raise
+            if action is not None and before_dispatch is not None:
+                before_dispatch()
             approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:
@@ -224,6 +346,10 @@ def transact(ctx, tool=None, args=None, *, decision=None):
             if state["pending"] is not item:
                 state["export"] = None
                 if state["pending"]["kind"] == "cohort":
+                    # Keep legacy approvals proof-required across later reviews.
+                    for path in (state["cohort"] or {}).get("files", {}):
+                        if path.startswith("tables/") and path.endswith(".parquet"):
+                            state["memberships"].setdefault(path, None)
                     state["cohort"] = None
                 if approved:
                     result = dict(_result(REFUSED).model_dump(), guard="blocked")
@@ -233,6 +359,7 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                         (path, _artifact_digest(ctx.workspace, path))
                         for path in result["files"]
                     )
+                    _record_membership(state, item)
                     state[item["kind"]] = item
                 state["pending"] = None
             if item or state["pending"]:
@@ -257,24 +384,30 @@ def save_provider_context(folder, messages, call_id):
             return digest
 
 
-def valid_provider_context(folder, digest):
+def load_provider_context(folder):
     from .tools_results import _open_artifact
 
     try:
         with _open_artifact(folder, PROVIDER_CONTEXT) as handle:
             if os.fstat(handle.fileno()).st_mode & 0o777 != 0o600:
-                return False
+                return None
             raw = handle.read(262145)
+        if len(raw) > 262144:
+            return None
         payload = json.loads(
             raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
         )
-        return (
-            len(raw) <= 262144
-            and payload.pop("digest") == digest == canonical_sha256(payload)
-            and payload.keys() == {"messages", "tool_call_id"}
-        )
+        digest = payload.pop("digest")
+        fields = {"messages", "tool_call_id"}
+        if payload.keys() == fields and digest == canonical_sha256(payload):
+            return dict(payload, digest=digest)
     except _INVALID:
-        return False
+        return None
+
+
+def valid_provider_context(folder, digest):
+    saved = load_provider_context(folder)
+    return saved is not None and saved["digest"] == digest
 
 
 def pending(folder, *, after=float("-inf")):

@@ -25,6 +25,7 @@ from easyicu.extensions import (
 from easyicu.pi_engine import (
     cancel as pi_engine_cancel,
     config as pi_engine_config,
+    hosted_guard as _hg,
     registry as pi_engine_registry,
     review_checkpoint as review,
     tools_data,
@@ -1747,13 +1748,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             status_code=404,
         )
 
-    def engine_review(self, run_id, project_id, decision=None):
+    def engine_review(self, run_id, project_id, decision=None, *, restored=None):
+        from . import review_recovery
+
         refused = {"error_code": review.REFUSED}
+        if restored is None and run_id not in self._engine_reviews:
+            return review_recovery.resume(self, run_id, project_id, decision) or refused
         with self._lock:
-            if not (paused := self._engine_reviews.get(run_id)):
+            if not (paused := restored or self._engine_reviews.get(run_id)):
                 return refused
             writer, context, digest, live, release = paused
             folder = writer.run.private_dir
+            if project_id == context.session.project_id and review_recovery.in_progress(folder):
+                return dict(review_recovery.UNCERTAIN)
             card = review.pending(folder, after=review.time()) or {}
             if (
                 project_id != context.session.project_id
@@ -1770,16 +1777,28 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if decision is None or decision == {"action": "reopen"}:
                 return card
             require_copilot_data_clearance(context)
-            result = review.transact(writer.run, decision=decision)
-            if not review.pending(folder):
+            claimed = []
+            result = review.transact(
+                writer.run, decision=decision,
+                before_dispatch=lambda: review_recovery.claim(folder, claimed),
+            )
+            remaining = review.pending(folder)
+            if not remaining and claimed:
                 cancelled = decision["action"] == "cancel"
                 if cancelled:
                     context.invalidate_authority("review_cancelled")
                 writer.finish("cancelled" if cancelled else "running")
                 if not cancelled:
                     writer.record_tool(card["tool"], result)
-                self._engine_reviews.pop(run_id)
+                self._engine_reviews.pop(run_id, None)
                 release(review.CANCELLED if cancelled else result)
+            elif claimed and (
+                result.get("error_code") != review.REQUIRED
+                or remaining.get("digest") in (None, card["digest"])
+            ):
+                return dict(review_recovery.UNCERTAIN)
+            if claimed and (restored is None or remaining):
+                review_recovery.clear(folder)
             return {"error_code": result.get("error_code")}
 
     @staticmethod
@@ -1799,6 +1818,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         confirm_points = ext.parent.parent / "confirm_points.ts"
         if "questionnaire" not in config.disabled_tools and confirm_points.is_file():
             exts.append(str(confirm_points))
+        exts.insert(0, str(ext.parent.parent / "guard_hook.ts"))
         return {
             "pi_engine": {
                 "tools": pi_engine_registry.catalog(config),
@@ -3865,6 +3885,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                                 )
                                 messages = project_transcript(state.get("transcript"))
                                 _check_projection_privacy(messages)
+                                with suppress(PiCopilotError):
+                                    binding = conversation_gateway.request("session.review", {
+                                        "session_id": record.session_id, "run_id": job.id,
+                                        "tool": tool, "call_id": call_id,
+                                    }, timeout=5)
+                                    messages.insert(0, {"review_binding": binding})
                             except (OSError, PiCopilotError):
                                 return refuse()
                             with self._lock:
@@ -3893,6 +3919,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         engine_receipt.run.workspace / RECEIPT_FILE
                     )
                     params["bound_db"] = engine_receipt.run.source.get("database", "")
+                    extra = hosted.data_roots() if hosted.is_hosted() else ()
+                    params.update(_hg.run_guard_params(engine_receipt.run, extra))
 
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")

@@ -1996,6 +1996,7 @@ def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
+    from . import cohort_membership
     from .definition_variants import record_pinned_definitions, stated_definitions
 
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or identifier_table_name(params.name):
@@ -2241,9 +2242,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
         scope = binding_unit({"versions": local_versions}) if local_versions else nullcontext()
         with _mute_extraction_logs(), scope:
             id_col = api.get_id_col_for_database(database)
+            stays, flow = _select_stays(params.population, database, source)
+            review_state = review.active.get()
+            if review_state and cohort_membership.ordered_members(stays) is None:
+                return cohort_membership.refusal()
             if hospital:
                 endpoint = run()
-            stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
             disabled = population.exclude_chronic_dialysis is False
@@ -2643,8 +2647,13 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
             if local_versions:
-                local_source_binding(ctx)
-            if review.active.get():
+                try:
+                    local_source_binding(ctx)
+                except _LOCAL_ERRORS:
+                    if review_state and review_state[1]:
+                        return cohort_membership.refusal()
+                    raise
+            if review_state:
                 records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
                 versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})
                 flow_keys = ("step", "n_before", "n_excluded", "n_remaining")
@@ -2652,7 +2661,15 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                            "eligibility": rules,
                            "flow": {"columns": list(flow_keys), "rows": [[row[k] for k in flow_keys] for row in exact]}}
                 tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
-                gate = review.offer(ctx, "cohort", tool, args, display, display)
+                selector = population.model_dump(
+                    mode="json", exclude={"icu_stays", "index_stay", "exclude_chronic_dialysis"}
+                )
+                membership = cohort_membership.proof(
+                    relative.as_posix(),
+                    [selector, population.index_stay, hours, enabled, bool(hospital)],
+                    table[id_col].tolist(),
+                )
+                gate = review.offer(ctx, "cohort", tool, args, display, display, membership=membership)
                 if gate is not None or freeze is not None:
                     return gate
             public.extend(

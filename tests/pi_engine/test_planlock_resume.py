@@ -14,39 +14,18 @@ import pytest
 from easyicu.pi_engine import discovery_safeguards as safeguards, review_checkpoint as review
 from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, _ANALYSIS_FILE, dispatch_recorded
 from easyicu.pi_engine.registry import dispatch
-from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT
-from easyicu.research_agent.canonical_json import canonical_sha256
-from tests.pi_engine.test_review_checkpoint import (
-    ARGS, BUILD, EXPORT, confirm, context as context, pause,
+from tests.support.cohort_membership_support import (
+    ARGS, BUILD, COMPLETE_MANUSCRIPT, EXPORT, FREEZE, METHOD, PROPOSAL,
+    bind_fixture, confirm, pause,
 )
-from test_m1c_results import COMPLETE_MANUSCRIPT  # train41 disclosure checks need full sections
+from tests.support.cohort_membership_support import context as context
 
-FREEZE = "pe_spec_freeze"
-METHOD = "pe_methods_describe"
 LOCK = "results/specs/review.json"
 BINDINGS = "receipts/discovery.jsonl"
-PROPOSAL = {
-    "idea_id": "review", "discovery_db": "eicu", "kind": "descriptive",
-    "question": "Age in the synthetic cohort",
-    "population": ARGS["population"], "outcome": {"key": "age"}, "covariates": [],
-    "method": {"tool": METHOD, "arguments": {
-        "table_path": "tables/review.parquet",
-        "model": {"group_by": "age", "group_levels": [40, 60], "variables": [{"column": "age"}]},
-    }},
-}
-
 
 def freeze(ctx, proposal=PROPOSAL):
     return dispatch_recorded(FREEZE, proposal, replace(ctx, review_mode="off"))
-
-
-def bind_fixture(ctx):
-    registry = Path(os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"])
-    entry, = json.loads(registry.read_bytes())
-    entry["manifest"] = input_hashes(Path(ctx.source["path"]))
-    registry.write_text(json.dumps([entry]))
-    return replace(ctx, source=ctx.source | {"registry_entry_sha256": canonical_sha256(entry)})
 
 
 def test_native_freeze_fit_export(context):
