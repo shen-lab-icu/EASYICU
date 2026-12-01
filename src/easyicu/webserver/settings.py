@@ -49,6 +49,8 @@ DEFAULTS: Dict[str, Any] = {
     "ai_enabled": False,  # external-LLM opt-in gate — OFF by default
     "copilot_enabled": False,  # recorded when a model is connected; same opt-in as ai_enabled
     "first_run_completed": False,
+    "inference_location": "online",
+    "discover_legacy_exports": False,
     "language": "en",  # "en" | "zh"
     "data_mode": "demo",  # "demo" | "real"
     "export_dir": None,
@@ -114,6 +116,7 @@ def _support_contact(value: Any) -> str:
 _CHOICES = {
     "language": {"en", "zh"},
     "data_mode": {"demo", "real"},
+    "inference_location": {"online", "local"},
     "density": {"comfortable", "compact"},
 }
 
@@ -135,6 +138,8 @@ _COERCE = {
     "ai_enabled": parse_bool,
     "copilot_enabled": parse_bool,
     "first_run_completed": parse_bool,
+    "inference_location": _choice("inference_location"),
+    "discover_legacy_exports": parse_bool,
     "language": _choice("language"),
     "data_mode": _choice("data_mode"),
     "export_dir": _optional_path,
@@ -403,6 +408,7 @@ def reset_settings() -> Dict[str, Any]:
         previous = _merged_from_disk()
         current = _defaults()
         current["support_contact"] = previous["support_contact"]
+        current["first_run_completed"] = previous["first_run_completed"]
         # Resetting preferences never loses coordinates of data already prepared.
         current["data_dir_history"] = list(dict.fromkeys([
             *(value for value in previous["data_dir_history"] if isinstance(value, str)), previous["data_dir"],
@@ -455,4 +461,6 @@ def settings_response(settings: Dict[str, Any]) -> Dict[str, Any]:
         result.pop("codex_executable_path", None)
         for key in storage_locations.STORAGE_KEYS:
             result.pop(key, None)
+    else:
+        result["setup_export_default"] = str(state_paths.state_root() / "exports")
     return result

@@ -8,7 +8,7 @@ const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 
 function settings() {
   const tabs = {};
-  const window = { EU_LANG: 'zh', SCREENS: {}, EU_SETTINGS: {}, EU_CAPABILITIES: { capabilities: {
+  const window = { EU_FIRST_RUN_TEXT: key => key, EU_LANG: 'zh', SCREENS: {}, EU_SETTINGS: {}, EU_CAPABILITIES: { capabilities: {
     mcp_tools: { allowed_tools: [], blocked_tools: [] }, tool_audit: { event_count: 10 },
   } }, EU_DATABASE_NAMES: { keys: () => [], name: x => x } };
   const context = vm.createContext({ window, t: (_en, zh) => zh, icon: () => '', location: {}, document: {} });
@@ -53,6 +53,15 @@ test('publication status respects the master switch', () => {
   const html = screen.render();
   assert.match(html, /0\/2/);
   assert.doesNotMatch(html, /settings-cap-status on/);
+});
+
+test('only the export field can inherit the export default', () => {
+  const { screen } = settings();
+  const defaults = { setup_export_default: '/synthetic/export', data_dir: null };
+  assert.match(screen.setupField('data_dir', defaults), /value=""/);
+  assert.match(screen.setupField('project_dir', defaults), /value=""/);
+  assert.match(screen.setupField('export_dir', defaults), /value="\/synthetic\/export"/);
+  assert.match(screen.setupField('export_dir', { ...defaults, export_dir: '/synthetic/other' }), /value="\/synthetic\/other"/);
 });
 
 test('MCP extension state changes carry the reviewed revision', async () => {

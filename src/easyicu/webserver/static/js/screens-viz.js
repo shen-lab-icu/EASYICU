@@ -161,8 +161,8 @@
     const active = registryActivePath();
     if (active) return active;
     try {
-      const v = localStorage.getItem('easyicu_last_export_dir');
-      if (v) return v;
+      const remembered = localStorage.getItem('easyicu_last_export_dir')?.trim();
+      if (registrySources().some(source => source.registration_nonce && source.path === remembered)) return remembered;
     } catch (e) {}
     return '';
   }

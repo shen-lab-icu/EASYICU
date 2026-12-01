@@ -66,7 +66,10 @@ test('Settings shows a refused data folder as one sentence in English', async ()
   const node = (attrs = {}, data = {}) => ({ attrs, data, handlers: {}, disabled: false, getAttribute: key => attrs[key],
     addEventListener(name, handler) { this.handlers[name] = handler; }, querySelector: () => ({}) });
   const root = (nodes = {}) => ({ querySelectorAll: selector => nodes[selector] || [], querySelector: () => null });
-  const context = vm.createContext({ window, t: en, icon: () => '', FormData });
+  const document = { documentElement: { getAttribute: () => 'en' }, addEventListener() {} };
+  const context = vm.createContext({ window, document, icon: () => '', FormData });
+  load('i18n.js', context);
+  context.t = window.t;
   load('screens-settings.js', context);
   const screen = window.SCREENS.settings;
   const change = node({ 'data-storage-change': 'data_dir' });

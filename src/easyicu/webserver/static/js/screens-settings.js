@@ -41,14 +41,41 @@
   let settingsKeysError = '';
   const settingsPathDrafts = {};
 
+  const firstRun = () => window.EasyICU?.guidedPi?.optional('firstRun');
+  const setupPaths = ['data_dir', 'project_dir', 'export_dir'];
+  function setupField(key, values) {
+    const text = window.EU_FIRST_RUN_TEXT;
+    const attr = `data-setup-key="${key}"`;
+    const select = (label, options) => `<label class="gpi-model-field">${text(label)}<select ${attr}>${options.map(([value, name]) =>
+      `<option value="${value}" ${value === values[key] ? 'selected' : ''}>${name}</option>`).join('')}</select></label>`;
+    if (key === 'language') return select('language', [['en', 'English'], ['zh', '中文']]);
+    if (key === 'inference_location') return select('inference', [['online', text('online')], ['local', text('local')]]);
+    if (key === 'discover_legacy_exports') return `<label><input type="checkbox" ${attr} ${values[key] ? 'checked' : ''}> ${text('discover')}</label>`;
+    const label = text(key);
+    return `<label class="gpi-model-field">${label}<input class="input mono" name="path" ${attr} aria-label="${label}" value="${h(values[key] ?? (key === 'export_dir' ? values.setup_export_default : '') ?? '')}" autocomplete="off"></label>
+      <button type="button" class="btn sm" data-setup-browse="${key}">${T('Browse folders', '浏览文件夹')}</button>`;
+  }
+  function bindSetupFolders(root) {
+    root.addEventListener('click', event => {
+      const input = event.target.closest('[data-setup-browse]')?.previousElementSibling.querySelector('input');
+      if (!input) return;
+      openSettingsFolderPicker(input.value, input.getAttribute('aria-label'), path => {
+        input.value = path;
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    });
+  }
+  const setupValue = input => input.type === 'checkbox' ? input.checked : input.value.trim();
+
   function storageSection() {
     let returnRoute = '';
     try { returnRoute = window.sessionStorage.getItem('easyicu.settings.storageReturn') || ''; } catch (_) {}
     return `<div class="sec-stack" id="set-storage"><h2>${T('Storage locations', '存储位置')}</h2></div>
       <div class="card pad settings-storage">
-        ${[['data_dir', T('Data folder', '数据目录')], ['project_dir', T('Default project folder', '默认项目目录')]].map(([key, label]) => row(label,
-          `<span class="settings-storage-path">${h(S0()[key] || '')}</span>`,
-          settingsEditingPath === key ? `<form data-storage-form="${key}"><label><span class="sr-only">${label}</span><input name="path" aria-label="${label}" value="${h(settingsPathDrafts[key] ?? S0()[key] ?? '')}" required></label><button type="submit" class="btn">${T('Save', '保存')}</button><button type="button" class="btn" data-storage-cancel>${T('Cancel', '取消')}</button></form>` : `<button type="button" class="btn" data-storage-change="${key}">${T('Change', '更改')}</button>`)).join('')}
+        ${setupPaths.map(key => row(window.EU_FIRST_RUN_TEXT(key),
+          `<span class="settings-storage-path">${h(S0()[key] || (key === 'export_dir' ? S0().setup_export_default : '') || '')}</span>`,
+          settingsEditingPath === key ? `<form data-storage-form="${key}">${setupField(key, { ...S0(), ...settingsPathDrafts })}<button type="submit" class="btn">${T('Save', '保存')}</button><button type="button" class="btn" data-storage-cancel>${T('Cancel', '取消')}</button></form>` : `<button type="button" class="btn" data-storage-change="${key}">${T('Change', '更改')}</button>`)).join('')}
+        ${settingsEditingPath === 'data_dir' ? firstRun()?.dataHtml() || '' : ''}
         ${settingsStorageError ? `<p class="settings-storage-error" role="alert">${h(settingsStorageError)}</p>` : ''}
         ${returnRoute ? `<button type="button" class="btn" data-storage-return>${T('Return to dataset', '返回数据卡片')}</button>` : ''}
       </div>`;
@@ -446,15 +473,6 @@
     return `<div class="set-row"><div class="sr-main"><div class="sr-t">${T('Local-only access', '仅本地访问')}</div><div class="sr-d">${detail}</div>${hostNote}</div><div class="sr-ctl">${ctl}</div></div>`;
   }
 
-  function pathCtl(key, fallback, iconName) {
-    const value = S0()[key] || '';
-    const label = value || fallback;
-    const cls = value ? 'pf-path' : 'pf-path muted';
-    return `<div class="path-field"><span class="pf-ico">${icon(iconName, 14)}</span><span class="${cls}">${h(label)}</span></div><button class="btn" data-setting-path="${key}">${T('Change', '更改')}</button>`;
-  }
-
-
-
   function closeSettingsPicker() {
     if (settingsPickerEl) {
       settingsPickerEl.remove();
@@ -577,8 +595,8 @@
     return `
       <div class="sec-stack" id="set-language"><div class="lbl">${T('Language', '语言')}</div><h2>${T('Language & display', '语言与显示')}</h2></div>
       <div class="card pad">
-        ${row(T('Interface language', '界面语言'), T('EasyICU is fully bilingual; labels fit both scripts.', 'EasyICU 支持完整双语界面；标签会适配中英文显示。'),
-          segBound('language', [['en', 'English'], ['zh', '中文', 'cn']], S0().language || 'en'))}
+        ${hostedInstance() ? segBound('language', [['en', 'English'], ['zh', '中文']], S0().language || 'en')
+          : ['language', 'inference_location', 'discover_legacy_exports'].map(key => setupField(key, S0())).join('')}
         ${row(T('Density', '界面密度'), T('Comfortable adds breathing room; compact maximises rows on screen.', '舒适模式增加留白；紧凑模式在屏幕中显示更多行。'),
           segBound('density', [['comfortable', T('Comfortable', '舒适')], ['compact', T('Compact', '紧凑')]], S0().density || 'comfortable'))}
         ${row(T('Reduce motion', '减少动画'), T('Disable shimmer and progress animations.', '关闭闪烁和进度动画。'), sw(!!S0().reduce_motion, '', 'reduce_motion'))}
@@ -648,9 +666,9 @@
   }
 
   S.settings = {
-    section: 'settings', nav: 'settings',
+    section: 'settings', nav: 'settings', setupField, setupValue, bindSetupFolders,
     get crumbs() { return [T('Home', '首页'), T('Settings', '设置')]; },
-    get actionHtml() { return hostedInstance() ? '' : `<button class="btn" data-settings-reset>${icon('refresh', 13)} ${T('Reset to defaults', '恢复默认设置')}</button>`; },
+    get actionHtml() { return hostedInstance() ? '' : `<button class="btn" data-settings-reset>${icon('refresh', 13)} ${T('Reset to defaults', '恢复默认设置')}</button> <button class="btn" data-setup-reset>${T('Run setup again', '重新运行设置向导')}</button>`; },
     rail() {
       if (hostedInstance()) return hostedRail();
       return `
@@ -702,8 +720,6 @@
 
       <div class="sec-stack" id="set-workspace"><div class="lbl">${T('Workspace', '工作区')}</div><h2>${T('Local paths', '本地路径')}</h2></div>
       <div class="card pad">
-        ${row(T('Default export folder', '默认导出文件夹'), T('Default destination for Data Extraction tables and feature definitions. Research project folders are chosen in their own workflows.', '用于「数据提取」生成的表格和特征说明；研究项目文件夹在各自工作流中选择。'),
-          pathCtl('export_dir', T('Not set - EasyICU creates a local run folder when extracting', '未设置 - 抽取时 EasyICU 会创建本地运行文件夹'), 'download'))}
         ${extractionMemorySetting()}
       </div>
 
@@ -749,7 +765,7 @@
         finally { button.disabled = false; }
       }));
       root.querySelectorAll('[data-storage-change]').forEach(button => button.addEventListener('click', () => {
-        settingsEditingPath = button.getAttribute('data-storage-change'); settingsStorageError = ''; settingsPathDrafts[settingsEditingPath] = S0()[settingsEditingPath] || ''; rerender();
+        settingsEditingPath = button.getAttribute('data-storage-change'); settingsStorageError = ''; settingsPathDrafts[settingsEditingPath] = S0()[settingsEditingPath] ?? (settingsEditingPath === 'export_dir' ? S0().setup_export_default : ''); rerender();
       }));
       root.querySelectorAll('[data-storage-cancel]').forEach(button => button.addEventListener('click', () => { settingsEditingPath = ''; settingsStorageError = ''; rerender(); }));
       root.querySelectorAll('[data-storage-form]').forEach(form => form.addEventListener('submit', async event => {
@@ -899,13 +915,21 @@
           el.scrollIntoView({ behavior: 'smooth', block: 'start' });
         });
       });
-      root.querySelectorAll('[data-setting-path]').forEach(btn => {
-        btn.addEventListener('click', () => {
-          const key = btn.getAttribute('data-setting-path');
-          const title = key === 'export_dir' ? T('Choose default export folder', '选择默认导出文件夹') : T('Choose working directory', '选择工作目录');
-          openSettingsFolderPicker(S0()[key], title, picked => persist(key, picked, `${title}: ${picked}`));
+      if (!hostedInstance() && firstRun()) {
+        const storage = root.querySelector('.settings-storage');
+        bindSetupFolders(storage);
+        firstRun().bindData(storage, rerender);
+        root.querySelector('[data-setup-reset]')?.addEventListener('click', async () => {
+          try {
+            await window.EU_API.saveSetting('first_run_completed', false);
+            window.location.hash = '#guided';
+            window.location.reload();
+          } catch (_) { setNotice(window.EU_FIRST_RUN_TEXT('saveError')); }
         });
-      });
+        root.querySelectorAll('select[data-setup-key], input[type="checkbox"][data-setup-key]').forEach(input =>
+          input.addEventListener('change', () => input.dataset.setupKey === 'language'
+            ? window.setLang(input.value) : persist(input.dataset.setupKey, setupValue(input))));
+      }
       root.querySelectorAll('.switch:not(.locked)').forEach(s => {
         const key = s.getAttribute('data-setting');
         const flip = () => {
