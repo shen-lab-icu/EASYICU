@@ -943,7 +943,7 @@ def _decoded(value: str) -> str:
     raise ValueError
 
 
-def _png_text(raw: bytes) -> list[str]:
+def _png_text(raw: bytes, exif: list[str]) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
     shapes = rb"IHDR.{10}\0\0[\0\1]|pHYs.{8}[\0\1]|cHRM.{32}|gAMA(?!\0{4}).{4}|sRGB[\0-\3]|IEND|(?:PLTE|IDAT|tRNS|tEXt|zTXt|iTXt|eXIf).*"
     forbidden, color = set(), {b"cHRM", b"gAMA", b"sRGB"}
@@ -987,10 +987,10 @@ def _png_text(raw: bytes) -> list[str]:
             u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
             be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
             wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
-            xs += wide
+            xs = exif or xs + wide
             rows = map(_NUMERIC_FIELDS.fullmatch, "\n".join(xs).splitlines())
             invalid = any(_FIGURE_METADATA_REJECT.search(_decoded(s)) for s in xs)
-            if sum(map(bool, rows)) > 1 or invalid:
+            if sum(map(bool, rows)) > 1 or invalid or any("\0" in s for s in xs):
                 raise ValueError
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
@@ -1023,10 +1023,24 @@ def _png_lines(raw: bytes) -> list[str]:
 
     with Image.open(BytesIO(raw)) as im:
         im.load()
-        tiff = im.info.get("exif", b"")[6:10]
-        if tiff in (b"II*\0", b"MM\0*") and set(im.getexif()) - {270, 37510}:
-            raise ValueError
-    return _png_text(raw)
+        tiff = im.info.get("exif", b"")[6:]
+        texts = []
+        if tiff[:4] in (b"II*\0", b"MM\0*") and b"\0\0" in tiff[4:8]:
+            exif = im.getexif()
+            if exif.keys() - {270, 37510, *range(40091, 40096)} or exif.get_ifd(-1):
+                raise ValueError
+            for tag, value in exif.items():
+                codec = "utf-16-le"
+                if tag == 270:
+                    value, codec = value.encode("latin1"), "ascii"
+                elif tag == 37510:
+                    prefix, value = value[:8], value[8:]
+                    be = exif.endian == ">" and any(value[1::2])
+                    bom = value[:2] in (b"\xff\xfe", b"\xfe\xff")
+                    wide = "utf-16" if bom else ("utf-16-be" if be else "utf-16-le")
+                    codec = {b"ASCII\0\0\0": "ascii", b"UNICODE\0": wide}[prefix]
+                texts.append(value.decode(codec).rstrip("\0"))
+    return _png_text(raw, texts)
 
 
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
@@ -1090,9 +1104,7 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     return out
 
 
-def _pdf_lines(doc: Any) -> list[str]:
-    import pymupdf
-
+def _pdf_lines(doc: Any, clip: Any) -> list[str]:
     if doc.embfile_count() or doc.get_ocgs() or doc.version_count != 1:
         raise ValueError
     xrefs = range(1, doc.xref_length())
@@ -1150,8 +1162,7 @@ def _pdf_lines(doc: Any) -> list[str]:
         allowed.update(glyph_refs, map(int, re.findall(resources, obj)))
     if any(doc.xref_is_stream(x) and x not in allowed for x in xrefs):
         raise ValueError
-    lines = [p.get_text("text", clip=pymupdf.INFINITE_RECT()) for p in doc]
-    dk = ("creationDate", "modDate")
+    lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
     lines += [*doc.resolve_names()]  # named destinations
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
@@ -1177,9 +1188,10 @@ def _pdf_lines(doc: Any) -> list[str]:
         doc.xref_set_key(probe.xref, "Resources", resources)
         doc.xref_set_key(probe.xref, "Contents", f"{xref} 0 R")
         probe = doc.reload_page(probe)
-        drawn = "".join(chr(c[0]) for span in probe.get_texttrace() for c in span["chars"])
-        text = probe.get_text("text", clip=pymupdf.INFINITE_RECT(), sort=False)
-        if "\ufffd" in drawn or "\0" in drawn or "".join(drawn.split()) != "".join(text.split()):
+        drawn = "".join(chr(c[0]) for s in probe.get_texttrace() for c in s["chars"])
+        text = probe.get_text(clip=clip)
+        matches = "".join(drawn.split()) == "".join(text.split())
+        if re.search(r"[\ufffd\0]", drawn) or not matches:
             raise ValueError
         lines.append(text)
     doc.delete_page(-1)
@@ -1216,7 +1228,8 @@ def scan_figure_file(
                 scripted = any(re.search(acts, doc.xref_object(x)) for x in range(1, doc.xref_length()))
                 if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs() or scripted:
                     raise ValueError
-                lines = _pdf_lines(doc) + [p.get_label() for p in doc if p.get_label()]
+                lines = _pdf_lines(doc, pymupdf.INFINITE_RECT())
+                lines.extend(p.get_label() for p in doc if p.get_label())
     except Exception:
         return ["unsafe_artifact"]
     return publication_hits(lines, min_cell=min_cell)
