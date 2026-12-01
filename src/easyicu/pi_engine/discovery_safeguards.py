@@ -36,6 +36,7 @@ from .guard import guard_output, safe_file_part, _unsafe_text, _unique_pairs
 from .review_checkpoint import PlanLockIntegrityError
 from .tools_data import _run_build_table
 from .receipts import _utc_now
+from .restricted_clearance import _MORTALITY_COLUMNS, method_clearance, refusal
 from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
 from .tools_data import _output_names
 from .tools_results import _open_artifact, _workspace_lock, _write_artifact
@@ -584,7 +585,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                 }
                 _append(ctx, _LEDGER, deviation)
             _append(ctx, _BINDINGS, {"event": "freeze", "idea_id": spec.idea_id,
-                                     "sha256": digest, "timestamp": _utc_now()})
+                                     "sha256": digest, "timestamp": _utc_now(),
+                                     "path": _table_key(spec.method.arguments["table_path"])})
             with AnchoredDirectory.open(ctx.private_dir / "plan_locks") as authority:
                 authority.replace_bytes("index.json", canonical_json(index | {spec.idea_id: digest}).encode())
     advice = stated_definitions(spec.question or "", spec.discovery_db)
@@ -619,14 +621,17 @@ def _registered_spec(ctx, idea, receipts):
     return spec, digest, frozen
 
 
-def latest_protocol(ctx: ToolContext, path: str | None = None, call: dict | None = None) -> Spec | None:
+def latest_protocol(ctx: ToolContext, path: str | None = None, call: dict | None = None, *, oldest=False) -> Spec | None:
     receipts = _events(ctx, _BINDINGS)
+    path = PurePosixPath(path).as_posix() if path else None
     call = call or {}
     refs = {item["id"] for item in call.get("estimates", ())}
     idea, digest = call.get("idea_id"), call.get("spec_hash")
     attempts = _events(ctx, _LEDGER) if refs and not (idea or digest) else ()
     attempt = next((row for row in attempts if row.get("estimate_ref") in refs), None)
-    for row in reversed(receipts):
+    for row in receipts if oldest else reversed(receipts):
+        if path and row.get("path", _table_key(path)) != _table_key(path):
+            continue
         if row["event"] != "freeze" or (idea and row["idea_id"] != idea):
             continue
         if (digest and row["sha256"] != digest) or (attempt is not None and row["sha256"] != attempt["spec_hash"]):
@@ -790,12 +795,15 @@ def _observe_build(args, ctx, dispatch):
         design["extra_columns"] = True
     receipt = {"event": "build", "timestamp": _utc_now(), "database": _database(ctx),
                "path": _table_key(f"tables/{table.name}.parquet"), "design": design, "completed": False}
+    if any(c.key not in registered for c in table.population.criteria):
+        return dispatch("pe_data_build_table", args, ctx)
     _append(ctx, _BINDINGS, receipt)
     result = dispatch("pe_data_build_table", args, ctx)
     if result["status"] == "ok":
         _append(ctx, _BINDINGS, receipt | {"completed": True})
     database = receipt["database"]
-    if database and result["status"] == "ok" and not latest_protocol(ctx):
+    frozen = any(row["event"] == "freeze" for row in _events(ctx, _BINDINGS))
+    if database and result["status"] == "ok" and not frozen:
         scaffold = _protocol_scaffold(table, database, registered)
         if scaffold:
             advice = {"protocol_status": "missing", "protocol_scaffold": scaffold}
@@ -816,6 +824,11 @@ def observe(name, args: Mapping, ctx, dispatch):
 
         receipts = _events(ctx, _BINDINGS)
         args = dict(args)
+        if isinstance(path := args.get("table_path"), str):
+            args["table_path"] = PurePosixPath(path).as_posix()
+        if (denied := method_clearance(ctx, args)) is not None:
+            public, guard = guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": guard}
         bound = "idea_id" in args or "spec_hash" in args
         idea = args.pop("idea_id", None)
         claimed_hash = args.pop("spec_hash", None)
@@ -826,14 +839,21 @@ def observe(name, args: Mapping, ctx, dispatch):
             # Bind an unlabelled call to its frozen table where unambiguous.
             freezes = [row for row in receipts if idea is None and row["event"] == "freeze"]
             candidates = [row["idea_id"] for row in freezes if row["sha256"] == claimed_hash]
+            key = _table_key(args.get("table_path"))
             if not candidates:
-                candidates = [row["idea_id"] for row in freezes
-                              if _registered_spec(ctx, row["idea_id"], receipts)[0].method.arguments["table_path"]
+                candidates = [row["idea_id"] for row in freezes if row.get("path", key) == key
+                              and _registered_spec(ctx, row["idea_id"], receipts)[0].method.arguments["table_path"]
                               == args.get("table_path")]
             idea = candidates[0] if len(candidates) == 1 else None
         started = _utc_now()
         spec, digest, frozen = _registered_spec(ctx, idea, receipts) if idea else (None, None, None)
         status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)
+        if spec and spec.question and spec.outcome.key in _MORTALITY_COLUMNS:
+            roles = set("outcome event event_time death_hours duration receipt table_path".split())
+            roles.add(spec.outcome.key)
+            if roles.intersection(field.rsplit(".", 1)[-1] for field in changed):
+                public, guard = guard_output(refusal().model_dump(mode="json"), ctx)
+                return public | {"guard": guard}
         audit = {"status": status, "changed_fields": changed, "outcome_read_order": order}
         model = args["model"] if isinstance(args.get("model"), Mapping) else {}
         terms = model.get("covariates")

@@ -1698,6 +1698,10 @@ def _is_stay_outcome(key: str) -> bool:
 
 
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+    from .restricted_clearance import outcome_clearance
+
+    if (refusal := outcome_clearance(ctx, params)) is not None:
+        return refusal
     for prev in read_analysis(ctx).get("failed_builds", []):
         if isinstance(prev, dict) and prev.get("window") is not None:
             hit, cur = _slot_win(params, prev)

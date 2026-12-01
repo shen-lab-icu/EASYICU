@@ -202,6 +202,10 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
 def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     return ToolResult(status="error", error_code=code, summary=summary, data=data or {}).model_dump(mode="json")
 
+def _plan_lock_error(exc: ValueError) -> dict[str, Any]:
+    summary = f"{exc} Restore the original frozen plan or start a new run."
+    return {**_err("plan_lock_mismatch", summary, {"forward_action": "restore_frozen_plan"}), "guard": "blocked"}
+
 def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> list[str]:
     fields = []
     for error in exc.errors(include_url=False, include_input=False, include_context=False)[:10]:
@@ -392,6 +396,11 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             guard.log_guard(ctx, name if name in names else "unknown_tool", "blocked")
             return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
+    if name.startswith("pe_methods_") and "model" in args:  # bound, unlabelled, role-free
+        clear = import_module(f"{__package__}.restricted_clearance").method_clearance
+        if (denied := clear(ctx, args)) is not None:
+            public, verdict = guard.guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": verdict}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
     tracks_method = (method_tool and "methods" not in ctx.config.disabled_tool_groups
@@ -402,7 +411,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
         try:
             return safeguards.observe(name, args, ctx, _dispatch)
         except safeguards.PlanLockIntegrityError as exc:
-            return {**_err("plan_lock_mismatch", str(exc)), "guard": "blocked"}
+            return _plan_lock_error(exc)
         except (OSError, ValueError, KeyError):
             return {**_err("discovery_audit_failed", "Could not record the discovery audit."), "guard": "blocked"}
     return _dispatch(name, args, ctx)
@@ -451,7 +460,7 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
                               {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
     except PlanLockIntegrityError as exc:
-        return {**_err("plan_lock_mismatch", str(exc)), "guard": "blocked"}
+        return _plan_lock_error(exc)
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
