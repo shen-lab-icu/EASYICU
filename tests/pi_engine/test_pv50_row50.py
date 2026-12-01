@@ -4,12 +4,15 @@ from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.workspace import EngineWorkspace
 
 
-def _check(tmp, exp, covs, parts=()):
+def _check(tmp, exp, covs, parts=(), *, variants=None):
     ctx = EngineWorkspace(tmp, "p", "s").create_run(
         "s", "r", {}, EngineConfig(engine="pi")
     )
     ds = [{"key": exp, "role": "exposure"}]
     ds += [{"key": k, "role": "covariate"} for k in covs]
+    for definition in ds:
+        if definition["key"] in (variants or {}):
+            definition["variant"] = variants[definition["key"]]
     ds.append({"key": "mort", "role": "outcome"})
     d = {"question": "q", "database": "demo", "cohort_flow": [{"step": "a", "n": 40}]}
     d |= {"definitions": ds, "estimates": []}
@@ -32,6 +35,7 @@ def test_row50_overadjustment_caution_and_negatives(tmp_path):
     assert [f["code"] for f in c["data"]["findings"]] == [
         "composite_exposure_unverified"
     ]
+    assert "compare them with the adjustment terms" in c["data"]["findings"][0]["fix_hint"]
     assert (
         _check(tmp_path / "c", "sofa", ["age", "sofa_mean"])["data"]["findings"] == []
     )
@@ -39,3 +43,11 @@ def test_row50_overadjustment_caution_and_negatives(tmp_path):
 
     assert not _check(tmp_path / "e", "lactate", ["age"])["data"]["findings"]
     assert not _check(tmp_path / "f", "sirs", [])["data"]["findings"]
+
+
+def test_row50_covariate_definition_variant(tmp_path):
+    result = _check(tmp_path, "sofa", ["marker"], variants={"marker": "crea@v1"})
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert [(f["code"], f["location"]) for f in result["data"]["findings"]] == [
+        ("exposure_component_adjustment", "results/result_tables.json#/definitions/1")
+    ]

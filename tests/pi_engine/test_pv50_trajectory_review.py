@@ -47,6 +47,25 @@ def run(tmp_path):
     return invoke
 
 
+@pytest.mark.parametrize("seed,invalid", [(0, False), (-1, True), ("1", True), (1.0, True), (True, True), (None, True)])
+def test_stability_seed_is_nonnegative_integer(run, seed, invalid):
+    table = _table("cluster_stability", ["resample_id", "seed", "ari"],
+                   [["first", seed, 0.7], ["second", 2, 0.6]])
+    findings = run(tables=[table])
+    assert ("cluster_stability_provenance_invalid" in findings) is invalid
+    if invalid:
+        assert findings["cluster_stability_provenance_invalid"]["location"] == "results/result_tables.json#/tables"
+
+
+def test_trajectory_table_finding_survives_cap(run, monkeypatch):
+    from easyicu.pi_engine import validators
+
+    monkeypatch.setattr(validators, "_MAX_FINDINGS", 1)
+    table = _table("cluster_stability", ["resample_id", "ari"], [["first", 0.7]])
+    findings = run(tables=[table], corrupt=("code/t.py", "def"))
+    assert list(findings) == ["cluster_stability_resamples_invalid"]
+
+
 def _table(name, columns, rows):
     return dict(id=name, title=name, columns=columns, rows=rows)
 

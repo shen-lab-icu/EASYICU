@@ -2008,10 +2008,10 @@ def _call_matches_forbidden_pattern(
     segments = {_normalized_pattern(part) for part in raw_path.split(".")}
     segments.discard("")
     if token == "corr" and token in segments:
-        method = next((kw.value for kw in call.keywords if kw.arg == "method"), None)
-        if method is None and not call.args:
-            return all(kw.arg is not None for kw in call.keywords)
-        method = method if method is not None else call.args[0]
+        keywords = {kw.arg: kw.value for kw in call.keywords}
+        if "method" not in keywords and not call.args:
+            return None not in keywords
+        method = keywords.get("method") or call.args[0]
         return isinstance(method, ast.Constant) and method.value == "pearson"
     return token in segments or token == path
 

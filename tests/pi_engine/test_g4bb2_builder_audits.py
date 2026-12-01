@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -209,6 +210,18 @@ def test_absent_event_with_time_is_a_contradiction(synthetic, build_events):
     ]
     assert [(item["code"], item["severity"]) for item in findings] == [
         ("event_absent_with_time", "error")
+    ]
+
+
+@pytest.mark.parametrize("audit", [None, [], ""])
+def test_recorded_event_semantics_rejects_nonobject_audit(synthetic, build_events, audit):
+    build_events()
+    journal = receipts.read_analysis(synthetic)
+    journal["builder_definitions"][-1]["observation_semantics_audit"] = audit
+    (synthetic.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
+    findings = call(synthetic, "validators_event_semantics", from_records=True)["findings"]
+    assert [(item["code"], item["severity"]) for item in findings] == [
+        ("validator_input_missing", "warning")
     ]
 
 

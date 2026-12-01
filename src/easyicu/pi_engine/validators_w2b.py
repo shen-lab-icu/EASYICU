@@ -681,6 +681,8 @@ def _trajectory_stability(table: ResultTable) -> Iterator[str]:
     fields = ("seed", "refit_model_id", "sample_id_hash", "sampling_method")
     for key in columns.intersection(fields):
         tokens = {_trajectory_token(r[key]) for r in rows}
+        if key == "seed" and any(type(r[key]) is not int or r[key] < 0 for r in rows):
+            tokens.add("")
         if "" in tokens or (key != "sampling_method" and len(tokens) != len(rows)):
             yield "cluster_stability_provenance_invalid"
             break
@@ -784,11 +786,11 @@ def _trajectory_tool(params: _ContextScript, ctx: ToolContext) -> ToolResult:
         code = _trajectory_outcome(outcome, sizes, step / 2 if step > 1 else 0)
         if code:
             codes.append(code)
-    findings = script.data["findings"]
+    findings = []
     for code in codes:
         msg = code.replace("_", " ").capitalize()
-        findings.append(_finding(code, msg, "Review trajectory tables.", "/tables"))
-    result = _feedback(findings)
+        findings.append(_finding(code, msg, "Review trajectory tables.", f"{_RESULTS}#/tables"))
+    result = _feedback([*findings, *script.data["findings"]])
     result.data["more_findings"] |= script.data["more_findings"]
     return result
 
@@ -935,8 +937,12 @@ def _calibration(
             and estimate.estimate is not None
         ):
             values.setdefault(metric, {})[estimate.id] = estimate.estimate
-    prose = re.sub(r"(?<=\d)\)(\[\^[^]\n]+\])", r"\1)", text)
-    prose = re.sub(r"(?i)(slope|intercept)\s*(\[\^[^]\n]+\])", r"\1 0\2", prose)
+    prose = re.sub(r"(?<=\d)\)[ \t]*(\[\^[^]\n]+\])", r"\1)", text)
+    prose = re.sub(
+        r"(?i)\b(slope|intercept)[ \t]*(\[\^[^]\n]+\])[ \t]*(\([+-]?(?:\d+(?:\.\d+)?|\.\d+))\)",
+        r"\1 \3\2)", prose,
+    )
+    prose = re.sub(r"(?i)\b(slope|intercept)[ \t]*(\[\^[^]\n]+\])", r"\1 0\2", prose)
     footnotes = dict(manuscript_claims._FOOTNOTE_DEFINITION_RE.findall(text))
     for match, _sentence in manuscript_claims._calibration_direction_claims(prose):
         metric = manuscript_claims.PredictionMetricId(
@@ -960,7 +966,7 @@ def _calibration(
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[
             match["direction"].casefold()
         ]
-        if not expected:
+        if not expected and (params._from_records or values or evidence):
             yield _missing(_MISSING_PRODUCERS["calibration_direction"])
         elif len(expected) == 1 and direction not in expected:
             yield _calibration_finding()
@@ -1739,10 +1745,10 @@ def _record_inputs(name, ctx, notes):
         if isinstance(path, str) and path.strip() and not ctx.private_dir:
             record = read_population_context(ctx, path)
             if record and record == ctx_rec:
-                audit = _need(latest.get(_AUDIT_SLOT[name]), producer)
-                if name == "event_semantics":
-                    return {"summary": {"observation_semantics_audit": audit}}
+                audit = latest.get(_AUDIT_SLOT[name])
                 if isinstance(audit, dict):
+                    if name == "event_semantics":
+                        return {"summary": {"observation_semantics_audit": audit}}
                     return {"_audit": audit}
         if ctx.private_dir and isinstance(path, str) and path.strip():
             filename = f"cohort_flow_{Path(path).stem}.json"

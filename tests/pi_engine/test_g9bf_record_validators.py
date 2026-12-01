@@ -166,6 +166,10 @@ def test_record_independence(ctx, record_inputs, axis, duplicate, private_receip
             (0.7,),
             True,
         ),
+        *[
+            (f"The calibration slope {form} was above 1.\n\n[^1]: evidence=slope-0", (0.7, 1.2), True)
+            for form in ("(0.7) [^1]", "[^1] (0.7)")
+        ],
         (
             "The calibration slope (0.7[^1]) was above 1.\n\n[^1]: evidence=nonexistent",
             (0.7,),
@@ -204,6 +208,14 @@ def test_record_calibration_directions(ctx, prose, values, blocked):
         assert findings(ctx, "calibration_direction", "validator_input_missing") == [
             "warning"
         ]
+
+
+@pytest.mark.parametrize("from_records,binding", [(False, ""), (True, ""), (False, "[^1]")])
+def test_calibration_empty_optional_panel(ctx, from_records, binding):
+    write(ctx, MANUSCRIPT, f"## Results\nThe calibration slope{binding} was above ideal.\n\n[^1]: evidence=unavailable")
+    results(ctx, estimates=[])
+    expected = ["validator_input_missing"] if from_records or binding else []
+    assert codes(ctx, "calibration_direction", from_records=from_records) == expected
 
 
 @pytest.mark.parametrize("axes", [AXES, *[(axis,) for axis in AXES], ()])
