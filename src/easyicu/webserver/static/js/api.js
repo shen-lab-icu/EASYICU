@@ -669,20 +669,27 @@
     return file;
   }
   // Runs and plans that need the researcher, per persistent client id.
+  const ATTENTION_REUSE_MS = 250;
   const attentionReads = new Map();
   function loadAttention(params) {
     const query = new URLSearchParams({ client_id: String(params && params.client_id || ''), after: String(params && params.after || 0), limit: String(params && params.limit || 100) });
     const path = '/api/attention?' + query.toString();
-    if (!attentionReads.has(path)) {
-      const request = getJSON(path).finally(() => {
-        // Visibility and timer callbacks can fire just after a fast reply.
-        setTimeout(() => {
-          if (attentionReads.get(path) === request) attentionReads.delete(path);
-        }, 250);
-      });
-      attentionReads.set(path, request);
-    }
-    return attentionReads.get(path);
+    const cached = attentionReads.get(path);
+    if (cached && performance.now() < cached.expiresAt) return cached.request;
+
+    const read = { expiresAt: Infinity };
+    const clear = () => { if (attentionReads.get(path) === read) attentionReads.delete(path); };
+    read.request = getJSON(path).then(payload => {
+      // Visibility and timer callbacks can fire just after a fast reply.
+      read.expiresAt = performance.now() + ATTENTION_REUSE_MS;
+      setTimeout(clear, ATTENTION_REUSE_MS);
+      return payload;
+    }, error => {
+      clear();
+      throw error;
+    });
+    attentionReads.set(path, read);
+    return read.request;
   }
   async function acknowledgeAttention(body) {
     const prefix = '/api/attention?' + new URLSearchParams({ client_id: String(body?.client_id || '') }) + '&';
