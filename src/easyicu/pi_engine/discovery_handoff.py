@@ -158,6 +158,7 @@ def _load(ctx, idea, *, binding=None):
                 source=receipt["evidence"],
                 source_digest=receipt["sha256"],
                 claim_ceiling="descriptive" if draft["kind"] == "descriptive" else "exploratory",
+                limits="No confirmatory, causal, or transportability claim.",
             )
     except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
         return None, "stale"

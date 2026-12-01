@@ -15,8 +15,7 @@ REFUSALS = frozenset(
 
 
 def _figure_receipt(path):
-    key = hashlib.sha256(path.encode()).hexdigest()
-    return f"discovery_figures/{key}.json"
+    return f"discovery_figures/{handoff._hash(path.encode())}.json"
 
 
 def _figure_digest(ctx, path):
@@ -53,7 +52,6 @@ def _handoff_reason(ctx, spec):
         if (
             binding["idea_id"] != spec.idea_id
             or binding["scope"] != handoff._scope(ctx)
-            or binding["claim_ceiling"] not in {"exploratory", "descriptive"}
             or handoff._hash(handoff._read(ctx.workspace, binding["source"]))
             != binding["source_digest"]
         ):
@@ -79,10 +77,8 @@ def assess(ctx, figures):
                 return None, reason
             digests[idea] = digest
             packages[idea] = {
-                "claim_ceiling": spec._handoff_binding["claim_ceiling"],
-                "limits": "No confirmatory, causal, or transportability claim.",
-                "figures": {},
-            }
+                key: spec._handoff_binding[key] for key in ("claim_ceiling", "limits")
+            } | {"figures": {}}
     if not packages:
         return None, None
     for path in figures:

@@ -1,0 +1,341 @@
+"""Exercise discovery export and adjustment checks through recorded Pi tools."""
+
+from copy import deepcopy
+from dataclasses import replace
+import json
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine import tools_data
+from easyicu.pi_engine.contracts import ToolResult
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from test_discovery_handoff import FREEZE, ctx as ctx, generate, register, spec
+from test_m1c_results import COMPLETE_MANUSCRIPT
+
+BUILD = "pe_data_build_table"
+METHOD = "pe_methods_linear"
+EXPORT = "pe_export_package"
+RECEIPT = "receipts/deliverables.json"
+
+
+def call(ctx, tool, **args):
+    result = dispatch_recorded(tool, args, ctx)
+    assert result["status"] == "ok", result.get("error_code")
+    assert result["guard"] == "passed"
+    return result
+
+
+@pytest.fixture
+def builder(monkeypatch):
+    def populate(params, ctx):
+        relative = f"tables/{params.name}.parquet"
+        path = ctx.workspace / relative
+        path.parent.mkdir(exist_ok=True)
+        rng = np.random.default_rng(14)
+        data = {key: rng.normal(size=80) for key in ("age", "hr", "temp")}
+        data["height"] = 170 + data["age"] + rng.normal(size=80)
+        names = tools_data._output_names(params.concepts)
+        pd.DataFrame(
+            {
+                name: data[column.key]
+                for name, column in zip(names, params.concepts, strict=True)
+            }
+        ).to_parquet(path)
+        return ToolResult(
+            status="ok", summary="Synthetic table built.", files=[relative]
+        )
+
+    monkeypatch.setattr(
+        tools_data,
+        "TOOLS",
+        tuple(
+            replace(tool, run=populate) if tool.name == BUILD else tool
+            for tool in tools_data.TOOLS
+        ),
+    )
+
+
+def build(ctx, design, **changes):
+    columns = [design["exposure"], design["outcome"]]
+    columns.extend(
+        {k: v for k, v in c.items() if k != "adjustment"} for c in design["covariates"]
+    )
+    directory = design["method"]["arguments"]["table_path"]
+    arguments = {
+        "name": directory.removeprefix("tables/").removesuffix(".parquet"),
+        "population": design["population"],
+        "concepts": columns,
+    }
+    return call(ctx, BUILD, **(arguments | changes))
+
+
+def fit(ctx, design, digest, **changes):
+    args = design["method"]["arguments"] | {
+        "idea_id": design["idea_id"],
+        "spec_hash": digest,
+    }
+    return dispatch_recorded(METHOD, args | changes, ctx)
+
+
+def freeze_handoff(ctx, request, table):
+    idea, source = generate(ctx, request)
+    assert register(ctx, idea)["status"] == "ok"
+    design = spec(idea)
+    design["method"]["arguments"]["table_path"] = f"tables/{table}.parquet"
+    digest = call(ctx, FREEZE, **design)["data"]["sha256"]
+    return design, source, digest
+
+
+def prepare_handoff(ctx, design, source, digest):
+    build(ctx, design)
+    result = fit(ctx, design, digest)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert result["data"]["discovery"]["status"] == "frozen"
+    (figure,) = [path for path in result["files"] if path.startswith("figures/")]
+    return design["idea_id"], source, figure, result["data"]["estimates"]
+
+
+def manuscript(ctx, figures, estimates):
+    call(
+        ctx,
+        "pe_results_record",
+        question="Synthetic measurements",
+        database="eicu",
+        figures=figures,
+        estimates=estimates,
+    )
+    folder = ctx.workspace / "manuscript"
+    folder.mkdir(exist_ok=True)
+    (folder / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+    (folder / "manuscript.pdf").write_bytes(b"%PDF synthetic")
+    (folder / "references.bib").write_text("% Synthetic bibliography")
+
+
+def matrix(ctx):
+    return json.loads((ctx.workspace / "receipts/readiness.json").read_bytes())
+
+
+@pytest.mark.parametrize(
+    ("fault", "code"),
+    [
+        ("source_missing", "handoff_missing"),
+        ("source_swapped", "handoff_mismatch"),
+        ("source_truncated", "handoff_mismatch"),
+        ("figure_missing", "figure_missing"),
+        ("figure_swapped", "figure_mismatch"),
+        ("receipt_swapped", "figure_mismatch"),
+        ("receipt_truncated", "figure_mismatch"),
+        ("figure_unregistered", "figure_unregistered"),
+        ("figure_symlink", "figure_mismatch"),
+        ("figure_hardlink", "figure_mismatch"),
+        ("figure_fifo", "figure_mismatch"),
+    ],
+)
+def test_export_refuses_bad_discovery_evidence(ctx, builder, fault, code):
+    first = freeze_handoff(ctx, "first", "first")
+    if fault in {"figure_swapped", "receipt_swapped"}:
+        second = freeze_handoff(ctx, "second", "second")
+    _, source, figure, estimates = prepare_handoff(ctx, *first)
+    manuscript(ctx, [figure], estimates)
+    image = ctx.workspace / figure
+    if fault == "source_missing":
+        source.unlink()
+    elif fault == "source_swapped":
+        other = replace(ctx, source=ctx.source | {"engine_commit_sha": "different"})
+        _, unrelated = generate(other, "unrelated")
+        source.write_bytes(unrelated.read_bytes())
+    elif fault == "source_truncated":
+        source.write_bytes(b"{")
+    elif fault == "figure_missing":
+        image.unlink()
+    elif fault == "figure_swapped":
+        _, _, another, _ = prepare_handoff(ctx, *second)
+        image.write_bytes((ctx.workspace / another).read_bytes() + b"changed")
+    elif fault == "receipt_swapped":
+        _, _, another, _ = prepare_handoff(ctx, *second)
+        first, second = sorted((ctx.private_dir / "discovery_figures").glob("*.json"))
+        if json.loads(first.read_bytes())["path"] == another:
+            first, second = second, first
+        first.write_bytes(second.read_bytes())
+        image.write_bytes((ctx.workspace / another).read_bytes())
+    elif fault == "receipt_truncated":
+        (receipt,) = (ctx.private_dir / "discovery_figures").glob("*.json")
+        receipt.write_bytes(b"{")
+    elif fault == "figure_unregistered":
+        image.with_name("other.png").write_bytes(image.read_bytes())
+    elif fault == "figure_fifo":
+        import os
+
+        image.unlink()
+        os.mkfifo(image)
+    else:
+        other = ctx.workspace / "copy.png"
+        other.write_bytes(image.read_bytes())
+        image.unlink()
+        if fault == "figure_symlink":
+            image.symlink_to(other)
+        else:
+            image.hardlink_to(other)
+    result = dispatch_recorded(EXPORT, {}, ctx)
+    assert result["status"] == "error"
+    assert result["error_code"] == f"discovery_{code}"
+    assert matrix(ctx)["gates"]["export_scan"] == "blocked"
+    assert not (ctx.workspace / RECEIPT).exists()
+    assert not (ctx.workspace / "deliverables/result_tables.json").exists()
+
+
+def test_export_preserves_each_exploratory_handoff_and_recovers_after_refusal(
+    ctx, builder
+):
+    initial = freeze_handoff(ctx, "first", "first")
+    followup = freeze_handoff(ctx, "second", "second")
+    first, source, a, estimates = prepare_handoff(ctx, *initial)
+    second, _, b, other = prepare_handoff(ctx, *followup)
+    manuscript(ctx, [a, b], estimates + other)
+    raw = source.read_bytes()
+    source.unlink()
+    assert (
+        dispatch_recorded(EXPORT, {}, ctx)["error_code"] == "discovery_handoff_missing"
+    )
+    source.write_bytes(raw)
+    result = call(ctx, EXPORT)
+    assert result["data"]["analysis_status"] == "completed"
+    expected = {
+        idea: {
+            "claim_ceiling": "exploratory",
+            "limits": "No confirmatory, causal, or transportability claim.",
+            "figures": {figure: "primary_result"},
+        }
+        for idea, figure in [(first, a), (second, b)]
+    }
+    assert result["data"]["discovery"] == expected
+    saved = json.loads((ctx.workspace / RECEIPT).read_bytes())
+    assert saved["discovery"] == expected
+    assert matrix(ctx)["gates"]["export_scan"] == "pending"
+
+
+def window(start, end):
+    return {"start_hours": start, "end_hours": end}
+
+
+def adjusted():
+    design = spec(
+        "synthetic_adjustment", index_time={"anchor": "landmark", "landmark_hours": 6}
+    )
+    design["covariates"] = [
+        {
+            "key": "hr",
+            "adjustment": "required",
+            "window": window(0, 6),
+            "aggregation": "mean",
+        },
+        {
+            "key": "temp",
+            "adjustment": "optional",
+            "window": window(0, 4),
+            "aggregation": "mean",
+        },
+    ]
+    design["method"]["arguments"]["model"]["covariates"] += ["hr"]
+    return design
+
+
+@pytest.mark.parametrize(
+    "fault", ["required", "post_baseline", "unverified", "wrong_order", "blank"]
+)
+def test_freeze_refuses_invalid_adjustment_design_before_writes(ctx, fault):
+    design = adjusted()
+    column = design["covariates"][0]
+    if fault == "required":
+        design["method"]["arguments"]["model"]["covariates"].remove("hr")
+        expected = "adjustment_required_missing"
+    elif fault == "post_baseline":
+        column["window"]["end_hours"] = 7
+        expected = "adjustment_post_baseline"
+    elif fault == "unverified":
+        column.pop("aggregation")
+        column.pop("window")
+        expected = "adjustment_window_unverified"
+    elif fault == "wrong_order":
+        column["window"] = window(6, 1)
+        expected = "pe_invalid_arguments"
+    else:
+        column["adjustment"] = ""
+        expected = "pe_invalid_arguments"
+    result = dispatch_recorded(FREEZE, design, ctx)
+    assert result["status"] == "error" and result["error_code"] == expected
+    assert not (ctx.workspace / "results/specs/synthetic_adjustment.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("fault", "expected"),
+    [
+        ("required", "required_missing"),
+        ("absent", "measurement_missing"),
+        ("post_baseline", "post_baseline"),
+        ("outside_window", "outside_window"),
+        ("optional_late", "post_baseline"),
+        ("duplicate", "invalid_terms"),
+        ("wrong_idea", "protocol_mismatch"),
+        ("wrong_table", "protocol_mismatch"),
+        ("missing_build", "metadata_missing"),
+        ("null_model", "metadata_missing"),
+        ("untimed", "window_unverified"),
+    ],
+)
+def test_runtime_refuses_before_fitting(ctx, builder, fault, expected):
+    design = adjusted()
+    digest = call(ctx, FREEZE, **design)["data"]["sha256"]
+    actual = deepcopy(design)
+    changes = {}
+    model = deepcopy(design["method"]["arguments"]["model"])
+    if fault == "required":
+        model["covariates"].remove("hr")
+    elif fault == "absent":
+        actual["covariates"].pop(0)
+    elif fault == "post_baseline":
+        actual["covariates"][0]["window"] = window(1, 7)
+    elif fault == "outside_window":
+        actual["covariates"][0]["window"] = window(-1, 6)
+        actual["covariates"][0]["window"]["pre_icu"] = "user_specified"
+    elif fault == "optional_late":
+        model["covariates"].append("temp")
+        actual["covariates"][1]["window"] = window(2, 7)
+    elif fault == "duplicate":
+        model["covariates"].append("hr")
+    elif fault == "wrong_idea":
+        changes["idea_id"] = "unrelated"
+    elif fault == "wrong_table":
+        changes["table_path"] = "tables/unrelated.parquet"
+    elif fault == "null_model":
+        model = None
+    elif fault == "untimed":
+        actual["covariates"][0].pop("window")
+        actual["covariates"][0].pop("aggregation")
+    if fault != "missing_build":
+        build(ctx, actual)
+    result = fit(ctx, design, digest, model=model, **changes)
+    assert (
+        result["status"] == "error" and result["error_code"] == f"adjustment_{expected}"
+    )
+    assert not read_analysis(ctx)["analyses"]
+    assert not list((ctx.workspace / "figures").glob("*.png"))
+
+
+@pytest.mark.parametrize("include_optional", [False, True])
+def test_required_and_optional_covariates_reach_the_frozen_fit(
+    ctx, builder, include_optional
+):
+    design = adjusted()
+    if include_optional:
+        design["method"]["arguments"]["model"]["covariates"].append("temp")
+    digest = call(ctx, FREEZE, **design)["data"]["sha256"]
+    build(ctx, design)
+    result = fit(ctx, design, digest)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert result["data"]["discovery"]["status"] == "frozen"
+    fitted = {row["label"] for row in result["data"]["estimates"]}
+    assert "hr" in fitted
+    assert ("temp" in fitted) is include_optional
