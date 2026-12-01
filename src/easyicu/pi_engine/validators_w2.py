@@ -309,8 +309,10 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
     index = protocol.index_time if protocol else None
     loc = "receipts/analysis_calls.json"
     issue = partial(_finding, fix_hint="Align T0.", location=loc, severity="warning")
-    if not build.get("definitions"):
-        yield issue("definition_window_unavailable", "Record the analysis table definitions.")
+    if not (rules or build.get("definitions")):
+        yield issue(
+            "definition_window_unavailable", "Record the analysis table definitions."
+        )
         return
     risk_set = "landmark" if hours is not None else "admission"
     if index and index.landmark_hours != hours:
