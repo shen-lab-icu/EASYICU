@@ -60,10 +60,7 @@ from easyicu.webserver import (
 from easyicu.webserver.data_package_review import DataPackageReviewSnapshotStore
 from easyicu.webserver.host_action_contracts import host_action_id
 from easyicu.webserver.personal_preferences import PersonalPreferencesStore
-from easyicu.webserver.target_trial_setup import (
-    TARGET_TRIAL_COMPILE_SUBMITTED,
-    TargetTrialSetupError,
-)
+from easyicu.webserver.target_trial_setup import TargetTrialSetupError
 from easyicu.webserver.research_launch_scientific import source_authority_export_path
 from easyicu.webserver.copilot_data_workbench import (
     CopilotDataWorkbenchError,
@@ -125,9 +122,10 @@ from .projections import (
     _check_projection_privacy,
     project_archived_job_stop,
     project_job_for_replay as project_job,
-    project_pi_replay_event,
     project_transcript,
+    project_browser_pi_event,
     reject_sensitive_message,
+    submitted_pi_event_job,
 )
 from .replay_store import PiConversationReplayStore
 from .session_storage import SessionStorageMaintenance
@@ -3203,6 +3201,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if submitted_job is not None:
                 self._schedule_followups(session_id, submitted_job)
 
+    def _emit_reply_recovery_event(
+        self, record: PiSessionRecord, job: jobs.Job, event: Dict[str, Any]
+    ) -> None:
+        session_id = record.session_id
+        self.replay_store.append_event(
+            session_id=session_id,
+            project_id=str(record.project_id),
+            job_id=job.id,
+            event=event,
+        )
+        if browser_event := project_browser_pi_event(
+            event, handle=self.replay_store.event_handle(session_id)
+        ):
+            job.emit({"type": "pi_event", "event": browser_event})
+
     def continue_reply(
         self,
         session_id: str,
@@ -3677,53 +3690,28 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             started.last_turn_allowed_actions = sorted(requested_actions)
             self._save_record(started)
             revision_receipt = {"submitted": False}
+            event_handle = self.replay_store.event_handle(record.session_id)
 
             def emit(event: Dict[str, Any]) -> None:
                 if job.cancel_requested:
                     return
-                from .projections import project_browser_pi_event
-
-                browser_event = project_browser_pi_event(event)
-                if browser_event is None:
-                    return
-                job.emit({"type": "pi_event", "event": browser_event})
-                projected = project_pi_replay_event(browser_event)
-                if projected is None:
-                    return
-                if (
-                    projected.get("type") == "tool_end"
-                    and projected.get("tool_name") == "easyicu_request_replan"
-                    and projected.get("status") == "ok"
-                    and not projected.get("is_error")
-                    and projected.get("code") == "easyicu_full_run_submitted"
-                    and projected.get("job_id")
-                ):
+                child_job_id = submitted_pi_event_job(event)
+                if child_job_id and event.get("tool_name") == "easyicu_request_replan":
                     revision_receipt["submitted"] = True
                 self.replay_store.append_event(
                     session_id=record.session_id,
                     project_id=str(record.project_id),
                     job_id=job.id,
-                    event=projected,
+                    event=event,
                 )
-                child_job_id = str(projected.get("job_id") or "").strip()
-                if (
-                    projected.get("type") == "tool_end"
-                    and child_job_id
-                    and projected.get("code")
-                    in {
-                        "easyicu_extraction_submitted",
-                        "easyicu_demo_source_preparation_submitted",
-                        "easyicu_run_submitted",
-                        "easyicu_full_run_submitted",
-                        "easyicu_report_repair_submitted",
-                        TARGET_TRIAL_COMPILE_SUBMITTED,
-                    }
-                ):
+                if child_job_id:
                     self._watch_child_job_for_replay(
                         session_id=record.session_id,
                         project_id=str(record.project_id),
                         job_id=child_job_id,
                     )
+                if browser_event := project_browser_pi_event(event, handle=event_handle):
+                    job.emit({"type": "pi_event", "event": browser_event})
 
             terminal_assistant = None
             engine_receipt = None
@@ -3928,7 +3916,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 elif host_study_extraction:
                     params["host_receipt"] = submit_host_study_extraction(
                         active_tool_context,
-                        call_id=f"host-study-extraction-{job.id}",
+                        call_id=f"host-study-extraction-{secrets.token_hex(8)}",
                         emit=emit,
                     )
                 elif host_exposure_replan:
@@ -3939,7 +3927,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                             "reason": "Apply the exposure arrangement.",
                         },
                         active_tool_context,
-                        call_id=f"host-exposure-replan-{job.id}",
+                        call_id=f"host-exposure-replan-{secrets.token_hex(8)}",
                         emit=emit,
                     )
                 if engine_pi and job.cancel_requested:
@@ -4012,7 +4000,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     if terminal_assistant
                     else []
                 )
-                assistant_reply = "\n".join(
+                assistant_reply = "".join(
                     str(part.get("text") or "")
                     for row in visible_reply
                     for part in row.get("content", [])
@@ -7228,6 +7216,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             or latest_conversation_turn
             or replay.get("multi_database_batches")
         )
+        transcript = project_transcript(
+            state.get("transcript"),
+            handle=self.replay_store.event_handle(record.session_id, project_id=str(record.project_id)),
+        )
+        page = state.get("transcript_page")
+        transcript_page = dict(page) if isinstance(page, Mapping) else {}
+        if "items" in transcript_page:
+            transcript_page["items"] = transcript
         return {
             "session_id": record.session_id,
             "project_id": record.project_id,
@@ -7257,7 +7253,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # mean something to the model or a developer never reach the
             # browser, and therefore never reach the next-step buttons the
             # front end parses out of this same text.
-            "transcript": project_transcript(state.get("transcript")),
+            "transcript": transcript,
             "reply_continuation": project_recovery_state(self, record, state),
             "quick_answer_offer_retry_available": (
                 record.agent_mode == "research"
@@ -7277,11 +7273,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # Mined ideas await the researcher's choice: no automatic plan.
             "idea_exploration_open": include_replay
             and self._idea_exploration_open(record, replay_turns),
-            "transcript_page": (
-                dict(state.get("transcript_page") or {})
-                if isinstance(state.get("transcript_page"), Mapping)
-                else {}
-            ),
+            "transcript_page": transcript_page,
             "shell_usage": (
                 dict(state.get("shell_usage") or {})
                 if isinstance(state.get("shell_usage"), Mapping)
