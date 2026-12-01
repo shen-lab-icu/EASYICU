@@ -427,6 +427,9 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 token = _RUNNING_TOOL.set(True)
                 try:
                     res = spec.run(params, ctx)
+                    if res.status == "ok" and name.startswith("pe_concepts_"):
+                        mod = import_module(f"{__package__}.concept_projection")
+                        res = mod.project_concept_result(name, params, ctx, res)
                 except ValidationError:
                     res = ToolResult(
                         status="error", error_code="pe_invalid_arguments",
