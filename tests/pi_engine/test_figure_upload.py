@@ -151,7 +151,6 @@ def model_gateway(figure, monkeypatch):
         utc_now_fn=str,
         source_override={},
     ) as gateway:
-        gateway.scope_checked = True  # X162: media and tool turns, not the first-prompt gate
         handler = object.__new__(_PiGatewayHandler)
         handler.server = gateway
         statuses, forwarded = [], []

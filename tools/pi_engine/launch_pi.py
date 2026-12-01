@@ -295,8 +295,6 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 receipt["provider_stop"] = provider_stop
             if rt_stop:
                 receipt["stop_reason"] = rt_stop
-            if getattr(gateway, "scope_refusal", None):
-                receipt["scope_refusal"] = gateway.scope_refusal
             if wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld"):
                 receipt.update(withheld=wh, next_action=b["next_action"])
             write_run_receipt(root, receipt)

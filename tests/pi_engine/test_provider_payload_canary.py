@@ -1121,7 +1121,7 @@ def _assert_relay_http_media(monkeypatch, extra, status, limit=None, *, error=No
             gateway.budget = ProviderBudget()
             gateway.config, gateway.lock = EngineConfig(subagents=False), nullcontext()
             gateway.relay = urlsplit(f"http://127.0.0.1:{provider.server_port}/v1")
-            gateway.model_requests, gateway.api_key, gateway.proxy_env, gateway.scope_checked = 0, None, {}, True  # X162 gate: own tests
+            gateway.model_requests, gateway.api_key, gateway.proxy_env = 0, None, {}
             url = f"http://127.0.0.1:{gateway.server_port}/v1/responses"
             start = perf_counter()
             reply = requests.post(url, json=body, timeout=5)
