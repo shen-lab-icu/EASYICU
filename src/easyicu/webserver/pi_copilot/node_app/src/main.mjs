@@ -201,6 +201,10 @@ const ALL_TOOL_NAMES = Object.freeze(TOOL_CATALOG.map((entry) => entry.name));
 
 const sessions = new Map();
 const planAuthority = Symbol.for("easyicu.pi.planDigest");
+const methodAuthority = Symbol.for("easyicu.pi.methodPin");
+function methodPinPrompt(pin) {
+  return pin ? `\n\nAttached method: include a method_tool question at study_design using these permitted tool values: ${pin.methods.join(", ")}. Freeze the design with the method selected there.` : "";
+}
 const { loadExtensions } = await import(new URL("./core/extensions/loader.js", import.meta.resolve("@earendil-works/pi-coding-agent")));
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
@@ -235,6 +239,8 @@ function bindRunGuard(record, params, code) {
       || !pathOk(runWorkspace) || !pathOk(guardLogPath) || typeof guardDataRoot !== "string" || guardDataRoot.length > 16384
       || (guardDataRoot && !guardDataRoot.split(delimiter).every((p) => pathOk(p) && p === p.trim())))
     throw Object.assign(new Error("invalid run guard binding"), { code });
+  record.methodPin = params.method_pin;
+  delete record.confirmedMethod;
   Object.assign(record, { runPidsFile: boundedText(params.run_pids_file, 1024).trim(), runReceiptPath: boundedText(params.run_receipt_path, 4096).trim(), boundDatabases: boundedText(params.bound_db, 1024).trim(), runId, runWorkspace, guardLogPath, guardDataRoot });
 }
 const activeRequestBySession = new Map();
@@ -790,23 +796,53 @@ function modelPrompt(message, language, ownerContext = [], turnIntent = "", idea
   return `${message}${HOST_LANGUAGE_MARKER}${requirement}${currentContext}${sourceContext}${transition}${turnAttachments}`;
 }
 
-function appendPromptOrigin(record, origin) {
+function appendPromptOrigin(record, origin, snapshot, methodTool) {
   record.sessionManager.appendCustomEntry("easyicu_message_origin_v1", {
     message_origin: ["typed", "model_option", "host_prompt"].includes(origin) ? origin : "unknown",
+    ...(snapshot ? { snapshot } : {}),
+    ...(methodTool ? { method_tool: methodTool } : {}),
   });
 }
 
-function userEntryMessageOrigin(branch, entryId) {
+function userEntryHostContext(branch, entryId) {
   const targetAt = branch.findIndex((entry) => entry.id === entryId);
   for (let index = targetAt - 1; index >= 0; index -= 1) {
     const entry = branch[index];
     if (entry.type === "message" && entry.message?.role === "user") break;
     if (entry.type === "custom" && entry.customType === "easyicu_message_origin_v1") {
-      const origin = entry.data?.message_origin;
-      return ["typed", "model_option", "host_prompt"].includes(origin) ? origin : "unknown";
+      return entry.data ?? {};
     }
   }
-  return undefined;
+  return {};
+}
+
+function userEntryMessageOrigin(branch, entryId, host = userEntryHostContext(branch, entryId)) {
+  const origin = host.message_origin;
+  return ["typed", "model_option", "host_prompt", "unknown"].includes(origin) ? origin : undefined;
+}
+
+function userEntryConfirmedMethod(branch, entryId, host = userEntryHostContext(branch, entryId)) {
+  const confirmation = branch.find(entry =>
+    entry.type === "custom" && entry.customType === "easyicu_confirmed_method_v1" &&
+    entry.data?.user_entry_id === entryId);
+  const method = confirmation?.data.method_tool ?? host.method_tool;
+  if (method !== undefined) return method;
+
+  // Earlier sessions recorded CP2 in the built-in questionnaire entry.
+  const target = branch.findIndex(entry => entry.id === entryId);
+  const nextTurn = branch.findIndex((entry, index) =>
+    index > target && entry.type === "message" && entry.message?.role === "user");
+  return branch.slice(target + 1, nextTurn < 0 ? undefined : nextTurn).findLast(entry =>
+    entry.type === "custom" && entry.customType === "research-confirm" &&
+    entry.data?.point === "study_design" && entry.data?.payload?.method_pin)?.data.payload.method_pin.method_tool;
+}
+
+function restrictMethodPin(pin, method, code) {
+  if (method === undefined) return pin;
+  if (!Array.isArray(pin?.methods) || !pin.methods.includes(method)) {
+    throw Object.assign(new Error("The confirmed method is unavailable for this turn."), { code });
+  }
+  return { ...pin, methods: [method] };
 }
 
 function userVisiblePromptText(value) {
@@ -1046,6 +1082,18 @@ function hostTool(sessionId, definition, engineEntry = null) {
       const contextToken = researchContext?.startTool(catalogEntry.host_mutating);
       let result;
       try {
+        const record = sessions.get(sessionId);
+        const selected = record?.confirmedMethod;
+        if (definition.name === "pe_spec_freeze" && record?.methodPin &&
+            (!selected || selected !== params?.method?.tool
+              || (selected === "pe_methods_tte" && !params.target_trial)
+              || (Array.isArray(params.endpoints) && params.endpoints.some(e =>
+                e?.priority === "primary" && e.method_tool && e.method_tool !== selected)))) {
+          delete record.confirmedMethod;
+          throw Object.assign(new Error("Confirm a revised design with an attached method"), {
+            code: "skill_attachment_revised_design_required",
+          });
+        }
         result = await requestHostTool(sessionId, _toolCallId, definition.name, params);
       } catch (error) {
         researchContext?.finishTool(contextToken);
@@ -1618,7 +1666,10 @@ async function openSession(params, { externalId, agentMode, engineConfig, piEngi
       const execute = tool.definition.execute;
       const deliverablesAuthority = Symbol.for("easyicu.pi.requestedDeliverables");
       tool.definition.execute = (...args) => {
-        const { runReceiptPath, boundDatabases, frozenPlans, requestedDeliverables } = sessions.get(externalId) ?? {};
+        const record = sessions.get(externalId);
+        const { runReceiptPath, boundDatabases, frozenPlans, methodPin, runId, requestedDeliverables } = record ?? {};
+        const confirming = methodPin && args[1]?.confirm_point === "study_design";
+        if (confirming) delete record.confirmedMethod;
         if (args[1]?.confirm_point === "data_source" && !boundDatabases?.split(",").some(db => db.trim()))
           throw new Error("No database is authorized for this turn.");
         const bindings = {
@@ -1631,7 +1682,7 @@ async function openSession(params, { externalId, agentMode, engineConfig, piEngi
           if (value === undefined) delete process.env[key];
           else process.env[key] = value;
         };
-        const previousPlan = globalThis[planAuthority];
+        const previousPlan = globalThis[planAuthority], previousPin = globalThis[methodAuthority];
         const previousDeliverables = globalThis[deliverablesAuthority];
         const keys = Array.isArray(requestedDeliverables?.include) && Array.isArray(requestedDeliverables.exclude)
           ? [...requestedDeliverables.include, ...requestedDeliverables.exclude] : [];
@@ -1640,14 +1691,30 @@ async function openSession(params, { externalId, agentMode, engineConfig, piEngi
           && new Set(keys).size === keys.length && keys.every(key => kinds.includes(key));
         try {
           globalThis[planAuthority] = [...(frozenPlans ?? [])].at(-1);
+          globalThis[methodAuthority] = methodPin;
           globalThis[deliverablesAuthority] = valid ? Object.freeze({
             include: Object.freeze([...requestedDeliverables.include]),
             exclude: Object.freeze([...requestedDeliverables.exclude]),
           }) : undefined;
           for (const [key, value] of Object.entries(bindings)) setEnv(key, value);
           // The headless questionnaire accesses the environment synchronously.
-          return execute(...args);
+          return Promise.resolve(execute(...args)).then(result => {
+            const selected = result.details?.payload?.method_pin?.method_tool;
+            if (confirming && record.runId === runId && !result.details?.cancelled && methodPin.methods.includes(selected)) {
+              const user = record.sessionManager.getBranch().findLast(entry =>
+                entry.type === "message" && entry.message?.role === "user");
+              if (user) {
+                record.sessionManager.appendCustomEntry("easyicu_confirmed_method_v1", {
+                  user_entry_id: user.id, method_tool: selected,
+                });
+                record.methodPin = { ...methodPin, methods: [selected] };
+                record.confirmedMethod = selected;
+              }
+            }
+            return result;
+          });
         } finally {
+          globalThis[methodAuthority] = previousPin;
           globalThis[planAuthority] = previousPlan;
           globalThis[deliverablesAuthority] = previousDeliverables;
           for (const [key, value] of previous) setEnv(key, value);
@@ -1772,7 +1839,7 @@ async function openSession(params, { externalId, agentMode, engineConfig, piEngi
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables", "turn_context", "run_id", "run_workspace", "guard_log_path", "guard_data_root"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "method_pin", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables", "turn_context", "run_id", "run_workspace", "guard_log_path", "guard_data_root"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1801,7 +1868,7 @@ async function promptSession(requestId, params) {
     throw Object.assign(new Error("Copilot session already has an active prompt"), { code: "pi_session_busy" });
   }
   const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
-  const turnContext = record.piEngine ? piTurnContext(params.turn_context) : "";
+  const turnContext = record.piEngine ? methodPinPrompt(params.method_pin) + piTurnContext(params.turn_context) : "";
   sessionLifecycle.admit({ excludeSessionId: sessionId });
   sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
@@ -1814,7 +1881,7 @@ async function promptSession(requestId, params) {
     if (record.piEngine) {
       bindRunGuard(record, params, "pi_prompt_invalid");
       record.requestedDeliverables = params.requested_deliverables;
-      appendPromptOrigin(record, params.message_origin);
+      appendPromptOrigin(record, params.message_origin, params.method_pin?.snapshot);
       await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnContext));
       if (!intent) await repairDraftOnce(record, message, cancellationRevision);
       return sessionState(record);
@@ -1883,19 +1950,22 @@ function regenerateTarget(record, userEntryId) {
     ? target.message.content.filter((part) => part?.type === "text").map((part) => part.text || "").join("")
     : String(target.message.content || "");
   const contextAt = raw.lastIndexOf(ATTACHED_SKILL_MARKER);
+  const host = userEntryHostContext(branch, entryId);
   return {
     entryId,
     message: userVisiblePromptText(raw).trim(),
     turnIndex,
-    studyContextSnapshot: userPromptStudySnapshot(raw),
+
     piTurnContextSha256: record.piEngine && contextAt > raw.lastIndexOf(HOST_LANGUAGE_MARKER)
       ? createHash("sha256").update(raw.slice(raw.lastIndexOf("\n") + 1)).digest("hex") : undefined,
-    messageOrigin: userEntryMessageOrigin(branch, entryId),
+    studyContextSnapshot: record.piEngine ? host.snapshot : userPromptStudySnapshot(raw),
+    messageOrigin: userEntryMessageOrigin(branch, entryId, host),
+    confirmedMethod: record.piEngine ? userEntryConfirmedMethod(branch, entryId, host) : undefined,
   };
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables", "turn_context", "run_id", "run_workspace", "guard_log_path", "guard_data_root"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "method_pin", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables", "turn_context", "run_id", "run_workspace", "guard_log_path", "guard_data_root"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
@@ -1932,7 +2002,10 @@ async function regenerateSession(requestId, params) {
   if (!supplied || (!editedTurn && supplied !== target.message)) {
     throw Object.assign(new Error("regenerate message does not match the active transcript"), { code: "pi_regenerate_message_mismatch" });
   }
-  const turnAttachments = record.piEngine ? piTurnContext(params.turn_context)
+  const revisedDesign = intent === "user_edited_message" && supplied !== target.message;
+  const replayMethod = revisedDesign ? undefined : target.confirmedMethod;
+  const pin = restrictMethodPin(params.method_pin, replayMethod, "skill_attachment_stale");
+  const turnAttachments = record.piEngine ? methodPinPrompt(pin) + piTurnContext(params.turn_context)
     : attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
   sessionLifecycle.admit({ excludeSessionId: sessionId });
   sessionLifecycle.touch(sessionId);
@@ -1951,7 +2024,7 @@ async function regenerateSession(requestId, params) {
       record.session.setActiveToolsByName([]);
     }
     if (record.piEngine) {
-      bindRunGuard(record, params, "pi_regenerate_invalid");
+      bindRunGuard(record, { ...params, method_pin: pin }, "pi_regenerate_invalid");
       record.requestedDeliverables = params.requested_deliverables;
     }
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
@@ -1960,7 +2033,7 @@ async function regenerateSession(requestId, params) {
     }
     const ownerContext = record.piEngine ? [] : await currentTurnOwnerContext(sessionId);
     record.researchContext.beginTurn(ownerContext);
-    appendPromptOrigin(record, editedTurn && supplied !== target.message ? params.message_origin : target.messageOrigin);
+    appendPromptOrigin(record, editedTurn && supplied !== target.message ? params.message_origin : target.messageOrigin, pin?.snapshot, replayMethod);
     await record.session.prompt(modelPrompt(
       editedTurn ? supplied : target.message,
       record.language,
@@ -2074,7 +2147,11 @@ async function reviewSession(requestId, params) {
   budgetGuard.validateMessageContinuation(budget);
   if (result === undefined) return { digest };
   sessionLifecycle.admit({ excludeSessionId: sessionId });
-  bindRunGuard(record, params, "pi_review_resume_mismatch");
+  const branch = sessionManager.getBranch();
+  const user = branch.findLast(entry => entry.type === "message" && entry.message?.role === "user");
+  const method = user && userEntryConfirmedMethod(branch, user.id);
+  const pin = restrictMethodPin(params.method_pin, method, "pi_review_resume_mismatch");
+  bindRunGuard(record, { ...params, method_pin: pin }, "pi_review_resume_mismatch");
   budgetGuard.resumeMessage(budget);
   activeRequestBySession.set(sessionId, requestId);
   record.providerTurnCommitted = true;

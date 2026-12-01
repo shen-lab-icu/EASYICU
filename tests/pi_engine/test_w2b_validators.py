@@ -23,6 +23,9 @@ from easyicu.research_agent.review.step_semantics import decide_step_scientific_
 from easyicu.research_agent.robustness.panel import RobustnessPanel
 from easyicu.research_agent.schema import AnalysisStep, ResearchContext
 from easyicu.research_agent.trajectory.contract import trajectory_script_findings
+from tests.support.pi_review_fixtures import synthetic_research_context as _context
+from tests.support.pi_review_fixtures import write_analysis_script as _code
+from tests.support.pi_review_fixtures import write_review_artifact as _write
 
 _STEP = AnalysisStep(step_id="review", intent="Review an analysis")
 _FINDING_FIELDS = set("severity code message fix_hint location finding_class".split())
@@ -31,24 +34,6 @@ _FINDING_FIELDS = set("severity code message fix_hint location finding_class".sp
 @pytest.fixture
 def ctx(tmp_path):
     return ToolContext("session", "run", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
-
-
-def _write(ctx, path, data):
-    artifact = ctx.workspace / path
-    artifact.parent.mkdir(parents=True, exist_ok=True)
-    artifact.write_text(data if isinstance(data, str) else json.dumps(data), encoding="utf-8")
-    return artifact
-
-
-def _context(*variables, **changes):
-    cohort = {"cohort_name": "synthetic", "database": "miiv", "n_stays": 100}
-    cohort.update(changes.pop("cohort", {}))
-    return ResearchContext.model_validate({
-        "research_question": "How do the observed groups differ?",
-        "cohort": cohort,
-        "variables": [{"dtype": "float64", **v} for v in variables],
-        **changes,
-    })
 
 
 def _note(ctx, tool, code, bad, good):
@@ -66,11 +51,6 @@ def _note(ctx, tool, code, bad, good):
     assert clean["guard"] == "passed"
     assert clean["data"]["findings"] == []
     return result["data"]["findings"]
-
-
-def _code(ctx, text, context=None):
-    _write(ctx, "code/analysis.py", text)
-    return {"script_path": "code/analysis.py", **({"context": context.model_dump(mode="json")} if context else {})}
 
 
 _COERCION = """
