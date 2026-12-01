@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from easyicu.pi_engine import readiness, state_upgrade
-from easyicu.pi_engine.contracts import EngineConfig, Estimate
+from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
@@ -327,6 +327,7 @@ def test_release_journal_preserves_prior_builds_and_sandbox_records(
         "estimates",
         "tables",
         "sandbox files",
+        "sandbox script",
     ],
 )
 def test_invalid_release_journal_records_return_refusal_before_proof(
@@ -343,6 +344,8 @@ def test_invalid_release_journal_records_return_refusal_before_proof(
         journal["analyses"][0] = {"tool": "pe_methods_describe"}
     elif record == "sandbox files":
         journal["analyses"][1]["files"] = ["results/summary.json"]
+    elif record == "sandbox script":
+        journal["analyses"][1]["sandbox_script"] = "results/summary.json"
     else:
         journal["analyses"][0][record] = {}
     write_record(run.workspace / JOURNAL, journal)
@@ -504,12 +507,11 @@ def test_archive_validates_guarded_estimate_without_rewriting_counts(
     run, client = archived_run
     run = replace(run, config=EngineConfig(engine="pi", min_cell=13, round_to=10))
     RunReceipt(run, {}, ()).finish("done")
-    estimate = Estimate(
-        id="fit_response", label="Response", measure="OR", method="Logistic"
+    coordinates = dict(
+        id="fit_response", model_id="fit", label="Response", measure="OR"
     )
-    estimate = estimate.model_dump() | dict(
-        model_id="fit", status="delivered", n=20, events=events
-    )
+    counts_and_status = dict(n=20, events=events, method="Logistic", status="delivered")
+    estimate = coordinates | counts_and_status
     data = dict(n=40, estimates=[estimate], tables=[])
     safe, guard = guard_output({"status": "ok", "data": data}, run)
     assert tuple(safe["data"]["estimates"][0][key] for key in ("n", "events")) == counts
@@ -539,6 +541,14 @@ def test_archive_downloads_registered_readiness_with_matching_bytes(archived_run
     assert response.status_code == 200 and response.content == path.read_bytes()
     path.write_bytes(b" " + response.content)
     assert client.get(download).status_code == 404
+
+
+def test_archive_lists_sandbox_run_with_only_its_script(archived_run):
+    run, client = archived_run
+    script = f"code/sandbox-{'a' * 32}/analysis.py"
+    result = dict(status="ok", guard="passed", files=[script])
+    record_analysis(run, "pe_sandbox_run_python", {}, result)
+    assert client.get(LIST_URL, params=PROJECT).json()[0]["upgrade_state"] == REQUIRED
 
 
 @pytest.mark.parametrize(

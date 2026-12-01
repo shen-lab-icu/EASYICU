@@ -157,7 +157,9 @@ def _release_journal(journal, config):
             _require(_safe_files(files := row["files"]) and files)
             _require(all(path.startswith("figures/") for path in files))
         if row["tool"] == "pe_sandbox_run_python":
-            _require(row.keys() <= {"tool", "files"})
+            _require(row.keys() <= {"tool", "files", "sandbox_script"})
+            if (script := row.get("sandbox_script")) is not None:
+                _require(re.fullmatch(r"code/sandbox-[a-f0-9]{32}/analysis\.py", script))
             continue
         _fields(row, "recorded_at")
         _require(row["tool"].startswith("pe_methods_"))

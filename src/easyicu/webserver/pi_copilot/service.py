@@ -1716,9 +1716,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         runs = list(run_directories(self.workspace_root, project_id, run_id))
         if file_name is not None and len(runs) == 1:
             code = upgrade.inspect(runs[0]).get("error_code")
-            if code and (
-                code == upgrade.INVALID or file_name not in (RECEIPT_FILE, READINESS_FILE)
-            ):
+            public_receipt = file_name in (RECEIPT_FILE, READINESS_FILE)
+            if code and (code == upgrade.INVALID or not public_receipt):
                 raise PiCopilotError(code, "Run state unavailable.", status_code=404)
         with suppress(OSError, ValueError):
             receipt = read_receipt(runs[0]) if len(runs) == 1 else None
