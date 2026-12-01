@@ -1618,13 +1618,15 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     continue
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
-                        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-                        size = os.fstat(handle.fileno()).st_size
+                        payload = handle.read()
                 except FileNotFoundError:
                     if relative in _OPTIONAL_DELIVERABLES:
                         continue
                     raise
-                entries.append({"path": relative, "sha256": digest, "size_bytes": size})
+                if Path(relative).suffix.lower() in _PDF_FIGURES | {".svg"}:
+                    if scan_figure_file(relative, min_cell=ctx.config.min_cell, payload=payload):
+                        raise ValueError("unsafe_artifact")
+                entries.append(_file_entry(relative, payload))
             missing_bibliography = _empty_bibliography(ctx.workspace)
             interactive = archive = None
             if interactive := review.active.get():

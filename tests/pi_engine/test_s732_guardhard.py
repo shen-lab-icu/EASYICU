@@ -130,38 +130,34 @@ def test_safe_file_part_and_text_date():
 @pytest.mark.parametrize(
     "kind,spec,want",
     [
-        ("png", b"II*\x00stay_id=999001 n=3 2142:05:14", _I | _S | _T),
-        ("png", "stay_id=999001 n=3".encode("utf-16-le"), _I | _S),
-        ("png", b"II*\x00UNICODE\x00" + "stay_id=12345".encode("utf-16-le"), _I),
-        ("png", b"II*\x00UNICODE\x00" + "2142:05:14".encode("utf-16-le"), _T),
-        ("png", b"II*\x00ABC" + "n=3".encode("utf-16-le"), _S),
-        ("png", b"UNICODE\x00" + "n\t=\t3".encode("utf-16-le"), _S),
-        ("png", b"MM\x00*X" + "n=3".encode("utf-16-be"), _S),
-        ("png", b"II*\x00n=\t3\x00", _S),
-        ("png", b"II*\x00n\n=3\x00", _S),
-        ("png", b"II*\x00n\r=3\x00", _S),
-        ("png", b"II*\x003\tpatients\x00", _S),
-        ("png", b"II*\x00stay_id\t=\t12345\x00", _I),
-        ("png", b"II*\x00Aggregate n=120\x00", set()),
-        ("png", b"II*\x00A\x00" + "n=3".encode("utf-16-le"), _S),
-        ("png", b"MM\x00*\x00A" + "n=3".encode("utf-16-be"), _S),
-        ("png", b"MM\x00*\x00A\x00B" + "n=3".encode("utf-16-be"), _S),
-        ("png", b"\x00A" + "n=3".encode("utf-16-be"), _S),
-        ("png", b"MM\x00*X" + "n=30".encode("utf-16-be"), set()),
+        ("pil", b"ASCII\0\0\0stay_id=999001 n=3 2142:05:14", _I | _S | _T),
+        ("pil", b"UNICODE\0" + "stay_id=999001 n=3".encode("utf-16-le"), _I | _S),
+        ("pil", b"UNICODE\0" + "stay_id=12345".encode("utf-16-le"), _I),
+        ("pil", b"UNICODE\0" + "2142:05:14".encode("utf-16-le"), _T),
+        ("pil", b"UNICODE\0" + "n\t=\t3".encode("utf-16-le"), _S),
+        ("pil", b"UNICODE\0" + "n=3".encode("utf-16-be"), _S),
+        ("pil", b"UNICODE\0" + "n=30".encode("utf-16-be"), set()),
+        *(("pil", b"ASCII\0\0\0" + text, want) for text, want in (
+            (b"n=\t3\0", _S), (b"n\n=3\0", _S), (b"n\r=3\0", _S),
+            (b"3\tpatients\0", _S), (b"stay_id\t=\t12345\0", _I),
+            (b"Aggregate n=120\0", set()), (b"n=\x0b3\0", _S), (b"n=\x0c3\0", _S),
+        )),
+        *(("png", raw, {"unsafe_artifact"}) for raw in (
+            b"", b"II*\0n=3", b"MM\0*\xff\xff\xff\xfe", b"II*\0\x08\0\0\0\x01\0",
+            b"MM\0*X" + "n=30".encode("utf-16-be"),
+        )),
+        *(
+            ("png", b"MM\0*" + struct.pack(">IHHHIII", 8, 1, 37510, kind, size, start, link)
+             + b"ASCII\0\0\0n=30", {"unsafe_artifact"})
+            for kind, size, start, link in [(2, 12, 26, 0), (7, 20, 26, 0), (7, 12, 14, 0), (7, 12, 26, 26)]
+        ),
         ("pil", b"UNICODE\x00" + "In=3".encode("utf-16-le"), set()),
         *(
-            (kind, prefix + s.encode(encoding), set())
+            ("pil", b"UNICODE\0" + s.encode(encoding), set())
             for s in ("pts=12", "mid=1", "in=3", "min=3", "bin=5", "grid=1")
-            for kind, prefix, encoding in (
-                ("pil", b"UNICODE\x00", "utf-16-le"),
-                ("png", b"MM\x00*", "utf-16-be"),
-            )
+            for encoding in ("utf-16-le", "utf-16-be")
         ),
-        *(("png", s.encode("utf-16-be"), set()) for s in ("pts=12", "mid=1", "in=3")),
-        ("png", b"II*\x00n=\x0b3\x00", _S),
-        ("png", b"II*\x00n=\x0c3\x00", _S),
-        ("png", b"II*\x00A\x00" + "n=120".encode("utf-16-le"), set()),
-        ("png", "12 patients".encode("utf-16-be"), set()),
+        ("pil", b"UNICODE\0" + "12 patients".encode("utf-16-be"), set()),
         ("pil", b"UNICODE\x00" + "n=3".encode("utf-16-le"), _S),
         ("pil", b"UNICODE\x00" + "Aggregate n=120".encode("utf-16-le"), set()),
         ("svg", _S0, _S),

@@ -497,6 +497,8 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                     "The PI engine guard withheld this tool result.",
                     guarded["data"] if code == "sandbox_artifact_blocked" else None,
                 )
+                if code == "sandbox_artifact_blocked":
+                    guarded["forward_action"] = "Use a supported format. Omit metadata."
                 if files:
                     guarded["files"] = files
         elif status not in ("passed", "redacted"):
