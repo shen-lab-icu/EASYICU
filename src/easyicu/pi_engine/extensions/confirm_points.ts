@@ -42,9 +42,9 @@ const splitValues = (raw?: string): string[] => (raw ? [...new Set(raw.split(","
 const DESIGN_FIELDS = ["time_zero", "grace_period", "treatment_strategies", "eligibility", "confounders", "limitations"], LIST_FIELDS = ["treatment_strategies", "confounders", "limitations"];
 const OPEN_CHOICES = ["definition_scope", "sensitivity_pair", "phenotyping_scope"];
 type DesignSummary = Record<string, string | string[]>;
-// Newline, control and zero-width/bidi format characters could fake a prompt line or pass as non-empty.
-const UNSAFE = /[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u2028-\u202e\u2060-\u2064\ufeff]/;
-const shortStr = (v: unknown): string | null => (typeof v === "string" && v.trim() && v.trim().length <= 200 && !UNSAFE.test(v) ? v.trim() : null);
+// Control/format/line-separator characters could fake a prompt line; a visible character is required.
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const shortStr = (v: unknown): string | null => (typeof v === "string" && v.trim().length <= 200 && !UNSAFE.test(v) && VISIBLE.test(v) ? v.trim() : null);
 function cleanSummary(v: unknown): DesignSummary | null {
 	if (!v || typeof v !== "object" || Array.isArray(v) || !Object.keys(v).length || Object.keys(v).some((k) => !DESIGN_FIELDS.includes(k))) return null;
 	const out: DesignSummary = {};

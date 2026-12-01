@@ -361,6 +361,10 @@ def test_x216_design_summary_recorded_headless_and_shown_in_ui(tmp_path: Path) -
     ("control", {"summary": {"eligibility": "adults\u0007"}}),
     ("zero_width", {"summary": {"time_zero": "\u200b"}}),
     ("bidi_item", {"summary": {"confounders": ["age\u202e"]}}),
+    ("mongolian_vs", {"summary": {"time_zero": "ICU\u180eadmission"}}),
+    ("soft_hyphen", {"summary": {"time_zero": "ad\u00admission"}}),
+    ("tag_char", {"summary": {"time_zero": "ICU\U000e0041"}}),
+    ("marks_only", {"summary": {"time_zero": "\u0301\ufe0f"}}),
 ])
 def test_x216_invalid_design_summary_refused(tmp_path: Path, case: str, payload: dict) -> None:
     out, receipt = _exec_node(tmp_path / case, {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": payload})
