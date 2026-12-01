@@ -1602,15 +1602,15 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     from . import review_checkpoint as review
     from .discovery_safeguards import assert_plan_lock_byte_identity
     files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
-    from .validators import _finding
-    from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
-
     with _workspace_lock(ctx.workspace):
         assert_plan_lock_byte_identity(ctx)
         from .export_scan import _MESSAGES, _MSG, scan_export_bytes, scan_export_workspace
 
         if ref := scan_export_workspace(ctx.workspace, ctx.config.min_cell):
             return _error(*ref)
+        from .validators import _finding
+        from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
+
         try:
             document = _read_results(ctx)
             discovery, refusal = discovery_export.assess(ctx, document)

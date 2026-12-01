@@ -95,7 +95,8 @@ for (const engine of ['legacy', 'pi']) test(`real ${engine} sidecar repairs an o
   if (!fs.existsSync(path.join(app, 'node_modules/@earendil-works/pi-ai/package.json'))) return t.skip('requires the pinned Pi runtime');
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'easyicu-draft-repair-'));
   const toolName = engine === 'pi' ? 'pe_list_concepts' : 'easyicu_list_source_concepts';
-  const piEngine = engine === 'pi' ? { pi_engine: { skills: [], tools: [
+  const guard = path.join(root, 'src/easyicu/pi_engine/extensions/guard_hook.ts');
+  const piEngine = engine === 'pi' ? { pi_engine: { skills: [], extensions: [guard], tools: [
     { name: toolName, description: 'Read synthetic catalog metadata', parameters: { type: 'object' } },
   ] } } : {};
   const requests = [];
@@ -139,6 +140,10 @@ for (const engine of ['legacy', 'pi']) test(`real ${engine} sidecar repairs an o
     }
   });
   function rpc(method, params) {
+    if (engine === 'pi' && (method === 'session.prompt' || method === 'session.regenerate')) {
+      params = { ...params, run_id: 'synthetic-draft', run_workspace: temp,
+        guard_log_path: path.join(temp, 'guard.jsonl'), guard_data_root: '' };
+    }
     const request_id = `request-${++sequence}`;
     return new Promise((resolve, reject) => { pending.set(request_id, { resolve, reject });
       child.stdin.write(JSON.stringify({ protocol_version: 'easyicu.pi-copilot/1', kind: 'request', request_id, method, params }) + '\n'); });

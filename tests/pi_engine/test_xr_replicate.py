@@ -184,7 +184,7 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
     def build_flow(params, target):
         result = build(params, target)
         result.data.update(
-            definitions=[definition_record("population", {})],
+            definitions=[definition_record("population", {}), *result.data["definitions"]],
             cohort_flow=flows[target.source["database"]],
         )
         return result
