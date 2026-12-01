@@ -371,6 +371,11 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             guard.log_guard(ctx, name if name in names else "unknown_tool", "blocked")
             return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
+    if name.startswith("pe_methods_") and "model" in args:  # bound, unlabelled, role-free
+        clear = import_module(f"{__package__}.restricted_clearance").method_clearance
+        if (denied := clear(ctx, args)) is not None:
+            public, verdict = guard.guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": verdict}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
     tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
@@ -388,7 +393,7 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
         try:
             return observer(name, args, ctx, run)
         except (OSError, ValueError, KeyError):
-            if not invoked:
+            if not invoked and not name.startswith("pe_methods_"):  # reads fail closed
                 fallback = copy_context()
                 fallback.run(_RUNNING_TOOL.set, True)
                 fallback.run(

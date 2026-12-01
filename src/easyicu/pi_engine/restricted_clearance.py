@@ -1,5 +1,6 @@
 """Check mortality endpoint bindings using protocol and concept metadata only."""
 
+import json
 import re
 from collections.abc import Mapping
 from contextvars import ContextVar
@@ -13,6 +14,7 @@ from easyicu.outcome_availability import (
     stated_mortality_horizon_mentions,
     stated_mortality_setting_mentions,
 )
+from easyicu.research_agent.planning import analysis_types as _at
 from easyicu.research_agent.planning.analysis_types import landmark_prediction_framing
 
 from .contracts import ToolContext, ToolResult
@@ -27,7 +29,9 @@ _MORTALITY_COLUMNS = (
         for endpoint in FIXED_HORIZON_MORTALITY_ENDPOINTS.values()
     }
 )
-_SURVIVAL = re.compile(r"surviv|time[\s-]+to[\s-]+event|\bcox\b|hazard", re.IGNORECASE)
+_TERMS = set(_at.get_analysis_type("survival").trigger_terms) - {"follow-up"}
+_ROLES = set("HR RMST survival pe_methods_cox pe_methods_km pe_methods_rmst".split())
+_COMMA, _TEXT = re.compile(r"[,，]"), re.compile(r'"((?:[^"\\]|\\.)*)"')
 _CLAUSE = re.compile(r"[^.!?;。！？；]+")
 _replay_authority = ContextVar("replay_authority", default=None)
 
@@ -39,11 +43,13 @@ def _matches_question(question: str, keys: set[str], primary: str) -> bool:
         # The fixed-horizon registry owns all-cause endpoints. It offers no
         # joint setting and horizon, and two separate endpoints cannot supply one.
         return False
-    for clause in _CLAUSE.finditer(question):
-        # A landmark clause counts its horizon from each landmark, never from admission.
-        inside = any(clause.start() <= h.start < clause.end() for h in horizons)
-        if inside and landmark_prediction_framing(clause.group()):
-            return False
+    for c in _CLAUSE.finditer(question):
+        # Landmark-relative: a prediction verb before the horizon's comma span ends.
+        framed = landmark_prediction_framing(c.group())
+        for h in (h for h in horizons if framed and c.start() <= h.start < c.end()):
+            end = (_COMMA.search(question, h.end, c.end()) or c).end()
+            if _at._PREDICTION_REQUEST.search(question[c.start() : end]):
+                return False
     if not (settings or horizons):
         return not landmark_prediction_framing(question)
     places = {s.endpoint for s in settings}
@@ -56,6 +62,15 @@ def _matches_question(question: str, keys: set[str], primary: str) -> bool:
             return False
         accepted.update(eligible)
     return primary in accepted and keys <= accepted
+
+
+def _survival(spec, duration) -> bool:
+    """A time-to-event estimand by frozen method, endpoint role or question."""
+    eps = spec.endpoints or ()
+    roles = {spec.method.tool, *(e.kind for e in eps), *(e.measure for e in eps)}
+    text = _at.mask_survival_eligibility_phrases(spec.question)
+    found = stated_mean_survival_mentions(text) or roles & _ROLES or duration
+    return bool(found or any(_at._keyword_present(text.lower(), t) for t in _TERMS))
 
 
 def _fixed(key):
@@ -106,11 +121,11 @@ def _clearance(ctx, path, outcomes, columns, population=None) -> ToolResult | No
     events = declared & columns
     duration = protocol.method.arguments["model"].get("duration")
     q = protocol.question
-    survival = duration or _SURVIVAL.search(q) or stated_mean_survival_mentions(q)
-    if survival and (endpoint := _fixed(primary)) and primary in columns:
-        if duration != endpoint.followup_concept or duration not in columns:
-            return refusal()
-    if requested - events - {duration} or not _matches_question(
+    pairs = {k: ep.followup_concept for k in events if (ep := _fixed(k))}
+    pairs = pairs if _survival(protocol, duration) else {}
+    if not set(pairs.values()) <= columns or pairs.get(primary, duration) != duration:
+        return refusal()
+    if requested - events - {duration, *pairs.values()} or not _matches_question(
         q, events | {primary}, primary
     ):
         return refusal()
@@ -134,10 +149,10 @@ def method_clearance(ctx: ToolContext, args: Mapping) -> ToolResult | None:
     try:
         if (idea := args.get("idea_id")) is not None:
             _registered_spec(ctx, idea, _events(ctx, _BINDINGS))
-    except (KeyError, OSError, TypeError, ValueError):
+        # Every string at any depth, e.g. describe's {"variables": [{"column": ...}]}.
+        used = set(_TEXT.findall(json.dumps(model, default=str))) & _MORTALITY_COLUMNS
+    except (KeyError, OSError, RecursionError, TypeError, ValueError):
         return refusal("pe_outcome_authority_unavailable")
     if not isinstance(model, Mapping) or not isinstance(path, str):
         return None
-    values = [v for i in model.values() for v in (i if isinstance(i, list) else [i])]
-    used = {value for value in values if isinstance(value, str)} & _MORTALITY_COLUMNS
     return _clearance(ctx, path, used, used) if used else None
