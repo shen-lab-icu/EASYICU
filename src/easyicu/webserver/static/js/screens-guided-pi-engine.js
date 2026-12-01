@@ -22,7 +22,9 @@
     running: ['Running', '运行中'], done: ['Complete', '已完成'],
     failed: ['Did not complete', '未完成'], cancelled: ['Cancelled', '已取消'],
   };
-  const DATABASE_STATUS = { ...STATUS, queued: ['Queued', '排队中'] };
+  const DATABASE_STATUS = {
+    queued: ['Queued', '排队中'], running: STATUS.running, done: STATUS.done, failed: STATUS.failed,
+  };
   const GUARD = { passed: ['passed', '通过'], redacted: ['redacted', '已脱敏'], blocked: ['blocked', '已拦截'] };
   const POLL_MS = 3000;
   const REFRESH_MS = 5000;
@@ -171,7 +173,7 @@
     const modelLabel = typeof model === 'string' ? model : [model?.provider, model?.model || model?.id]
       .filter(part => typeof part === 'string' && part.trim()).join(' · ');
     const databases = Object.entries(receipt?.database_progress || {})
-      .filter(([, status]) => typeof status === 'string' && status !== 'cancelled' && Object.hasOwn(DATABASE_STATUS, status))
+      .filter(([, status]) => typeof status === 'string' && Object.hasOwn(DATABASE_STATUS, status))
       .map(([database, status]) => [database, tr(...DATABASE_STATUS[status])]);
     return `<div class="gpi-engine-progress" role="status" aria-live="polite">
       <div class="gpi-engine-head"><strong>${tr('Research run', '研究运行')} · ${esc(label)}</strong>

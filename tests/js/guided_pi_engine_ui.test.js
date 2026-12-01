@@ -28,6 +28,19 @@ const RESULTS = {
   tables: [{ id: 't1', title: 'Baseline', columns: ['Variable', 'Value'], rows: [['Age, median', 64]] }],
   limitations: ['Demo data only'],
 };
+const REPLICATION_PATH = 'results/replication/abcdefghijklmnop.json';
+const BROKEN_REPLICATION_PATH = 'results/replication/ponmlkjihgfedcba.json';
+const REPLICATION = {
+  schema_version: 'easyicu.pi_engine.replication/1',
+  primary_database: 'miiv',
+  primary_cohort_flow: [
+    { step: 'Eligible stays', n: 40, excluded: 7 },
+    { step: 'Complete follow-up', n: null, excluded: null },
+  ],
+  databases: {
+    eicu: { cohort_flow: [{ step: 'Eligible stays', n: 9, excluded: 60 }, null] },
+  },
+};
 const server = {
   configs: {
     legacyProject: { engine: 'legacy', disabled_tool_groups: [], disabled_tools: [], disabled_skills: [], raw_tables_mode: false, min_cell: 10, round_to: 10 },
@@ -51,6 +64,8 @@ const server = {
   },
   files: {
     'run-2/results/result_tables.json': JSON.stringify(RESULTS),
+    ['run-2/' + REPLICATION_PATH]: JSON.stringify(REPLICATION),
+    ['run-2/' + BROKEN_REPLICATION_PATH]: '{',
     'run-2/manuscript/manuscript.md': '# Early vasopressin\n\nWe studied **60** stays.',
   },
 };
@@ -110,6 +125,17 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(html, /data-gpi-engine-cancel="job-42"/);
   assert.ok(!html.includes('gpi-engine-files'), 'deliverables wait until the run ends');
 
+  server.receipts['run-2'].model = { provider: 'stub-provider', model: 'new-model' };
+  server.receipts['run-2'].database_progress = { miiv: 'done', eicu: 'running', hirid: 'queued', aumc: 'unexpected' };
+  await engine.refresh('piProject');
+  html = engine.render({ projectId: 'piProject' });
+  assert.match(html, /<small>stub-provider · new-model<\/small>/);
+  assert.doesNotMatch(html, /\[object Object\]|unexpected/);
+  assert.match(html, /<caption>Database progress<\/caption>/);
+  assert.match(html, /<td>miiv<\/td><td>Complete<\/td>/);
+  assert.match(html, /<td>eicu<\/td><td>Running<\/td>/);
+  assert.match(html, /<td>hirid<\/td><td>Queued<\/td>/);
+
   // 3. Cancel posts to the existing jobs API with the receipt's job id.
   const button = { disabled: false, dataset: { gpiEngineCancel: 'job-42', gpiEngineRun: 'run-2' } };
   assert.equal(listeners.click({ target: { closest: selector => selector === '[data-gpi-engine-cancel]' ? button : null } }), true);
@@ -120,11 +146,16 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   // 4. The run ends: deliverables render from the fixture receipt and results.
   server.runs.piProject[1] = { ...server.runs.piProject[1], status: 'done', ended: '2026-11-25T09:30:00Z' };
   server.receipts['run-2'] = { ...server.receipts['run-2'], status: 'done', ended: '2026-11-25T09:30:00Z',
+    model: { provider: 'stub-provider', id: 'new-model' },
+    engine_config: { min_cell: 20 },
+    database_progress: { miiv: 'done', eicu: 'failed' },
     deliverables: [
       { path: 'results/result_tables.json', sha256: 'a', bytes: 2048 },
       { path: 'manuscript/manuscript.md', sha256: 'b', bytes: 900 },
       { path: 'manuscript/manuscript.pdf', sha256: 'c', bytes: 40960 },
       { path: 'figures/km_curve.png', sha256: 'd', bytes: 30000 },
+      { path: REPLICATION_PATH, sha256: 'replication', bytes: 100 },
+      { path: BROKEN_REPLICATION_PATH, sha256: 'broken', bytes: 1 },
       { path: 'tables/analysis.parquet', sha256: 'e', bytes: 1 },
       { path: 'code/analysis.py', sha256: 'f', bytes: 1 },
       { path: 'results/../tables/analysis.parquet', sha256: 'g', bytes: 1 },
@@ -135,6 +166,14 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   await flush();
   html = engine.render({ projectId: 'piProject' });
   assert.match(html, /Research run · Complete/);
+  assert.match(html, /<small>stub-provider · new-model<\/small>/);
+  assert.match(html, /<td>eicu<\/td><td>Did not complete<\/td>/);
+  assert.match(html, /Cohort flow per database<\/h4><ol type="A">/);
+  assert.match(html, /<caption>miiv<\/caption>.*?<td>Eligible stays<\/td><td>40<\/td><td>Suppressed<\/td>/s);
+  assert.match(html, /<caption>eicu<\/caption>.*?<td>Eligible stays<\/td><td>Suppressed<\/td><td>60<\/td>/s);
+  assert.doesNotMatch(html, /<td>[79]<\/td>/);
+  assert.match(html, /Some deliverables could not be read/);
+  assert.ok(calls.some(call => call.url.endsWith('/files/' + REPLICATION_PATH)));
   assert.ok(!html.includes('data-gpi-engine-cancel'), 'an ended run offers no Cancel');
   assert.match(html, /href="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/manuscript\/manuscript\.pdf"/);
   assert.match(html, /<p class="gpi-md-heading">Early vasopressin<\/p><p>We studied <strong>60<\/strong> stays\.<\/p>/, 'manuscript markdown is previewed through the markdown owner');

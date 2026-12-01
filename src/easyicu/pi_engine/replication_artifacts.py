@@ -124,7 +124,7 @@ def read_replication_progress(workspace: Path) -> dict[str, DatabaseState]:
             states = _PROGRESS_SCHEMA.validate_python(
                 json.loads(handle.read(4096), object_pairs_hook=_unique_pairs)
             )
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     registered = {entry.name for entry in get_packaged_registry()}
     return states if states.keys() <= registered else {}
