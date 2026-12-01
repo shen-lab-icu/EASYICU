@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from functools import lru_cache
+from contextlib import suppress
+from functools import lru_cache, partial
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from easyicu.research_agent import concept_availability as availability
 from easyicu.research_agent.concept_catalog import load_concept_catalog
 from easyicu.research_agent.discovery.idea_mining import run_idea_mining_dry_run
 from easyicu.research_agent.discovery.idea_mining_data_first import generate_data_first_candidates
@@ -28,7 +30,9 @@ from easyicu.research_agent.providers.protocol import LLMMessage
 
 from . import guard
 from .contracts import ToolContext, ToolResult, ToolSpec
-from .discovery_handoff import project_candidate, publish
+from .discovery_handoff import _database, project_candidate, publish
+from .tools_data import _FIXED_FOLLOWUP, _is_stay_outcome
+from .tools_results import _open_artifact
 
 EVIDENCE_SCHEMA_VERSION = "easyicu.s2432.i-core.evidence/1"
 DEFAULT_BACKBONE = "gpt-6-luna"
@@ -199,6 +203,45 @@ def _wrap_probe(raw_probe: Any, ctx: ToolContext) -> Any:
     return _guarded
 
 
+def _prepared_projection(path, concepts):
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    normalize = availability._normalise_column_key
+    aliases = availability._concept_column_candidates
+    keys = {normalize(alias) for concept in concepts for alias in aliases(concept)}
+    with _open_artifact(path.parent, path.name) as stream:
+        if path.suffix.lower() == ".parquet":
+            parquet = pq.ParquetFile(stream)
+            columns = [name for name in parquet.schema_arrow.names if normalize(name) in keys]
+            return parquet.read(columns=columns).to_pandas(ignore_metadata=True), {}
+        return pd.read_csv(stream, usecols=lambda name: normalize(name) in keys), {}
+
+
+def _bound_probe(ctx, *, data_path, concepts, database, **kwargs):
+    keys = set(map(availability.normalize_concept_name, concepts))
+    if keys & _FIXED_FOLLOWUP or any(map(_is_stay_outcome, keys)):
+        return {}
+    try:
+        path = Path(data_path)
+        if path.suffix.lower() not in {".csv", ".parquet"}:
+            return {}
+        row = availability.real_data_concept_feasibility(
+            concepts, database, lambda keys: _prepared_projection(path, keys)
+        )[concepts[0]]
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError):
+        return {}
+    joint, total = row.n_joint_complete, row.denominator_n
+    counts, _ = _guard_probe(
+        {"n_joint_complete": joint, "denominator_n": total, "n_missing": total - joint},
+        ctx, "availability_probe",
+    )
+    joint, total = counts.get("n_joint_complete"), counts.get("denominator_n")
+    if not (type(joint) is type(total) is int and 0 < joint <= total):
+        return {}
+    return {concepts[0]: dict(counts, joint_fraction_complete=joint / total)}
+
+
 def _run_topic_only(params: IdeasGenerateParams, llm: Any) -> list[dict[str, Any]]:
     embedded = _extract_signal(params.topic)
     prompt = f'Generate up to 3 observational ICU study ideas as JSON {{"ideas": [{{"idea_id", "title", "rationale", "material_differentiator", "primary_signal"}}]}}.\nSeed: {params.seed}\nTopic: {params.topic}'
@@ -222,8 +265,14 @@ def _run_topic_only(params: IdeasGenerateParams, llm: Any) -> list[dict[str, Any
 def _run_full(params, ctx, llm, checks_out, candidates) -> list[dict[str, Any]]:
     src = ctx.source
     embedded = _extract_signal(params.topic) or src.get("primary_signal")
+    bound_db = None
+    with suppress(KeyError):
+        bound_db = _database(src.get("database", ""))
     raw_dbs = params.databases or list(src.get("databases") or ("MIMIC-IV", "eICU-CRD"))
+    if params.databases is None and bound_db:
+        raw_dbs = [bound_db, *raw_dbs]
     short_dbs = [_SHORT_DB.get(d.strip().lower(), d.strip().lower()) for d in raw_dbs if d.strip()] or ["miiv", "eicu"]
+    short_dbs = list(dict.fromkeys(short_dbs))
     pilot_dbs = {_PILOT_DB[d.strip().lower()] for d in raw_dbs if d.strip().lower() in _PILOT_DB}
     search = src.get("search_client") or PubMedLiteratureClient()
     terms = [t.strip() for t in re.split(r"[.;\n]", params.topic) if t.strip()][:2] or [params.topic[:80]]
@@ -268,10 +317,13 @@ def _run_full(params, ctx, llm, checks_out, candidates) -> list[dict[str, Any]]:
         if src.get("data_first_feasibility_fn") is not None:
             df_kw["feasibility_fn"] = src["data_first_feasibility_fn"]
         df_notes = {(c.predictor, c.outcome): c.differentiator_note for c in generate_data_first_candidates(**df_kw)}
+    data_path = src.get("path") if short_dbs[0] == bound_db else None
+    probe = _wrap_probe(src.get("feasibility_probe"), ctx)
     with tempfile.TemporaryDirectory(prefix="pi_ideas_") as tmpdir:
         dry = run_idea_mining_dry_run(
             materials=materials, llm=llm, available_concepts=concepts, output_dir=Path(tmpdir),
-            database=short_dbs[0], outcome_determinability=src.get("outcome_determinability"), feasibility_probe=_wrap_probe(src.get("feasibility_probe"), ctx),
+            database=short_dbs[0], data_path=data_path, outcome_determinability=src.get("outcome_determinability"),
+            feasibility_probe=probe or (partial(_bound_probe, ctx) if data_path else None),
             prior_art_search_client=search, source_item_index=src.get("source_item_index"),
             cross_db_targets=short_dbs, untraceable_quote_policy="skip", malformed_extraction_batch_policy="skip", top_k=3,
         )

@@ -10,11 +10,14 @@ import pytest
 
 from easyicu.pi_engine import review_checkpoint, tools_ideas
 from easyicu.pi_engine.contracts import EngineConfig
-from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, read_analysis
+from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
+from easyicu.webserver.pi_copilot import tools as web_tools
+from easyicu.webserver.pi_copilot.contracts import PiSessionRecord, ToolExecutionContext
 
 from test_s732_nideas import SYN_SIGNAL
 
@@ -70,18 +73,18 @@ def ctx(tmp_path):
     )
 
 
+def generation_args(request):
+    return {
+        "topic": f"Synthetic handoff study. {json.dumps(SYN_SIGNAL)}",
+        "seed": 4,
+        "arm": "full",
+        "request_id": request,
+    }
+
+
 def generate(ctx, request="sample"):
-    result = dispatch_recorded(
-        GENERATE,
-        {
-            "topic": f"Synthetic handoff study. {json.dumps(SYN_SIGNAL)}",
-            "seed": 4,
-            "arm": "full",
-            "databases": [" eICU-CRD "],
-            "request_id": request,
-        },
-        ctx,
-    )
+    args = generation_args(request) | {"databases": [" eICU-CRD "]}
+    result = dispatch_recorded(GENERATE, args, ctx)
     assert result["status"] == "ok" and result["guard"] == "passed"
     assert result["data"]["next_tool"] == REGISTER
     evidence = ctx.workspace / result["data"]["evidence_path"]
@@ -115,6 +118,128 @@ def spec(idea, **changes):
 def assert_unfrozen(ctx):
     assert not (ctx.workspace / "results/specs").exists()
     assert not (ctx.private_dir / "plan_locks").exists()
+
+
+def web_session(ctx, monkeypatch):
+    source = {key: ctx.source[key] for key in ("database", "path") if key in ctx.source}
+    monkeypatch.setattr(web_tools, "_bound_context", lambda _: {"data_source": source})
+    web = ToolExecutionContext(
+        session=PiSessionRecord(session_id=ctx.session_id), data_handling="on_device"
+    )
+    web.pi_engine_receipt = RunReceipt(ctx, {}, [GENERATE, REGISTER, FREEZE, "pe_methods_linear"])
+    return web
+
+
+@pytest.mark.parametrize("source_kind", ["ready", "csv", "small", "complement", "empty", "missing", "corrupt", "link"])
+def test_web_generation_uses_guarded_bound_source(ctx, monkeypatch, tmp_path, source_kind):
+    source = tmp_path / ("synthetic.csv" if source_kind == "csv" else "synthetic.parquet")
+    if source_kind == "corrupt":
+        source.write_bytes(b"truncated")
+    elif source_kind != "missing":
+        rows = {"empty": 0, "small": 6}.get(source_kind, 220)
+        missing = 3 if source_kind == "complement" else 0
+        frame = pd.DataFrame(
+            {"age": [40. + i % 31 for i in range(rows)], "height": [None] * missing + [168.] * (rows - missing)}
+        )
+        write = frame.to_csv if source_kind == "csv" else frame.to_parquet
+        write(source, index=False)
+        if source_kind == "link":
+            target = source.with_suffix(".bak")
+            source.rename(target)
+            source.symlink_to(target)
+    bound = dict(ctx.source, path=str(source))
+    del bound["feasibility_probe"]
+    web = web_session(replace(ctx, source=bound), monkeypatch)
+    generation = generation_args(source_kind) | {"databases": ["eicu"]}
+    result = web_tools.execute_tool(GENERATE, generation, web)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    key, idea = next(iter(result["data"]["handoffs"].items()))
+    assert result["data"]["idea_checks"][key]["quote_verified"]
+    registered = web_tools.execute_tool(REGISTER, {"idea_id": idea}, web)
+    if source_kind in {"ready", "csv"}:
+        assert registered["status"] == "ok" and registered["guard"] == "passed"
+        assert registered["data"]["draft"]["discovery_db"] == "eicu"
+    else:
+        assert registered["error_code"] == "discovery_candidate_blocked"
+
+
+@pytest.mark.parametrize("database", [" eICU-CRD ", "eicu_demo"])
+def test_unspecified_databases_use_bound_source_for_discovery(ctx, database):
+    requested = []
+    probe = ctx.source["feasibility_probe"]
+
+    def feasibility(**kwargs):
+        requested.append(kwargs["database"])
+        return probe(**kwargs)
+
+    bound = replace(ctx, source=ctx.source | {
+        "database": database, "databases": ["miiv"], "feasibility_probe": feasibility,
+    })
+    result = dispatch_recorded(GENERATE, generation_args("bound"), bound)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    idea = next(iter(result["data"]["handoffs"].values()))
+    assert register(bound, idea)["status"] == "ok"
+    assert requested == ["eicu"]
+
+
+def test_web_handoff_methods_require_authoritative_frozen_protocol(ctx, monkeypatch):
+    idea, _ = generate(ctx)
+    assert register(ctx, idea)["status"] == "ok"
+    web = web_session(replace(ctx, source={"database": "eicu"}), monkeypatch)
+    method = spec(idea)["method"]
+    args = method["arguments"]
+    table = ctx.workspace / args["table_path"]
+    table.parent.mkdir(exist_ok=True)
+    pd.DataFrame(
+        {"age": range(40, 80), "height": [160 + i % 13 for i in range(40)]}
+    ).to_parquet(table, index=False)
+
+    for label in (idea, "handoff-bad"):
+        refused = web_tools.execute_tool(method["tool"], args | {"idea_id": label}, web)
+        assert refused["error_code"] == "discovery_candidate_unfrozen"
+        assert refused["guard"] == "passed" and not read_analysis(ctx)["analyses"]
+    assert web_tools.execute_tool(method["tool"], args, web)["status"] == "ok"
+    assert web_tools.execute_tool(FREEZE, spec(idea), web)["status"] == "ok"
+    wrong = args | {"idea_id": idea, "spec_hash": "f" * 64}
+    assert web_tools.execute_tool(method["tool"], wrong, web)["error_code"] == "discovery_candidate_unfrozen"
+
+
+def test_direct_registry_cannot_publish_interactive_handoff(ctx):
+    idea, _ = generate(ctx)
+    live = replace(ctx, review_mode="interactive", source={"database": "eicu"})
+    assert register(live, idea)["status"] == "ok"
+    refused = dispatch(FREEZE, spec(idea), live)
+    assert refused["error_code"] == review_checkpoint.REQUIRED
+    assert review_checkpoint.pending(live.private_dir) is None
+    assert_unfrozen(live)
+
+
+@pytest.mark.parametrize("change", ["outcome", "exposure", "window", "matching"])
+def test_every_primary_endpoint_binds_receipt_roles_and_transforms(ctx, change):
+    idea, _ = generate(ctx)
+    assert register(ctx, idea)["status"] == "ok"
+    first = {
+        "id": "first", "priority": "primary", "kind": "effect",
+        "outcome": {"key": "height"}, "exposure": "age", "measure": "mean_difference",
+    }
+    second = first | {"id": "second"}
+    if change == "outcome":
+        second["outcome"] = {"key": "weight"}
+    elif change == "exposure":
+        second["exposure"] = "weight"
+    elif change == "window":
+        second["outcome"] = {"key": "height", "aggregation": "mean",
+                             "window": {"start_hours": 0, "end_hours": 24}}
+    args = spec(idea, endpoints=[first, second])
+    if change == "matching":
+        result = dispatch_recorded(FREEZE, args, ctx)
+        assert result["status"] == "ok" and result["guard"] == "passed"
+    else:
+        live = replace(ctx, review_mode="interactive", source={"database": "eicu"})
+        refused = dispatch_recorded(FREEZE, args, live)
+        assert refused["error_code"] == "discovery_candidate_changed"
+        assert review_checkpoint.pending(live.private_dir) is None
+        assert_unfrozen(live)
 
 
 def test_candidate_acceptance_creates_a_draft_before_explicit_freeze(ctx):

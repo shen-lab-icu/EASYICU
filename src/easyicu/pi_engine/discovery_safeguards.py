@@ -560,6 +560,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             binding = payload["_handoff_binding"] = {}
             if denied := handoff.validate_freeze(ctx, spec, binding=binding):
                 return denied
+            if ctx.review_mode == "interactive" and review.active.get() is None:
+                return review._result(review.REQUIRED)
         content = canonical_json(payload).encode()
         digest = sha256_bytes(content)
         index = assert_plan_lock_byte_identity(ctx, retry=(spec.idea_id, digest))
@@ -866,6 +868,7 @@ def observe(name, args: Mapping, ctx, dispatch):
             return public | {"guard": guard}
         bound = "idea_id" in args or "spec_hash" in args
         idea = args.pop("idea_id", None)
+        labelled_handoff = isinstance(idea, str) and idea.startswith(handoff.PREFIX)
         claimed_hash = args.pop("spec_hash", None)
         try:
             Idea(idea_id=idea)
@@ -882,6 +885,14 @@ def observe(name, args: Mapping, ctx, dispatch):
             idea = candidates[0] if len(candidates) == 1 else None
         started = _utc_now()
         spec, digest, frozen = _registered_spec(ctx, idea, receipts) if idea else (None, None, None)
+        binding = spec and spec._handoff_binding
+        if labelled_handoff and (
+            not binding or binding.get("scope") != handoff._scope(ctx)
+            or claimed_hash not in (None, digest)
+        ):
+            denied = handoff._refuse("unfrozen")
+            public, verdict = guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": verdict}
         if reason := _adjustment_reason(ctx, spec, args, receipts):
             denied = _adjustment_refusal(reason)
             public, guard = guard_output(denied.model_dump(mode="json"), ctx)

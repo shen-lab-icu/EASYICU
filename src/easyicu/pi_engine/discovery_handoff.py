@@ -211,4 +211,12 @@ def validate_freeze(ctx, spec, *, binding=None):
         draft["covariates"] = [{"key": key} for key in draft["covariates"]]
     if actual != draft:
         return _refuse("changed")
+    exposure = draft["exposure"]
+    if any(
+        endpoint.outcome.model_dump(mode="json", exclude_defaults=True) != draft["outcome"]
+        or endpoint.exposure != (exposure["key"] if exposure else None)
+        for endpoint in spec.endpoints or ()
+        if endpoint.priority == "primary"
+    ):
+        return _refuse("changed")
     return None
