@@ -130,6 +130,68 @@ def test_manuscript_smoke_renders_aggregate_table_pdf_and_bibliography(ctx):
         assert "synthetic trace" in completed.stdout
 
 
+@pytest.mark.parametrize("with_main", [True, False], ids=["mixed", "supplementary_only"])
+def test_manuscript_places_supplementary_figures_in_both_formats(ctx, with_main):
+    png = b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAwAAAAMCAIAAADZF8uwAAAAF0lEQVR4nGP8//8/"
+        "AyHARFDFqKIBUAQAP6kDFQZDzEYAAAAASUVORK5CYII="
+    )
+    main_figures = ["figures/supplementary_trace.png", "figures/other/supplementary/plot.png"]
+    supplementary_figures = [
+        "figures/supplementary/diagnostic.png",
+        f"figures/sandbox-{'a' * 32}/supplementary/validation.png",
+    ]
+    for relative in [*(main_figures if with_main else []), *supplementary_figures]:
+        figure = ctx.workspace / relative
+        figure.parent.mkdir(parents=True, exist_ok=True)
+        figure.write_bytes(png)
+
+    assert dispatch("pe_results_record", {
+        "question": "Describe the synthetic contrast", "database": "synthetic",
+        "figures": [supplementary_figures[1]],
+    }, ctx)["status"] == "ok"
+    result = dispatch("pe_results_write_manuscript", {
+        "sections": {**SECTIONS, "methods": "Reporting followed STROBE [@strobe_2007]."},
+        "citation_keys": ["strobe_2007"],
+    }, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed"), result
+
+    markdown, pdf = (ctx.workspace / name for name in MANUSCRIPT[:2])
+    main, heading, supplementary = markdown.read_text().partition("## Supplementary figures")
+    assert heading and ("## Main figures" in main) is with_main
+    for path in supplementary_figures:
+        assert f"../{path}" in supplementary and f"../{path}" not in main
+    for path in main_figures:
+        assert (f"../{path}" in main) is with_main and f"../{path}" not in supplementary
+
+    with pymupdf.open(pdf) as document:
+        rendered = "\n".join(page.get_text() for page in document)
+    main, heading, supplementary = rendered.partition("Supplementary figures")
+    assert heading and ("Main figures" in main) is with_main
+    assert "Figure S1: validation" in supplementary
+    assert "Figure S2: diagnostic" in supplementary
+    assert ("Figure 1: plot" in main) is with_main
+    assert ("Figure 2: supplementary trace" in main) is with_main
+
+
+def test_manuscript_refuses_linked_supplementary_figure_and_preserves_draft(ctx):
+    relative = "figures/supplementary/diagnostic.png"
+    assert record(ctx, figures=[relative]).status == "ok"
+    target = ctx.workspace / "synthetic.png"
+    target.write_bytes(b"synthetic fixture")
+    link = ctx.workspace / relative
+    link.parent.mkdir(parents=True)
+    link.symlink_to(target)
+    stub_deliverables(ctx)
+    original = {name: (ctx.workspace / name).read_bytes() for name in MANUSCRIPT}
+
+    result = dispatch("pe_results_write_manuscript", {"sections": SECTIONS}, ctx)
+
+    assert result["error_code"] == "manuscript_render_failed"
+    assert result["files"] == []
+    assert all((ctx.workspace / name).read_bytes() == body for name, body in original.items())
+
+
 def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
     from easyicu.pi_engine import tools_results
     from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
