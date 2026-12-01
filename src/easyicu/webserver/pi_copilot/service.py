@@ -1835,12 +1835,21 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         model: Mapping[str, str],
         *, review_mode="off", reopen=False,
     ) -> RunReceipt:
+        from . import demo_planning_authority as demo_choice
+
         workspace = EngineWorkspace(
             self.workspace_root,
             str(record.project_id),
             record.binding.study_context_id or "",
         )
         study = self._bound_study_context(record) or {}
+        if cause := demo_choice.pi_choice_refusal(study):
+            raise PiCopilotError(
+                demo_choice.PI_CHOICE_ERROR,
+                demo_choice.PI_CHOICE_MESSAGE,
+                status_code=409,
+                details={"cause": cause},
+            )
         pin = self._pi_method_pin(record, config, study)
         bound = (
             study.get("data_source")
@@ -1865,6 +1874,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and bound.get("database")
             else {}
         )
+        if source and (ref := study.get("demo_planning_authority_ref")):
+            source[demo_choice.PI_CHOICE_BINDING] = (study["id"], ref)
         auth = record.data_source_authorization
         if source and not hosted.is_hosted() and auth.status == "confirmed":
             if auth.confirmed_at and auth.local_content:

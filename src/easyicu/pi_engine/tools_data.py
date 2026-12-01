@@ -1996,8 +1996,19 @@ def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
 
 
 def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
+    from easyicu.webserver.pi_copilot import demo_planning_authority as demo_choice
+
     from .definition_variants import record_pinned_definitions, stated_definitions
 
+    if demo_choice.PI_CHOICE_BINDING in ctx.source and (
+        cause := demo_choice.pi_build_choice_refusal(ctx.source)
+    ):
+        return ToolResult(
+            status="error",
+            summary=demo_choice.PI_CHOICE_MESSAGE,
+            error_code=demo_choice.PI_CHOICE_ERROR,
+            data={"cause": cause},
+        )
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or identifier_table_name(params.name):
         return ToolResult(
             status="error",

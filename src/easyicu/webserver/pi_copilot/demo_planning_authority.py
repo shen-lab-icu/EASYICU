@@ -144,6 +144,59 @@ def resolve_choice(study: Mapping[str, Any]) -> Any:
     return identity
 
 
+PI_CHOICE_ERROR = "research_pipeline_demo_planning_authority_stale"
+PI_CHOICE_MESSAGE = "The confirmed Demo planning choice is no longer valid for this study."
+PI_CHOICE_BINDING = "demo_planning_choice"
+_CHOICE_INVALID = "demo_planning_authority_invalid"
+_CHOICE_STALE = "demo_planning_authority_stale"
+_CHOICE_REFUSALS = {
+    _CHOICE_INVALID,
+    _CHOICE_STALE,
+    "demo_planning_source_changed",
+    "demo_planning_source_unregistered",
+}
+
+
+def pi_choice_refusal(study: Mapping[str, Any]) -> str | None:
+    """Project only fixed reason codes from the host's signed-choice verifier."""
+    ref = study.get("demo_planning_authority_ref")
+    if ref is None or ref == "":
+        return None
+    if not isinstance(ref, str):
+        return _CHOICE_INVALID
+    try:
+        if resolve_choice(study) is None:
+            return _CHOICE_INVALID
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, AuthorityFilesystemError) as exc:
+        reason = str(exc)
+        return reason if reason in _CHOICE_REFUSALS else _CHOICE_INVALID
+    return None
+
+
+def pi_build_choice_refusal(source: Mapping[str, Any]) -> str | None:
+    """Require the live study and exact raw source bound by this Pi run."""
+    binding = source[PI_CHOICE_BINDING]
+    if (
+        not isinstance(binding, tuple)
+        or len(binding) != 2
+        or any(not isinstance(value, str) or not value.strip() for value in binding)
+    ):
+        return _CHOICE_INVALID
+    study_id, ref = binding
+    try:
+        study = study_contexts.get_context(study_id)
+    except (OSError, ValueError):
+        return _CHOICE_STALE
+    if not study or study.get("demo_planning_authority_ref") != ref:
+        return _CHOICE_STALE
+    current = study.get("data_source")
+    if not isinstance(current, Mapping) or any(
+        not source.get(key) or current.get(key) != source[key] for key in ("database", "path")
+    ):
+        return _CHOICE_STALE
+    return pi_choice_refusal(study)
+
+
 def signed_choice_revision(study: Mapping[str, Any]) -> int | None:
     """The study revision the study's current, valid choice was written at.
 
