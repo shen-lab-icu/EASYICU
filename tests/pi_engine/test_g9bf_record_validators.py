@@ -218,6 +218,16 @@ def test_calibration_empty_optional_panel(ctx, from_records, binding):
     assert codes(ctx, "calibration_direction", from_records=from_records) == expected
 
 
+def test_calibration_undefined_footnote_keeps_missing_evidence_warning(ctx):
+    write(ctx, MANUSCRIPT, "## Results\nThe calibration slope (0.7[^prediction]) was below 1.\n")
+    results(ctx, estimates=[])
+    response = dispatch("pe_validators_calibration_direction", {}, ctx)
+    assert (response["status"], response["guard"]) == ("ok", "passed")
+    assert [(item["code"], item["severity"]) for item in response["data"]["findings"]] == [
+        ("validator_input_missing", "warning")
+    ]
+
+
 @pytest.mark.parametrize("axes", [AXES, *[(axis,) for axis in AXES], ()])
 def test_record_sensitivity_counts(ctx, record_inputs, axes):
     protocol, journal = record_inputs

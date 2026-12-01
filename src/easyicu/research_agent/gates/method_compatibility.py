@@ -2007,7 +2007,16 @@ def _call_matches_forbidden_pattern(
     # `.mean()` matched a helper called `weighted_mean`.
     segments = {_normalized_pattern(part) for part in raw_path.split(".")}
     segments.discard("")
-    if token == "corr" and token in segments:
+    if token == "corr":
+        match call.func:
+            case ast.Attribute(
+                attr="corr", value=ast.Call(func=ast.Attribute(attr="rank"))
+            ):
+                return False
+            case ast.Attribute(attr="corr") | ast.Name(id="corr"):
+                pass
+            case _:
+                return False
         keywords = {kw.arg: kw.value for kw in call.keywords}
         if "method" not in keywords and not call.args:
             return None not in keywords
@@ -2025,7 +2034,17 @@ def _node_variable_sources(
     """Resolve cohort variables actually flowing into one AST expression."""
 
     sources: set[str] = set()
-    for item in ast.walk(node):
+    pending = [node]
+    while pending:
+        item = pending.pop()
+        match item:
+            case ast.Subscript(
+                value=ast.Attribute(value=frame, attr="loc"),
+                slice=ast.Tuple(elts=[_, columns]),
+            ):
+                pending.append(frame if isinstance(columns, ast.Slice) else columns)
+                continue
+        pending.extend(ast.iter_child_nodes(item))
         if isinstance(item, ast.Name):
             folded = item.id.casefold()
             if folded in variable_names:

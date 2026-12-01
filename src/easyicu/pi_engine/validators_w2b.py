@@ -966,7 +966,7 @@ def _calibration(
         direction = manuscript_claims._CALIBRATION_DIRECTIONS[
             match["direction"].casefold()
         ]
-        if not expected and (params._from_records or values or evidence):
+        if not expected and (params._from_records or values or match["footnote"]):
             yield _missing(_MISSING_PRODUCERS["calibration_direction"])
         elif len(expected) == 1 and direction not in expected:
             yield _calibration_finding()

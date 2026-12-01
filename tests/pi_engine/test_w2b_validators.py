@@ -13,7 +13,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.audits import manuscript_claims, nominal_groups, validators
 from easyicu.research_agent.contracts.exposure_group_rules import EXPOSURE_GROUP_TRANSFORM_ID
-from easyicu.research_agent.gates import interval_method, method_compatibility, preflight
+from easyicu.research_agent.gates import concept, interval_method, method_compatibility, preflight
 from easyicu.research_agent.planning import population_compile, robustness_independence, target_trial_compile
 from easyicu.research_agent.planning.population_spec import PopulationSpec
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
@@ -147,6 +147,34 @@ def test_estimators_respect_variable_scale_and_cohort_size(ctx, incompatible, co
     context = _context(variable, cohort={"n_stays": 10_001})
     _note(ctx, "method_compatibility", "variable_method_mismatch",
           lambda: _code(ctx, incompatible, context), lambda: _code(ctx, compatible, context))
+
+
+@pytest.mark.parametrize(
+    "script,expected",
+    [
+        pytest.param('data[["lactate", "marker"]].corr(method="spearman").to_numpy()', [],
+                     id="spearman-matrix-converts-to-array"),
+        pytest.param('data[["lactate", "marker"]].rank().corr()', [],
+                     id="ranked-columns-support-correlation"),
+        pytest.param(
+            'from scipy.spatial import distance\n'
+            'lower = data.loc[data["grade"] == 1, "marker"]\n'
+            'upper = data.loc[data["grade"] == 2, "marker"]\n'
+            'distance.euclidean(lower, upper)\n', [], id="ordinal-filter-keeps-continuous-distance",
+        ),
+        pytest.param('distance.euclidean(data.loc[mask, "grade"], upper)',
+                     ["variable_method_mismatch"], id="ordinal-values-still-trigger-distance-finding"),
+    ],
+)
+def test_estimator_findings_follow_the_invoking_call(ctx, script, expected):
+    context = _context({"name": "lactate", "role": "lab"}, {"name": "grade", "is_ordinal": True})
+    result = dispatch("pe_validators_method_compatibility", _code(ctx, script, context), ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert [item["code"] for item in result["data"]["findings"]] == expected
+    findings = concept.deterministic_code_gate_findings(context=context, step=_STEP, script_text=script)
+    assert [item.severity for item in findings if item.validator == "method_compatibility"] == (
+        ["error"] if expected else []
+    )
 
 
 @pytest.mark.parametrize("role,method,aggregate,flagged", [
