@@ -577,6 +577,7 @@ def test_sandbox_run_python_blocks_unsafe_publication(
     result = dispatch("pe_sandbox_run_python", {"code": code}, _ctx(tmp_path))
     assert result["status"] == "error" and result["guard"] == "blocked"
     assert result["error_code"] == "sandbox_artifact_blocked"
+    assert result["forward_action"]
     area = target.split("/")[0]
     assert result["data"]["reason"] == rule and Path(target).name not in json.dumps(result)
     assert re.fullmatch(rf"{area}/artifact-\d+", result["data"]["artifact"])
