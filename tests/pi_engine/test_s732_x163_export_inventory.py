@@ -92,6 +92,7 @@ def test_valid_citations_and_receipt_metadata(tmp_path):
     [
         {"nested": [{"group": "A", "n": 20}, {"group": "B", "n": 30}]},
         {"nested": {"group": ["A", "B"], "n": [20, 30]}},
+        {"effect": {"ci": [1.1, 1.6]}, "labels": ["Low risk", "High-risk group"]},
     ],
 )
 def test_valid_aggregate_json_orientations(tmp_path, body):
@@ -114,6 +115,15 @@ def test_jpeg_has_actionable_refusal(tmp_path, suffix):
     assert result["error_code"] == "export_jpeg_unsupported" and not files
     assert all(fmt in result["summary"] for fmt in ("PNG", "SVG", "PDF"))
     assert not (tmp_path / "deliverables/result_tables.json").exists()
+
+
+def test_workspace_preflight_has_actionable_jpeg_refusal(tmp_path):
+    ctx = _setup(tmp_path)
+    (tmp_path / "work").mkdir()
+    Image.new("RGB", (2, 2)).save(tmp_path / "work/summary.jpeg")
+    result, files = _export(ctx)
+    assert result["error_code"] == "export_jpeg_unsupported" and not files
+    assert all(fmt in result["summary"] for fmt in ("PNG", "SVG", "PDF"))
 
 
 @pytest.mark.xfail(

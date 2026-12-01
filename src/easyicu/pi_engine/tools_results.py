@@ -1563,6 +1563,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
     from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
 
     with _workspace_lock(ctx.workspace):
+        from .export_scan import _MESSAGES
         from .export_scan import _MSG, scan_export_bytes, scan_export_workspace
         if ref := scan_export_workspace(ctx.workspace, ctx.config.min_cell):
             return _error(*ref)
@@ -1586,7 +1587,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                         continue
                     raise
                 if code := scan_export_bytes(payload, ctx.config.min_cell, relative):
-                    return _error(code, _MSG)
+                    return _error(code, _MESSAGES.get(code, _MSG))
                 entries.append(_file_entry(relative, payload))
             missing_bibliography = _empty_bibliography(ctx.workspace)
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:

@@ -11,6 +11,7 @@ from . import guard, sandbox
 from .tools_results import _open_artifact, _parse_bibtex
 
 _MAX, _MSG = 32 * 1024**2, "Export refused by workspace privacy scan."
+_MESSAGES = {"export_jpeg_unsupported": "Re-export the figure as PNG, SVG, or PDF."}
 _TEXT, _FIGURES = {".bib", ".log", ".py"}, {".svg", ".png", ".pdf"}
 _HOURS, _TYPED = {"start_hours", "end_hours"}, ("manuscript/", "receipts/", "results/")
 
@@ -44,7 +45,8 @@ def _mask_citations(text, ext):
 def _json_lines(data, floor, times):
     if isinstance(data, dict):
         if "columns" not in data and all(isinstance(v, list) for v in data.values()):
-            if any(not isinstance(v, str) for col in data.values() for v in col):
+            vectors = (col for k, col in data.items() if k not in guard._INTERVALS)
+            if any(guard._number(v) for col in vectors for v in col):
                 data = dict(columns=[*data], rows=[*zip(*data.values(), strict=True)])
         if data.get("rows") and sandbox._scan_text(json.dumps(data), ".json", floor):
             raise ValueError("row_like")
@@ -62,7 +64,7 @@ def _json_lines(data, floor, times):
             yield from _json_lines(item, floor, fields if type(item) is list else ())
     elif isinstance(data, list):
         shaped = any(isinstance(item, (dict, list)) for item in data)
-        metadata = all(isinstance(r, dict) and r.keys() <= times for r in data)
+        metadata = all(isinstance(r, dict) and set(times).issuperset(r) for r in data)
         metadata |= all(map(guard.is_definition_record, data))
         if shaped and not metadata and guard._project(data, floor, 1) != data:
             raise ValueError("row_like")
@@ -92,6 +94,8 @@ def _jsonl(text: str, _ext: str, min_cell: int) -> list[str]:
 def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
     if len(raw) > _MAX:  # Callers certify exactly the bytes scanned here.
         return "export_scan_failed"
+    if any(Path(name).suffix.lower() in {".jpg", ".jpeg"} for name in names):
+        return "export_jpeg_unsupported"
     try:  # ValueError propagates to the caller's typed refusal.
         for ext in {Path(name).suffix.lower() for name in names} - {""} or {""}:
             hits, lenient = ["unsafe_artifact"], names[0].startswith(_TYPED)
@@ -146,7 +150,7 @@ def scan_export_workspace(root: Path, min_cell: int = 10) -> tuple[str, str] | N
         for name in ("work", "deliverables"):
             entry = root / name
             if os.path.lexists(entry) and (error := walk(entry, ancestors)):
-                return error, _MSG
+                return error, _MESSAGES.get(error, _MSG)
     except (FileNotFoundError, RuntimeError):
         return "export_symlink_invalid", _MSG
     except (OSError, ValueError, CSVError, IndexError):
