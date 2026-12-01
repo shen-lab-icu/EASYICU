@@ -385,10 +385,12 @@ def evaluate_binary_predictions(
     )
 
 
-def calibration_in_the_large(outcomes: np.ndarray, probabilities: np.ndarray) -> float:
+def calibration_in_the_large(
+    outcomes: np.ndarray, probabilities: np.ndarray, *, epsilon: float = 1e-6
+) -> float:
     """Offset-logistic intercept with slope fixed at one, not the joint intercept."""
 
-    logits = logit(np.clip(probabilities, 1e-6, 1 - 1e-6))
+    logits = logit(np.clip(probabilities, epsilon, 1 - epsilon))
     return float(brentq(lambda alpha: np.mean(expit(alpha + logits)) - np.mean(outcomes), -50, 50))
 
 
@@ -510,15 +512,15 @@ class ValidationSource:
     read: Callable[[], tuple[pd.DataFrame, str]]
 
 
-def _metrics(y: np.ndarray, p: np.ndarray) -> dict:
+def _metrics(y: np.ndarray, p: np.ndarray, *, epsilon: float = 1e-6) -> dict:
     auc = delong_auc_ci(y, p)
-    status, intercept, slope, clipped = _calibration_model(y, p, epsilon=1e-6)
+    status, intercept, slope, clipped = _calibration_model(y, p, epsilon=epsilon)
     return {
         "n": len(y), "event_n": int(y.sum()), "event_rate": float(y.mean()),
         "mean_predicted_probability": float(p.mean()), "auroc": auc.auc,
         "auroc_ci_low": auc.ci_low, "auroc_ci_high": auc.ci_high,
         "auroc_ci_method": "delong_logit", "confidence_level": 0.95,
-        "calibration_in_the_large": calibration_in_the_large(y, p),
+        "calibration_in_the_large": calibration_in_the_large(y, p, epsilon=epsilon),
         "calibration_joint_intercept": intercept, "calibration_slope": slope,
         "calibration_status": status, "clipped_probability_n": clipped,
         "brier_score": float(np.mean((y - p)**2)),
@@ -641,20 +643,23 @@ def _arrays_and_case_mix(frame: pd.DataFrame, model: FrozenLogisticModel):
     return y.astype(int), expit(eta), case_mix
 
 
-def _recalibration(y: np.ndarray, p: np.ndarray, kind: str) -> dict | None:
+def _recalibration(
+    y: np.ndarray, p: np.ndarray, kind: str, *, epsilon: float = 1e-6
+) -> dict | None:
     if kind == "none":
         return None
     slope = 1.0
     if kind == "intercept_only":
-        intercept = calibration_in_the_large(y, p)
+        intercept = calibration_in_the_large(y, p, epsilon=epsilon)
     else:
-        status, intercept, slope, _ = _calibration_model(y, p, epsilon=1e-6)
+        status, intercept, slope, _ = _calibration_model(y, p, epsilon=epsilon)
         if status != "estimated":
             return {"method": kind, "status": status, "evaluation_scope": "apparent_on_recalibration_cohort"}
-    updated = expit(intercept + slope * logit(np.clip(p, 1e-6, 1 - 1e-6)))
+    updated = expit(intercept + slope * logit(np.clip(p, epsilon, 1 - epsilon)))
     return {
         "method": kind, "status": "estimated", "intercept": intercept, "slope": slope,
-        "evaluation_scope": "apparent_on_recalibration_cohort", "metrics": _metrics(y, updated),
+        "evaluation_scope": "apparent_on_recalibration_cohort",
+        "metrics": _metrics(y, updated, epsilon=epsilon),
     }
 
 
