@@ -107,26 +107,31 @@ def assess(ctx, document):
         return None, None
     figures = {str(_figure_path(path)) for path in document.figures}
     estimates = {row.id: row for row in document.estimates}
+    ideas_by_digest = {digest: idea for idea, digest in frozen.items()}
     selected = []
     try:
         for call in read_analysis(ctx)["analyses"]:
             rows = [row for row in call.get("estimates", ()) if row["id"] in estimates]
             paths = figures.intersection(call.get("files", ()))
             if rows or paths:
-                selected.append((call, rows, paths))
+                idea = call.get("idea_id")
+                if idea is None:
+                    idea = ideas_by_digest.get(call.get("figure_spec_hash"))
+                selected.append((idea, call, rows, paths))
+        discovery = frozen.keys() & {idea for idea, _, _, _ in selected}
     except (OSError, RuntimeError, AttributeError, ValueError, KeyError, TypeError):
         return None, "discovery_estimate_mismatch"
-    if not any(call.get("idea_id") in frozen for call, _, _ in selected):
+    if not discovery:
         if any(lexists(ctx.private_dir / _figure_receipt(path)) for path in figures):
             return None, "discovery_figure_unregistered"
-        if estimates.keys() - {row["id"] for _, rows, _ in selected for row in rows}:
+        if estimates.keys() - {row["id"] for _, _, rows, _ in selected for row in rows}:
             return None, "discovery_estimate_mismatch"
         return {}, None
 
     packages, matched_estimates, matched_figures = {}, set(), set()
     missing_figure = False
-    for call, rows, paths in selected:
-        idea, producer = call.get("idea_id"), call.get("figure_spec_hash")
+    for idea, call, rows, paths in selected:
+        producer = call.get("figure_spec_hash")
         if idea not in frozen or not producer == call.get("spec_hash") == frozen[idea]:
             return None, "discovery_estimate_mismatch"
         spec, digest, _ = _registered_spec(ctx, idea, events)

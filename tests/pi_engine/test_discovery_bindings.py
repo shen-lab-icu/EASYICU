@@ -274,6 +274,17 @@ def test_export_requires_explicit_selection_of_the_producing_figure(ctx, builder
     assert not (ctx.workspace / RECEIPT).exists()
 
 
+def test_export_accepts_a_frozen_fit_submitted_by_spec_digest(ctx, builder):
+    design, _, digest = freeze_handoff(ctx, "selected", "selected")
+    build(ctx, design)
+    result = fit(ctx, design, digest, idea_id=None)
+    assert result["data"]["discovery"]["status"] == "frozen"
+    manuscript(ctx, result["files"], result["data"]["estimates"])
+    exported = call(ctx, EXPORT)["data"]
+    assert exported["analysis_status"] == "completed"
+    assert set(exported["discovery"]) == {design["idea_id"]}
+
+
 @pytest.mark.parametrize(
     ("receipt_state", "expected"),
     [
