@@ -916,14 +916,17 @@ def scan_text_lines(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
 def _png_text(raw: bytes) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
     allowed = b"IHDR PLTE IDAT IEND tRNS pHYs gAMA sRGB tEXt zTXt iTXt eXIf".split()
+    shapes = rb"IHDR.{10}\0\0[\0\1]|pHYs.{8}[\0\1]|gAMA(?!\0{4}).{4}|sRGB[\0-\3]|IEND|(?:PLTE|IDAT|tRNS|tEXt|zTXt|iTXt|eXIf).*"
     while p + 12 <= len(raw):
         end = p + 8 + b2i(raw[p : p + 4], "big")
         ck, crc = raw[p + 4 : p + 8], b2i(raw[end : end + 4], "big")
-        if ck not in allowed:
+        if ck not in allowed or (ck == b"IHDR") != (p == 8):
             raise ValueError
         if end + 4 > len(raw) or zlib.crc32(raw[p + 4 : end]) != crc:
             raise ValueError
         body, p = raw[p + 8 : end], end + 4
+        if not re.fullmatch(shapes, ck + body, re.S):
+            raise ValueError
         if ck in (b"tEXt", b"zTXt", b"iTXt"):
             k, sep, r = body.partition(b"\x00")
             ix, z = ck == b"iTXt", ck == b"zTXt"
@@ -935,6 +938,7 @@ def _png_text(raw: bytes) -> list[str]:
             ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
+            allowed.remove(ck)
             a = rb"[\x09-\x0d\x20-\x7e]"
             le = rb"(?:" + a + rb"\x00){3,}"
             xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
@@ -1007,17 +1011,36 @@ def _pdf_lines(doc: Any) -> list[str]:
         raise ValueError
     xrefs = range(1, doc.xref_length())
     allowed = {doc.xref_xml_metadata()}
+    ref, literal = r"(\d+) \d+ R\b", r"\((?:\\.|[^\\()])*\)"
+    owners = {f[0]: "/Font" for page in doc for f in page.get_fonts()}
+    for font in tuple(owners):
+        kind, kids = doc.xref_get_key(font, "DescendantFonts")
+        for xref in (font, *map(int, re.findall(ref, kids if kind == "array" else ""))):
+            owners[xref] = "/Font"
+            kind, descriptor = doc.xref_get_key(xref, "FontDescriptor")
+            if kind == "xref":
+                owners[int(descriptor.split()[0])] = "/FontDescriptor"
+    owners.update({a[0]: "/Annot" for page in doc for a in page.annot_xrefs()})
     for page in doc:
         allowed.update(page.get_contents())
         allowed.update(x[0] for x in page.get_xobjects())
         allowed.update(x for image in page.get_images() for x in image[:2])
-    blocked = r"/(?:EmbeddedFiles|EmbeddedFile|FileAttachment|EF|AF|JavaScript|XFA)\b"
-    ref = r"(\d+) \d+ R\b"
+        for key in ("Pattern", "Shading"):
+            kind, value = doc.xref_get_key(page.xref, f"Resources/{key}")
+            if kind == "xref":
+                value = doc.xref_object(int(value.split()[0]), compressed=True)
+            value = re.sub(literal, "", value)
+            for asset in map(int, re.findall(ref, value)):
+                if doc.xref_get_key(asset, f"{key}Type")[0] == "int":
+                    allowed.add(asset)
+    blocked = r"/(?:EmbeddedFiles|EmbeddedFile|FileAttachment|EF|AF|JavaScript|XFA|RichMedia(?:Execute)?)(?![\w#.-])"
     resources = r"/(?:FontFile[23]?|CIDToGIDMap|ToUnicode|AP<</N)\s+" + ref
     for xref in xrefs:
-        obj = doc.xref_object(xref, compressed=True)
+        obj = re.sub(literal, "", doc.xref_object(xref, compressed=True))
         if re.search(blocked, obj):
             raise ValueError
+        if owners.get(xref) != doc.xref_get_key(xref, "Type")[1]:
+            continue
         kind, glyphs = doc.xref_get_key(xref, "CharProcs")
         if kind == "xref":
             glyphs = doc.xref_object(int(glyphs.split()[0]), compressed=True)
@@ -1070,6 +1093,9 @@ def scan_figure_file(
 
             with Image.open(BytesIO(raw)) as im:
                 im.load()
+                tiff = im.info.get("exif", b"")[6:10]
+                if tiff in (b"II*\0", b"MM\0*") and set(im.getexif()) - {270, 37510}:
+                    raise ValueError
             lines = _png_text(raw)
         else:
             if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):

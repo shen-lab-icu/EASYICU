@@ -41,9 +41,9 @@ def _png(path: Path, *chunks: tuple[bytes, bytes]) -> Path:
     return path
 
 
-def _mpl(path: Path, title: str) -> Path:
+def _mpl(path: Path, title: str, hatch: str | None = None) -> Path:
     fig, ax = plt.subplots()
-    ax.bar(["A", "B"], [40, 60])
+    ax.bar(["A", "B"], [40, 60], hatch=hatch)
     ax.set_title(title)
     fig.savefig(path)
     plt.close(fig)
@@ -112,10 +112,17 @@ def test_scan_figure_file_blocks_unsafe_and_malformed_figures(tmp_path: Path) ->
     assert all(guard.scan_figure_file(p) for p in bad)
 
 
-def test_scan_figure_file_allows_clean_svg_png_pdf(tmp_path: Path) -> None:
+@pytest.mark.parametrize("hatch", [None, "//"])
+@pytest.mark.parametrize("fonttype", [3, 42])
+def test_scan_figure_file_allows_clean_svg_png_pdf(tmp_path: Path, hatch, fonttype) -> None:
     assert guard.scan_text_lines(["Aggregate cohort (n=120, n=<10), HR=1.42"]) == []
     for ext in ("svg", "png", "pdf"):
-        p = _mpl(tmp_path / f"ok.{ext}", "Aggregate (n=120, n=<10)")
+        with matplotlib.rc_context({"pdf.fonttype": fonttype}):
+            p = _mpl(
+                tmp_path / f"ok.{ext}",
+                "Aggregate (n=120, n=<10)",
+                hatch if ext != "svg" else None,
+            )
         assert guard.scan_figure_file(p) == []
 
 
@@ -133,8 +140,35 @@ def test_scan_png_refuses_hidden_payload(tmp_path, chunk):
     assert guard.scan_figure_file(path) == ["unsafe_artifact"]
 
 
+@pytest.mark.parametrize("case", ["oversized_phys", "maker_note", "before_ihdr"])
+def test_png_format_refusal(tmp_path, case):
+    from PIL import Image
+
+    path = tmp_path / "figure.png"
+    if case == "maker_note":
+        image = Image.new("RGB", (1, 1))
+        exif = image.getexif()
+        exif[0x927C] = b"\x01\x02\x93\x04\xff\x07opaque"
+        image.save(path, exif=exif)
+    else:
+        chunk = (b"pHYs", struct.pack(">IIB", 100, 100, 1) + _ROWS)
+        if case == "before_ihdr":
+            chunk = (b"gAMA", struct.pack(">I", 45455))
+        data = _png(path, chunk).read_bytes()
+        start = len(data) - 24 - len(chunk[1])
+        offset = 8 if case == "before_ihdr" else 33
+        path.write_bytes(data[:offset] + data[start:-12] + data[offset:start] + data[-12:])
+    result, status = guard.guard_figure_file(path)
+    assert status == "blocked"
+    assert result["reasons"] == ["unsafe_artifact"] and result["forward_action"]
+
+
 @pytest.mark.parametrize(
-    "kind", ["embedded", "annotation", "private", "script", "layer"]
+    "kind",
+    [
+        "embedded", "annotation", "private", "script", "layer",
+        "untyped_font", "richmedia", "richmedia_action",
+    ],
 )
 def test_publish_refuses_hidden_pdf_payload(tmp_path, kind):
     import pymupdf
@@ -155,18 +189,31 @@ def test_publish_refuses_hidden_pdf_payload(tmp_path, kind):
         elif kind == "layer":
             ocg = doc.add_ocg("Hidden", on=False)
             page.insert_text((40, 60), "Hidden", oc=ocg)
+        elif kind == "richmedia":
+            annot = doc.get_new_xref()
+            doc.update_object(
+                annot,
+                "<< /Type /Annot /Subtype /RichMedia /Rect [0 0 1 1]"
+                " /RichMediaContent << /Assets << /Names [] >> >> >>",
+            )
+            doc.xref_set_key(page.xref, "Annots", f"[{annot} 0 R]")
+        elif kind == "richmedia_action":
+            doc.xref_set_key(doc.pdf_catalog(), "OpenAction", "<</S/Rich#4dediaExecute>>")
         else:
             xref = doc.get_new_xref()
             doc.update_object(xref, "<<>>")
             doc.update_stream(xref, _ROWS)
-            key = "Private" if kind == "private" else "OpenAction"
+            key = {"private": "Private", "untyped_font": "ToUnicode"}.get(kind, "OpenAction")
             value = (
                 f"{xref} 0 R"
-                if kind == "private"
+                if kind in {"private", "untyped_font"}
                 else f"<</S/JavaScript/JS {xref} 0 R>>"
             )
             doc.xref_set_key(doc.pdf_catalog(), key, value)
         doc.save(folder / name)
+    result, status = guard.guard_figure_file(folder / name)
+    assert status == "blocked"
+    assert result["reasons"] == ["unsafe_artifact"] and result["forward_action"]
     assert guard.scan_figure_file(name, payload=(folder / name).read_bytes()) == [
         "unsafe_artifact"
     ]
