@@ -1,9 +1,12 @@
 import json
+import os
 import shutil
+import threading
 from dataclasses import replace
 from unittest.mock import Mock
 
 import pyarrow as pa
+import pyarrow.feather as feather
 import pyarrow.parquet as pq
 import pytest
 
@@ -86,3 +89,40 @@ def test_lower_authority_code_is_kept_as_cause(monkeypatch):
     with pytest.raises(hf.Refused, match="^hospital_followup_authority_required$") as info:
         hf.authorize({"path": "synthetic"}, "miiv", True)
     assert info.value.cause == "raw_source_authority_table_digest_mismatch"
+
+
+SEEN = "import json, os, time\n{}ok = sorted(os.listdir('tables')) == {!r}\nprint(json.dumps({{'aggregates': {{'probe': {{'n': 20 if ok else 30}}}}}}))\n"
+
+
+def test_every_file_is_checked_and_count_reaches_result(stamped):  # reviewer P2 probes
+    tables = (ctx := stamped[0]).workspace / "tables"
+    (src := tables / "followup.parquet", (tables / "plain.csv").write_text("x,y\n1,2\n"))
+    for name in ("followup.bin", "FOLLOWUP.PARQUET"):
+        (tables / name).write_bytes(src.read_bytes())
+    feather.write_feather(pq.read_table(src), tables / "followup.feather")
+    (tables / "followup.csv").write_text(",".join(pq.read_schema(src).names) + "\n")
+    os.link(src, tables / "hardlink.dat")
+    result = dispatch("pe_sandbox_run_python", {"code": SEEN.format("", ["plain.csv"])}, ctx)
+    crash = dispatch("pe_sandbox_run_python", {"code": "open('tables/followup.parquet')"}, ctx)
+    assert "'n': 20" in str(result["data"]) and result["data"]["withheld_tables"] == 6, result
+    assert crash["error_code"] == "sandbox_failed" and crash["data"]["withheld_tables"] == 6 and "followup" not in json.dumps(result | crash)
+
+
+def test_tables_added_after_stage_in_are_absent(stamped):  # TOCTOU: renamed in after the check
+    tables = (ctx := stamped[0]).workspace / "tables"
+    os.rename(tables / "followup.parquet", stash := ctx.workspace / "stash.parquet")
+    (timer := threading.Timer(2.0, os.rename, (stash, tables / "late.parquet"))).start()
+    result = dispatch("pe_sandbox_run_python", {"code": SEEN.format("time.sleep(5)\n", [])}, ctx)
+    timer.join()
+    assert "'n': 20" in str(result["data"]) and "withheld_tables" not in result["data"], result
+
+
+def test_build_table_error_carries_authority_cause(setup, monkeypatch):  # noqa: F811
+    ctx = (s := setup)[0].create_run("session", "run", {"database": "eicu", "path": str(s[1])}, s[2])
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: Mock(database=tools_data._profile(ctx).schema_database))
+    assert build(ctx, include_patient_key=False)["data"] == {}  # no lower cause, no key
+    error = authority.RawSourceAuthorityError("raw_source_authority_table_digest_mismatch", f"at {s[1]}")
+    monkeypatch.setattr(authority, "resolve_raw_hospital_source_binding", Mock(side_effect=error))
+    grouping(monkeypatch)
+    result = build(ctx, include_patient_key=True)
+    assert result["error_code"] == "hospital_followup_authority_required" and result["data"] == {"cause": error.code} and str(s[1]) not in json.dumps(result)
