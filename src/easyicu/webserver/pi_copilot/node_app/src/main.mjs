@@ -2023,6 +2023,43 @@ async function continueReplySession(requestId, params) {
   return sessionState(record);
 }
 
+async function reviewSession(requestId, params) {
+  const { session_id: sessionId, run_id: runId, tool, call_id: callId, binding, result } = params;
+  const refuse = (code = "pi_review_resume_mismatch") => Object.assign(new Error("Paused provider context is unavailable"), { code });
+  const record = sessions.get(sessionId);
+  if (!record?.piEngine || !runId || !tool || !callId) throw refuse();
+  const { session, sessionManager, budgetGuard } = record;
+  const messages = sessionManager.buildSessionContext().messages;
+  const assistant = messages.findLast(message => message.role === "assistant");
+  const calls = assistant?.stopReason === "toolUse" ? assistant.content.filter(part => part.type === "toolCall") : [];
+  if (calls.length > 1 && calls.some(call => call.id === callId)) throw refuse("pi_review_resume_uncertain");
+  if (messages.at(-1) !== assistant || calls[0]?.id !== callId || calls[0]?.name !== tool) throw refuse();
+  const budget = binding?.budget ?? Object.fromEntries(
+    ["messageProviderCalls", "messageReservedCostMicroUsd", "sessionProviderCalls", "sessionReservedCostMicroUsd"].map(key => [key, budgetGuard[key]]));
+  const digest = createHash("sha256").update(JSON.stringify([sessionId, session.sessionId, runId, callId, record.engineConfig, session.model,
+    session.thinkingLevel, record.extensionActivationSha256, messages, budget])).digest("hex");
+  if (binding === undefined && record.runId === runId && result === undefined) return { digest, budget };
+  if (binding?.digest !== digest || activeRequestBySession.has(sessionId) || session.isStreaming) throw refuse();
+  budgetGuard.validateMessageContinuation(budget);
+  if (result === undefined) return { digest };
+  sessionLifecycle.admit({ excludeSessionId: sessionId });
+  bindRunGuard(record, params, "pi_review_resume_mismatch");
+  budgetGuard.resumeMessage(budget);
+  activeRequestBySession.set(sessionId, requestId);
+  record.providerTurnCommitted = true;
+  try {
+    if (tool === "pe_spec_freeze" && result.data?.plan_digest) record.frozenPlans = new Set([result.data.plan_digest]);
+    await session.agent.prompt({ role: "toolResult", toolCallId: callId, toolName: tool,
+      content: [{ type: "text", text: JSON.stringify(result) }], isError: result.status !== "ok", timestamp: Date.now() });
+    if (session.messages.at(-1)?.stopReason !== "stop") throw refuse("pi_review_resume_uncertain");
+  } finally {
+    activeRequestBySession.delete(sessionId);
+    budgetGuard.endMessage();
+    delete record.frozenPlans;
+    Object.assign(record, { runPidsFile: "", runReceiptPath: "", boundDatabases: "", runId: "", runWorkspace: "", guardLogPath: "", guardDataRoot: "" });
+  }
+}
+
 async function handleRequest(request) {
   assertExactKeys(request, new Set(["protocol_version", "kind", "request_id", "method", "params"]), "pi_protocol_unknown_fields");
   const requestId = boundedText(request.request_id, 160).trim();
@@ -2073,6 +2110,8 @@ async function handleRequest(request) {
       return await createSession(params);
     case "session.prompt":
       return await promptSession(requestId, params);
+    case "session.review":
+      return (await reviewSession(requestId, params)) ?? {};
     case "session.continue_reply":
       return await continueReplySession(requestId, params);
     case "session.retry_failed_turn":

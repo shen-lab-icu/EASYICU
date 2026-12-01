@@ -1,10 +1,14 @@
 """Durable phase and binding for an interactive Pi review."""
 
 from easyicu.pi_engine import review_checkpoint as review
+from easyicu.pi_engine.cancel import pids_file
+from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.hosted_guard import run_guard_params
 from easyicu.pi_engine.receipts import RECEIPT_FILE, _checkpoint_json
 from easyicu.pi_engine.workspace import run_directories
+from easyicu.webserver import hosted
 
-from .contracts import PiCopilotError
+from .contracts import PiCopilotError, ToolExecutionContext
 
 _STARTED = "review_resume_started"
 UNCERTAIN = {
@@ -17,8 +21,8 @@ UNCERTAIN = {
 def in_progress(folder):
     try:
         (folder / _STARTED).lstat()
-    except FileNotFoundError:
-        return False
+    except OSError as error:
+        return not isinstance(error, FileNotFoundError)
     return True
 
 
@@ -36,18 +40,87 @@ def clear(folder):
         directory.unlink(_STARTED, missing_ok=True)
 
 
-def interrupted_review(service, run_id, project_id):
-    """Surface a dispatch whose outcome could not be committed before restart."""
+def resume(service, run_id, project_id, decision):
+    released, busy, failure = [], None, None
     try:
         (run,) = run_directories(service.workspace_root, project_id, run_id)
-        folder = run.parent / ".private" / run.name
-        if not in_progress(folder):
-            return None
         receipt = _checkpoint_json(run, RECEIPT_FILE)
-        if receipt["run_id"] != run_id or receipt["status"] not in {"paused", "running"}:
+        phase = receipt["status"]
+        if receipt["run_id"] != run_id:
             return None
-        record = service._scoped_record(receipt["review_session"], project_id=project_id)
-        if record.last_message_job_id == run_id:
+        folder = run.parent / ".private" / run.name
+        sid = receipt["review_session"]
+        record = service._scoped_record(sid, project_id=project_id)
+        if phase in {"paused", "running", "cancelled"} and in_progress(folder):
+            return dict(UNCERTAIN) if record.last_message_job_id == run_id else None
+        if phase != "paused":
+            return None
+        if record.last_message_job_id != run_id:
+            return {"error_code": "pi_review_resume_stale"}
+        failure = {"error_code": "pi_review_resume_mismatch"}
+        item = review.load(folder)["pending"]
+        if item["expires"] <= review.time():
+            return {"error_code": "pi_review_resume_expired"}
+        service._provider_gate(
+            external_llm_opt_in=record.external_llm_opt_in,
+            provider=record.research_provider.provider,
+        )
+        saved = review.load_provider_context(folder) or {}
+        binding = saved["messages"][0].get("review_binding")
+        config = EngineConfig.model_validate(receipt["engine_config"])
+        writer = service._start_engine_run(
+            record,
+            run_id,
+            config,
+            receipt["model"],
+            review_mode="interactive",
+            reopen=True,
+        )
+        validate = service._binding_stale_details
+        context = ToolExecutionContext(
+            session=record,
+            data_handling=service._data_handling_for_session(record),
+            authority_validator=lambda value: validate(value, project_id=project_id),
+        )
+        context.pi_engine_receipt = writer
+        params = dict(session_id=sid, run_id=run_id, binding=binding)
+        params.update(tool=item["call"][0], call_id=saved["tool_call_id"])
+        gateway = service._conversation_gateway(record)
+        with service._lock:
+            if sid in service._busy_sessions:
+                return {"error_code": "pi_session_busy"}
+            service._busy_sessions.add(sid)
+            busy = sid
+        service._ensure_open(record)
+        gateway.request("session.review", params, timeout=5)
+        restored = writer, context, saved["digest"], lambda: True, released.append
+        response = service.engine_review(
+            run_id, project_id, decision, restored=restored
+        )
+        if not released:
+            return response
+        extra = hosted.data_roots() if hosted.is_hosted() else ()
+        params.update(run_guard_params(writer.run, extra))
+        params["run_pids_file"] = str(pids_file(run))
+        params["run_receipt_path"] = str(run / RECEIPT_FILE)
+        params["bound_db"] = writer.run.source.get("database", "")
+        params["result"] = released[0]
+        gateway.request("session.review", params, tool_context=context)
+        status = "cancelled" if decision["action"] == "cancel" else "done"
+        writer.finish(status)
+        record.active_message_job_id, record.last_turn_status = None, status
+        service._save_record(record)
+        service.replay_store.finish_turn(
+            session_id=sid, project_id=project_id, job_id=run_id, status=status
+        )
+        clear(folder)
+        return response
+    except review._INVALID + (PiCopilotError,) as error:
+        uncertain = getattr(error, "code", None) == UNCERTAIN["error_code"]
+        if released or uncertain or (busy and in_progress(folder)):
             return dict(UNCERTAIN)
-    except review._INVALID + (PiCopilotError,):
-        return None
+        return failure
+    finally:
+        if busy:
+            with service._lock:
+                service._busy_sessions.discard(busy)
