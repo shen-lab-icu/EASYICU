@@ -12,7 +12,9 @@ import pytest
 
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.contracts import EngineConfig, Estimate, ResultTable, ToolContext
-from support_g7_fixtures import frame as frame
+import support_g7_fixtures
+
+frame = support_g7_fixtures.frame
 
 
 @pytest.fixture

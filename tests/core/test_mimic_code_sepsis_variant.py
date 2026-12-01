@@ -10,7 +10,10 @@ from easyicu.concept.callbacks import (
 )
 from easyicu.table import ICUTable
 
-from .test_definition_variants_s3001 import VARIANTS, load, source as source
+from . import test_definition_variants_s3001 as definition_fixtures
+from .test_definition_variants_s3001 import VARIANTS, load
+
+source = definition_fixtures.source
 
 ORIGIN = pd.Timestamp("2100-01-01")
 HOUR = pd.Timedelta(hours=1)

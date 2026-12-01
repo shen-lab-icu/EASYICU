@@ -492,6 +492,8 @@ def test_corrupt_sibling_freeze_entry_does_not_change_successful_build(ctx, monk
 
 
 def test_corrupt_sibling_plan_lock_refuses_build(ctx, monkeypatch):
+    from easyicu.webserver.pi_copilot.projections import project_pi_replay_event
+
     _freeze(ctx, _FIXED, "mort_28d")
     _freeze(ctx, "90-day mortality", "mort_90d", table="sibling")
     (ctx.private_dir / "plan_locks/sibling.json").write_text("{", encoding="utf-8")
@@ -503,11 +505,20 @@ def test_corrupt_sibling_plan_lock_refuses_build(ctx, monkeypatch):
     )
     assert not result["files"]
     assert result["data"]["forward_action"] == "restore_frozen_plan"
+    event = {
+        "type": "tool_end", "tool_name": "pe_data_build_table",
+        "status": result["status"], "code": result["error_code"],
+    }
+    for live in (True, False):
+        assert project_pi_replay_event(event, live=live)["forward_action"] == "restore_frozen_plan"
+        assert "forward_action" not in project_pi_replay_event(event | {"status": "ok"}, live=live)
 
 
 @pytest.mark.parametrize("binding", ["blank_sibling", "unknown", "unlabelled", "corrupt", "corrupt_newer", "control"])
 def test_cached_method_authority_is_the_table_freeze(ctx, monkeypatch, binding):
     import hashlib
+
+    from easyicu.pi_engine.restricted_clearance import method_clearance
 
     spec = _freeze(ctx, _FIXED, "mort_28d")
     _synthetic_build(monkeypatch)
@@ -532,11 +543,14 @@ def test_cached_method_authority_is_the_table_freeze(ctx, monkeypatch, binding):
     monkeypatch.setattr(tools_methods, "_read", read)
     endpoint = "mort_28d" if binding in ("control", "corrupt", "corrupt_newer") else "mort_90d"
     model = {"outcome": endpoint, "covariates": ["age"]}
-    result = dispatch("pe_methods_linear", {"table_path": "tables/study.parquet", "model": model} | call, ctx)
+    args = {"table_path": "tables/study.parquet", "model": model} | call
+    result = dispatch("pe_methods_linear", args, ctx)
     assert bool(visited) is (binding == "control")
-    if binding != "control":
-        _denial(result, "pe_outcome_authority_unavailable" if binding.startswith("corrupt") else
-                "pe_outcome_definition_mismatch")
+    if binding.startswith("corrupt"):
+        assert (result["error_code"], result["guard"]) == ("plan_lock_mismatch", "blocked")
+        assert method_clearance(ctx, args).error_code == "pe_outcome_authority_unavailable"
+    elif binding != "control":
+        _denial(result)
 
 
 def test_replay_ignores_a_newer_blank_binding(ctx, monkeypatch):

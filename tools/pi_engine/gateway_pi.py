@@ -21,11 +21,11 @@ from unicodedata import category
 from urllib.parse import unquote, urlsplit
 from jsonschema import Draft202012Validator
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
-from easyicu.pi_engine.guard import _safe_files
+from easyicu.pi_engine.guard import _reject_constant, _safe_files, _unique_pairs
 from easyicu.pi_engine.registry import catalog
 from easyicu.pi_engine.scope_gate import scope_refusal
 from provider_budget import BudgetContinuation, ProviderBudget, ProviderBudgetStop, ProviderUsage
-from sandbox_pi import TOOLS_DIR, import_s2432
+from sandbox_pi import TOOLS_DIR
 from stub_model_pi import build_rounds, fixture
 
 DEFAULT_MODEL, MAX_REQUEST = "gpt-6-luna", 4 * 1024 * 1024
@@ -34,7 +34,8 @@ BudgetStopHandler = Callable[[ProviderBudgetStop], BudgetContinuation | None]
 
 
 def strict_json(payload: bytes | str) -> Any:
-    return import_s2432("collect").strict_json(payload.decode("utf-8") if isinstance(payload, bytes) else payload)
+    text = payload.decode("utf-8") if isinstance(payload, bytes) else payload
+    return json.loads(text, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
 
 
 REPLAY_TEMPLATE = '''"""Replay recorded PI tools with an optional workspace and source path."""
@@ -564,9 +565,8 @@ def _has_binary_input(value: Any, key="", schema=False, depth=0) -> bool:
         if _has_encoded_media(value) or _SHORT_BLOB.search(value):
             return True
         if value.lstrip().startswith(("{", "[", '"')):
-            hook = import_s2432("collect").no_duplicate_keys
             with suppress(json.JSONDecodeError):
-                decoded = json.loads(value, object_pairs_hook=hook)
+                decoded = strict_json(value)
                 deny = _has_binary_input(decoded, key, depth=depth)
                 return deny or _has_encoded_media(_joined_text(decoded))
         for pattern in (r'"([^"]*)"', rf"{_B64}{{24,}}"):

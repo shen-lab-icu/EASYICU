@@ -14,8 +14,8 @@ from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from easyicu.pi_engine.contracts import EngineConfig
-from easyicu.pi_engine.registry import all_tools
+from easyicu.pi_engine.contracts import ENGINE_TOOL_PREFIX, EngineConfig
+from easyicu.pi_engine.registry import PLAN_LOCK_FORWARD_ACTION, all_tools
 from easyicu.research_agent.planning.approval_stops import PLAN_APPROVAL_STOPS
 
 from .. import target_trial_setup
@@ -1479,13 +1479,14 @@ _EVENT_TOKENS = {
         pi_shell_provider_call_without_message pi_shell_token_budget_exhausted
         pi_shell_message_provider_call_budget_exhausted pi_shell_session_provider_call_budget_exhausted
         pi_shell_message_cost_budget_exhausted pi_shell_session_cost_budget_exhausted
+        invalid_mode malformed_input empty_input non_icu_out_of_scope
     """.split()),
 }
 _EVENT_FIELDS = {
     "tool_start": "tool_call_id tool_name",
     "tool_progress": "tool_call_id tool_name",
     "tool_end": "tool_call_id tool_name status code is_error",
-    "message_end": "stop_reason error_code",
+    "message_end": "stop_reason code error_code",
     "turn_start": "turn_index",
     "turn_end": "turn_index",
     "retry": "attempt max_attempts",
@@ -1501,6 +1502,7 @@ _HANDOFF_TOOLS = {
     target_trial_setup.TARGET_TRIAL_COMPILE_SUBMITTED: "easyicu_state_target_trial",
 }
 _EVENT_TOKENS["code"] = "|".join(list(_HANDOFF_TOOLS) + """
+    pi_scope_refused plan_lock_mismatch
     ok study_context_ready study_context_projected study_context_updated capability_policy_projected
     easyicu_research_workflow_projected easyicu_local_source_workspace_ready easyicu_active_export_reused
     easyicu_plan_projected easyicu_evidence_projected easyicu_validation_projected easyicu_run_projected
@@ -1592,6 +1594,12 @@ def project_pi_replay_event(event, *, live=False, private=False, handle=_new_han
             payload["text_blocks"] = _project_text_blocks([x for x in blocks if isinstance(x, str)])
     if event_type != "tool_end":
         return payload
+    if (
+        payload.get("code") == "plan_lock_mismatch"
+        and payload.get("status") == "error"
+        and payload.get("tool_name", "").startswith(ENGINE_TOOL_PREFIX)
+    ):
+        payload["forward_action"] = PLAN_LOCK_FORWARD_ACTION
     if job_id := submitted_pi_event_job(event):
         payload["job_id"] = job_id if private else handle("job", job_id)
     if receipt := project_tool_receipt(event).get("receipt"):

@@ -6,9 +6,12 @@ from easyicu import load_concepts
 from easyicu.concept.errors import ConceptExtractionUnavailable
 from easyicu.table import ICUTable
 
-from .test_definition_variants_s3001 import VARIANTS, source as source
+from . import test_definition_variants_s3001 as definition_fixtures
+from .test_definition_variants_s3001 import VARIANTS
 from .test_mimic_code_sepsis_variant import suspicion, write
 from .test_mimic_code_sofa_variant import PIN, bundle
+
+source = definition_fixtures.source
 
 
 @pytest.mark.parametrize("concept", ["sofa", "sofa_cardio", "kdigo_aki", "sep3"])

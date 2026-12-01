@@ -36,6 +36,7 @@ _TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
+PLAN_LOCK_FORWARD_ACTION = "restore_frozen_plan"
 
 _MANUSCRIPT_ONLY = {
     "pe_numeric_audit_manuscript": True, "pe_validators_causal_language": True,
@@ -204,7 +205,7 @@ def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[st
 
 def _plan_lock_error(exc: ValueError) -> dict[str, Any]:
     summary = f"{exc} Restore the original frozen plan or start a new run."
-    return {**_err("plan_lock_mismatch", summary, {"forward_action": "restore_frozen_plan"}), "guard": "blocked"}
+    return {**_err("plan_lock_mismatch", summary, {"forward_action": PLAN_LOCK_FORWARD_ACTION}), "guard": "blocked"}
 
 def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> list[str]:
     fields = []
@@ -396,11 +397,6 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
             guard.log_guard(ctx, name if name in names else "unknown_tool", "blocked")
             return dict(_err("pe_invalid_arguments", "Invalid endpoint or variant label."), guard="blocked")
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
-    if name.startswith("pe_methods_") and "model" in args:  # bound, unlabelled, role-free
-        clear = import_module(f"{__package__}.restricted_clearance").method_clearance
-        if (denied := clear(ctx, args)) is not None:
-            public, verdict = guard.guard_output(denied.model_dump(mode="json"), ctx)
-            return public | {"guard": verdict}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
     tracks_method = (method_tool and "methods" not in ctx.config.disabled_tool_groups
@@ -428,8 +424,13 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             tool, advisory = spec.name, spec.group in {"validators", "numeric_audit"} or name == "pe_validators_discovery"
             if spec.group == "methods":
                 from .discovery_safeguards import assert_plan_lock_byte_identity
+                from .restricted_clearance import method_clearance
 
                 assert_plan_lock_byte_identity(ctx)
+                if isinstance(args, Mapping) and "model" in args:
+                    if (denied := method_clearance(ctx, args)) is not None:
+                        public, verdict = guard.guard_output(denied.model_dump(mode="json"), ctx)
+                        return public | {"guard": verdict}
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
                 pdf = _MANUSCRIPT_ONLY.get(name)

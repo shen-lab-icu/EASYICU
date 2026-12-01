@@ -37,6 +37,7 @@ def setup(tmp_path, monkeypatch):
     raw = tmp_path / "raw"
     raw.mkdir()
     config = EngineConfig(engine="pi")
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "excluded"))
     monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: None)
     return workspace, raw, config
 

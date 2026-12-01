@@ -2144,7 +2144,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             hint = "Convert to a checksummed EasyICU export first. 请先转换为带校验摘要的 EasyICU 导出。"
             return ToolResult(status="error", summary=hint, error_code=_CONVERT_FIRST)
         summary = "A verified, bound analysis source is required."
-        return ToolResult(status="error", summary=summary, error_code=_LOCAL_REFUSED)
+        return _error(summary, "pe_source" if hospital else _LOCAL_REFUSED)
     if hospital:
         try:
             run, hf = _hf.authorize(ctx.source, database, params.include_patient_key)

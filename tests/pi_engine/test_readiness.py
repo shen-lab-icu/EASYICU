@@ -21,8 +21,13 @@ CLEAN = {"findings": [], "more_findings": False}
 
 @pytest.fixture
 def ctx(tmp_path):
+    workspace = tmp_path / "work"
+    private = tmp_path / "private"
+    workspace.mkdir()
+    private.mkdir()
     return ToolContext(
-        "session", "run", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "guard"
+        "session", "run", workspace, {}, EngineConfig(engine="pi"), tmp_path / "guard",
+        private_dir=private,
     )
 
 
@@ -361,3 +366,12 @@ def test_hosted_readiness_after_render_failure(tmp_path, monkeypatch):
         blocked = client.get(url)
         assert blocked.status_code == 200 and blocked.json() == matrix(run)
         assert blocked.json()["blocking_gate"] == "manuscript"
+        artifact = run.workspace / ARTIFACT
+        artifact.write_text(json.dumps(matrix(run) | {"extra": "synthetic text"}))
+        receipt.record_tool(MANUSCRIPT, failed)
+        assert client.get(url).status_code == 404
+
+
+@pytest.mark.parametrize("raw", [None, b"", b"{", b'{"observations":{},"observations":{}}', b"[]", b"null"])
+def test_public_readiness_refuses_invalid_json(raw):
+    assert not readiness.is_public_readiness(raw)

@@ -8,6 +8,7 @@ _REFUSAL = "Request refused: enter an ICU research question in plain text.\n请�
 _P = {
     "bad": r"(?i)[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\ud800-\udfff\ufffd]|data:[a-z]+/[a-z0-9.+-]+;base64,|(?<![A-Za-z0-9_-])[A-Za-z0-9+/_-]{80,}={0,2}",
     "code": r"^\s*(?:`{3}(?:python|sql)\b|(?:def|class)\s+\w+\s*[:(]|from\s+\w+\s+import\s|(?i:select\s+\*))",
+    "report_edit": r"(?ai)\b(?:edit|revise|update)\b[^.!?\n]{0,48}\b(?:study|research|analysis)\s+report\b|(?:修改|修订|更新)[^。！？\n]{0,24}报告[^。！？\n]{0,24}(?:结论|结果|讨论|方法)",
     "hard": r"(?ai)\b(?:haiku|poem|poetry|sonnet|joke|riddle|recipe|bake|sourdough|horoscope|astrology|homework|algebra|calculus|geometry|trigonometry|fizzbuzz|leetcode)\b|俳句|写一首诗|作诗|讲个?笑话|菜谱|食谱|家庭作业|数学作业|作业题|数学题|几何题|微积分|写一篇.*作文|星座运势",
     "icu": r"(?ai)\b(?:(?<!non[ -])icu|micu|sicu|ccu|picu|nicu|cicu|cvicu|tsicu|intensive\s+care|critical\s+care|critically\s+ill|easyicu|mimic[-\s]?(?:iii|iv|[34]|demo|data\w*)|(?-i:MIMIC)|miiv|e-?icu|hirid|aumc(?:db)?|sicdb|physionet|sepsis|septic|sofa(?:-?2)?|qsofa|apache|saps|oasis|aki|kdigo|acute\s+kidney\s+injury|creatinine|urine\s+output|rrt|crrt|dialysis|ventilat\w*|intubat\w*|extubat\w*|ards|peep|fio2|pao2|spo2|ecmo|hfnc|niv|vasopressor\w*|norepinephrine|epinephrine|vasopressin|dopamine|dobutamine|phenylephrine|mean\s+arterial|fluid\s+balance|lactate|bilirubin|platelet\w*|hemoglobin|bicarbonate|procalcitonin|troponin|gcs|delirium)\b|重症|监护室|危重|脓毒症|败血症|休克|乳酸|急性肾损伤|肾脏替代|肌酐|尿量|透析|机械通气|呼吸机|插管|拔管|氧合|血管活性药|去甲肾上腺素|升压药|液体平衡|胆红素|血小板|血红蛋白|谵妄",
     "study": r"(?ai)\b(?:mortality|survival|cohort|length\s+of\s+stay|los|readmission|survivor\w*|hazard\s+ratio|odds\s+ratio|risk\s+ratio|kaplan-meier|cox|propensity|iptw|psm|target\s+trial|competing\s+risk\w*|fine-gray|landmark|trajector\w*|phenotyp\w*|table\s+1|strobe|tripod|auroc|pe_[a-z0-9_]+)\b|死亡率|病死率|院内死亡|生存分析|生存结局|队列|倾向性评分|目标试验|竞争风险|轨迹|亚型|随访|住院时长|再入院",
@@ -44,7 +45,7 @@ def classify_scope(
         return ScopeDecision("refuse", "non_icu_out_of_scope")
     if icu or re.search(_P["study"], prompt):
         return ScopeDecision("in_scope", "icu_research_in_scope")
-    if followup or re.search(_P["ask"], prompt):
+    if followup or re.search(_P["ask"], prompt) or re.search(_P["report_edit"], prompt):
         return ScopeDecision("clarify", "ambiguous_scope")
     return ScopeDecision("refuse", "non_icu_out_of_scope")
 

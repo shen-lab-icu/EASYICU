@@ -4,9 +4,12 @@ import pytest
 from easyicu.api import load_concept_cached, load_concepts
 from easyicu.table import ICUTable
 
-from .test_definition_variants_s3001 import VARIANTS, load, source as source
-from .test_kdigo_crrt_only import records as records
+from . import test_definition_variants_s3001 as definition_fixtures
+from . import test_kdigo_crrt_only as crrt_fixtures
+from .test_definition_variants_s3001 import VARIANTS, load
 from .test_mimic_code_sepsis_variant import HOUR, ORIGIN, write
+
+source, records = definition_fixtures.source, crrt_fixtures.records
 
 
 def add_labs(source, events):

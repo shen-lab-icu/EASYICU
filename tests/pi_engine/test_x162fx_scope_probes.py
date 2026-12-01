@@ -99,6 +99,12 @@ def test_gateway_tool_turn_proceeds_after_checked_prompt(tmp_path):
     assert gw.model_requests == 2 and len(forwarded) == 2 and not sent and gw.failure is None
 
 
+@pytest.mark.parametrize("body", [b"", b'{"x":', b'{"x": 1, "x": 2}', b'{"x": NaN}', b'"\xff"'])
+def test_gateway_rejects_invalid_json(body):
+    with pytest.raises(ValueError):
+        gateway_pi.strict_json(body)
+
+
 def test_synthetic_stage_never_opens_evaluation_bank(tmp_path, monkeypatch):
     monkeypatch.delenv("S2432_HARNESS_DIR", raising=False)
     monkeypatch.setenv("TMPDIR", str(tmp_path))  # staging rebinds TMPDIR; restore it afterwards

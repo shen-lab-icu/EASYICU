@@ -12,12 +12,14 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 from . import tools_results as tools
 from .contracts import ToolContext
 from .guard import _unique_pairs
+from .review_checkpoint import plan_authority_available
 
 READINESS_FILE = "receipts/readiness.json"
 _ANALYSIS = "pe_results_record"
 _DEFINITIONS = "definition_integrity"
 _MANUSCRIPT = "pe_results_write_manuscript"
 _EXPORT = "pe_export_package"
+_FREEZE = "pe_spec_freeze"
 _GATES = {
     _ANALYSIS: "analysis",
     "pe_validators_flow": "scientific_block",
@@ -28,12 +30,13 @@ _GATES = {
     _EXPORT: "export_scan",
 }
 _EMPTY = dict.fromkeys(_GATES.values(), "pending")
+_STATES = {"pending", "passed", "blocked", "refused"}
 _MANUSCRIPT_GATES = ("scientific_block", "evidence_checks", "manuscript")
 _AFTER_RENDER = ("manuscript", "evidence_checks", "artifact_privacy", "export_scan")
 _ANALYSIS_WRITES = (
     _ANALYSIS,
     "pe_data_build_table",
-    "pe_spec_freeze",
+    _FREEZE,
     "pe_sandbox_run_python",
 )
 
@@ -72,12 +75,29 @@ def _load(root: Path) -> dict[str, str]:
         if (
             isinstance(gates, dict)
             and gates.keys() == _EMPTY.keys()
-            and set(gates.values()) <= {"pending", "passed", "blocked", "refused"}
+            and set(gates.values()) <= _STATES
         ):
             return gates
     except (*tools._IO_ERRORS, ValueError, KeyError, TypeError, RecursionError):
         pass
     return _EMPTY.copy()
+
+
+def is_public_readiness(raw: bytes | None) -> bool:
+    """Accept only a complete matrix of fixed readiness states for download."""
+    if raw is None or len(raw) > 4096:
+        return False
+    try:
+        saved = json.loads(raw, object_pairs_hook=_unique_pairs)
+        observations = saved["observations"]
+        return (
+            isinstance(observations, dict)
+            and observations.keys() == _EMPTY.keys()
+            and set(observations.values()) <= _STATES
+            and saved == _matrix(observations) | {"observations": observations}
+        )
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return False
 
 
 def _audit(data: dict, guard: str) -> str:
@@ -158,6 +178,8 @@ def record_readiness(
     gate = _GATES.get(name)
     changes_analysis = name in _ANALYSIS_WRITES or name.startswith("pe_methods_")
     if ctx.config.engine != "pi" or not (gate or changes_analysis):
+        return dispatch()
+    if name == _FREEZE and not plan_authority_available(ctx):
         return dispatch()
 
     with (

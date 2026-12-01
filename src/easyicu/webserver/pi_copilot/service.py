@@ -31,6 +31,7 @@ from easyicu.pi_engine import (
 )
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.publication_skills import bind_publication_skills
+from easyicu.pi_engine.readiness import READINESS_FILE, is_public_readiness
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
@@ -1734,8 +1735,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             digest = hashlib.sha256(body).hexdigest() if body is not None else None
             if digest is not None and (name == RECEIPT_FILE or digest in digests):
                 folder = run.parent / ".private" / run.name
-                if (name == RECEIPT_FILE or receipt["engine_config"]["engine"] != "pi"
-                        or review.permits(folder, name, digest)):
+                if name == READINESS_FILE:
+                    if is_public_readiness(body):
+                        return path, body
+                elif (name == RECEIPT_FILE or receipt["engine_config"]["engine"] != "pi"
+                      or review.permits(folder, name, digest)):
                     return path, body
         raise PiCopilotError(
             "pi_run_file_not_found",

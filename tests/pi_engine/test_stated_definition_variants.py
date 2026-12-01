@@ -1,13 +1,15 @@
 from unittest.mock import Mock
 
 import pytest
+import test_g4_builder_options
 from test_c195_definitions import _manuscript
 from test_g1_protocol_record import _freeze, _protocol
 from test_g4_builder_options import BUILD, _build, _definition
-from test_g4_builder_options import synthetic as synthetic
 
 from easyicu.pi_engine import definition_variants, discovery_safeguards, tools_data
 from easyicu.pi_engine.receipts import RunReceipt, read_receipt
+
+synthetic = test_g4_builder_options.synthetic
 
 SEP3 = {"sep3": "zero_baseline"}
 MIMIC_SEP3 = {"sep3": "mimic_code_v3_0_1"}
