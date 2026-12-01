@@ -1002,7 +1002,7 @@ function hostTool(sessionId, definition, engineEntry = null) {
       const contextToken = researchContext?.startTool(catalogEntry.host_mutating);
       let result;
       try {
-        result = await requestHostTool(sessionId, definition.name, params);
+        result = await requestHostTool(sessionId, _toolCallId, definition.name, params);
       } catch (error) {
         researchContext?.finishTool(contextToken);
         const code = boundedText(error?.code || "pi_host_tool_rejected", 160);
@@ -1311,7 +1311,7 @@ function customTools(sessionId, agentMode, extensionSnapshot) {
   ]), ALL_TOOL_NAMES);
 }
 
-async function requestHostTool(sessionId, name, args) {
+async function requestHostTool(sessionId, toolCallId, name, args) {
   const parentRequestId = activeRequestBySession.get(sessionId);
   if (!parentRequestId) {
     throw Object.assign(new Error("tool call has no active Pi prompt"), { code: "pi_tool_without_active_prompt" });
@@ -1323,7 +1323,7 @@ async function requestHostTool(sessionId, name, args) {
     parent_request_id: parentRequestId,
     session_id: sessionId,
     method: "tool.execute",
-    params: { name, arguments: args || {} },
+    params: { tool_call_id: toolCallId, name, arguments: args || {} },
   });
   return await new Promise((resolvePromise, rejectPromise) => {
     const timer = setTimeout(() => {
@@ -1350,7 +1350,7 @@ async function preloadOwnerReceipt(sessionId, name, args = {}) {
   const toolCallId = `preload-${name}-${randomUUID()}`;
   emitTurnEvent(sessionId, { type: "tool_start", tool_call_id: toolCallId, tool_name: name });
   try {
-    const result = await requestHostTool(sessionId, name, args);
+    const result = await requestHostTool(sessionId, toolCallId, name, args);
     const receipt = {
       status: boundedText(result?.status || "error", 40),
       code: boundedText(result?.code || "pi_tool_result", 160),

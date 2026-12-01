@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from easyicu.webserver import jobs, settings
-from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+from easyicu.webserver.pi_copilot.contracts import PiCopilotError, PiSessionRecord, ToolExecutionContext
 from easyicu.webserver.pi_copilot.gateway import PiGatewayClient
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.support.wait import wait_until
@@ -56,9 +56,39 @@ def test_pending_create_reserves_capacity_and_failure_releases_it(gateway):
         finally:
             (directory / "sdk-release").touch()
         assert pending.result(timeout=5)["message_count"] == 0
-    state = request("session.prompt", {"session_id": "first", "message": "Start",
-                    "intent": "report_host_study_extraction", "host_receipt": {}})
+    events = []
+    state = request(
+        "session.prompt", {"session_id": "first", "message": "Start"}, event_sink=events.append,
+        tool_context=ToolExecutionContext(session=PiSessionRecord(session_id="first")),
+    )
+    assert [event["status"] for event in events if event["type"] == "tool_end"] == ["ok"]
     assert state["message_count"] == 2
+
+
+@pytest.mark.parametrize("suffixes", ["a", "ab"], ids=["long-single", "shared-prefix"])
+def test_opaque_sdk_call_ids(gateway, monkeypatch, suffixes):
+    tool, events = "easyicu_inspect_context", []
+    context = ToolExecutionContext(session=PiSessionRecord(session_id="opaque"))
+
+    def review(_tool, call_id, _live, release):
+        release({"status": "ok", "code": call_id[-1]})
+        return True
+
+    context.review_gate = review
+    monkeypatch.setattr(gateway, "_tool_executor", lambda name, *_: (
+        {"error_code": "pi_review_required"} if name == tool else {"status": "ok"}
+    ))
+    gateway.request("session.create", {"session_id": "opaque", "model": f"opaque-{suffixes}"})
+    state = gateway.request("session.prompt", {"session_id": "opaque", "message": "Start"},
+                            event_sink=events.append, tool_context=context)
+    calls = [event for event in events if event.get("tool_name") == tool]
+    ids = ["x" * 160 + suffix for suffix in suffixes]
+    assert [event["tool_call_id"] for event in calls if event["type"] == "tool_start"] == ids
+    assert [event["tool_call_id"] for event in calls if event["type"] == "tool_progress"] == ids[::-1]
+    assert [(event["tool_call_id"], event["code"]) for event in calls if event["type"] == "tool_end"] == [
+        (call_id, call_id[-1]) for call_id in ids[::-1]
+    ]
+    assert [row["content"][0]["tool_call_id"] for row in state["transcript"] if row["role"] == "tool"] == ids[::-1]
 
 
 def test_service_admission_pins_until_prompt_delivery(gateway, tmp_path, monkeypatch):

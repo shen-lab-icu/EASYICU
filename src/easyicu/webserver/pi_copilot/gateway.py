@@ -970,7 +970,7 @@ class PiGatewayClient:
             return
         params = payload.get("params")
         params = params if isinstance(params, dict) else {}
-        if set(params) - {"name", "arguments"}:
+        if set(params) - {"name", "arguments", "tool_call_id"}:
             self._send_tool_error(
                 request_id,
                 "pi_tool_request_invalid",
@@ -985,8 +985,19 @@ class PiGatewayClient:
         )
         tool_context = pending.tool_context
         session_id = tool_context.session.session_id
-        call_id = next((key for key, name in pending.tool_calls.items() if name == tool_name), "")
-        pending.tool_calls.pop(call_id, None)
+        call_id = params.get("tool_call_id")
+        if (
+            not isinstance(call_id, str)
+            or not call_id.strip()
+            or pending.tool_calls.get(call_id) != tool_name
+        ):
+            self._send_tool_error(
+                request_id,
+                "pi_tool_call_id_invalid",
+                "The Pi host rejected a tool request without a matching active call ID.",
+            )
+            return
+        pending.tool_calls.pop(call_id)
         gate = getattr(tool_context, "review_gate", None)
         deadline = time.monotonic() + HOST_TOOL_SIDECAR_TIMEOUT_SECONDS - 10
         with self._state_lock:

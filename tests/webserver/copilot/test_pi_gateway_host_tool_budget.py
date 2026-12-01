@@ -37,7 +37,9 @@ APP_DIR = REPO_ROOT / "src" / "easyicu" / "webserver" / "pi_copilot" / "node_app
 SESSION_ID = "session-budget"
 
 
-def _tool_request(*, parent_request_id: str, request_id: str = "tool-1") -> dict:
+def _tool_request(gateway: PiGatewayClient, *, parent_request_id: str) -> dict:
+    request_id, call_id = "tool-1", "call-1"
+    gateway._pending[parent_request_id].tool_calls[call_id] = "easyicu_request_replan"
     return {
         "protocol_version": PROTOCOL_VERSION,
         "kind": "tool_request",
@@ -45,7 +47,7 @@ def _tool_request(*, parent_request_id: str, request_id: str = "tool-1") -> dict
         "parent_request_id": parent_request_id,
         "session_id": SESSION_ID,
         "method": "tool.execute",
-        "params": {"name": "easyicu_request_replan", "arguments": {}},
+        "params": {"name": "easyicu_request_replan", "arguments": {}, "tool_call_id": call_id},
     }
 
 
@@ -80,7 +82,7 @@ class _Sidecar:
         time.sleep(self.think_before)
         if self.calls_tool:
             self.gateway._handle_tool_request(
-                _tool_request(parent_request_id=request_id)
+                _tool_request(self.gateway, parent_request_id=request_id)
             )
             if not self.tool_answered.wait(10):
                 return
@@ -282,7 +284,7 @@ def test_a_rejected_tool_does_not_pause_the_turn(
     )
     gateway._pending["parent"] = pending
 
-    gateway._handle_tool_request(_tool_request(parent_request_id="parent"))
+    gateway._handle_tool_request(_tool_request(gateway, parent_request_id="parent"))
     now[0] = 5.0
 
     assert writes[-1]["error"]["code"] == "pi_host_tool_dispatcher_full"

@@ -36,12 +36,15 @@ def _wait_for(predicate, *, timeout: float = 2.0) -> None:
 
 
 def _tool_request(
+    gateway: PiGatewayClient,
     *,
     request_id: str,
     parent_request_id: str,
     session_id: str,
     name: str,
 ) -> dict:
+    call_id = f"call-{request_id}"
+    gateway._pending[parent_request_id].tool_calls[call_id] = name
     return {
         "protocol_version": PROTOCOL_VERSION,
         "kind": "tool_request",
@@ -49,7 +52,7 @@ def _tool_request(
         "parent_request_id": parent_request_id,
         "session_id": session_id,
         "method": "tool.execute",
-        "params": {"name": name, "arguments": {}},
+        "params": {"name": name, "arguments": {}, "tool_call_id": call_id},
     }
 
 
@@ -544,26 +547,40 @@ def test_host_finalization_does_not_intercept_later_scientific_updates() -> None
 def test_same_tool_review_requests_preserve_both_call_ids(tmp_path, monkeypatch):
     tool = "pe_spec_freeze"
     context = ToolExecutionContext(session=PiSessionRecord(session_id="pi-test"))
-    seen = []
-    context.review_gate = lambda name, call, *_: seen.append((name, call)) or True
+    reviews, writes = {}, {}
+    context.review_gate = lambda name, call, live, release: reviews.setdefault((name, call), release)
     gateway = PiGatewayClient(app_dir=APP_DIR, session_dir=tmp_path,
                               tool_executor=lambda *_: {"error_code": "pi_review_required"})
     _enable_tool_dispatcher(gateway)
     gateway._pending["parent"] = _PendingRequest(tool_context=context)
     envelope = {"protocol_version": PROTOCOL_VERSION, "session_id": "pi-test"}
-    monkeypatch.setattr(gateway, "_write", lambda _: None)
+    monkeypatch.setattr(gateway, "_write", lambda payload: writes.update({payload["request_id"]: payload}))
+
+    def request(request_id, **params):
+        gateway._handle_payload(envelope | {
+            "kind": "tool_request", "request_id": request_id, "parent_request_id": "parent",
+            "method": "tool.execute", "params": {"name": tool, "arguments": {}} | params,
+        })
+
     for call_id in ("call-a", "call-b"):
         gateway._handle_payload(envelope | {
             "kind": "event", "request_id": "parent",
             "event": {"type": "tool_start", "tool_name": tool, "tool_call_id": call_id},
         })
-    for request_id in ("request-a", "request-b"):
-        gateway._handle_payload(envelope | {
-            "kind": "tool_request", "request_id": request_id, "parent_request_id": "parent",
-            "method": "tool.execute", "params": {"name": tool, "arguments": {}},
-        })
+    request("missing")
+    request("wrong-tool", tool_call_id="call-a", name="easyicu_inspect_context")
+    for index, invalid_id in enumerate((None, "", "  ", [], True, "unknown")):
+        request(f"invalid-{index}", tool_call_id=invalid_id)
+    assert [row["error"]["code"] for row in writes.values()] == ["pi_tool_call_id_invalid"] * 8
+    request("request-b", tool_call_id="call-b")
+    request("request-a", tool_call_id="call-a")
+    request("duplicate", tool_call_id="call-b")
+    assert writes["duplicate"]["error"]["code"] == "pi_tool_call_id_invalid"
     assert gateway._tool_dispatcher.wait_until_idle(2)
-    assert seen == [(tool, "call-a"), (tool, "call-b")]
+    assert list(reviews) == [(tool, "call-b"), (tool, "call-a")]
+    for suffix in ("a", "b"):
+        reviews[(tool, f"call-{suffix}")]({"code": f"accepted-{suffix}"})
+        assert writes[f"request-{suffix}"]["result"] == {"code": f"accepted-{suffix}"}
     gateway.close()
 
 
@@ -590,6 +607,7 @@ def test_host_reauthorizes_tool_request_and_rejects_unknown_fields(
     _enable_tool_dispatcher(gateway)
     context = ToolExecutionContext(session=PiSessionRecord(session_id="pi-test"))
     gateway._pending["parent"] = _PendingRequest(tool_context=context)
+    gateway._pending["parent"].tool_calls["call-1"] = "easyicu_inspect_context"
     writes = []
     monkeypatch.setattr(gateway, "_write", lambda payload: writes.append(dict(payload)))
 
@@ -601,7 +619,7 @@ def test_host_reauthorizes_tool_request_and_rejects_unknown_fields(
             "parent_request_id": "parent",
             "session_id": "pi-test",
             "method": "tool.execute",
-            "params": {"name": "easyicu_inspect_context", "arguments": {}},
+            "params": {"name": "easyicu_inspect_context", "arguments": {}, "tool_call_id": "call-1"},
         }
     )
     assert gateway._tool_dispatcher is not None
@@ -673,6 +691,7 @@ def test_slow_tool_in_one_session_does_not_block_other_session_or_events(
 
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-a",
             parent_request_id="parent-a",
             session_id="session-a",
@@ -682,6 +701,7 @@ def test_slow_tool_in_one_session_does_not_block_other_session_or_events(
     assert slow_started.wait(1)
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-b",
             parent_request_id="parent-b",
             session_id="session-b",
@@ -744,6 +764,7 @@ def test_host_tools_are_strictly_ordered_within_one_session(
 
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-1",
             parent_request_id="parent-1",
             session_id="same-session",
@@ -753,6 +774,7 @@ def test_host_tools_are_strictly_ordered_within_one_session(
     assert first_started.wait(1)
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-2",
             parent_request_id="parent-2",
             session_id="same-session",
@@ -802,6 +824,7 @@ def test_host_tool_queue_capacity_and_shutdown_reports_active_mutation_unknown(
 
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-a",
             parent_request_id="parent-a",
             session_id="session-a",
@@ -811,6 +834,7 @@ def test_host_tool_queue_capacity_and_shutdown_reports_active_mutation_unknown(
     assert started.wait(1)
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-b",
             parent_request_id="parent-b",
             session_id="session-b",
@@ -859,6 +883,7 @@ def test_host_tool_exception_is_sanitized_by_dispatcher(
     )
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool",
             parent_request_id="parent",
             session_id="session",
@@ -902,6 +927,7 @@ def test_dispatcher_shutdown_cancels_queued_mutation_without_running_it(
     gateway._pending["parent-b"] = _PendingRequest(tool_context=context)
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-a",
             parent_request_id="parent-a",
             session_id="same-session",
@@ -911,6 +937,7 @@ def test_dispatcher_shutdown_cancels_queued_mutation_without_running_it(
     assert started.wait(1)
     gateway._handle_tool_request(
         _tool_request(
+            gateway,
             request_id="tool-b",
             parent_request_id="parent-b",
             session_id="same-session",

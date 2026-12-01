@@ -33,7 +33,8 @@ export const SessionManager = { open: file => {
 export const ModelRuntime = { create: async () => ({
   getModel: (provider, id) => ({ provider, id }), setRuntimeApiKey() {},
 }) };
-export async function createAgentSession({ model, sessionManager: manager, tools }) {
+export async function createAgentSession({ model, sessionManager: manager, tools, customTools }) {
+  let emit;
   const signal = name => join(process.env.EASYICU_PI_SESSION_DIR, name);
   if (model.id === "delayed") {
     writeFileSync(signal("sdk-entered"), "");
@@ -43,8 +44,28 @@ export async function createAgentSession({ model, sessionManager: manager, tools
     model, messages: manager.messages, sessionFile: manager.file, agent: {},
     getSessionStats: () => ({ tokens: { total: 0 }, assistantMessages: 0 }),
     getActiveToolNames: () => tools, setActiveToolsByName() {},
-    subscribe: () => () => {}, dispose() {},
+    subscribe: callback => { emit = callback; return () => {}; }, dispose() {},
     async prompt(text) {
+      if (model.id.startsWith("opaque-")) {
+        const tool = customTools.find(tool => tool.name === "easyicu_inspect_context");
+        const calls = [...model.id.slice("opaque-".length)].map(suffix => ({
+          toolCallId: "x".repeat(160) + suffix, toolName: tool.name,
+        }));
+        for (const event of calls) emit({ type: "tool_execution_start", ...event });
+        for (const event of calls.reverse()) {
+          emit({ type: "tool_execution_update", ...event });
+          const result = await tool.execute(event.toolCallId, {});
+          if (result.isError) throw new Error(result.details.code);
+          emit({ type: "tool_execution_end", ...event, result });
+          this.messages.push({ role: "toolResult", ...event, ...result });
+        }
+      }
+      if (model.id === "delayed") {
+        const tool = customTools.find(tool => tool.name === "easyicu_inspect_context");
+        emit({ type: "tool_execution_start", toolCallId: "sdk-call", toolName: tool.name });
+        const result = await tool.execute("sdk-call", {});
+        if (result.isError) throw new Error(result.details.code);
+      }
       if (text.includes("Hold")) {
         writeFileSync(signal("sdk-entered"), "");
         for (let attempt = 0; !existsSync(signal("sdk-release")) && attempt < 500; attempt++) await delay(10);
