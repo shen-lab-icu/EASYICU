@@ -59,14 +59,26 @@ def _json_table(data):
         case {"columns": _, "data": _} | {"columns": _, "rows": _}:
             raise ValueError("row_like")
         case dict() if data and all(isinstance(v, dict) for v in data.values()):
-            keys = next(iter(data.values())).keys()
+            first = next(iter(data.values()))
+            keys = first.keys()
+            if keys and all(
+                isinstance(cell, dict)
+                for record in data.values()
+                for cell in record.values()
+            ):
+                return data  # Scan nested tables at their own level.
             rectangular = all(v.keys() == keys for v in data.values())
-            if all(map(str.isdecimal, keys)) or any(map(guard._is_count, data)):
+            if all(map(str.isdecimal, keys)) or any(
+                guard._is_count(guard._normalize(key)) for key in data
+            ):
                 if not rectangular:
                     raise ValueError("row_like")
                 rows = [{c: v[k] for c, v in data.items()} for k in keys]
                 return {"index": list(keys), "rows": rows}
-            if (len(data) > 1 and rectangular) or all(map(str.isdecimal, data)):
+            flat_record = not any(isinstance(v, (dict, list)) for v in first.values())
+            if (rectangular and (len(data) > 1 or flat_record)) or all(
+                map(str.isdecimal, data)
+            ):
                 return {"index": list(data), "rows": list(data.values())}
         case dict() if all(isinstance(v, list) for v in data.values()):
             vectors = (col for k, col in data.items() if k not in guard._INTERVALS)

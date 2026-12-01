@@ -93,6 +93,7 @@ def test_valid_citations_and_receipt_metadata(tmp_path):
         {"nested": [{"group": "A", "n": 20}, {"group": "B", "n": 30}]},
         {"nested": {"group": ["A", "B"], "n": [20, 30]}},
         {"effect": {"ci": [1.1, 1.6]}, "labels": ["Low risk", "High-risk group"]},
+        {"effect": {"estimate": 1.4, "ci": [1.1, 1.6]}},
     ],
 )
 def test_valid_aggregate_json_orientations(tmp_path, body):
@@ -219,6 +220,7 @@ def test_export_json_table_layout(tmp_path, layout, case):
     "body",
     [
         {"group": {"0": "A"}, "n": {"1": 30}},
+        {"0": {"ci": [1.1, 1.6]}},
         {"columns": ["group", "n"], "data": [["A", 30]], "index": []},
         {"columns": ["group", "n"], "data": [["group", "n"], ["A", 30]]},
         [["group", "n"], ["A"]],
@@ -235,3 +237,39 @@ def test_malformed_json_table_refused(body):
     except ValueError:
         error = "export_scan_failed"
     assert error
+
+
+def _text_columns(count):
+    return {
+        "Risk group": {"first": "A", "second": "B"},
+        "N": {"first": count, "second": 30},
+    }
+
+
+@pytest.mark.parametrize(
+    ("body", "refusal"),
+    [
+        pytest.param({"x": {"first": 88, "second": 92}}, "row_like", id="text-columns"),
+        pytest.param({"first": {"x": 88, "y": 65.2}}, "row_like", id="text-index"),
+        pytest.param(
+            {"summary": {"0": {"group": "A", "n": 10}, "1": {"group": "B", "n": 30}}},
+            None,
+            id="nested-index",
+        ),
+        pytest.param(_text_columns(10), None, id="normalized-header"),
+        pytest.param(_text_columns(5), "small_cell", id="normalized-small-cell"),
+    ],
+)
+def test_export_json_text_indexes(tmp_path, body, refusal):
+    ctx = _setup(tmp_path)
+    artifact = tmp_path / REP
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(json.dumps(body))
+    result, files = _export(ctx)
+    if refusal is None:
+        assert result["status"] == "ok" and REP in files
+    else:
+        assert result["status"] == "error" and not files
+        assert not (tmp_path / "deliverables/result_tables.json").exists()
+        with pytest.raises(ValueError, match=f"^{refusal}$"):
+            scan_export_bytes(artifact.read_bytes(), 10, REP)
