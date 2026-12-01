@@ -345,16 +345,16 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
 
 @pytest.mark.parametrize("action", [
     "confirm", "edit", "cancel", "expired", "tampered", "park_failure",
-    "receipt_tampered", "journal_added",
+    "receipt_tampered", "journal_added", "cancel_path_directory",
     "literature_packet", "skills_dir", "both_paths",
 ])
-def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, action):
+def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, caplog, action):
     from dataclasses import replace
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.pi_engine import review_checkpoint as review
-    from easyicu.pi_engine.receipts import RECEIPT_FILE, _ANALYSIS_FILE, _PATH_FILE
+    from easyicu.pi_engine.receipts import RECEIPT_FILE, _ANALYSIS_FILE
     from easyicu.pi_engine.workspace import EngineWorkspace
     from easyicu.official_demo_sources import SOURCES
     from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
@@ -362,7 +362,8 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
     from tests.support.native_demo_export import _native_demo
     service, project = offline_sidecar, "synthetic-review-route"
     fields = {"literature_packet": "shared", "skills_dir": "node_app"}
-    paths = {name: tmp_path / path for name, path in fields.items() if action in {name, "both_paths"}}
+    path_case = "literature_packet" if action == "cancel_path_directory" else action
+    paths = {name: tmp_path / path for name, path in fields.items() if path_case in {name, "both_paths"}}
     create_run = EngineWorkspace.create_run
 
     def configured_run(workspace, *args, **kwargs):
@@ -422,14 +423,16 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         decision = {"action": "confirm", "digest": card["digest"]}
         refused = {"error_code": review.REFUSED}
         folder = work.parent / ".private" / work.name
-        checkpoint = folder / _PATH_FILE
+        checkpoint = folder / "paused_paths.json"
         writer = service._engine_reviews[job_id][0]
+        writer.run = replace(writer.run, **dict.fromkeys(paths))
+        assert client.post(url, json={"action": "reopen"}, headers=headers).json() == card
+        assert all(getattr(writer.run, name) == paths.get(name) for name in fields)
         assert checkpoint.exists() == bool(paths)
         if paths:
             expected = {name: str(path) for name, path in paths.items()}
             assert json.loads(checkpoint.read_bytes()) == expected
             assert all(value not in json.dumps([receipt, card]) for value in expected.values())
-            writer.run = replace(writer.run, **dict.fromkeys(paths))
             key = next(iter(paths))
             partial = {name: value for name, value in expected.items() if name != key}
             changed = (expected | {key: "wrong-path"}, expected | {key: ""}, partial)
@@ -444,6 +447,17 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
             checkpoint.write_text(json.dumps(expected))
         assert client.post(url, json={"action": "reopen"}, headers=headers).json() == card
         assert all(getattr(writer.run, name) == paths.get(name) for name in fields)
+        if action == "cancel_path_directory":
+            checkpoint.unlink()
+            checkpoint.mkdir()
+            assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
+            assert job.request_cancel()
+            _wait_for(lambda: job.status != "running")
+            final = service.engine_run_resource(job_id)[1]
+            assert job.status == final["status"] == "cancelled"
+            assert final["ended"] and checkpoint.is_dir() and not spec_path.exists()
+            assert "pi_paused_paths_cleanup_failed (AuthorityFilesystemError)" in caplog.messages
+            return
         assert client.post(url, json=decision).status_code == 403
         assert client.post(url.replace(project, "other-project"), json=decision, headers=headers).json() == {"error_code": review.REFUSED}
         assert client.post(url, json={}, headers=headers).json() == {"error_code": review.REFUSED}

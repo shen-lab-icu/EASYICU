@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import json
+import logging
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import replace
@@ -15,6 +16,7 @@ from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from pydantic import TypeAdapter
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.research_agent.authority.filesystem import AuthorityFilesystemError
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_context import PopulationContextRecord, population_context_from_build
@@ -188,6 +190,7 @@ class RunReceipt:
         body["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
         ]
+        was_paused = self._receipt["status"] == "paused"
         if updates and "paused" in (updates["status"], self._receipt["status"]):
             with AnchoredDirectory.open(self.run.private_dir) as directory:
                 if updates["status"] == "paused":
@@ -201,9 +204,16 @@ class RunReceipt:
                     directory.replace_bytes(_PAUSE_FILE, json.dumps(digests).encode())
                 else:
                     directory.unlink(_PAUSE_FILE, missing_ok=True)
-                    directory.unlink(_PATH_FILE, missing_ok=True)
         atomic_write(self._path, json.dumps(body, indent=2) + "\n")
         self._receipt = body
+        if was_paused and body["status"] != "paused":
+            try:
+                with AnchoredDirectory.open(self.run.private_dir) as directory:
+                    directory.unlink(_PATH_FILE, missing_ok=True)
+            except (AuthorityFilesystemError, OSError) as exc:
+                logging.getLogger(__name__).warning(
+                    "pi_paused_paths_cleanup_failed (%s)", type(exc).__name__
+                )
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         data = result.get("data")
