@@ -255,7 +255,7 @@ def _record_membership(state, item):
         return
     membership = item["membership"]
     path = membership["path"]
-    prior = state["memberships"].get(path, {})
+    prior = state["memberships"].get(path) or {}
     frozen = item["call"][0] == "pe_spec_freeze" or prior.get("frozen", False)
     artifact = item["files"].get(path)
     if artifact is None and prior.get("membership") == membership and prior["context"] == item["context"]:
@@ -341,6 +341,10 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
             if state["pending"] is not item:
                 state["export"] = None
                 if state["pending"]["kind"] == "cohort":
+                    # Keep legacy approvals proof-required across later reviews.
+                    for path in (state["cohort"] or {}).get("files", {}):
+                        if path.startswith("tables/") and path.endswith(".parquet"):
+                            state["memberships"].setdefault(path, None)
                     state["cohort"] = None
                 if approved:
                     result = dict(_result(REFUSED).model_dump(), guard="blocked")
