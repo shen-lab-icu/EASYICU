@@ -2,6 +2,7 @@ tests/core/test_conversion_manifest_posix_paths.py
 tests/core/test_converter_symlinked_sources.py
 tests/core/test_export_member_integrity.py
 tests/core/test_platform_native.py
+tests/core/test_windows_laptop_acceptance_synthetic.py
 tests/research_agent/core/test_resolved_input_path_root_preflight.py
 tests/research_agent/core/test_typed_input_binding.py
 tests/webserver/copilot/test_pi_copilot_workspace.py
