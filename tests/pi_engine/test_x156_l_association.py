@@ -13,7 +13,11 @@ from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import guard_output
 from easyicu.pi_engine.methods_ext.m_l_association import METHODS
-from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.receipts import (
+    dispatch_recorded,
+    read_analysis,
+    read_population_context,
+)
 
 REFERENCE = Path(__file__).parent / "fixtures/x156/l_reference.json"
 METHOD = {item["key"]: item for item in METHODS}
@@ -91,7 +95,7 @@ def cohort(tmp_path, monkeypatch):
     return ctx, frame
 
 
-def build(cohort, *, landmark=False, name="synthetic", grouped=False):
+def build(cohort, *, landmark=False, name="synthetic", grouped=False, hours=12):
     ctx, _ = cohort
     concepts = [
         {"key": key, "window": WINDOW, "aggregation": "mean"} for key in ("hr", "lact")
@@ -102,7 +106,7 @@ def build(cohort, *, landmark=False, name="synthetic", grouped=False):
             "name": name,
             "concepts": concepts,
             "outcomes": ["map", "temp"],
-            **({"landmark_hours": 12} if landmark else {}),
+            **({"landmark_hours": hours} if landmark else {}),
             **({"include_patient_key": True} if grouped else {}),
         },
         ctx,
@@ -335,7 +339,10 @@ def test_landmark_repeated_stays_use_reviewed_patient_covariance(cohort):
     assert "patient_key" not in json.dumps(data)
 
 
-def test_landmark_absolute_risks_use_declared_order_and_report_unknown(cohort):
+@pytest.mark.parametrize(
+    "levels", [(2, 0.0, 1), ("2", "0", "1")], ids=["numeric", "text"]
+)
+def test_landmark_absolute_risks_use_declared_order_and_report_unknown(cohort, levels):
     from statsmodels.stats.proportion import proportion_confint
 
     ctx, frame = cohort
@@ -344,7 +351,8 @@ def test_landmark_absolute_risks_use_declared_order_and_report_unknown(cohort):
     path = build(cohort, landmark=True)
     params = arguments(LANDMARK, path) | {
         "repeated_stay_policy": "independent",
-        "exposure": {"column": "hr", "levels": [2, 0.0, 1], "reference": 1},
+        "exposure": {"column": "hr", "levels": levels, "reference": levels[-1]},
+        "primary_level": levels[0],
     }
     result = run_landmark(ctx, params)
     risks = risk_estimates(result)
@@ -370,27 +378,32 @@ def test_landmark_absolute_risks_use_declared_order_and_report_unknown(cohort):
 
 
 @pytest.mark.parametrize(
-    "condition", ("sparse", "empty", "sparse_nonevents", "sparse_patients")
+    "condition",
+    ("sparse", "empty", "sparse_nonevents", "sparse_patients", "independent_patients"),
 )
 def test_landmark_withholds_unsupported_unknown_risk(cohort, condition):
     ctx, frame = cohort
     if condition == "empty":
         frame["hr"] = frame["hr"].fillna(1)
-    if condition in {"sparse_nonevents", "sparse_patients"}:
+    grouped = condition.endswith("_patients")
+    if condition == "sparse_nonevents" or grouped:
         frame.loc[:89, "hr"] = np.nan
     if condition == "sparse_nonevents":
         frame.loc[:89, "map"] = 1
         frame.loc[:4, "map"] = 0
-    grouped = condition == "sparse_patients"
     if grouped:
         groups = np.arange(len(frame))
         groups[:90] = 0
         install_grouping(ctx, frame, groups)
     path = build(cohort, landmark=True, grouped=grouped)
     params = arguments(LANDMARK, path)
-    if grouped:
+    if condition == "sparse_patients":
         params["repeated_stay_policy"] = "patient_cluster"
-    unknown = risk_estimates(run_landmark(ctx, params))[-1]
+    result = run_landmark(ctx, params)
+    unknown = risk_estimates(result)[-1]
+    if condition == "independent_patients":
+        assert result["data"]["variance_estimator"] == "model_based"
+    assert read_analysis(ctx)["analyses"][0]["estimates"][-1] == unknown
     assert unknown["label"] == "Unknown exposure"
     assert unknown["supported"] is False
     assert unknown["unsupported_reason"] == "small_cell"
@@ -398,6 +411,39 @@ def test_landmark_withholds_unsupported_unknown_risk(cohort, condition):
         unknown[field] is None
         for field in ("n", "events", "estimate", "ci_low", "ci_high")
     )
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_landmark_wide_build_checks_grouping_generation(cohort, stale):
+    ctx, frame = cohort
+    frame[["observed", "event_clock"]] += 96
+    install_grouping(ctx, frame, np.arange(len(frame)))
+    path = build(cohort, landmark=True, grouped=True, hours=96)
+    assert read_population_context(ctx, path) is None
+    if stale:
+        (ctx.workspace / path).touch()
+    result = run_landmark(
+        ctx,
+        arguments(LANDMARK, path)
+        | dict(landmark_hours=96, repeated_stay_policy="patient_cluster"),
+    )
+    if stale:
+        assert result["error_code"] == "method_failed"
+        assert result["files"] == [] and read_analysis(ctx)["analyses"] == []
+    else:
+        assert result["data"]["variance_estimator"] == "cluster_robust"
+
+
+def test_landmark_receipt_records_default_policy(cohort):
+    ctx, _ = cohort
+    params = arguments(LANDMARK, build(cohort, landmark=True))
+    assert run_landmark(ctx, params)["data"]["repeated_stay_policy"] == "independent"
+    (receipt,) = read_analysis(ctx)["analyses"]
+    submitted = json.loads(json.dumps(params))
+    assert receipt["arguments"]["params"] == submitted
+    assert receipt["effective_arguments"]["params"] == submitted | {
+        "repeated_stay_policy": "independent"
+    }
 
 
 @pytest.mark.parametrize("grouped", (False, True))
@@ -427,6 +473,10 @@ def test_landmark_patient_policy_requires_supported_grouping(cohort, grouped):
         (
             {"exposure": {"column": "hr", "levels": [0, 1, 1.0], "reference": 0}},
             "pe_invalid_arguments",
+        ),
+        (
+            {"exposure": {"column": "hr", "levels": [0, 1, 2, "2"], "reference": 1}},
+            "method_failed",
         ),
         (
             {"exposure": {"column": "hr", "levels": [0, 1, 2], "reference": 3}},

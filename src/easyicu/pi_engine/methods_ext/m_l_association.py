@@ -147,7 +147,8 @@ class LandmarkSpline(Spline, Landmark):
 
 def _read_build(ctx, params):
     path = params.table_path
-    build = BuildTableParams.model_validate(read_analysis(ctx)["tables"].get(path))
+    journal = read_analysis(ctx)
+    build = BuildTableParams.model_validate(journal["tables"].get(path))
     if path != f"tables/{build.name}.parquet":
         raise tm._MethodError("Select a table built in this run.")
     landmark = getattr(params, "landmark_hours", None)
@@ -184,19 +185,22 @@ def _read_build(ctx, params):
     info = table.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise tm._MethodError("Select the regular built table.")
+    grouped = isinstance(params, LandmarkCategorical) and build.include_patient_key
     cluster = (
         isinstance(params, LandmarkCategorical)
         and params.repeated_stay_policy == "patient_cluster"
     )
-    if cluster and not build.include_patient_key:
+    if cluster and not grouped:
         raise tm._MethodError("Rebuild with verified patient grouping for this policy.")
-    if cluster or landmark is None or 1 <= landmark <= 72:
+    if landmark is None or 1 <= landmark <= 72:
         if not read_population_context(ctx, path):
             raise tm._MethodError("The table no longer matches its recorded build.")
+    elif grouped and journal.get("grouped_ctime", {}).get(path) != info.st_ctime_ns:
+        raise tm._MethodError("The table no longer matches its recorded build.")
     risk = tm._RiskSetSpec(
         risk_set="landmark" if landmark else "admission", landmark_hours=landmark
     )
-    private = ("patient_key",) if cluster else ()
+    private = ("patient_key",) if grouped else ()
     frame = tm._read(params, ctx, params.columns, private=private, risk_set=risk)
     current = table.lstat()
     if (info.st_ino, info.st_mtime_ns, 1) != (
@@ -205,7 +209,7 @@ def _read_build(ctx, params):
         current.st_nlink,
     ):
         raise tm._MethodError("The recorded table changed during the read.")
-    groups = dx8b._patient_units(tm, frame.pop("patient_key")) if cluster else None
+    groups = dx8b._patient_units(tm, frame.pop("patient_key")) if grouped else None
     return frame, groups
 
 
@@ -341,6 +345,8 @@ def _contrasts(ctx, params, y, design, exposure, names, counts, *, groups, risks
     measure = {"linear": "coefficient", "logistic": "OR", "glm_poisson": "RR"}[
         params.estimator
     ]
+    if getattr(params, "repeated_stay_policy", None) != "patient_cluster":
+        groups = None
     fit = _fit(y, design, params.estimator, groups)
     method = params.estimator if groups is None else "logistic_patient_cluster"
     estimates = []
@@ -453,6 +459,15 @@ def _spline(ctx, params, y, design, exposure, counts):
 
 def _analyze(params, ctx):
     frame, groups = _read_build(ctx, params)
+    if isinstance(params, LandmarkCategorical):
+        series = frame[params.exposure.column]
+        if series.dtype.kind in "iuf" and tm._binary_kind(series) is None:
+            review = params.model_dump()
+            term = review["exposure"]
+            term["levels"] = [pd.to_numeric(value) for value in term["levels"]]
+            term["reference"] = pd.to_numeric(term["reference"])
+            review["primary_level"] = pd.to_numeric(review["primary_level"])
+            params = LandmarkCategorical.model_validate(review)
     args = _design(ctx, params, frame, groups)
     if isinstance(params, Spline):
         y, design, exposure, _, counts = args
