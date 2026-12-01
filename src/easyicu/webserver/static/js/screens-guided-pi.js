@@ -705,7 +705,9 @@
       onSettled: () => {
         if (state.host) FIRST_RUN?.open(() => {
           const requested = MODULES.require('project').requestedSessionId(projectId());
-          if (requested && requested !== state.session?.session_id) return loadProjectSessions(false);
+          if (projectId() && (!state.session || (requested && requested !== state.session.session_id))) {
+            return loadProjectSessions(false);
+          }
         });
       },
     });

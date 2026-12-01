@@ -23,7 +23,7 @@ function row(id, extra = {}) { return { session_id: id, language: 'zh', messages
 function plain(value) { return JSON.parse(JSON.stringify(value)); }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function harness(overrides = {}) {
+function harness(overrides = {}, address) {
   const state = {
     project: { id: 'project-a', title: 'Project A' }, host: {},
     session: row('session-a'), sessions: [row('session-a')], messages: [],
@@ -42,7 +42,7 @@ function harness(overrides = {}) {
     deletePiCopilotSession: async (id, body) => { calls.remove.push({ id, ...plain(body) }); },
   };
   const context = vm.createContext({
-    state, URLSearchParams, document: {}, window: { EU_LANG: 'zh', location: { search: '' }, prompt: () => '  Renamed\nconversation  ' },
+    state, URL, URLSearchParams, document: {}, window: { EU_LANG: 'zh', location: { search: '', href: address }, prompt: () => '  Renamed\nconversation  ' },
     projectId: () => state.project.id, api: () => api,
     tr: (_en, zh) => zh, displayProjectTitle: (title, fallback) => title || fallback,
     connectionReady: () => true, CONNECT: { ask: () => true },
@@ -66,7 +66,8 @@ function harness(overrides = {}) {
   });
   vm.runInContext(fs.readFileSync(path.join(JS, 'screens-guided-pi-modules.js'), 'utf8'), context);
   const modules = context.window.EasyICU.guidedPi;
-  modules.declare('project', {
+  if (address) vm.runInContext(fs.readFileSync(path.join(JS, 'screens-guided-pi-project.js'), 'utf8'), context);
+  else modules.declare('project', {
     requestedSessionId: () => '',
     syncLocation: (project, id) => calls.sync.push({ project, id }),
   });
@@ -99,6 +100,27 @@ function harness(overrides = {}) {
   }
   return { state, calls, api, context, nav, modules, switchProject };
 }
+
+test('inline verification restores saved tasks on a project-only URL', async () => {
+  const h = harness({ session: null, sessions: [] }, 'https://example.invalid/?pi_project=project-a#guided');
+  const { context, modules, state } = h;
+  Object.assign(context, { loadProjectSessions: h.nav.loadProjectSessions,
+    isStaticPreview: () => false, restoreConfiguredResearchProvider() {},
+    PROVIDER_CONTROL: { refreshStatus: async ({ onSettled }) => onSettled() } });
+  context.window.EU_HTML = { esc: String };
+  vm.runInContext(fs.readFileSync(path.join(JS, 'screens-guided-pi-first-run.js'), 'utf8'), context);
+  let ready = false;
+  h.api.saveSettings = async settings => settings;
+  h.api.loadPiCopilotSessions = async () => ({ sessions: [row('saved-task')] });
+  context.FIRST_RUN = modules.require('firstRun').create({ state, api: context.api, render() {},
+    configured: () => true, ready: () => ready, verify: async () => (ready = true) });
+  vm.runInContext(section('  async function loadStatus()', '  const SESSION_NAVIGATION'), context);
+  await context.loadStatus();
+  assert.equal(context.FIRST_RUN.required(), true);
+  assert.equal(await context.FIRST_RUN.complete(), true);
+  assert.deepEqual(state.sessions.map(task => task.session_id), ['saved-task']);
+  assert.equal(state.session.session_id, 'saved-task');
+});
 
 test('a delayed create response cannot select its conversation in another project', async () => {
   const h = harness();
