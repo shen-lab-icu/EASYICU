@@ -182,7 +182,19 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                 tool, args, _ = item["call"]
                 if action != "cancel":
                     retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
-                    assert_plan_lock_byte_identity(ctx, retry=retry)
+                    try:
+                        assert_plan_lock_byte_identity(ctx, retry=retry)
+                    except PlanLockIntegrityError:
+                        if action != "confirm" or len(decision) != 2:
+                            raise
+                        return dict(
+                            ToolResult(
+                                status="error",
+                                error_code="plan_lock_mismatch",
+                                summary="Frozen plan lock failed integrity verification.",
+                            ).model_dump(),
+                            guard="blocked",
+                        )
                     if item["expires"] <= time() or item["context"] != _scope(ctx):
                         raise ValueError
                 if action == "edit" and len(decision) == 3:
