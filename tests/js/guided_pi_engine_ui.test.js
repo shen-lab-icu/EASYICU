@@ -85,7 +85,12 @@ window.fetch = async (url, options = {}) => {
 const cancelled = [];
 window.EU_API = { cancelJob: async (jobId, reason) => { cancelled.push([jobId, reason]); return { ok: true }; } };
 
-for (const file of process.argv.slice(2)) require(path.resolve(file));
+const ownerMaps = [], NativeMap = global.Map;
+global.Map = class extends NativeMap {
+  constructor(...args) { super(...args); ownerMaps.push(this); }
+};
+try { for (const file of process.argv.slice(2)) require(path.resolve(file)); }
+finally { global.Map = NativeMap; }
 const engine = window.EasyICU.guidedPi.require('piEngine');
 const settings = window.EU_SETTINGS_PI_ENGINE;
 const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(resolve => setImmediate(resolve)); };
@@ -264,6 +269,10 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
       view.input.oninput?.();
       view.form.onsubmit(submit);
     }
+    server.review.digest = 'a'.repeat(64);
+    await repaint();
+    server.review.digest = 'b'.repeat(64);
+    await repaint(scopes.at(-1));
     settleConfirm({ ok: true, json: async () => ({ error_code: 'pi_review_refused' }) });
     await flush();
     assert.ok(view.confirm.disabled && view.change.disabled, 'settling the first decision keeps the current decision locked');
@@ -272,6 +281,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     await repaint();
     assert.deepEqual([view.confirm.disabled, view.change.disabled, view.input.value], [false, false, draft],
       'returning after refusal enables both buttons and restores the same draft');
+    const store = ownerMaps.find(map => map.has(JSON.stringify([context.projectId, context.jobId, server.review.digest])));
     view.change.onclick();
     await repaint(idle);
     await repaint();
@@ -284,6 +294,35 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     await flush();
     await repaint();
     assert.ok(!view.confirm.disabled && !view.change.disabled, 'an accepted response also releases its lock');
+
+    const retained = prefix => [...store.keys()].filter(key => key.startsWith(prefix));
+    for (let index = 0; index < 150; index += 1) {
+      const accepted = index < 128;
+      const projectId = accepted ? context.projectId : `retry-${Math.min(index, 148)}`;
+      const jobId = `retention-${index}`, run = { run_id: jobId, status: 'paused' };
+      server.configs[projectId] = server.configs.piProject;
+      server.runs[projectId] = [run];
+      server.receipts[jobId] = { status: 'paused' };
+      server.review.digest = index.toString(16).padStart(64, '0');
+      await repaint({ projectId, jobId });
+      view.change.onclick();
+      view.input.value = draft;
+      view.input.oninput?.();
+      view.change.onclick();
+      server.decision = new Promise(resolve => { settleConfirm = resolve; });
+      view.confirm.onclick();
+      assert.ok(view.confirm.disabled && view.change.disabled);
+      await repaint(idle);
+      assert.equal(view, undefined);
+      if (accepted) run.status = 'done';
+      settleConfirm({ ok: true, json: async () => ({ error_code: accepted ? null : 'pi_review_refused' }) });
+      await flush();
+      if (index === 127) assert.equal(retained('["piProject","retention-').length, 0, '128 accepted checkpoints leave zero entries');
+    }
+    assert.equal(retained('["retry-').length, 20, 'retain up to 20 inactive drafts');
+    assert.equal(retained('["retry-128",').length, 0, 'evict the oldest inactive draft');
+    assert.equal(retained('["retry-148","retention-148",').length, 0, 'drop a superseded draft');
+    console.log('128 accepted checkpoints left 0 entries; 20 inactive drafts remain after eviction and supersession');
   } finally {
     document.querySelector = originalQuery;
     global.setTimeout = originalSetTimeout;

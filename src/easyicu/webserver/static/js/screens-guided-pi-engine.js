@@ -293,6 +293,15 @@
 
   if (typeof customElements !== 'undefined') {
     const cohortReviews = new Map();
+    function retainReview(key, current, project) {
+      cohortReviews.delete(key);
+      if (current) cohortReviews.set(key, current);
+      let inactive = 0;
+      for (const [id, review] of [...cohortReviews].reverse()) {
+        if (review.project === project) review.superseded = id !== key;
+        if (!review.locked && (review.superseded || ++inactive > 20)) cohortReviews.delete(id);
+      }
+    }
     customElements.define('pi-engine-checkpoint', class extends HTMLElement {
       #detach;
 
@@ -314,6 +323,7 @@
           return;
         }
         if (card.kind === 'export') {
+          retainReview(null, null, project);
           this.innerHTML = `<pi-engine-review data-run="${esc(run)}" data-project="${esc(project)}"></pi-engine-review>`;
           return;
         }
@@ -337,12 +347,12 @@
         const confirm = this.querySelector('[data-confirm]'), change = this.querySelector('[data-change]');
         const feedback = this.querySelector('p');
         const key = JSON.stringify([project, run, card.digest]);
-        if (!cohortReviews.has(key)) cohortReviews.set(key, { draft: '', editing: false, locked: false });
-        const review = cohortReviews.get(key);
-        form.hidden = !review.editing;
-        input.value = review.draft;
+        const review = cohortReviews.get(key) || { project, draft: '', editing: false, locked: false };
+        retainReview(key, review, project);
         input.oninput = () => { review.draft = input.value; };
         const sync = review.sync = message => {
+          form.hidden = !review.editing;
+          input.value = review.draft;
           confirm.disabled = review.locked || review.editing;
           change.disabled = input.disabled = review.locked;
           if (message) feedback.textContent = message;
@@ -350,8 +360,9 @@
         this.#detach = () => { if (review.sync === sync) review.sync = null; };
         sync();
         const decide = async (action, changes) => {
-          if (review.locked || !this.isConnected) return;
+          if (review.locked || review.superseded || !this.isConnected) return;
           review.locked = true;
+          retainReview(key, review);
           review.sync?.();
           let message;
           try {
@@ -363,6 +374,8 @@
             return;
           } finally {
             review.locked = false;
+            if (!message) Object.assign(review, { draft: '', editing: false });
+            retainReview(key, message && (review.editing || review.draft) ? review : null);
             review.sync?.(message);
           }
           if (state.loading) await state.loading;
@@ -370,9 +383,9 @@
         };
         confirm.onclick = () => { if (form.hidden) void decide('confirm'); };
         change.onclick = () => {
-          if (review.locked) return;
+          if (review.locked || review.superseded) return;
           review.editing = !review.editing;
-          form.hidden = !review.editing;
+          retainReview(key, review);
           sync();
           if (!form.hidden) input.focus();
         };
