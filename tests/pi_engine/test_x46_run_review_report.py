@@ -1058,8 +1058,10 @@ def test_events_and_partitions_are_declared_groups(tmp_path):
     assert [r["n"] for r in res.evidence_counts["subgroups"]] == [100] * 3
 
 
-@pytest.mark.parametrize(("size", "top"), [(2500, 5000), (1000, 50000)])
-def test_complementary_search_is_bounded(tmp_path, size, top):
+@pytest.mark.parametrize(
+    ("size", "top", "copies"), [(2500, 5000, 1), (1000, 50000, 1), (1000, 50000, 5)]
+)
+def test_complementary_search_is_bounded(tmp_path, size, top, copies):
     rng = random.Random(size)
     rows = [
         [f"r{i}", rng.randrange(10, top), rng.randrange(10, 500)] for i in range(size)
@@ -1071,11 +1073,16 @@ def test_complementary_search_is_bounded(tmp_path, size, top):
         "columns": ["label", "n"],
         "rows": [["w", 10**5]] * (2 * size + 1),
     }
+    tables = [table] * copies + [small, wide]
     start = time.monotonic()
     res, plain, page = _doc_run(
-        tmp_path, [{"step": "x", "n": 4327}], tables=[table, small, wide], **_HIDE
+        tmp_path, [{"step": "x", "n": 4327}], tables=tables, **_HIDE
     )
     assert time.monotonic() - start < 10
+    if copies > 1:
+        assert res.status == "guard_blocked" and res.gates == {"budget": "run"}
+        assert not (res.evidence_counts or plain or page)
+        return
     # Over the work budget only that table is hidden; the report is not refused.
     assert (res.status, res.guard_status) == ("complete", "redacted")
     sub = res.evidence_counts["subgroups"]
@@ -1083,6 +1090,13 @@ def test_complementary_search_is_bounded(tmp_path, size, top):
     # S732 fx5b P2: a cheap table searched after the overflowing one stays shown.
     assert [r["n"] for r in sub[size:]] == [120, 80] + [10**5] * (2 * size + 1)
     assert "size | 43" not in plain + page
+
+
+def test_complementary_budget_accumulates_across_visits(tmp_path):
+    table = {"columns": ["n"], "rows": [[100]] * 3000}
+    res, _, _ = _doc_run(tmp_path, [{"step": "x", "n": 3000}], tables=[table], **_HIDE)
+    assert res.status == "complete"
+    assert {r["n"] for r in res.evidence_counts["subgroups"]} == {"suppressed"}
 
 
 def test_one_complement_per_margin_and_no_flow_cascade(tmp_path):
@@ -1175,6 +1189,21 @@ def test_complement_stays_in_its_variable_and_pinned_total(tmp_path):
     assert shown == [30, 30, 30, 30, "<10", "suppressed"]
 
 
+@pytest.mark.parametrize("margin", [None, "<10"])
+def test_noninteger_event_margin_skips_floor_sized_range(tmp_path, monkeypatch, margin):
+    floor = 1000
+
+    def checked_range(*bounds):
+        assert len(range(*bounds)) < floor
+        return range(*bounds)
+
+    monkeypatch.setattr(mod, "range", checked_range, raising=False)
+    estimate = {"events": margin} if margin is not None else {}
+    sub = [{"n": 2 * floor, "events": "<10"}]
+    report, _, _ = _doc_run(tmp_path, [], sub, estimates=[estimate], min_cell=floor)
+    assert report.status == "complete"
+
+
 _VECTORS = Path(__file__).parent / "fixtures/x46_vectors"
 
 
@@ -1191,13 +1220,16 @@ def test_x46_vector_interval_width(tmp_path, vector):
         assert report.status == "guard_blocked"
         return
     assert report.status != "guard_blocked"
+    expected_status = fixture["expected"].get("status", "complete")
+    assert report.status == expected_status
     ev = report.evidence_counts
     limits = hidden_intervals(
         ev, **fixture["constraints"], floor=inputs.get("min_cell", 10)
     )
-    if "status" in fixture["expected"]:
-        assert report.status == fixture["expected"]["status"]
+    if expected_status == "complete":
         assert limits.keys() == fixture["constraints"]["targets"].keys()
+    else:
+        assert report.corrupt_inputs == ["result_tables"]
     for cell, value in fixture["expected"].get("shown", {}).items():
         section, i, key = cell.split(".")
         assert ev[section][int(i)][key] == value

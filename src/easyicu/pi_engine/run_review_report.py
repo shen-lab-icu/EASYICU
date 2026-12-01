@@ -5,7 +5,6 @@ import json
 import os
 import re
 import stat
-from collections import Counter
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -351,6 +350,7 @@ def project_run_review_report(
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
             row[key], status = "suppressed", "redacted"
+    from collections import Counter
 
     def possible_totals(raw):
         literal = f"<{floor}"
@@ -396,7 +396,7 @@ def project_run_review_report(
                 _, i = min(vis, key=lambda c: (copies[c[0]], c[0]))
                 es[i]["n"], status = "suppressed", "redacted"
     for raw, total in zip(clinical["estimates"], evidence["estimates"]):
-        for b in blocks.values():
+        for b in blocks.values() if type(raw["events"]) is int else ():
             if raw["events"] not in possible_totals([sg[i]["events"] for i in b]):
                 continue
             lo, hi = map(sum, zip(*(sp := [span(es[i]["events"]) for i in b])))
@@ -408,7 +408,7 @@ def project_run_review_report(
                 es[i]["events"], status = "suppressed", "redacted"
     # Fixpoint: no protected count (raw, rounded +/- step) or chained cell is a sum;
     # protected: privacy_suppressed (all but complements if round_to < min_cell).
-    hid, work = set(), 0
+    hid, work, table_work = set(), 0, Counter()
     for v, row, k in cells:
         cell = (id(row), k)
         seed = cell in seeds or step < floor and cell not in comp
@@ -418,8 +418,8 @@ def project_run_review_report(
     while hid := {h for h in hid if h > 0}:
         for part in sorted(parts.values(), key=len):  # small partitions first
             vis = [(row[k], row, k, v) for v, row, k in part if type(row[k]) is int]
+            start, limit = work - table_work[id(part)], max(hid | {c[0] for c in vis})
             work += (len(part) + 2) * len(hid)  # scan + match cost of this visit
-            start, limit = work, max([*hid, *(c[0] for c in vis)])
             sums: dict[int, list[int]] = {0: []}
             for i, (x, *_) in enumerate(vis):
                 work += len(sums) + sum(map(len, sums.values()))  # copy cost
@@ -428,7 +428,11 @@ def project_run_review_report(
                 for tot, idx in list(sums.items()):
                     if tot + x <= limit and len(sums.get(tot + x, ())) <= len(idx):
                         sums[tot + x] = [*idx, i]
+            table_work[id(part)] = work - start
             if work - start > 2**24 or work > 2**26:  # Over budget: hide this one.
+                if work > 2**26:
+                    res, _, _ = _blocked()
+                    return res.model_copy(update={"gates": {"budget": "run"}}), "", ""
                 for _, cell_row, cell_key, _ in vis:
                     cell_row[cell_key], status = "suppressed", "redacted"
                 continue
