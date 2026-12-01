@@ -4,82 +4,17 @@ import json
 import os
 from dataclasses import replace
 
-import pandas as pd
 import pytest
-from test_m1c_results import COMPLETE_MANUSCRIPT  # train41 disclosure checks need full sections
 
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine import review_checkpoint
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.reproducible_project import ARCHIVE
 from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, pending, transact
-from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
-from easyicu.research_agent.canonical_json import canonical_sha256
-
-BUILD = "pe_data_build_table"
-EXPORT = "pe_export_package"
-ARGS = {"name": "review", "population": {"age_min": 40}, "concepts": [{"key": "age"}]}
-
-
-@pytest.fixture
-def context(tmp_path, monkeypatch):
-    source = tmp_path / "source"
-    source.mkdir(mode=0o700)
-    pd.DataFrame(
-        {"patientunitstayid": range(100, 144), "age": range(36, 80)}
-    ).to_parquet(source / "patient.parquet", index=False)
-    entry = SnapshotEntry(
-        snapshot_id="review-synthetic",
-        database="eicu",
-        release="synthetic",
-        restriction="synthetic",
-        role="evolve",
-        path=str(source),
-        manifest=input_hashes(source),
-    )
-    registry = tmp_path / "snapshots.json"
-    registry.write_text(json.dumps([entry.model_dump()]))
-    registry.chmod(0o600)
-    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
-    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
-    work = tmp_path / "work"
-    private = tmp_path / "private"
-    private.mkdir(mode=0o700)
-    work.mkdir(mode=0o700)
-    return ToolContext(
-        "pi-synthetic-review",
-        "synthetic-review",
-        work,
-        {
-            "database": "eicu",
-            "path": str(source),
-            "format": "parquet",
-            "binding": "evaluator_snapshot",
-            "snapshot_id": entry.snapshot_id,
-            "registry_entry_sha256": canonical_sha256(entry.model_dump()),
-        },
-        EngineConfig(engine="pi"),
-        work / "guard_log.jsonl",
-        private_dir=private,
-        review_mode="interactive",
-    )
-
-
-def decide(ctx, decision):
-    return {"code": transact(ctx, decision=decision).get("error_code")}
-
-
-def confirm(ctx, digest):
-    return decide(ctx, {"action": "confirm", "digest": digest})
-
-
-def pause(ctx, tool=BUILD, args=ARGS):
-    result = dispatch_recorded(tool, args, ctx)
-    assert result.get("error_code") == REQUIRED
-    assert result["guard"] == "passed"
-    return pending(ctx.private_dir)
-
+from tests.support.cohort_membership_support import (
+    ARGS, BUILD, COMPLETE_MANUSCRIPT, EXPORT, confirm, decide, pause,
+)
+from tests.support.cohort_membership_support import context as context
 
 def flow_totals(card):
     return [row[3] for row in card["flow"]["rows"] if type(row[3]) is int]
