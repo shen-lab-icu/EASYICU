@@ -51,7 +51,7 @@ export class ShellUsageLedger {
     if (!this.accept(row)) this.valid = false;
   }
 
-  async track(open, reservation, pricing) {
+  async track(open, reservation, pricing, observe = () => {}) {
     const row = {
       call_id: reservation.session_provider_call, state: "in_flight",
       input_tokens: null, output_tokens: null,
@@ -59,6 +59,7 @@ export class ShellUsageLedger {
       estimated_cost_usd: pricing ? reservation.call_reserved_cost_micro_usd / 1e6 : null,
     };
     this.write(row); // Durable before the provider opens, just like the budget receipt.
+    observe();
     let finished = false;
     const finish = (state, usage) => {
       if (finished) return;
@@ -72,6 +73,7 @@ export class ShellUsageLedger {
         accounted_tokens: measured ? input + output : row.accounted_tokens,
         estimated_cost_usd: measured && pricing ? (input * pricing.input_price + output * pricing.output_price) / 1e6 : row.estimated_cost_usd,
       });
+      observe();
     };
     let stream;
     try { stream = await open(); } catch (error) { finish("failed"); throw error; }
@@ -92,7 +94,9 @@ export class ShellUsageLedger {
 
   runUsage(model, { sessionProviderCalls, messageProviderCalls }) {
     const calls = [...this.rows.values()].filter(row => row.call_id > sessionProviderCalls - messageProviderCalls && row.call_id <= sessionProviderCalls);
-    const measured = calls.filter(row => [row.input_tokens, row.output_tokens, row.cached_input_tokens].every(validCount) && row.cached_input_tokens <= row.input_tokens);
+    const measured = calls.filter(row => row.state === "completed" && row.accounted_tokens > 0
+      && row.accounted_tokens === row.input_tokens + row.output_tokens
+      && [row.input_tokens, row.output_tokens, row.cached_input_tokens].every(validCount) && row.cached_input_tokens <= row.input_tokens);
     const complete = this.valid && measured.length > 0 && measured.length === messageProviderCalls;
     const sum = key => measured.reduce((total, row) => total + row[key], 0);
     const reason = !complete ? "usage_unavailable" : calls.some(row => row.estimated_cost_usd === null) ? "price_unavailable" : null;

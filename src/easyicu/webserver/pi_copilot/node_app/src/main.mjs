@@ -1665,6 +1665,8 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
         const { repair } = record.piEngine ? {} : quickAnswerTurn(conversation);
         if (repair) context = restrictToQuickAnswerTool(context);
         const open = () => retryTransientProviderStream(async () => {
+          const requestId = activeRequestBySession.get(externalId);
+          const pricing = model.provider === config.provider && model.id === config.model ? record.budgetGuard.pricing : null;
           const reservation = record.budgetGuard.authorize(context, options);
           const budgetReceipt = record.budgetGuard.receipt();
           manager.appendCustomEntry(
@@ -1674,7 +1676,12 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
           appendModelRequestReceipt(SESSION_DIR, externalId, model, context);
           return await record.usageLedger.track(
             () => originalStreamFunction(model, context, guardedProviderOptions(model.api, options)),
-            reservation, record.budgetGuard.pricing,
+            reservation, pricing, () => {
+              if (record.runReceiptPath && requestId && activeRequestBySession.get(externalId) === requestId) {
+                emit({ kind: "event", request_id: requestId, session_id: externalId,
+                  event: { type: "model_usage", model_usage: record.usageLedger.runUsage(model.id, record.budgetGuard) } });
+              }
+            },
           );
         }, {
           signal: options.signal, onRetry: emitSessionEvent,

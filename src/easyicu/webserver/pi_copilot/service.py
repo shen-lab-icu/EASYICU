@@ -3691,8 +3691,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             self._save_record(started)
             revision_receipt = {"submitted": False}
             event_handle = self.replay_store.event_handle(record.session_id)
+            engine_model_usage = None
 
             def emit(event: Dict[str, Any]) -> None:
+                nonlocal engine_model_usage
+                if event.get("type") == "model_usage":
+                    engine_model_usage = event.get("model_usage")
+                    return
                 if job.cancel_requested:
                     return
                 child_job_id = submitted_pi_event_job(event)
@@ -3716,7 +3721,6 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             terminal_assistant = None
             engine_receipt = None
             engine_turn_status = "failed"
-            engine_model_usage = None
             unregister_engine_cancel = None
             try:
                 if job.cancel_requested:
@@ -3940,7 +3944,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     event_sink=emit,
                     tool_context=active_tool_context,
                 )
-                engine_model_usage = state.get("model_usage")
+                engine_model_usage = state.get("model_usage", engine_model_usage)
                 if not job.cancel_requested:
                     self._finish_quick_reading_repair(
                         active_tool_context, message_job_id=job.id
