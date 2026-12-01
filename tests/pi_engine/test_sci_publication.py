@@ -431,6 +431,46 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
         )
 
 
+@pytest.mark.parametrize("venue", ["Synthetic Journal", "Synthetic Preprint"])
+def test_rendered_reference_typography(native, artifacts, tmp_path, venue):
+    ctx, run = native
+    doc = run()
+    author = "O'Neill J---Synthetic Study Group"
+    title = "Office reports from multiple synthetic studies of aggregate evidence"
+    if venue == "Synthetic Preprint":
+        author, title = "O'Neill J", title.replace("Office", "Oﬃce") + "---``Audit''"
+    record = CitationRecord(
+        key="synthetic",
+        title=title,
+        authors=[author],
+        venue=venue,
+        year="2016",
+        pmid="26903338",
+    )
+    bundle = LiteratureBundle(
+        research_question="Synthetic study",
+        citations=[record],
+        screening_decisions=[
+            dict(
+                citation_key="synthetic",
+                source="pubmed",
+                disposition="include",
+                evidence_role="definition",
+                rationale="seed",
+            )
+        ],
+    )
+    tex = render_thebibliography_block(bundle).replace("Oﬃce", "Office")
+    bib = render_bibtex(bundle).encode()
+    staged = {**artifacts, _PDF: _pdf(tmp_path, tex), _BIB: bib}
+    assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, staged), bytes)
+    for old, new in (("Office", "Panel"), ("26903338", "810314")):
+        staged[_PDF] = _pdf(tmp_path, tex.replace(old, new))
+        _checked(
+            review_manuscript(ctx, doc, _MARKDOWN, staged), ctx, "aggregate_disclosure"
+        )
+
+
 def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
     ctx, run = native
     doc = run()

@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterator
 from itertools import dropwhile
+from unicodedata import normalize
 
 from . import guard, validators
 from .contracts import ResultsDocument, ToolContext
@@ -30,6 +31,18 @@ _PDF_LINES = re.compile(r"(?m)^ *\[\d+\] +\S.*(?:\n {3,}(?!\[\d+\])\S.*)*|^.*")
 
 
 def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
+    identifier_end = re.compile(_BIB_ID.pattern + r"\.?\s*\Z")
+
+    def canonical_entry(body: str) -> tuple[str, str]:
+        # Keep the identifier literal while reconciling renderer typography.
+        identifier = identifier_end.search(body)
+        prose = body[: identifier.start()] if identifier else body
+        prose = re.sub(r"---?", "-", prose)
+        prose = prose.replace("``", '"').replace("''", '"')
+        prose = prose.translate(str.maketrans("`‘’“”‐‑‒–—―−", "'''\"\"-------"))
+        prose = re.sub(r"[ﬀ-ﬆ]", lambda m: normalize("NFKC", m[0]), prose)
+        return " ".join(prose.split()), identifier[0].strip() if identifier else ""
+
     bibliography, starts = False, set()
     bib_ok = kind == "bibtex" and _parse_bibtex(text, starts=starts)[0]
     valid, entries = _parse_bibtex(bib.decode()) if kind == "pdf" else (False, [])
@@ -41,7 +54,7 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
         parts = (authors, f.get("title", "").strip("{}"), venue, f.get("year"))
         if parts[1] and _BIB_ID.fullmatch(ident):
             body = ". ".join(filter(None, (*parts, ident.replace(" ", "")))) + "."
-            tails.append(" ".join(re.sub(r"\\([&%$#_{}])", r"\1", body).split()))
+            tails.append(canonical_entry(re.sub(r"\\([&%$#_{}])", r"\1", body)))
     for match in _PDF_LINES.finditer(text):
         line = match[0]
         stripped = line.strip()
@@ -54,8 +67,8 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
                 line = "; ".join(dropwhile(_BIB_ID.fullmatch, pieces))
         elif kind == "pdf" and stripped:
             if bibliography and re.match(r"^\[\d+\] ", stripped):
-                if " ".join(stripped.split()[1:]) in tails:
-                    line = re.sub(_BIB_ID.pattern + r"\.?\s*\Z", "", line)
+                if canonical_entry(stripped.split(maxsplit=1)[1]) in tails:
+                    line = identifier_end.sub("", line)
             else:
                 bibliography = stripped.casefold() in (
                     "references",
