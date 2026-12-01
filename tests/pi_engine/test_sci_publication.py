@@ -471,6 +471,33 @@ def test_rendered_reference_typography(native, artifacts, tmp_path, venue):
         )
 
 
+def test_rendered_reference_with_line_end_hyphenation(native, artifacts, tmp_path):
+    ctx, run = native
+    doc = run()
+    title = (
+        "Methods and interpretation of quantitative research using "
+        "interdisciplinary collaboration and research"
+    )
+    tex = (
+        r"\lefthyphenmin=63\hyphenpenalty=-10000\begin{thebibliography}{99}"
+        r"\bibitem{synthetic} "
+        + title.replace("interdisciplinary", r"interdisci\-plinary")
+        + r". Synthetic Journal. 2016. PMID:26903338.\end{thebibliography}"
+    )
+    bib = (
+        f"@article{{synthetic,\n  title = {{{{{title}}}}},\n"
+        "  journal = {Synthetic Journal},\n  year = {2016},\n  note = {PMID:26903338},\n}\n"
+    ).encode()
+    staged = {**artifacts, _PDF: _pdf(tmp_path, tex), _BIB: bib}
+    assert "interdisci-\n    plinary" in validators._pdf_text(staged[_PDF])
+    assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, staged), bytes)
+    staged[_BIB] = bib.replace(b"interdisciplinary", b"interdisci-plinary")
+    assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, staged), bytes)
+    staged[_BIB] = bib.replace(b"interdisciplinary", b"interdisciplinarity")
+    result = review_manuscript(ctx, doc, _MARKDOWN, staged)
+    _checked(result, ctx, "aggregate_disclosure")
+
+
 def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
     ctx, run = native
     doc = run()
@@ -577,6 +604,19 @@ def test_modeled_windows_require_consistent_evidence(native, conflict):
             rows.append(other)
         else:
             lact.update(other)
+    (ctx.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
+
+
+def test_modeled_windows_conflict_with_recorded_builder_arguments(native):
+    ctx, run = native
+    doc, journal = run(overlap=True), read_analysis(ctx)
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "outcome_before_exposure")
+    [call], [build] = journal["analyses"], journal["builder_definitions"]
+    definition = next(d for d in build["definitions"] if d["key"] == "lact")
+    copied = next(c for c in call["table"]["concepts"] if c["key"] == "lact")
+    for column in (definition, copied):
+        column["window"].update(start_hours=-2, end_hours=-1)
     (ctx.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
     _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
 

@@ -33,7 +33,7 @@ _PDF_LINES = re.compile(r"(?m)^ *\[\d+\] +\S.*(?:\n {3,}(?!\[\d+\])\S.*)*|^.*")
 def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
     identifier_end = re.compile(_BIB_ID.pattern + r"\.?\s*\Z")
 
-    def canonical_entry(body: str) -> tuple[str, str]:
+    def canonical_entry(body: str, *, pdf=False) -> tuple[str, str]:
         # Keep the identifier literal while reconciling renderer typography.
         identifier = identifier_end.search(body)
         prose = body[: identifier.start()] if identifier else body
@@ -41,7 +41,11 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
         prose = prose.replace("``", '"').replace("''", '"')
         prose = prose.translate(str.maketrans("`‘’“”‐‑‒–—―−", "'''\"\"-------"))
         prose = re.sub(r"[ﬀ-ﬆ]", lambda m: normalize("NFKC", m[0]), prose)
-        return " ".join(prose.split()), identifier[0].strip() if identifier else ""
+        ident = identifier[0].strip() if identifier else ""
+        if pdf:
+            parts = re.split(r"(?<=[^\W\d_])-\n +(?=[^\W\d_])", prose)
+            return "-?".join(re.escape(" ".join(part.split())) for part in parts), ident
+        return " ".join(prose.split()), ident
 
     bibliography, starts = False, set()
     bib_ok = kind == "bibtex" and _parse_bibtex(text, starts=starts)[0]
@@ -67,7 +71,9 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
                 line = "; ".join(dropwhile(_BIB_ID.fullmatch, pieces))
         elif kind == "pdf" and stripped:
             if bibliography and re.match(r"^\[\d+\] ", stripped):
-                if canonical_entry(stripped.split(maxsplit=1)[1]) in tails:
+                body = stripped.split(maxsplit=1)[1]
+                pattern, ident = canonical_entry(body, pdf=True)
+                if any(ident == i and re.fullmatch(pattern, p) for p, i in tails):
                     line = identifier_end.sub("", line)
             else:
                 bibliography = stripped.casefold() in (

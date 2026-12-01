@@ -198,6 +198,16 @@ def bound_findings(
             ):
                 yield "definition_mismatch"
         if call["tool"] in _FIXED:
+            snapshots = []
+            for snapshot in (journal["tables"][path], call["table"]):
+                table = BuildTableParams.model_validate(snapshot)
+                columns = [*table.concepts, *table.outcome_columns()]
+                named = dict(zip(_output_names(columns), columns, strict=True))
+                snapshots.append({k: named[k].window for k in modeled & named.keys()})
+            expected, copied = snapshots
+            if expected != copied or path in {b["path"] for b in builds[ordinal:]}:
+                yield "evidence_unavailable"
+                continue
             windows = {k: definitions[k]["window"] for k in modeled}
             if len({w["basis"] for w in windows.values() if isinstance(w, dict)}) > 1:
                 yield "evidence_unavailable"
@@ -215,11 +225,8 @@ def bound_findings(
                         yield "outcome_before_exposure"
                         break
             else:
-                table = BuildTableParams.model_validate(call["table"])
-                columns = [*table.concepts, *table.outcome_columns()]
-                expected = dict(zip(_output_names(columns), columns, strict=True))
                 for key in modeled:
-                    if not _valid_window(windows[key], expected[key].window):
+                    if not _valid_window(windows[key], expected[key]):
                         yield "evidence_unavailable"
     if any(tokens and index not in checked for index, (_, tokens) in enumerate(pins)):
         yield "evidence_unavailable"
