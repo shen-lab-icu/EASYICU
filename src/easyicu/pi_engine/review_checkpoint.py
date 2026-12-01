@@ -279,7 +279,11 @@ def _seal_run_input(ctx, state, item, analysis):
                         raise RunInputIntegrityError
                     evidence[source] = digest
     else:
-        export = {"files": item["files"], "analysis": analysis}
+        export = {
+            "files": item["files"],
+            "analysis": analysis,
+            "arguments": _export_arguments_digest(item["call"][1]),
+        }
     body = {
         "scope": item["context"],
         "replay_scope": _scope(ctx, replay=True),
@@ -296,7 +300,16 @@ def _seal_run_input(ctx, state, item, analysis):
     return digest
 
 
-def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=None, exporting=False):
+def _export_arguments_digest(args):
+    from .tools_results import ExportPackageParams
+
+    return canonical_sha256(ExportPackageParams.model_validate(args).model_dump(mode="json"))
+
+
+def assert_run_input(
+    ctx, state=None, *, fresh_review=False, replay_reference=None,
+    exporting=False, export_args=None,
+):
     try:
         try:
             marker = _artifact_digest(ctx.workspace, INPUT_SEAL_MARKER)
@@ -349,7 +362,7 @@ def assert_run_input(ctx, state=None, *, fresh_review=False, replay_reference=No
                 raise ValueError
         if seal["receipts"] != _receipt_evidence(ctx, seal["evidence"]):
             raise ValueError
-        if exporting and seal["export"] is None:
+        if exporting and (seal["export"] or {}).get("arguments") != _export_arguments_digest(export_args):
             raise ValueError
         if not fresh_review and (export := seal["export"]) is not None:
             live = _analysis_generation(ctx, None if exporting else export["analysis"])
@@ -480,7 +493,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
         tool == "pe_spec_freeze" and not plan_authority_available(ctx)
     ):
         try:
-            assert_run_input(ctx, exporting=tool == "pe_export_package")
+            assert_run_input(ctx, exporting=tool == "pe_export_package", export_args=args)
         except RunInputIntegrityError:
             return dict(_result(INPUT_MISMATCH).model_dump(), guard="blocked")
         return dispatch(tool, args, ctx)

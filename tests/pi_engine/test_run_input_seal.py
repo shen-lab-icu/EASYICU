@@ -301,6 +301,31 @@ def test_later_recorded_analyses_preserve_reuse_and_need_export_approval(approve
     assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
 
 
+def test_changed_delivery_summary_requires_fresh_export_approval(approved_export):
+    ctx = approved_export
+    review_off = replace(ctx, review_mode="off")
+    delivery = ctx.workspace / "deliverables/result_tables.json"
+    original = delivery.read_bytes()
+    changed = {
+        "exposure_summaries": {
+            "baseline_lab": {"denominator": 30, "statistics": {"mean": 12}}
+        }
+    }
+    assert_input_refusal(dispatch_recorded(EXPORT, changed, review_off))
+    assert delivery.read_bytes() == original
+    assert confirm(ctx, pause(ctx, EXPORT, changed)["digest"]) == {"code": None}
+    assert delivery.read_bytes() != original
+
+
+def test_export_reuses_approval_with_explicit_argument_defaults(approved_export):
+    result = dispatch_recorded(
+        EXPORT,
+        {"outcomes": {}, "interval_metadata": {}, "exposure_summaries": {}},
+        replace(approved_export, review_mode="off"),
+    )
+    assert result["status"] == "ok"
+
+
 @pytest.mark.parametrize("change", ["truncated", "reordered", "edited"])
 def test_recorded_results_require_the_approved_journal_prefix(approved_export, change):
     ctx = approved_export
