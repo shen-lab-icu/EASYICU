@@ -557,10 +557,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
         return _spec_error(f"{field}: {reason}")
     with _workspace_lock(ctx.workspace):
         if spec.idea_id.startswith(handoff.PREFIX):
-            if denied := handoff.validate_freeze(ctx, spec):
-                return denied
-            denied, payload["_handoff_binding"] = handoff.freeze_binding(ctx, spec.idea_id)
-            if denied:
+            binding = payload["_handoff_binding"] = {}
+            if denied := handoff.validate_freeze(ctx, spec, binding=binding):
                 return denied
         content = canonical_json(payload).encode()
         digest = sha256_bytes(content)

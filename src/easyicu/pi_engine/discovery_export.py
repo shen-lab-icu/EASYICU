@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-from pathlib import PurePosixPath
 
 from . import discovery_handoff as handoff
 from .guard import _unique_pairs
@@ -51,15 +50,11 @@ def _handoff_reason(ctx, spec):
     if not binding:
         return "discovery_handoff_unregistered"
     try:
-        source = PurePosixPath(binding["source"])
         if (
             binding["idea_id"] != spec.idea_id
             or binding["scope"] != handoff._scope(ctx)
-            or source.parts[:2] != ("results", "ideas")
-            or len(source.parts) != 3
-            or source.suffix != ".json"
             or binding["claim_ceiling"] not in {"exploratory", "descriptive"}
-            or handoff._hash(handoff._read(ctx.workspace, str(source)))
+            or handoff._hash(handoff._read(ctx.workspace, binding["source"]))
             != binding["source_digest"]
         ):
             return "discovery_handoff_mismatch"

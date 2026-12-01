@@ -22,6 +22,8 @@ class AdjustmentColumn(ConceptColumn):
 
 
 def roster(spec):
+    if not any(column.adjustment for column in spec.covariates):
+        return {}
     columns = spec.table().concepts
     return {
         name: column

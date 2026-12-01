@@ -164,12 +164,6 @@ def _load(ctx, idea, *, binding=None):
     return {"idea_id": idea, **draft}, None
 
 
-def freeze_binding(ctx, idea):
-    binding = {}
-    _, state = _load(ctx, idea, binding=binding)
-    return (_refuse(state), None) if state else (None, binding)
-
-
 def _refuse(state):
     return ToolResult(
         status="error",
@@ -198,8 +192,8 @@ def accept(ctx, idea):
     return result
 
 
-def validate_freeze(ctx, spec):
-    draft, state = _load(ctx, spec.idea_id)
+def validate_freeze(ctx, spec, *, binding=None):
+    draft, state = _load(ctx, spec.idea_id, binding=binding)
     if state:
         return _refuse(state)
     try:
