@@ -181,6 +181,8 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                     raise ValueError
                 tool, args, _ = item["call"]
                 if action != "cancel":
+                    if item["expires"] <= time() or item["context"] != _scope(ctx):
+                        raise ValueError
                     retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
                     try:
                         assert_plan_lock_byte_identity(ctx, retry=retry)
@@ -195,8 +197,6 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                             ).model_dump(),
                             guard="blocked",
                         )
-                    if item["expires"] <= time() or item["context"] != _scope(ctx):
-                        raise ValueError
                 if action == "edit" and len(decision) == 3:
                     edits = decision["changes"]
                     if item["kind"] == "cohort" and edits.keys() != {"population"}:
