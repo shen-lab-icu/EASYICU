@@ -1,0 +1,310 @@
+"""Synthetic idea-generation, registration and protocol freeze contracts."""
+
+from dataclasses import replace
+import json
+import os
+from pathlib import Path
+
+import pandas as pd
+import pytest
+
+from easyicu.pi_engine import review_checkpoint, tools_ideas
+from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.receipts import dispatch_recorded
+from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
+from easyicu.pi_engine.workspace import EngineWorkspace
+from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
+
+from test_s732_nideas import SYN_SIGNAL
+
+QUOTE = "Age is associated with standing height in this study."
+GENERATE = "pe_ideas_generate"
+REGISTER = "pe_idea_register"
+FREEZE = "pe_spec_freeze"
+
+
+class Search:
+    def search(self, query, **options):
+        return [
+            {
+                "key": "synthetic",
+                "title": "Synthetic handoff study",
+                "abstract": QUOTE,
+                "year": "2025",
+            }
+        ]
+
+    def search_prior_art(self, query, **options):
+        return {"hit_count": 0, "search_ok": True}
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    idea = {
+        "citation_key": "synthetic",
+        "population": "Synthetic adults",
+        "exposure_or_predictor": "age",
+        "outcome": "height",
+        "rationale": "Synthetic association with a prespecified window.",
+        "source_quote": QUOTE,
+        "time_window_hint": "first 24 hours",
+    }
+    source = {
+        "database": "eICU-CRD",
+        "llm": ScriptedMockLLMClient([json.dumps([idea])], repeat_last=True),
+        "search_client": Search(),
+        "available_concepts": ["age", "height"],
+        "outcome_determinability": {"height": "known_0_1"},
+        "feasibility_probe": lambda **kwargs: {
+            "age": {
+                "joint_fraction_complete": 0.9,
+                "n_joint_complete": 200,
+                "denominator_n": 220,
+            },
+        },
+        "engine_commit_sha": "fixture",
+    }
+    return EngineWorkspace(tmp_path, "project", "study").create_run(
+        "session", "handoff", source, EngineConfig(engine="pi")
+    )
+
+
+def generate(ctx, request="sample"):
+    result = dispatch_recorded(
+        GENERATE,
+        {
+            "topic": f"Synthetic handoff study. {json.dumps(SYN_SIGNAL)}",
+            "seed": 4,
+            "arm": "full",
+            "databases": [" eICU-CRD "],
+            "request_id": request,
+        },
+        ctx,
+    )
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert result["data"]["next_tool"] == REGISTER
+    evidence = ctx.workspace / result["data"]["evidence_path"]
+    handoffs = result["data"]["handoffs"]
+    return next(iter(handoffs.values())), evidence
+
+
+def register(ctx, idea):
+    return dispatch_recorded(REGISTER, {"idea_id": idea}, ctx)
+
+
+def spec(idea, **changes):
+    return {
+        "idea_id": idea,
+        "kind": "discovery",
+        "discovery_db": " eICU-CRD ",
+        "population": {"adult": True},
+        "exposure": {"key": "age"},
+        "outcome": {"key": "height"},
+        "covariates": [],
+        "method": {
+            "tool": "pe_methods_linear",
+            "arguments": {
+                "table_path": "tables/handoff.parquet",
+                "model": {"outcome": "height", "covariates": ["age"]},
+            },
+        },
+    } | changes
+
+
+def assert_unfrozen(ctx):
+    assert not (ctx.workspace / "results/specs").exists()
+    assert not (ctx.private_dir / "plan_locks").exists()
+
+
+def test_candidate_acceptance_creates_a_draft_before_explicit_freeze(ctx):
+    idea, _ = generate(ctx)
+    refused = dispatch_recorded(FREEZE, spec(idea), ctx)
+    assert refused["error_code"] == "discovery_candidate_unaccepted"
+    assert_unfrozen(ctx)
+
+    accepted = register(ctx, idea)
+    assert accepted["guard"] == "passed"
+    assert accepted["data"] == {
+        "draft": {
+            "idea_id": idea,
+            "discovery_db": "eicu",
+            "kind": "discovery",
+            "exposure": {"key": "age"},
+            "outcome": {"key": "height"},
+            "covariates": [],
+        },
+        "next_tool": FREEZE,
+    }
+    assert register(ctx, idea) == accepted
+    assert_unfrozen(ctx)
+
+    result = dispatch_recorded(FREEZE, spec(idea) | accepted["data"]["draft"], ctx)
+    assert result["status"] == "ok" and result["guard"] == "passed"
+    assert (
+        dispatch_recorded(FREEZE, spec(idea), ctx)["data"]["sha256"]
+        == result["data"]["sha256"]
+    )
+
+
+def test_candidate_version_and_source_are_checked_at_intake_and_freeze(ctx):
+    idea, evidence = generate(ctx)
+    original = evidence.read_bytes()
+    assert register(ctx, idea)["status"] == "ok"
+    assert register(ctx, f"{idea[:-1]}b")["error_code"] == "discovery_candidate_stale"
+    others, _ = generate(ctx, request="separate")
+    assert register(ctx, idea)["status"] == "ok"
+
+    new_idea, _ = generate(ctx)
+    assert new_idea != idea
+    assert evidence.read_bytes() == original
+    assert register(ctx, others)["status"] == "ok"
+    assert register(ctx, idea)["error_code"] == "discovery_candidate_stale"
+    assert (
+        dispatch_recorded(FREEZE, spec(idea), ctx)["error_code"]
+        == "discovery_candidate_stale"
+    )
+    switched = replace(ctx, source=ctx.source | {"database": "miiv"})
+    assert register(switched, new_idea)["error_code"] == "discovery_candidate_stale"
+    moved = replace(ctx, source=ctx.source | {"path": ctx.workspace / "synthetic"})
+    assert register(moved, new_idea)["error_code"] == "discovery_candidate_stale"
+    assert register(ctx, new_idea)["status"] == "ok"
+
+    evidence.write_bytes(evidence.read_bytes() + b"\n")
+    assert register(ctx, new_idea)["error_code"] == "discovery_candidate_stale"
+    assert (
+        dispatch_recorded(FREEZE, spec(new_idea), ctx)["error_code"]
+        == "discovery_candidate_stale"
+    )
+    assert_unfrozen(ctx)
+
+
+def test_explicit_freeze_still_waits_for_interactive_review(ctx, tmp_path, monkeypatch):
+    source = tmp_path / "synthetic_source"
+    source.mkdir()
+    pd.DataFrame(
+        {
+            "patientunitstayid": range(100, 144),
+            "age": range(36, 80),
+            "admissionheight": [170.0] * 44,
+            "admissionweight": [70.0] * 44,
+        }
+    ).to_parquet(source / "patient.parquet", index=False)
+    entry = SnapshotEntry(
+        snapshot_id="handoff-synthetic",
+        database="eicu",
+        release="synthetic",
+        restriction="synthetic",
+        role="evolve",
+        path=str(source),
+        manifest=input_hashes(source),
+    )
+    snapshots = tmp_path / "snapshots.json"
+    snapshots.write_text(json.dumps([entry.model_dump()]))
+    snapshots.chmod(0o600)
+    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(snapshots))
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
+    bound = {
+        "database": "eicu",
+        "path": str(source),
+        "format": "parquet",
+        "binding": "evaluator_snapshot",
+        "snapshot_id": entry.snapshot_id,
+        "registry_entry_sha256": canonical_sha256(entry.model_dump()),
+    }
+    idea, _ = generate(replace(ctx, source=ctx.source | bound))
+    live = replace(ctx, source=bound, review_mode="interactive")
+    assert register(live, idea)["status"] == "ok"
+    assert review_checkpoint.pending(live.private_dir) is None
+    result = dispatch_recorded(FREEZE, spec(idea), live)
+    assert result.get("error_code") == review_checkpoint.REQUIRED
+    assert_unfrozen(live)
+    approval = review_checkpoint.pending(live.private_dir)
+    assert approval["tool"] == FREEZE
+    result = review_checkpoint.transact(
+        live, decision={"action": "confirm", "digest": approval["digest"]}
+    )
+    assert result["status"] == "ok"
+    assert (live.workspace / f"results/specs/{idea}.json").is_file()
+    assert not (live.workspace / "tables/handoff.parquet").exists()
+
+
+@pytest.mark.parametrize("change", ["window", "swapped", "pin"])
+def test_freeze_refuses_unbound_column_transforms(ctx, change):
+    idea, _ = generate(ctx)
+    assert register(ctx, idea)["status"] == "ok"
+    args = spec(idea)
+    if change == "swapped":
+        args["exposure"], args["outcome"] = args["outcome"], args["exposure"]
+        args["method"]["arguments"]["model"] = {
+            "outcome": "age",
+            "covariates": ["height"],
+        }
+    elif change == "window":
+        args["exposure"].update(
+            window={"start_hours": 0, "end_hours": 24}, aggregation="mean"
+        )
+    else:
+        args["exposure"]["absence"] = "as_recorded"
+    assert (
+        dispatch_recorded(FREEZE, args, ctx)["error_code"]
+        == "discovery_candidate_changed"
+    )
+    assert_unfrozen(ctx)
+
+
+@pytest.mark.parametrize(
+    "alter", ["hold", "duplicate", "wrong_mapping", "blank_mapping"]
+)
+def test_candidate_must_have_one_ready_source_mapping(ctx, monkeypatch, alter):
+    run = tools_ideas.run_idea_mining_dry_run
+
+    def altered(**kwargs):
+        dry = run(**kwargs)
+        if alter == "hold":
+            dry.discovery_records[0].go_no_go = "hold"
+        elif alter == "duplicate":
+            dry.executable_candidates.append(dry.executable_candidates[0])
+        elif alter == "wrong_mapping":
+            dry.executable_candidates[0].source_snapshot_id = "other-source"
+        else:
+            dry.executable_candidates[0].resolved_outcome_concept = ""
+        return dry
+
+    monkeypatch.setattr(tools_ideas, "run_idea_mining_dry_run", altered)
+    idea, _ = generate(ctx)
+    reason = "ambiguous" if alter == "duplicate" else "blocked"
+    assert register(ctx, idea)["error_code"] == f"discovery_candidate_{reason}"
+    assert_unfrozen(ctx)
+
+
+@pytest.mark.parametrize(
+    "artifact", ["missing", "truncated", "hardlink", "symlink", "fifo"]
+)
+def test_candidate_evidence_must_be_an_intact_regular_artifact(ctx, artifact):
+    idea, evidence = generate(ctx)
+    original = evidence.with_suffix(".copy")
+    evidence.rename(original)
+    if artifact == "truncated":
+        evidence.write_bytes(b"{")
+    elif artifact == "hardlink":
+        os.link(original, evidence)
+    elif artifact == "symlink":
+        evidence.symlink_to(original)
+    elif artifact == "fifo":
+        os.mkfifo(evidence)
+    assert register(ctx, idea)["error_code"] == "discovery_candidate_stale"
+    assert_unfrozen(ctx)
+
+
+@pytest.mark.parametrize(
+    "idea,code",
+    [
+        (None, "pe_invalid_arguments"),
+        ("", "pe_invalid_arguments"),
+        ("handoff-partial", "discovery_candidate_invalid"),
+    ],
+)
+def test_incomplete_handoff_coordinates_are_refused(ctx, idea, code):
+    assert register(ctx, idea)["error_code"] == code
+    assert_unfrozen(ctx)

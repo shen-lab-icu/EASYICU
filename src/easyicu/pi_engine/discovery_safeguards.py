@@ -30,6 +30,7 @@ from easyicu.runtime.platform_compat import SecureDirectory, secure_directory_tr
 
 from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from . import discovery_handoff as handoff
 from . import review_checkpoint as review
 from .errors import mask
 from .guard import guard_output, safe_file_part, _unsafe_text, _unique_pairs
@@ -553,6 +554,9 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
     content = canonical.encode()
     digest = sha256_bytes(content)
     with _workspace_lock(ctx.workspace):
+        if spec.idea_id.startswith(handoff.PREFIX):
+            if denied := handoff.validate_freeze(ctx, spec):
+                return denied
         index = assert_plan_lock_byte_identity(ctx, retry=(spec.idea_id, digest))
         if spec.idea_id in index and index[spec.idea_id] != digest:
             return _error("spec_already_frozen", "This idea already has a different frozen spec.")
@@ -990,6 +994,8 @@ def _confirm(params: Idea, ctx: ToolContext) -> ToolResult:
 def _register(params: Idea, ctx: ToolContext) -> ToolResult:
     _spec_path(params.idea_id)
     with _workspace_lock(ctx.workspace):
+        if params.idea_id.startswith(handoff.PREFIX):
+            return handoff.accept(ctx, params.idea_id)
         if not any(row["event"] == "idea" and row["idea_id"] == params.idea_id
                    for row in _events(ctx, _BINDINGS)):
             _append(ctx, _BINDINGS, {"event": "idea", "idea_id": params.idea_id, "timestamp": _utc_now()})

@@ -28,7 +28,7 @@ from easyicu.research_agent.providers.protocol import LLMMessage
 
 from . import guard
 from .contracts import ToolContext, ToolResult, ToolSpec
-from .workspace import atomic_write
+from .discovery_handoff import project_candidate, publish
 
 EVIDENCE_SCHEMA_VERSION = "easyicu.s2432.i-core.evidence/1"
 DEFAULT_BACKBONE = "gpt-6-luna"
@@ -219,7 +219,7 @@ def _run_topic_only(params: IdeasGenerateParams, llm: Any) -> list[dict[str, Any
     return ideas
 
 
-def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_out: dict[str, dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+def _run_full(params, ctx, llm, checks_out, candidates) -> list[dict[str, Any]]:
     src = ctx.source
     embedded = _extract_signal(params.topic) or src.get("primary_signal")
     raw_dbs = params.databases or list(src.get("databases") or ("MIMIC-IV", "eICU-CRD"))
@@ -295,11 +295,12 @@ def _run_full(params: IdeasGenerateParams, ctx: ToolContext, llm: Any, checks_ou
         diff = (rec.prior_art.differentiators[0] if rec.prior_art.differentiators else None) or df_notes.get(pair) or rec.go_no_go_reason or rec.candidate_topic
         c_chk: dict[str, dict[str, Any]] = {}
         claims = _clean_claims(raw_claims, pilot_dbs, src_texts, c_chk)
-        if checks_out is not None:
-            q = (lit.source_quote if lit else None) or rec.gap_evidence_quote
-            chk = _verify_quote(q, src_texts.get(rec.citation_key))
-            chk.update(_check_workflow(claims, pilot_dbs, rec), claim_quote_checks=c_chk)
-            checks_out[rec.literature_idea_id] = chk
+        q = (lit.source_quote if lit else None) or rec.gap_evidence_quote
+        chk = _verify_quote(q, src_texts.get(rec.citation_key))
+        chk.update(_check_workflow(claims, pilot_dbs, rec), claim_quote_checks=c_chk)
+        checks_out[rec.literature_idea_id] = chk
+        if ctx.private_dir is not None:
+            candidates.append(project_candidate(dry, rec, short_dbs[0], chk["quote_verified"]))
         ideas.append({
             "idea_id": rec.literature_idea_id, "title": rec.candidate_topic,
             "rationale": (lit.rationale if lit else rec.go_no_go_reason) or rec.candidate_topic,
@@ -316,17 +317,18 @@ def _generate_ideas(params: IdeasGenerateParams, ctx: ToolContext) -> ToolResult
     llm, backbone = _resolve_model(ctx.source)
     sha = re.sub(r"[^A-Za-z0-9._-]+", "", str(ctx.source.get("engine_commit_sha") or "").strip() or _git_sha())[:16] or "unknown"
     idea_checks: dict[str, dict[str, Any]] = {}
-    ideas = _run_topic_only(params, llm) if params.arm == "topic_only" else _run_full(params, ctx, llm, idea_checks)
+    candidates: list[dict[str, Any]] = []
+    ideas = _run_topic_only(params, llm) if params.arm == "topic_only" else _run_full(params, ctx, llm, idea_checks, candidates)
     mv = next((v.strip() for v in (getattr(llm, "last_model_version", None), getattr(llm, "model_version", None), getattr(llm, "model", None), ctx.source.get("model_version"), backbone) if isinstance(v, str) and v.strip()), backbone)
     base_mv = _VER_RE.sub("-", mv).strip("/") or DEFAULT_BACKBONE
     ev_mv = base_mv[:100] if base_mv.endswith(f"/{sha}") else f"{base_mv[: max(1, 100 - len(sha) - 1)]}/{sha}"
     req_id = params.request_id or f"{params.arm.replace('_', '-')}-{params.seed}"
     rel_path = f"results/ideas/{req_id}.json"
     evidence = {"schema_version": EVIDENCE_SCHEMA_VERSION, "topic": params.topic, "seed": params.seed, "backbone": backbone, "model_version": ev_mv, "ideas": ideas}
-    atomic_write(ctx.workspace / rel_path, json.dumps(evidence, indent=2) + "\n")
+    handoffs = publish(ctx, req_id, evidence, candidates)
     return ToolResult(
         status="ok", summary=f"Generated ideas evidence for {params.arm} arm.",
-        data={"request_id": req_id, "arm": params.arm, "backbone": backbone, "model_version": mv, "engine_commit_sha": sha, "evidence_path": rel_path, "idea_checks": idea_checks},
+        data={"request_id": req_id, "arm": params.arm, "backbone": backbone, "model_version": mv, "engine_commit_sha": sha, "evidence_path": rel_path, "idea_checks": idea_checks, **handoffs},
         files=[rel_path],
     )
 
