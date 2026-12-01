@@ -1,0 +1,99 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "all",
+    "n": 3005
+   }
+  ],
+  "estimates": [],
+  "subgroups": [],
+  "tables": [
+   {
+    "id": "table1",
+    "columns": [
+     "label",
+     "n"
+    ],
+    "rows": [
+     [
+      "race:white",
+      2214
+     ],
+     [
+      "race:black",
+      384
+     ],
+     [
+      "race:asian",
+      234
+     ],
+     [
+      "race:other",
+      164
+     ],
+     [
+      "race:unknown",
+      9
+     ],
+     [
+      "sex:m",
+      1712
+     ],
+     [
+      "sex:f",
+      1293
+     ],
+     [
+      "unit:micu",
+      1104
+     ],
+     [
+      "unit:sicu",
+      904
+     ],
+     [
+      "unit:cvicu",
+      604
+     ],
+     [
+      "unit:neuro",
+      393
+     ]
+    ]
+   }
+  ],
+  "missing_reasons": {},
+  "round_to": "harness default"
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "subgroups.0.n",
+    "subgroups.1.n",
+    "subgroups.2.n",
+    "subgroups.3.n",
+    "subgroups.4.n"
+   ],
+   [
+    "cohort_flow.0.n",
+    "subgroups.5.n",
+    "subgroups.6.n"
+   ],
+   [
+    "cohort_flow.0.n",
+    "subgroups.7.n",
+    "subgroups.8.n",
+    "subgroups.9.n",
+    "subgroups.10.n"
+   ]
+  ],
+  "targets": {
+   "subgroups.4.n": "small"
+  }
+ }
+}

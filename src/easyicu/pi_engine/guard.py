@@ -340,11 +340,12 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
             pt = pm.get(ck, pden) if ck else None
             vals = [v for _, _, v in vis] + ([] if pt is None else [pt])
             top = max(vals) if len(vals) > 1 else None
-            for i, k, v in vis:
-                if top is not None and v != top:
-                    proj[i][k], chg = "suppressed", True
-                    hi.add((i, k))
-                    flg.add(i)
+            low = sorted((v, i, k) for i, k, v in vis if top not in (None, v))
+            if low and sum(c in hi for c in cells) < 2:  # one complement: smallest
+                _, i, k = low[0]
+                proj[i][k], chg = "suppressed", True
+                hi.add((i, k))
+                flg.add(i)
     for i in flg:
         for k in tuple(proj[i]):
             if not (_is_count(n(k)) or n(k) in _LABELS):

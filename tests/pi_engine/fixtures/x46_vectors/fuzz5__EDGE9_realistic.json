@@ -1,0 +1,95 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "a",
+    "n": 3005
+   },
+   {
+    "step": "b",
+    "n": 2996,
+    "excluded": 9
+   }
+  ],
+  "estimates": [
+   {
+    "label": "all",
+    "n": 2996
+   }
+  ],
+  "subgroups": [],
+  "tables": [
+   {
+    "id": "age",
+    "columns": [
+     "label",
+     "n"
+    ],
+    "rows": [
+     [
+      "18-44",
+      754
+     ],
+     [
+      "45-64",
+      744
+     ],
+     [
+      "65-79",
+      764
+     ],
+     [
+      "80+",
+      734
+     ]
+    ]
+   },
+   {
+    "id": "sex",
+    "columns": [
+     "label",
+     "n"
+    ],
+    "rows": [
+     [
+      "m",
+      1712
+     ],
+     [
+      "f",
+      1284
+     ]
+    ]
+   }
+  ],
+  "missing_reasons": {},
+  "round_to": "harness default"
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ],
+   [
+    "cohort_flow.1.n",
+    "subgroups.0.n",
+    "subgroups.1.n",
+    "subgroups.2.n",
+    "subgroups.3.n"
+   ],
+   [
+    "cohort_flow.1.n",
+    "subgroups.4.n",
+    "subgroups.5.n"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.1.excluded": "positive"
+  }
+ }
+}
