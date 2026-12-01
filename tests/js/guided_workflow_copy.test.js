@@ -6,7 +6,7 @@ const path = require('node:path');
 
 global.window = global;
 const head = { innerHTML: '' };
-const body = { innerHTML: '' };
+const body = { innerHTML: '', addEventListener(type, fn) { if (type === 'click') this.click = fn; } };
 const aside = { querySelector: () => head };
 global.document = {
   getElementById(id) {
@@ -19,10 +19,13 @@ global.document = {
 for (const modulePath of process.argv.slice(2)) require(path.resolve(modulePath));
 
 let workflow = null;
+let abortNotes, retrying = false;
+const pendingNotes = new Promise((_, reject) => { abortNotes = reject; });
 const owner = global.EasyICU.guidedPi.require('aside').create({
   tr: en => en,
   esc: value => String(value == null ? '' : value),
   iconHtml: name => `[${name}]`,
+  api: () => ({ loadGuidedProjectNotes: () => retrying ? Promise.resolve({ available: true, present: true, text: 'Recovered notes' }) : pendingNotes }),
   projectId: () => 'project-copy',
   displayProjectTitle: value => String(value || ''),
   demoMode: () => false,
@@ -89,4 +92,21 @@ owner.syncProjectWorkflowAside();
 assert.match(body.innerHTML, /Confirm the inclusion criteria before the plan is approved/);
 assert.doesNotMatch(body.innerHTML, /Waiting for the preceding governed stage/);
 
-process.stdout.write(JSON.stringify({ locked: true, actionable: true }));
+async function verifyNotesRecovery() {
+  const area = { readOnly: /<textarea data-gpi-project-notes[^>]* readonly>/.test(body.innerHTML) };
+  const retry = /<button type="button" data-gpi-notes-retry hidden>/.test(body.innerHTML) && { hidden: true };
+  assert.equal(area.readOnly, true);
+  body.querySelector = selector => ({ '[data-gpi-project-notes]': area, '[data-gpi-notes-retry]': retry })[selector];
+  abortNotes(new DOMException('Restore aborted', 'AbortError'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(area.readOnly, false, 'abort unlocks the existing textarea');
+  assert.equal(retry.hidden, false, 'the Notes panel exposes its own recovery');
+  retrying = true;
+  body.click({ target: { closest: body.querySelector } });
+  assert.equal(area.readOnly, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(area.readOnly, false);
+  assert.equal(area.value, 'Recovered notes');
+  assert.equal(retry.hidden, true);
+}
+verifyNotesRecovery().then(() => process.stdout.write(JSON.stringify({ locked: true, actionable: true, notesRecovery: true })));

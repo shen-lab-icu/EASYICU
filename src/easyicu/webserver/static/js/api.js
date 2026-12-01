@@ -685,8 +685,7 @@
     return attentionReads.get(path);
   }
   async function acknowledgeAttention(body) {
-    const clientQuery = new URLSearchParams({ client_id: String(body?.client_id || '') });
-    const prefix = '/api/attention?' + clientQuery.toString() + '&';
+    const prefix = '/api/attention?' + new URLSearchParams({ client_id: String(body?.client_id || '') }) + '&';
     const payload = await postJSON('/api/attention/ack', body || {});
     for (const path of attentionReads.keys()) {
       if (path.startsWith(prefix)) attentionReads.delete(path);

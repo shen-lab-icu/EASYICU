@@ -69,16 +69,12 @@ function harness({ visible = true, bridge = null, rail = [], transport = null } 
     easyicuAttentionBridge: bridge,
   };
   const document = {
-    title: 'EasyICU', visibilityState: visible ? 'visible' : 'hidden', addEventListener() {},
+    title: 'EasyICU', visibilityState: visible ? 'visible' : 'hidden', readyState: 'loading', querySelector: () => null, addEventListener() {},
     querySelectorAll: selector => selector === '.gd-sess[data-project-id]' ? rail : [],
   };
   const intervals = [];
-  const context = vm.createContext({ window, document, setInterval: fn => { intervals.push(fn); return 1; } });
-  if (transport) {
-    Object.assign(document, { readyState: 'loading', querySelector: () => null });
-    Object.assign(context, { URLSearchParams, ...transport });
-    vm.runInContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), context);
-  }
+  const context = vm.createContext({ window, document, URLSearchParams, ...transport, setInterval: fn => { intervals.push(fn); return 1; } });
+  if (transport) vm.runInContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), context);
   for (const file of ['html-escape.js', 'screens-guided-pi-attention.js']) {
     vm.runInContext(fs.readFileSync(path.join(JS, file), 'utf8'), context, { filename: file });
   }
@@ -113,7 +109,6 @@ test('a same-cursor poll after acknowledgement keeps the badge clear', async () 
   assert.equal(document.title, '(1) EasyICU');
   const other = { client_id: 'another-client', after: 41 };
   const cached = api.loadAttention(other);
-  await cached;
   select('c1');
   await attention.seen();
   await attention.poll();
