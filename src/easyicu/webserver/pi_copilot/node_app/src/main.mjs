@@ -797,14 +797,18 @@ function isResearchPiEngine(engine) {
 
 function normalizePiEngine(raw, agentMode) {
   if (raw === undefined) return null;
-  if (agentMode === "workspace" && raw?.profile === "workspace"
-      && Array.isArray(raw.tools) && !raw.tools.length && Array.isArray(raw.skills) && !raw.skills.length
-      && (raw.extensions === undefined || (Array.isArray(raw.extensions) && !raw.extensions.length))) {
+  if (agentMode === "workspace") {
+    if (raw?.profile !== "workspace" || !Array.isArray(raw?.tools) || raw.tools.length > 0
+        || !Array.isArray(raw?.skills) || raw.skills.length > 0
+        || (raw?.extensions !== undefined && (!Array.isArray(raw.extensions) || raw.extensions.length > 0))) {
+      throw Object.assign(new Error("Invalid PI engine configuration"), { code: "pi_engine_configuration_invalid" });
+    }
     return { profile: "workspace", tools: [], skills: [], extensions: [] };
   }
-  if (agentMode !== "research" || raw?.profile === "workspace" || !Array.isArray(raw?.tools) || !Array.isArray(raw?.skills)) {
+  if (agentMode !== "research" || !Array.isArray(raw?.tools) || !Array.isArray(raw?.skills)) {
     throw Object.assign(new Error("Invalid PI engine configuration"), { code: "pi_engine_configuration_invalid" });
   }
+  if (!isResearchPiEngine(raw)) throw Object.assign(new Error("Invalid PI engine configuration"), { code: "pi_engine_configuration_invalid" });
   return raw;
 }
 
