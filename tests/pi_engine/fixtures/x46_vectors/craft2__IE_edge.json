@@ -1,0 +1,90 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "a",
+    "n": 105
+   },
+   {
+    "step": "b",
+    "n": 96,
+    "excluded": 9
+   }
+  ],
+  "estimates": [],
+  "subgroups": [],
+  "tables": [
+   {
+    "id": "P",
+    "columns": [
+     "label",
+     "n"
+    ],
+    "rows": [
+     [
+      "P0",
+      24
+     ],
+     [
+      "P1",
+      24
+     ],
+     [
+      "P2",
+      24
+     ],
+     [
+      "P3",
+      24
+     ]
+    ]
+   },
+   {
+    "id": "m",
+    "columns": [
+     "label",
+     "n"
+    ],
+    "rows": [
+     [
+      "m0",
+      48
+     ],
+     [
+      "m1",
+      48
+     ]
+    ]
+   }
+  ],
+  "missing_reasons": {},
+  "round_to": "harness default"
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ],
+   [
+    "cohort_flow.1.n",
+    "subgroups.0.n",
+    "subgroups.1.n",
+    "subgroups.2.n",
+    "subgroups.3.n"
+   ],
+   [
+    "cohort_flow.1.n",
+    "subgroups.4.n",
+    "subgroups.5.n"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.1.excluded": "positive"
+  }
+ }
+}

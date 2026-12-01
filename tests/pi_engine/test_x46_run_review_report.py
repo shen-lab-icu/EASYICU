@@ -21,6 +21,7 @@ from easyicu.pi_engine.run_review_report import (
     project_run_review_report,
     write_run_review_report,
 )
+from tests.support.x46_intervals import hidden_intervals
 
 _REPO = Path(__file__).resolve().parents[2]
 _CLI = _REPO / "tools/pi_engine/run_review_report.py"
@@ -42,13 +43,14 @@ def _make_run(
     question: str = "Does enoxaparin/nadroparin affect IABP/LVAD outcomes?",
     run_id: str = "synth_run_alpha",
     min_cell: int = 10,
+    round_to: int = 10,
     findings: list[dict[str, Any]] | None = None,
     advisory: dict[str, Any] | None = None,
 ) -> Path:
     work = root / "work" if headless else root
     rec: dict[str, Any] = {
         "run_id": run_id,
-        "engine_config": {"engine": "pi", "min_cell": min_cell, "round_to": 10},
+        "engine_config": {"engine": "pi", "min_cell": min_cell, "round_to": round_to},
         "tools_called": (
             {"pe_concepts_search": 2, "pe_methods_cox": 1}
             if headless
@@ -733,6 +735,12 @@ def test_partition_cannot_reveal_suppressed_count(
     # (no rounding edge); edge-pinned partitions: test_rounding_edge_*.
     shown = [r["n"] for r in ev["subgroups"]]
     assert shown == [mod.guard._count(n, 10, 10) for n in parts]
+    target = "cohort_flow.1.excluded"
+    equations = [
+        ["cohort_flow.0.n", "cohort_flow.1.n", target],
+        ["cohort_flow.1.n", "subgroups.0.n", "subgroups.1.n"],
+    ]
+    assert hidden_intervals(ev, equations, {target: "positive"})[target] == (1, 9)
     assert f"size | {eligible}" not in plain + page
 
 
@@ -994,8 +1002,8 @@ def test_cli_exit_code_on_missing_or_blocked(tmp_path: Path) -> None:
     assert not (tmp_path / "o2").exists()
 
 
-def _doc_run(tmp_path, flow, subgroups=(), **doc):
-    run = _make_run(tmp_path / "x46", cohort_flow=flow, estimates=[])
+def _doc_run(tmp_path, flow, subgroups=(), *, round_to=10, **doc):
+    run = _make_run(tmp_path / "x46", cohort_flow=flow, estimates=[], round_to=round_to)
     path = run / "work/results/result_tables.json"
     _jwrite(path, {**json.loads(path.read_text()), "subgroups": list(subgroups), **doc})
     return project_run_review_report(run)
@@ -1159,3 +1167,41 @@ def test_complement_stays_in_its_variable_and_pinned_total(tmp_path):
     res, _, _ = _doc_run(tmp_path / "b", [{"step": "all", "n": 103}], tables=[doc])
     shown = [r["n"] for r in res.evidence_counts["subgroups"]]
     assert shown == [30, 30, 30, 30, "<10", "suppressed"]
+
+
+_VECTORS = Path(__file__).parent / "fixtures/x46_vectors"
+
+
+@pytest.mark.parametrize(
+    "vector", sorted(_VECTORS.glob("*.json")), ids=lambda p: p.stem
+)
+def test_x46_vector_interval_width(tmp_path, vector):
+    fixture = json.loads(vector.read_text())
+    inputs = fixture["inputs"]
+    step = inputs.pop("round_to")
+    step = step if type(step) is int else 10
+    report, _, _ = _doc_run(tmp_path, inputs["cohort_flow"], round_to=step, **inputs)
+    if step < 10:
+        assert report.status == "guard_blocked"
+        return
+    assert report.status != "guard_blocked"
+    ev = report.evidence_counts
+    limits = hidden_intervals(ev, **fixture["constraints"])
+    width = min((hi - lo + 1 for lo, hi in limits.values()), default=None)
+    shown = [
+        r[k] for r in ev["subgroups"] for k in ("n", "events") if r.get(k) is not None
+    ]
+    print(
+        "VECTOR",
+        vector.stem,
+        width,
+        shown.count("suppressed"),
+        len(shown),
+        report.status,
+    )
+    assert (
+        width is None or width >= fixture["expected"]["min_width_small_cells_at_least"]
+    )
+    assert shown.count("suppressed") <= fixture["expected"].get(
+        "table_suppressed_at_most", len(shown)
+    )

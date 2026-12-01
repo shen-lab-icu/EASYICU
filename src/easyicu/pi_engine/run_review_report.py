@@ -5,6 +5,7 @@ import json
 import os
 import re
 import stat
+from collections import Counter
 from datetime import datetime
 from enum import Enum
 from pathlib import Path
@@ -348,13 +349,27 @@ def project_run_review_report(
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
             row[key], status = "suppressed", "redacted"
+
+    def possible_totals(raw):
+        if not all(type(v) is int or v == "<10" for v in raw):
+            return ()
+        low = sum(v for v in raw if type(v) is int)
+        return range(low, low + 9 * raw.count("<10") + 1)
+
     # 1-D intervals: no block adding up to a flow n narrows its "<" cells or exclusion.
     box, info, es, bounds = {}, [], evidence["subgroups"], [(0, 1e18)]
+    totals = {r["n"] for r in clinical["cohort_flow"] if type(r["n"]) is int}
+    copies = Counter(v for v, row, k in cells if k == "n" and type(row[k]) is int)
     for b in blocks.values():
-        t = sum(sg[i]["n"] if type(sg[i]["n"]) is int else float("nan") for i in b)
-        lo, hi = map(sum, zip(*(sp := [span(es[i]["n"]) for i in b])))
-        box[t] = max(box.get(t, (0,))[0], lo), min(box.get(t, (0, 1e18))[1], hi)
-        info.append((b, sp, t, lo, hi))  # box: a flow n with raw total t
+        raw = [sg[i]["n"] for i in b]
+        sp = [span(es[i]["n"]) for i in b]
+        for j, (i, v) in enumerate(zip(b, raw)):
+            if es[i]["n"] == "suppressed" and copies[v] and raw.count(v) == 1:
+                sp[j] = span(guard._count(v, floor, step))
+        lo, hi = map(sum, zip(*sp))
+        for t in totals.intersection(possible_totals(raw)):
+            box[t] = max(box.get(t, (0,))[0], lo), min(box.get(t, (0, 1e18))[1], hi)
+            info.append((b, sp, t, lo, hi))  # box: a flow n with raw total t
     for r, row in zip(clinical["cohort_flow"], evidence["cohort_flow"]):
         (lo, hi), e, p = span(row["n"]), span(row["excluded"]), bounds[-1]
         lo, hi = (lo, hi) if hi < 1e18 else (p[0] - e[1], p[1] - e[0])  # chained
@@ -366,9 +381,21 @@ def project_run_review_report(
             (t_lo, t_hi), (p_lo, p_hi) = bounds[k], bounds[k - 1]
             cut = [(t_lo - hi + x, t_hi - lo + a) for a, x in sp if x == floor - 1]
             if str(evidence["cohort_flow"][k - 1]["excluded"])[:1] == "<":
-                cut.append((p_lo - t_hi, p_hi - t_lo))
+                cut.append((p_lo - hi, p_hi - lo))
             if vis and any(c_lo > 1 or c_hi < floor - 1 for c_lo, c_hi in cut):
-                es[min(vis)[1]]["n"], status = "suppressed", "redacted"
+                _, i = min(vis, key=lambda c: (copies[c[0]], c[0]))
+                es[i]["n"], status = "suppressed", "redacted"
+    for raw, total in zip(clinical["estimates"], evidence["estimates"]):
+        for b in blocks.values():
+            if raw["events"] not in possible_totals([sg[i]["events"] for i in b]):
+                continue
+            lo, hi = map(sum, zip(*(sp := [span(es[i]["events"]) for i in b])))
+            a, z = span(total["events"])
+            vis = [i for i in b if type(es[i]["events"]) is int]
+            cut = [(a - hi + x, z - lo + lb) for lb, x in sp if x == floor - 1]
+            if vis and any(min(floor - 1, y) - max(0, x) < 4 for x, y in cut):
+                i = min(vis, key=lambda i: sg[i]["events"])
+                es[i]["events"], status = "suppressed", "redacted"
     # Fixpoint: no protected count (raw, rounded +/- step) or chained cell is a sum;
     # protected: privacy_suppressed (all but complements if round_to < min_cell).
     hid, work = set(), 0
