@@ -289,7 +289,9 @@ _ANALYSIS_LOCK = Lock()
 
 def read_analysis(ctx: ToolContext) -> dict[str, Any]:
     path = public_file(ctx.workspace, _ANALYSIS_FILE)
-    return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
+    if path:
+        return json.loads(path.read_bytes(), object_pairs_hook=_unique_pairs)
+    return {"tables": {}, "analyses": []}
 
 
 def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
