@@ -110,6 +110,7 @@ from .builder_aki import (
     criterion_combinations,
     is_aki,
 )
+from . import hospital_followup as _hf
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
 from . import review_checkpoint as review
@@ -551,8 +552,8 @@ class BuildTableParams(EmptyParams):
         return self
 
 
-def _error(summary: str) -> ToolResult:
-    return ToolResult(status="error", summary=summary)
+def _error(summary: str, code: str | None = None) -> ToolResult:
+    return ToolResult(status="error", summary=summary, error_code=code)
 
 
 def bound_source_info(source: dict) -> tuple[str, str | None]:
@@ -646,6 +647,8 @@ def _feasibility_frame(path, ctx, concepts):
                 raise OSError("private regular file required")
             parquet = pq.ParquetFile(handle)
             metadata = parquet.schema_arrow.metadata or {}
+            if _hf.META in metadata:
+                _hf.reopen(metadata[_hf.META], ctx.source)
             tags = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
             if not isinstance(tags, dict):
                 raise ValueError("Invalid table absence metadata.")
@@ -663,7 +666,7 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
     data = avail.hypothesis_cross_database_feasibility(concepts=keys, databases=dbs)
     if params.table:
         if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
-            return _error("Feasibility requires non-outcome concepts.")
+            return _error("Feasibility requires non-outcome concepts.", "pe_outcome")
         label = avail.normalize_database_name(bound_source_info(ctx.source)[0])
         try:
             db = label.removesuffix("_demo")
@@ -675,6 +678,8 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
             probes = avail.real_data_concept_feasibility(
                 keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
             )
+        except _hf.Refused as exc:
+            return _error(str(exc), "pe_feasibility")
         except Refused as exc:
             return _error(str(exc))
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
@@ -1571,6 +1576,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
+    hf: bytes | None = None,
 ) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
@@ -1587,6 +1593,7 @@ def _stage_table(
                     ).encode()
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
+                metadata.update({_hf.META: hf} if hf else {})
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             yield directory.stat(staged)
             directory.replace(staged, destination.name)
@@ -1683,7 +1690,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
 
 
 def _is_stay_outcome(key: str) -> bool:
-    if key in _OUTCOMES or key == _trial_bind.DEATH_TIME:
+    if key in _OUTCOMES or key in _hf.KEYS or key in {_ICU_FOLLOWUP, _ICU_DEATH_TIME, _trial_bind.DEATH_TIME}:
         return True
     definition = registered_definition(key)
     category = getattr(definition, "category", None)
@@ -1995,8 +2002,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
         )
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
+    if not _hf.valid(outcomes, params.concepts, params.landmark_hours):
+        return _error("Use all hospital follow-up keys at ICU entry.", "pe_followup")
+    hospital = outcome_keys & _hf.KEYS
     allowed = {*_OUTCOMES, _trial_bind.DEATH_TIME}
-    if any(key not in allowed and not _renal_outcome(key) for key in outcome_keys):
+    if any(key not in allowed and not _renal_outcome(key) for key in outcome_keys - hospital):
         return _error("outcomes must be registered outcome or renal concepts")
     terminal_outcomes = allowed.union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
@@ -2131,8 +2141,14 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             return ToolResult(status="error", summary=hint, error_code=_CONVERT_FIRST)
         summary = "A verified, bound analysis source is required."
         return ToolResult(status="error", summary=summary, error_code=_LOCAL_REFUSED)
+    if hospital:
+        try:
+            run, hf = _hf.authorize(ctx.source, database, params.include_patient_key)
+        except _hf.Refused as exc:
+            return _error(str(exc), str(exc))
     if any(
-        registered_definition(column.key) is None
+        column.key not in hospital
+        and registered_definition(column.key) is None
         and not profile.concept(column.key).defined
         and column.key != _trial_bind.DEATH_TIME
         and not _trial_bind.onset_source(column.key)
@@ -2220,6 +2236,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
         scope = binding_unit({"versions": local_versions}) if local_versions else nullcontext()
         with _mute_extraction_logs(), scope:
             id_col = api.get_id_col_for_database(database)
+            if hospital:
+                endpoint = run()
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
@@ -2288,6 +2306,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                 table[id_col].tolist(), flow, profile, source, id_col, enabled
             )
             table = table.loc[table[id_col].isin(stays)]
+            if hospital:
+                table = _hf.attach(table, flow, endpoint, id_col)
+                stays = table[id_col].tolist()
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
             rules["chronic_dialysis"] = screen
             definitions.append(definition_record("population", rules))
@@ -2639,6 +2660,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
+                hf=hf if hospital else None,
             ) as generation:
                 stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
                 flow_path = write_cohort_flow(

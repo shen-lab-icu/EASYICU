@@ -26,7 +26,7 @@ from easyicu.webserver import hosted
 
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .cancel import is_cancelled, record_process
-from . import guard
+from . import guard, hospital_followup as hf
 from .guard import parse_sandbox_streams, safe_file_part
 from .repairs import receipts as repair_receipts
 from .repairs.records import Attempt
@@ -78,8 +78,30 @@ def _directory(path: Path) -> None:
         raise ValueError("unsafe_directory")
 
 
+def _table_mounts(root: Path, source) -> list[str]:
+    """Stage tables/ read-only without follow-up tables whose authority fails now."""
+    import pyarrow.parquet as pq
+
+    held = {}
+    for path in filter(Path.is_file, sorted(root.rglob("*.parquet"))):
+        try:
+            if hf.META in (meta := pq.read_schema(path).metadata or {}):
+                hf.reopen(meta[hf.META], source)
+        except Exception as exc:  # refused or unreadable: fail closed
+            held[path] = str(exc) if isinstance(exc, hf.Refused) else "table_unreadable"
+
+    def mounts(src: Path) -> list[str]:
+        if not any(p.is_relative_to(src) for p in held):
+            return ["--ro-bind", str(src), str(src)]
+        kept = [mounts(c) for c in sorted(src.iterdir()) if c not in held]
+        return sum(kept, ["--dir", str(src)])
+
+    note = {p.relative_to(root.parent).as_posix(): c for p, c in held.items()}
+    return [*mounts(root), "--setenv", "EASYICU_WITHHELD_TABLES", json.dumps(note)]
+
+
 def _command(
-    workspace: Path, tables: Path, raw: Path | None, stage: Path, script: Path,
+    workspace: Path, tables: list[str], raw: Path | None, stage: Path, script: Path,
 ) -> list[str]:
     # Absolute destinations preserve the caller's workspace path inside the sandbox.
     # Only the interpreter, libraries, inputs, and fresh per-call outputs are mounted.
@@ -97,7 +119,7 @@ def _command(
             argv.extend(("--ro-bind", str(path), str(path)))
     argv.extend(("--dev-bind", "/dev/null", "/dev/null"))
     argv.extend(("--dev-bind", "/dev/urandom", "/dev/urandom"))
-    argv.extend(("--ro-bind", str(tables), str(workspace / "tables")))
+    argv.extend(tables)
     for name in _WRITABLE:
         argv.extend(("--bind", str(stage / name), str(workspace / name)))
     argv.extend(("--ro-bind", str(script), str(workspace / "code" / script.name)))
@@ -342,7 +364,7 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                 from .tools_data import local_source_binding
 
                 local_source_binding(ctx)
-            argv = _command(workspace, tables, raw, stage, script)
+            argv = _command(workspace, _table_mounts(tables, ctx.source), raw, stage, script)
             if is_cancelled(workspace):
                 return _failure("sandbox_cancelled", files)
             deadline = time.monotonic() + _TIMEOUT
@@ -364,6 +386,7 @@ def _compute(params: _Params, ctx: ToolContext) -> ToolResult:
                     repair_workspace.write_script(code_dir, candidate[1], workspace)
                     if bind_raw:
                         local_source_binding(ctx)
+                    argv = _command(workspace, _table_mounts(tables, ctx.source), raw, stage, script)
                     returncode, stdout, stderr = _capture(argv)
             except InterruptedError:
                 return _failure("sandbox_cancelled", files)

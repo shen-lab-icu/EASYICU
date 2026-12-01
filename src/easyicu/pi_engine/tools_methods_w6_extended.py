@@ -18,6 +18,7 @@ from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.robustness.estimators import fit_estimator
 from easyicu.research_agent.robustness.ipw_missing import fit_ipw_complete_case_sensitivity
 
+from . import hospital_followup as _hf
 from .tools_methods_w6 import Probability
 from .tools_w6_common import Column, Covariates, Level, Spec, TableParams, coefficients, interval, read, require, rounded, tool
 
@@ -145,8 +146,10 @@ class Panel(Spec):
 def _panel(params, ctx):
     s = params.model
     trajectory = read(params, ctx, [s.time, s.concept, s.value, s.state], private=(s.stay,))
-    followup = read(SimpleNamespace(table_path=s.followup_path), ctx, [s.death, s.death_time, s.followup_time],
-                    private=(s.followup_stay,))
+    source = SimpleNamespace(table_path=s.followup_path, time_varying=True)
+    followup = read(source, ctx, [s.death, s.death_time, s.followup_time], private=(s.followup_stay,))
+    if set(trajectory[s.stay]) != set(followup[s.followup_stay]):
+        raise _hf.Refused("hospital_followup_cohort_mismatch")
     result = build_early_running_max_exposure_panel(
         trajectory.set_axis(["charttime", "concept", "value_num", "evidence_state", "stay_id"], axis=1),
         followup.set_axis(["hospital_death", "death_time_hours", "hospital_followup_time_hours", "stay_id"], axis=1),
