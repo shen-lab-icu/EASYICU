@@ -282,6 +282,7 @@
     const error = state.error ? `<p class="gpi-run-files-error" role="alert">${esc(tr('Engine run status could not be read: ', '运行状态未能读取：') + state.error)}</p>` : '';
     if (!run) return error;
     const receipt = state.receipts.get(run.run_id) || null;
+    if (run.upgrade_state === 'pi_state_upgrade_review_required') return error + progressHtml(run, receipt) + `<button type="button" class="btn sm" data-gpi-upgrade-review="${esc(run.run_id)}">${tr('Review archived run', '审阅归档运行')}</button>` + deliverablesHtml(run, receipt);
     const review = run.status === 'paused' && run.run_id === state.jobId
       ? `<pi-engine-checkpoint data-run="${esc(run.run_id)}" data-project="${esc(state.project)}"></pi-engine-checkpoint>` : '';
     return error + progressHtml(run, receipt) + (review || (running(run) || run.status === 'paused' ? '' : deliverablesHtml(run, receipt)));
@@ -331,6 +332,18 @@
   function handleClick(event) {
     const target = event && event.target;
     if (!target || typeof target.closest !== 'function') return false;
+    const archived = target.closest('[data-gpi-upgrade-review]');
+    if (archived) {
+      const project = state.project, url = `${BASE}/engine-runs/${encodeURIComponent(archived.dataset.gpiUpgradeReview)}/review${query(project)}`;
+      getJSON(url).then(async card => {
+        if (project !== state.project || card.error_code !== 'pi_state_upgrade_review_required' || !/^[a-f0-9]{64}$/.test(card.digest)) return;
+        if (!window.confirm(tr('Confirm reuse of this archived run after reviewing its recorded state?', '审阅归档记录后，确认允许重新使用本次运行？'))) return;
+        const response = await request(url, { method: 'POST', body: JSON.stringify({ action: 'confirm', digest: card.digest }) });
+        if ((await response.json()).error_code !== null) throw new Error();
+        if (project === state.project) await load(project);
+      }).catch(() => { if (project === state.project) { state.error = tr('Archived run review could not be recorded.', '未能记录归档运行审阅。'); paint(); } });
+      return true;
+    }
     const button = target.closest('[data-gpi-engine-cancel]');
     if (button) { if (!button.disabled) cancel(button.dataset.gpiEngineCancel, button.dataset.gpiEngineRun); return true; }
     return false;

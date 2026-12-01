@@ -197,6 +197,10 @@ class RunReceipt:
             self._write()
 
     def read_paused(self) -> dict[str, Any]:
+        from .state_upgrade import inspect
+
+        if code := inspect(self.run.workspace).get("error_code"):
+            raise ValueError(code)
         with suppress(*_INVALID):
             expected = _checkpoint_json(self.run.private_dir, _PAUSE_FILE)
             saved = _checkpoint_json(self.run.workspace, RECEIPT_FILE)
@@ -621,7 +625,11 @@ _DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
 def dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
-    from .review_checkpoint import transact
+    from .review_checkpoint import _result, transact
+    from .state_upgrade import inspect
+
+    if code := inspect(ctx.workspace).get("error_code"):
+        return dict(_result(code).model_dump(), guard="blocked")
 
     # Exported scripts hold this context for the lifetime of their replay.
     if ctx.private_dir is None and ctx.session_id == ctx.run_id == "replay":
