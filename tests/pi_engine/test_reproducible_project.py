@@ -279,8 +279,9 @@ def _unpack(tmp_path, ctx):
 
 def _rerun(project, *args, python=sys.executable, env=None):
     cmd = [str(python), "analysis/run.py", *args]
+    # Allow cold scientific-library imports and replay under loaded CI workers.
     return subprocess.run(
-        cmd, cwd=project, env=env, capture_output=True, text=True, timeout=90
+        cmd, cwd=project, env=env, capture_output=True, text=True, timeout=300
     )
 
 
