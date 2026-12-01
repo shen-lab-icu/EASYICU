@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 import json
+import logging
 from collections.abc import Collection, Mapping
 from contextlib import suppress
 from dataclasses import replace
@@ -15,6 +16,7 @@ from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from pydantic import TypeAdapter
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
+from easyicu.research_agent.authority.filesystem import AuthorityFilesystemError
 from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_context import PopulationContextRecord, population_context_from_build
@@ -27,6 +29,8 @@ from .writer_guidance import merge_writer_ack
 
 RECEIPT_FILE = "receipts/run_receipt.json"
 _PAUSE_FILE = "paused_receipts.json"
+_PATH_FILE = "paused_paths.json"
+_PATH_FIELDS = ("literature_packet", "skills_dir")
 _FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 _BUILDER_IDENTITY_FIELDS = (
@@ -67,11 +71,12 @@ def _checkpoint_json(root, path):
         return json.load(handle, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
 
 
-def _pause_digests(run, receipt):
+def _pause_digests(run, receipt, paths):
     journal = None
     with suppress(FileNotFoundError):
         journal = canonical_sha256(_checkpoint_json(run.workspace, _ANALYSIS_FILE))
-    return [run.run_id, run.session_id, canonical_sha256(receipt), journal]
+    extra = [canonical_sha256(paths)] if paths else []
+    return [run.run_id, run.session_id, canonical_sha256(receipt), journal, *extra]
 
 
 def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
@@ -173,7 +178,15 @@ class RunReceipt:
         with suppress(*_INVALID):
             expected = _checkpoint_json(self.run.private_dir, _PAUSE_FILE)
             saved = _checkpoint_json(self.run.workspace, RECEIPT_FILE)
-            if saved["status"] == "paused" and _pause_digests(self.run, saved) == expected:
+            paths = {}
+            with suppress(FileNotFoundError):
+                paths = _checkpoint_json(self.run.private_dir, _PATH_FILE)
+                if not paths or paths.keys() - _PATH_FIELDS:
+                    raise ValueError
+            actual = _pause_digests(self.run, saved, paths)
+            if saved["status"] == "paused" and actual == expected:
+                restored = {name: Path(value) for name, value in paths.items()}
+                self.run = replace(self.run, **(dict.fromkeys(_PATH_FIELDS) | restored))
                 return saved
         raise ValueError("Paused PI receipts failed integrity verification.")
 
@@ -191,15 +204,30 @@ class RunReceipt:
         body["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
         ]
+        was_paused = self._receipt["status"] == "paused"
         if updates and "paused" in (updates["status"], self._receipt["status"]):
             with AnchoredDirectory.open(self.run.private_dir) as directory:
                 if updates["status"] == "paused":
-                    digests = _pause_digests(self.run, body)
+                    paths = {}
+                    for name in _PATH_FIELDS:
+                        if (path := getattr(self.run, name)) is not None:
+                            paths[name] = str(path)
+                    if paths:
+                        directory.replace_bytes(_PATH_FILE, json.dumps(paths).encode())
+                    digests = _pause_digests(self.run, body, paths)
                     directory.replace_bytes(_PAUSE_FILE, json.dumps(digests).encode())
                 else:
                     directory.unlink(_PAUSE_FILE, missing_ok=True)
         atomic_write(self._path, json.dumps(body, indent=2) + "\n")
         self._receipt = body
+        if was_paused and body["status"] != "paused":
+            try:
+                with AnchoredDirectory.open(self.run.private_dir) as directory:
+                    directory.unlink(_PATH_FILE, missing_ok=True)
+            except (AuthorityFilesystemError, OSError) as exc:
+                logging.getLogger(__name__).warning(
+                    "pi_paused_paths_cleanup_failed (%s)", type(exc).__name__
+                )
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
         data = result.get("data")
