@@ -4,10 +4,12 @@ from dataclasses import replace
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
+from easyicu.io.data_converter import DataConverter
 from easyicu.pi_engine import review_checkpoint, tools_ideas
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, read_analysis
@@ -18,6 +20,7 @@ from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.providers.mocks import ScriptedMockLLMClient
 from easyicu.webserver.pi_copilot import tools as web_tools
 from easyicu.webserver.pi_copilot.contracts import PiSessionRecord, ToolExecutionContext
+from easyicu.webserver.pi_copilot.service import PiCopilotService
 
 from test_s732_nideas import SYN_SIGNAL
 
@@ -128,6 +131,53 @@ def web_session(ctx, monkeypatch):
     )
     web.pi_engine_receipt = RunReceipt(ctx, {}, [GENERATE, REGISTER, FREEZE, "pe_methods_linear"])
     return web
+
+
+@pytest.fixture
+def confirmed_conversion_session(ctx, tmp_path, monkeypatch):
+    def start(frame):
+        source = tmp_path / "synthetic_conversion"
+        source.mkdir()
+        frame.to_parquet(source / "patient.parquet", index=False)
+        DataConverter(source, database="eicu", verbose=False).write_conversion_manifest(
+            {"patient": {"table": "patient", "status": "success", "shard_dir": str(source)}},
+            register_manifest=lambda _: None,
+        )
+        study = {"id": "study", "data_source": {"database": "eICU-CRD", "path": str(source)}}
+        monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(tmp_path / "snapshots.json"))
+        monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
+        monkeypatch.setattr(PiCopilotService, "_bound_study_context", staticmethod(lambda _: study))
+        monkeypatch.setattr(web_tools, "_bound_context", lambda _: study)
+        service = PiCopilotService(
+            store_path=tmp_path / "sessions.json",
+            gateway=SimpleNamespace(declared_cwd=tmp_path / "projects"),
+        )
+        record = PiSessionRecord(session_id="session", project_id="project")
+        service._confirm_bound_registered_source(record, study, service._session_source_reference(study))
+        receipt = service._start_engine_run(record, "discovery", ctx.config, {}, review_mode="interactive")
+        assert receipt.run.source.get("local_content")
+        receipt.run = replace(receipt.run, source=receipt.run.source | {
+            key: ctx.source[key] for key in ("llm", "search_client", "outcome_determinability")
+        })
+        web = ToolExecutionContext(session=record, data_handling="on_device")
+        web.pi_engine_receipt = receipt
+        return web, source
+
+    return start
+
+
+def synthetic_conversion_stays():
+    return pd.DataFrame(
+        {"patientunitstayid": range(200), "age": [40 + i % 30 for i in range(200)], "admissionheight": [170.0] * 200}
+    )
+
+
+def test_web_generation_uses_packaged_concepts_for_confirmed_conversion(confirmed_conversion_session):
+    web, _ = confirmed_conversion_session(synthetic_conversion_stays())
+    result = web_tools.execute_tool(GENERATE, generation_args("packaged-concepts"), web)
+    assert (result["status"], result.get("error_code"), result["guard"]) == ("ok", None, "passed")
+    (candidate,) = result["data"]["handoffs"]
+    assert result["data"]["idea_checks"][candidate]["quote_verified"]
 
 
 @pytest.mark.parametrize("source_kind", ["ready", "csv", "small", "complement", "empty", "missing", "corrupt", "link"])

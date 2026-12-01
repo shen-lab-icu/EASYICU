@@ -310,7 +310,9 @@ def _run_full(params, ctx, llm, checks_out, candidates) -> list[dict[str, Any]]:
     }
     if not materials:
         return []
-    concepts = list(load_concept_catalog().keys()) if src.get("available_concepts") is None else src["available_concepts"]
+    concepts = src.get("available_concepts")
+    if concepts is None:
+        concepts = load_concept_catalog().available_concepts
     df_notes: dict[tuple[str, str], str] = {}
     if src.get("predictor_concepts") and src.get("outcome_concepts"):
         df_kw: dict[str, Any] = {"predictor_concepts": list(src["predictor_concepts"]), "outcome_concepts": list(src["outcome_concepts"]), "databases": short_dbs, "min_harmonized_dbs": 1, "limit": 3}
