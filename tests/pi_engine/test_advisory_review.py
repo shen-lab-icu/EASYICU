@@ -10,7 +10,7 @@ from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, read_recei
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
 
-from test_m1c_results import COMPLETE_MANUSCRIPT, _PROSE
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, _PROSE
 
 
 def _write(

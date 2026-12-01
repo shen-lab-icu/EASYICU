@@ -4,30 +4,15 @@ import json
 import os
 from dataclasses import replace
 
-import pandas as pd
 import pytest
-from test_m1c_results import COMPLETE_MANUSCRIPT  # train41 disclosure checks need full sections
 
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine import review_checkpoint
 from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.pi_engine.reproducible_project import ARCHIVE
 from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED, STATE, pending, transact
-from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
-from easyicu.research_agent.canonical_json import canonical_sha256
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, EXPORT, confirm, decide
 from tests.support.pi_review_fixtures import ARGS, BUILD, pause
-
-EXPORT = "pe_export_package"
-
-
-def decide(ctx, decision):
-    return {"code": transact(ctx, decision=decision).get("error_code")}
-
-
-def confirm(ctx, digest):
-    return decide(ctx, {"action": "confirm", "digest": digest})
-
 
 def flow_totals(card):
     return [row[3] for row in card["flow"]["rows"] if type(row[3]) is int]
