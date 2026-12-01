@@ -346,18 +346,29 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
 @pytest.mark.parametrize("action", [
     "confirm", "edit", "cancel", "expired", "tampered", "park_failure",
     "receipt_tampered", "journal_added",
+    "literature_packet", "skills_dir", "both_paths",
 ])
 def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, action):
+    from dataclasses import replace
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.pi_engine import review_checkpoint as review
-    from easyicu.pi_engine.receipts import RECEIPT_FILE, _ANALYSIS_FILE
+    from easyicu.pi_engine.receipts import RECEIPT_FILE, _ANALYSIS_FILE, _PATH_FILE
+    from easyicu.pi_engine.workspace import EngineWorkspace
     from easyicu.official_demo_sources import SOURCES
     from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
     from easyicu.webserver.routes import pi_copilot
     from tests.support.native_demo_export import _native_demo
     service, project = offline_sidecar, "synthetic-review-route"
+    fields = {"literature_packet": "shared", "skills_dir": "node_app"}
+    paths = {name: tmp_path / path for name, path in fields.items() if action in {name, "both_paths"}}
+    create_run = EngineWorkspace.create_run
+
+    def configured_run(workspace, *args, **kwargs):
+        return replace(create_run(workspace, *args, **kwargs), **paths)
+
+    monkeypatch.setattr(EngineWorkspace, "create_run", configured_run)
     demo, manifest = _native_demo(tmp_path / "demo")
     (demo / "patient.csv").write_text("patientunitstayid,uniquepid,age\n1,1,40\n2,2,60\n")
     raw = demo / "patient.csv"
@@ -408,19 +419,40 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         card = client.get(url).json()
         assert card["kind"] == "cohort"
         headers = {"Origin": "http://testserver"}
-        assert client.post(url, json={"action": "reopen"}, headers=headers).json() == card
         decision = {"action": "confirm", "digest": card["digest"]}
+        refused = {"error_code": review.REFUSED}
+        folder = work.parent / ".private" / work.name
+        checkpoint = folder / _PATH_FILE
+        writer = service._engine_reviews[job_id][0]
+        assert checkpoint.exists() == bool(paths)
+        if paths:
+            expected = {name: str(path) for name, path in paths.items()}
+            assert json.loads(checkpoint.read_bytes()) == expected
+            assert all(value not in json.dumps([receipt, card]) for value in expected.values())
+            writer.run = replace(writer.run, **dict.fromkeys(paths))
+            key = next(iter(paths))
+            partial = {name: value for name, value in expected.items() if name != key}
+            changed = (expected | {key: "wrong-path"}, expected | {key: ""}, partial)
+            malformed = ('{"skills_dir":', '{"skills_dir":"a","skills_dir":"b"}')
+            for raw in (*map(json.dumps, changed), *malformed):
+                checkpoint.write_text(raw)
+                assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
+                assert client.post(url, json=decision, headers=headers).json() == refused
+                assert not spec_path.exists()
+            checkpoint.unlink()
+            assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
+            checkpoint.write_text(json.dumps(expected))
+        assert client.post(url, json={"action": "reopen"}, headers=headers).json() == card
+        assert all(getattr(writer.run, name) == paths.get(name) for name in fields)
         assert client.post(url, json=decision).status_code == 403
         assert client.post(url.replace(project, "other-project"), json=decision, headers=headers).json() == {"error_code": review.REFUSED}
         assert client.post(url, json={}, headers=headers).json() == {"error_code": review.REFUSED}
-        folder = work.parent / ".private" / work.name
         saved = folder / review.PROVIDER_CONTEXT
         assert saved.stat().st_mode & 0o777 == 0o600
         context = json.loads(saved.read_text())
         assert context["tool_call_id"] == "call_freeze"
         assert context["messages"][-1]["role"] == "assistant"
-        assert any(block.get("tool_call_id") == "call_freeze" for block in context["messages"][-1]["content"])
-        refused = {"error_code": review.REFUSED}
+        assert {"type": "tool_call", "tool_name": "pe_spec_freeze"} in context["messages"][-1]["content"]
         if action == "expired":
             expires = review.load(folder)["pending"]["expires"]
             monkeypatch.setattr(review, "time", lambda: expires)
@@ -459,13 +491,15 @@ def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, acti
         assert client.post(url, json=decision, headers=headers).json() == {"error_code": None}
         _wait_for(lambda: job.status != "running")
         assert job.status == "done", job.error
+        assert not checkpoint.exists()
         final = service.engine_run_resource(job_id)[1]
         assert (final["run_id"], final["started"], final["model"]) == (job_id, receipt["started"], receipt["model"])
         assert final["engine_config"] == receipt["engine_config"]
         assert [row["run_id"] for row in service.list_engine_runs(project)] == [job_id]
         assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
         events, _ = job.events_since(0)
-        streamed = "".join(event.get("event", {}).get("delta", "") for event in events)
+        replies = (event.get("event", {}).get("text_blocks", ()) for event in events)
+        streamed = "".join(map("".join, replies))
         if action == "cancel":
             assert final["status"] == "cancelled" and not spec_path.exists()
             assert "Synthetic review cancelled." in streamed
