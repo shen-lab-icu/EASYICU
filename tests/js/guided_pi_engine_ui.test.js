@@ -71,7 +71,7 @@ window.fetch = async (url, options = {}) => {
     return json({ ok: true, config: body });
   }
   if (parsed.pathname === '/api/copilot/pi/engine-runs') return json(server.runs[project] || []);
-  if (parsed.pathname === '/api/copilot/pi/engine-runs/run-next/review') return json(server.review);
+  if (parsed.pathname.endsWith('/review')) return method === 'POST' ? server.decision : json(server.review);
   let match = parsed.pathname.match(/^\/api\/copilot\/pi\/engine-runs\/([^/]+)\/receipt$/);
   if (match) return json(server.receipts[decodeURIComponent(match[1])]);
   match = parsed.pathname.match(/^\/api\/copilot\/pi\/engine-runs\/([^/]+)\/files\/(.+)$/);
@@ -187,13 +187,24 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     assert.match(html, /data-run="run-next" data-project="piProject"/);
     assert.doesNotMatch(html, /data-run="run-other"/);
     assert.equal(poll, null, 'leave the review mounted until a decision');
-    const status = {}, input = { value: '{', focus() {} }, confirm = {}, change = {};
-    const form = { hidden: true, querySelector: () => input };
-    const controls = { p: status, form, '[data-confirm]': confirm, '[data-change]': change };
-    const review = Object.assign(new Checkpoint(), { isConnected: true,
-      dataset: { run: 'run-next', project: 'piProject' }, querySelector: key => controls[key] });
+    let view;
+    const repaint = async (next = context) => {
+      engine.render(next);
+      if (view) {
+        view.review.isConnected = false;
+        view.review.disconnectedCallback?.();
+      }
+      const status = {}, input = { value: '', focus() {} }, confirm = { disabled: false }, change = { disabled: false };
+      const form = { hidden: true, querySelector: () => input };
+      const controls = { p: status, form, '[data-confirm]': confirm, '[data-change]': change };
+      const review = Object.assign(new Checkpoint(), { isConnected: true,
+        dataset: { run: next.jobId, project: next.projectId }, querySelector: key => controls[key] });
+      await review.connectedCallback();
+      view = { review, status, form, input, confirm, change };
+    };
     server.review = null;
-    await review.connectedCallback();
+    await repaint();
+    const { review, status, form, input, confirm, change } = view;
     assert.match(status.textContent, /could not be loaded/);
     server.review = { kind: 'cohort', digest: 'a'.repeat(64), definition: ['population@1'],
       eligibility: {}, flow: { columns: ['n_remaining'], rows: [['<10']] }, unexpected: 'hidden-canary' };
@@ -202,9 +213,40 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     assert.doesNotMatch(review.innerHTML, /hidden-canary|aaaaaa/);
     change.onclick();
     confirm.onclick();
-    form.onsubmit({ preventDefault() {} });
+    const submit = { preventDefault() {} };
+    input.value = '{';
+    form.onsubmit(submit);
     assert.match(status.textContent, /Enter a population object/);
     assert.ok(!calls.some(call => call.method === 'POST'), 'no automatic or malformed decision is sent');
+    const draft = '{"adults":true}';
+    input.value = draft;
+    input.oninput?.();
+    await repaint();
+    const editor = [view.form.hidden, view.input.value];
+    if (!view.form.hidden) view.change.onclick();
+    server.decision = new Promise(() => {});
+    view.confirm.onclick();
+    await repaint();
+    const disabled = [view.confirm.disabled, view.change.disabled];
+    view.confirm.onclick();
+    const decisions = () => calls.filter(call => call.method === 'POST').map(call => JSON.parse(call.body));
+    assert.deepEqual({ editor, disabled, decisions: decisions() },
+      { editor: [false, draft], disabled: [true, true], decisions: [{ action: 'confirm', digest: 'a'.repeat(64) }] },
+      'same-card repaint preserves the draft and sends one decision for the digest');
+    server.configs.otherProject = server.configs.piProject;
+    server.runs.otherProject = server.runs.piProject;
+    server.receipts['run-other'] = { status: 'paused' };
+    server.review.digest = 'b'.repeat(64);
+    const scopes = [context, { ...context, jobId: 'run-other' }, { projectId: 'otherProject', jobId: 'run-other' }];
+    for (const [index, next] of scopes.entries()) {
+      await repaint(next);
+      assert.deepEqual([view.form.hidden, view.input.value, view.confirm.disabled, view.change.disabled, decisions().length],
+        [true, '', false, false, index + 1], 'a different digest, job or project starts with a fresh editor and buttons');
+      view.change.onclick();
+      view.input.value = draft;
+      view.input.oninput?.();
+      view.form.onsubmit(submit);
+    }
   } finally {
     document.querySelector = originalQuery;
     global.setTimeout = originalSetTimeout;

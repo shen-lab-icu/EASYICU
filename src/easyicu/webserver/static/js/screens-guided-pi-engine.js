@@ -292,7 +292,16 @@
   }
 
   if (typeof customElements !== 'undefined') {
+    let cohortReview = null;
     customElements.define('pi-engine-checkpoint', class extends HTMLElement {
+      #sync;
+
+      disconnectedCallback() {
+        if (!cohortReview) return;
+        if (cohortReview.sync === this.#sync) cohortReview.sync = null;
+        if (cohortReview.project !== state.project || cohortReview.run !== state.jobId) cohortReview = null;
+      }
+
       async connectedCallback() {
         const { run, project } = this.dataset;
         if (!run || !project) return;
@@ -306,6 +315,8 @@
           status.textContent = problem;
           return;
         }
+        if (cohortReview && (cohortReview.project !== project || cohortReview.run !== run
+          || cohortReview.digest !== card.digest)) cohortReview = null;
         if (card.kind === 'export') {
           this.innerHTML = `<pi-engine-review data-run="${esc(run)}" data-project="${esc(project)}"></pi-engine-review>`;
           return;
@@ -329,32 +340,44 @@
         const form = this.querySelector('form'), input = form.querySelector('textarea');
         const confirm = this.querySelector('[data-confirm]'), change = this.querySelector('[data-change]');
         const feedback = this.querySelector('p');
-        let submitting = false;
+        const review = cohortReview ??= { project, run, digest: card.digest, draft: '', editing: false, locked: false };
+        form.hidden = !review.editing;
+        input.value = review.draft;
+        input.oninput = () => { review.draft = input.value; };
+        const sync = review.sync = this.#sync = message => {
+          confirm.disabled = review.locked || review.editing;
+          change.disabled = input.disabled = review.locked;
+          if (message) feedback.textContent = message;
+        };
+        sync();
         const decide = async (action, changes) => {
-          if (submitting || !this.isConnected) return;
-          submitting = confirm.disabled = change.disabled = input.disabled = true;
+          if (review.locked || !this.isConnected) return;
+          review.locked = true;
+          review.sync?.();
           try {
             const body = JSON.stringify({ action, digest: card.digest, ...(changes ? { changes } : {}) });
             const response = await request(url, { method: 'POST', body }).then(res => res.json());
             if (response?.error_code !== null && response?.error_code !== 'pi_review_required') throw new Error();
-            if (state.loading) await state.loading;
-            if (state.project === project && state.jobId === run) await load(project);
           } catch (_) {
-            feedback.textContent = tr('The decision could not be recorded. Check the current review and try again.', '未能记录决定，请核对当前审阅后重试。');
-          } finally {
-            submitting = change.disabled = input.disabled = false;
-            confirm.disabled = !form.hidden;
+            review.locked = false;
+            review.sync?.(tr('The decision could not be recorded. Check the current review and try again.', '未能记录决定，请核对当前审阅后重试。'));
+            return;
           }
+          // An accepted decision keeps this digest locked until the review changes.
+          if (state.loading) await state.loading;
+          if (state.project === project && state.jobId === run) await load(project);
         };
         confirm.onclick = () => { if (form.hidden) void decide('confirm'); };
         change.onclick = () => {
-          form.hidden = !form.hidden;
-          confirm.disabled = !form.hidden;
+          if (review.locked) return;
+          review.editing = !review.editing;
+          form.hidden = !review.editing;
+          sync();
           if (!form.hidden) input.focus();
         };
         form.onsubmit = event => {
           event.preventDefault();
-          if (form.hidden || submitting) return;
+          if (form.hidden || review.locked) return;
           try {
             const population = JSON.parse(input.value);
             if (!population || typeof population !== 'object' || Array.isArray(population)) throw new Error();
