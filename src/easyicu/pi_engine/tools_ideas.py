@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from easyicu.datasource import registered_source_config
 from easyicu.research_agent import concept_availability as availability
 from easyicu.research_agent.concept_catalog import load_concept_catalog
 from easyicu.research_agent.discovery.idea_mining import run_idea_mining_dry_run
@@ -27,11 +28,12 @@ from easyicu.research_agent.discovery.idea_scope import LiteratureScopeSpec
 from easyicu.research_agent.literature import PubMedLiteratureClient
 from easyicu.research_agent.providers.factory import authorized_complete, build_provider_client
 from easyicu.research_agent.providers.protocol import LLMMessage
+from easyicu.resources import registered_definition
+from easyicu.storage_layout import bucket_source_files
 
-from . import guard
+from . import guard, tools_data
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .discovery_handoff import _database, project_candidate, publish
-from .tools_data import _FIXED_FOLLOWUP, _is_stay_outcome
 from .tools_results import _open_artifact
 
 EVIDENCE_SCHEMA_VERSION = "easyicu.s2432.i-core.evidence/1"
@@ -218,16 +220,59 @@ def _prepared_projection(path, concepts):
         return pd.read_csv(stream, usecols=lambda name: normalize(name) in keys), {}
 
 
+def _confirmed_projection(ctx, path, database, concepts, usable_concepts):
+    """Project direct stay-table measurements from the confirmed conversion."""
+    import pandas as pd
+    import pyarrow.parquet as pq
+
+    versions = tools_data.local_source_binding(ctx)
+    config = registered_source_config(database)
+    stay = config.id_configs["icustay"]
+    if not stay.table or concepts != usable_concepts:
+        raise ValueError("Each requested concept needs a mapped stay column.")
+    columns = {}
+    for concept in concepts:
+        definition = registered_definition(availability.normalize_concept_name(concept))
+        if not definition or definition.target != "id_tbl":
+            raise ValueError("Stay-level concepts are required.")
+        (mapping,) = definition.for_data_source(config)
+        if (mapping.table, mapping.class_name) != (stay.table, "col_itm"):
+            raise ValueError("Direct stay-table columns are required.")
+        columns[mapping.value_var or ""] = concept
+    if "" in columns or stay.id in columns or len(columns) != len(concepts):
+        raise ValueError("Distinct measurement columns are required.")
+    frames = []
+    for member in bucket_source_files(path, stay.table):
+        with _open_artifact(path, member.relative_to(path).as_posix()) as handle:
+            before = tools_data._stat_signature(os.fstat(handle.fileno()))
+            if (*before[2:], before[1], before[0]) != versions[str(member)]:
+                raise ValueError("Confirmed conversion changed.")
+            table = pq.ParquetFile(handle).read(columns=[stay.id, *columns])
+            if tools_data._stat_signature(os.fstat(handle.fileno())) != before:
+                raise ValueError("Confirmed conversion changed.")
+            if sorted(table.column_names) != sorted([stay.id, *columns]):
+                raise ValueError("Distinct measurement columns are required.")
+            frames.append(table.to_pandas(ignore_metadata=True))
+    frame = pd.concat(frames, ignore_index=True)
+    stays = frame.pop(stay.id)
+    if stays.hasnans or not stays.is_unique:
+        raise ValueError("One measurement row per stay is required.")
+    return frame.rename(columns=columns).replace(r"^\s*$", pd.NA, regex=True), {}
+
+
 def _bound_probe(ctx, *, data_path, concepts, database, **kwargs):
     keys = set(map(availability.normalize_concept_name, concepts))
-    if keys & _FIXED_FOLLOWUP or any(map(_is_stay_outcome, keys)):
+    if keys & tools_data._FIXED_FOLLOWUP or any(map(tools_data._is_stay_outcome, keys)):
         return {}
     try:
         path = Path(data_path)
-        if path.suffix.lower() not in {".csv", ".parquet"}:
+        projection = partial(_prepared_projection, path)
+        if ctx.source.get("local_content") is not None:
+            projection = partial(_confirmed_projection, ctx, path, database, concepts)
+        elif path.suffix.lower() not in {".csv", ".parquet"}:
             return {}
         row = availability.real_data_concept_feasibility(
-            concepts, database, lambda keys: _prepared_projection(path, keys)
+            concepts, database, projection
         )[concepts[0]]
     except (OSError, RuntimeError, ValueError, KeyError, TypeError):
         return {}
@@ -310,7 +355,9 @@ def _run_full(params, ctx, llm, checks_out, candidates) -> list[dict[str, Any]]:
     }
     if not materials:
         return []
-    concepts = list(load_concept_catalog().keys()) if src.get("available_concepts") is None else src["available_concepts"]
+    concepts = src.get("available_concepts")
+    if concepts is None:
+        concepts = load_concept_catalog().available_concepts
     df_notes: dict[tuple[str, str], str] = {}
     if src.get("predictor_concepts") and src.get("outcome_concepts"):
         df_kw: dict[str, Any] = {"predictor_concepts": list(src["predictor_concepts"]), "outcome_concepts": list(src["outcome_concepts"]), "databases": short_dbs, "min_harmonized_dbs": 1, "limit": 3}
