@@ -54,6 +54,7 @@
   function matrix(list) {
     const families = [...new Set(list.flatMap(row => (row.studies || []).map(study => study.family)))]
       .sort((a, b) => familyOrder(a) - familyOrder(b) || a.localeCompare(b));
+    if (!families.length) return `<p class="dst-note" role="status">${esc(tr('No study types are listed. Open Variables to check database coverage.', '暂无研究类型。请在“变量”中查看数据库覆盖情况。'))}</p>`;
     const cell = (row, family) => (row.studies || []).find(study => study.family === family);
     const body = families.map(family => `<tr><th scope="row">${esc(familyName(family))}</th>${list.map(row => {
       const study = cell(row, family);
