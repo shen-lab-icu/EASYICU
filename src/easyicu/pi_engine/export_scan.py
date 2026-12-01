@@ -12,7 +12,7 @@ from .tools_results import _open_artifact
 _MAX, _MSG = 32 * 1024**2, "Export refused by workspace privacy scan."
 _TEXT, _FIGURES = {".bib", ".log", ".py"}, {".svg", ".png", ".pdf"}
 _LINEAGE = {"tool", "api", "concept", "window", "transform", "status", "check_ids"}
-_HOURS = {"start_hours", "end_hours"}
+_HOURS, _TYPED = {"start_hours", "end_hours"}, ("manuscript/", "receipts/", "results/")
 
 
 def _jsonl(text: str, _ext: str, min_cell: int) -> list[str]:
@@ -37,14 +37,14 @@ def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
         return "export_scan_failed"
     try:  # ValueError propagates to the caller's typed refusal.
         for ext in {Path(name).suffix.lower() for name in names} - {""} or {""}:
-            hits = ["unsafe_artifact"]
+            hits, lenient = ["unsafe_artifact"], names[0].startswith(_TYPED)
             if ext in _FIGURES:  # Unparseable figure bytes fall back to the text scan.
                 hits = guard.scan_figure_file(f"f{ext}", min_cell=min_cell, payload=raw)
             if hits == ["unsafe_artifact"]:
                 scan = _jsonl if ext == ".jsonl" else sandbox._scan_text
-                ext = ".txt" if ext in _TEXT | _FIGURES else ext
+                ext = ".txt" if lenient or ext in _TEXT | _FIGURES else ext
                 hits = scan(raw.decode("utf-8-sig"), ext, min_cell)
-            if names[0].startswith("manuscript/"):  # Citations carry identifiers.
+            if lenient:  # Citations, receipts and typed records carry ids and times.
                 hits = [h for h in hits if h in ("small_cell", "unsafe_artifact")]
             if hits:
                 return "export_small_cell_blocked"

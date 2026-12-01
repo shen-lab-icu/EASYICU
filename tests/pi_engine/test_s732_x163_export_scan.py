@@ -214,3 +214,27 @@ def test_linked_jsonl_uses_structured_count_checks(tmp_path: Path):
         _link(ctx.workspace, st, True)
         res, files = _export(ctx)
         assert res.get("error_code") == code and bool(files) == (code is None), case
+
+
+def test_typed_inventory_records_keep_small_cell_scan(tmp_path: Path):
+    from easyicu.pi_engine.replication_artifacts import ReplicationReport
+
+    eff = {"n": 120, "estimate": 1.3, "ci_low": 1.1, "ci_high": 1.6, "measure": "OR"}
+    rep = ReplicationReport(
+        primary_database="miiv", primary_term="x", method="logistic", primary=eff,
+        databases={"eicu": {"status": "replicated_estimate", **eff},
+                   "aumc": {"status": "source_unavailable", "reason": "absent"}},
+        pooled={"databases_pooled": 1},
+        concordance={"verdict": "insufficient", "direction_agreement": None, "ci_overlap": None},
+    )
+    receipt = '{"started_at": "2026-11-30T01:00:00Z", "tools_called": {"pe_data_describe": 3}}'
+    for case, rel, body, code in (
+        ("replication", "results/replication/abcdefghijklmnop.json", rep.model_dump_json(), None),
+        ("receipt", "receipts/run_receipt.json", receipt, None),
+        ("receipt_small", "receipts/run.log", "cohort n=5\n", "export_small_cell_blocked"),
+    ):
+        ctx = _setup(tmp_path / case)
+        (path := ctx.workspace / rel).parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(body)
+        res, files = _export(ctx)
+        assert res.get("error_code") == code and (rel in files) == (code is None), case
