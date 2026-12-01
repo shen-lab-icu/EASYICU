@@ -6,6 +6,7 @@ import json
 import os
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi.testclient import TestClient
 import pytest
@@ -412,6 +413,67 @@ def test_resolver_refuses_unsafe_descendants_before_schema_read(tmp_path, monkey
         ))
     assert caught.value.code == "data_root_disallowed"
     assert opened == []
+
+
+def _patch_scandir_without_link_counts(monkeypatch, reparse_name=None):
+    scandir = os.scandir
+
+    class Entry:
+        def __init__(self, entry):
+            self._entry = entry
+            self.name = entry.name
+
+        def stat(self, *, follow_symlinks):
+            info = self._entry.stat(follow_symlinks=follow_symlinks)
+            return SimpleNamespace(
+                st_mode=info.st_mode,
+                st_nlink=0,
+                st_file_attributes=0x400 if self.name == reparse_name else 0,
+            )
+
+    @contextmanager
+    def windows_scandir(directory):
+        with scandir(directory) as entries:
+            yield (Entry(entry) for entry in entries)
+
+    monkeypatch.setattr(os, "scandir", windows_scandir)
+
+
+def test_resolver_accepts_export_when_scandir_omits_link_counts(tmp_path, monkeypatch):
+    root = _make_synthetic_db(tmp_path / "export", "export_miiv")
+    with monkeypatch.context() as patch:
+        _patch_scandir_without_link_counts(patch)
+        assert require_data_root(root, db="miiv", env={})["path"] == root.resolve()
+        rows = discover_data_root_candidates(roots=[(root, "local")])["candidates"]
+    assert [row["database"] for row in rows] == ["miiv"]
+
+
+@pytest.mark.parametrize("unsafe", ["hardlink", "reparse", "restat_error"])
+def test_resolver_refuses_unsafe_files_when_scandir_omits_link_counts(tmp_path, monkeypatch, unsafe):
+    root = _make_synthetic_db(tmp_path / "export", "export_miiv")
+    entry = root / "extra.txt"
+    if unsafe == "hardlink":
+        target = tmp_path / "target.txt"
+        target.touch()
+        os.link(target, entry)
+    else:
+        entry.touch()
+
+    with monkeypatch.context() as patch:
+        _patch_scandir_without_link_counts(patch, entry.name if unsafe == "reparse" else None)
+        if unsafe == "restat_error":
+            full_stat = data_root.SecureDirectory.stat
+
+            def unavailable(directory, name):
+                if name == entry.name:
+                    raise FileNotFoundError
+                return full_stat(directory, name)
+
+            patch.setattr(data_root.SecureDirectory, "stat", unavailable)
+        with pytest.raises(DataRootError) as caught:
+            require_data_root(root, db="miiv", env={})
+    expected = "data_root_invalid" if unsafe == "restat_error" else "data_root_disallowed"
+    assert caught.value.code == expected
 
 
 @pytest.mark.parametrize("database", ["miiv", "eicu"])

@@ -16,7 +16,7 @@ from pyarrow.parquet import read_schema
 from easyicu.databases import profiles
 from easyicu.databases.detection import _path_candidate
 from easyicu.io.data_paths import _normalized_label
-from easyicu.runtime.platform_compat import SecureDirectory
+from easyicu.runtime.platform_compat import SecureDirectory, is_windows
 
 _MANIFESTS = ("easyicu_export_manifest.json", "_manifest.json")
 _LAYOUT = {"hosp", "icu", "core"}
@@ -137,9 +137,17 @@ def _entries(budget, deadline, allow, strict, folder):
                 if time.monotonic() >= deadline:
                     break
                 p, info = folder / entry.name, entry.stat(follow_symlinks=False)
-                regular = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
                 directory = stat.S_ISDIR(info.st_mode)
                 safe = not getattr(info, "st_file_attributes", 0) & 0x400
+                if (
+                    safe
+                    and stat.S_ISREG(info.st_mode)
+                    and (info.st_nlink == 0 or is_windows())
+                ):
+                    # Windows DirEntry.stat() omits the link count.
+                    info = secure.stat(entry.name)
+                    safe = not getattr(info, "st_file_attributes", 0) & 0x400
+                regular = stat.S_ISREG(info.st_mode) and info.st_nlink == 1
                 if safe and (regular or directory) and (not allow or allow(p)):
                     (files if regular else dirs).append(p)
                 elif strict:
