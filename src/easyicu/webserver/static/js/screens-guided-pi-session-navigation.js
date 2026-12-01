@@ -12,6 +12,16 @@
       navigationSessionTitle, sessionMatchesUiLanguage, rememberedSession,
       openSession, uiLanguage, closeSource, closeChildSource, setShell,
     } = options;
+    let creationOwner = state.creating ? { project: projectId(), revision: state.sessionSelectionRevision } : null;
+    // Navigation invalidates the lock as soon as the selection changes.
+    Object.defineProperty(state, 'creating', {
+      configurable: true, enumerable: true,
+      get: () => Boolean(creationOwner && creationOwner.project === projectId()
+        && creationOwner.revision === state.sessionSelectionRevision),
+      set: creating => {
+        creationOwner = creating ? { project: projectId(), revision: state.sessionSelectionRevision } : null;
+      },
+    });
     async function createSession() {
       if (state.creating || state.projectLoading || !projectId()) return;
       if (state.followUpDraft) { state.draft = ''; state.followUpDraft = null; }
@@ -20,9 +30,11 @@
       const selectionRevision = ++state.sessionSelectionRevision;
       // connectionReady() covers the account model and the Chat Completions API.
       if (!CONNECT.ask('start_conversation', createSession)) return;
-      state.creating = true; state.error = ''; state.pendingAuthorityRebind = false; state.editingMessageId = ''; render();
+      const owner = { project: expectedProjectId, revision: selectionRevision };
+      creationOwner = owner;
       let creatingSession = false;
       try {
+        state.error = ''; state.pendingAuthorityRebind = false; state.editingMessageId = ''; render();
         if (state.projectInitialization && state.projectInitialization.required) {
           const bindingReceipt = state.project && state.project.binding_receipt;
           const initialized = await api().initializePiCopilotProject({
@@ -63,7 +75,8 @@
         if (hubAttachment && attachOwner) {
           const session = state.session;
           await attachOwner.ensure(expectedProjectId, session, hubAttachment.source, hubAttachment.id);
-          if (state.session !== session || expectedProjectId !== projectId()) return;
+          if (state.session !== session || expectedProjectId !== projectId()
+              || selectionRevision !== state.sessionSelectionRevision) return;
         }
         state.agentMode = state.session.agent_mode || state.agentMode;
         hydrateProjectedJob(state.workflow && state.workflow.active_job);
@@ -103,7 +116,11 @@
           } catch (_) { /* Preserve the original creation error if defaults cannot be read. */ }
         }
       } finally {
-        if (expectedProjectId === projectId() && selectionRevision === state.sessionSelectionRevision) { state.creating = false; render(); }
+        if (creationOwner === owner) {
+          const shouldRender = state.creating;
+          creationOwner = null;
+          if (shouldRender) render();
+        }
       }
     }
 
@@ -239,6 +256,7 @@
     }
 
     async function startEntry(options = {}) {
+      if (state.creating) return;
       const expectedProjectId = projectId();
       state.taskDraft = '';
       setShell('pi');

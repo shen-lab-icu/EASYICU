@@ -331,7 +331,7 @@ async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch 
   for (const file of ['guided-pi-study-workspace', 'guided-pi-events', 'guided-pi-skill-attach', 'skills-workflows', 'guided-pi-message-queue']) {
     vm.runInContext(fs.readFileSync(path.join(JS, `screens-${file}.js`), 'utf8'), h.context);
   }
-  const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String });
+  const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String, iconHtml: () => '' });
   Object.assign(h.context.STUDY_WORKSPACE, workspace);
   Object.assign(h.context, { sessionIsStale: () => false, agentMode: () => h.state.agentMode,
     turnGrants: () => [], ensureActivity: () => ({}), upsertActivityStep() {}, requestAnimationFrame: fn => fn() });
@@ -447,6 +447,45 @@ test('switching conversations during a Skill Hub attachment keeps its question i
   assert.equal(input.value, question);
   assert.match(workspace.renderSkillReference('project-a', h.state.session), /data-gpi-attached-remove="builtin:synthetic"/);
 });
+
+for (const saveFirst of [true, false]) {
+  test(`New conversation works ${saveFirst ? 'after' : 'before'} a superseded Skill Hub save settles`, async () => {
+    const h = await startHubAttachment();
+    const sibling = row('other-a', { has_history: true, messages: [{ role: 'user', text: 'Earlier synthetic question' }] });
+    h.state.sessions = [sibling];
+    h.api.loadPiCopilotSession = async () => ({ session: sibling });
+    for (const name of ['task-table', 'session-view']) vm.runInContext(
+      fs.readFileSync(path.join(JS, `screens-guided-pi-${name}.js`), 'utf8'), h.context);
+    const tasks = h.modules.require('taskTable').create({ ...h.context, state: () => h.state, startEntry: h.nav.startEntry });
+    const view = h.modules.require('sessionView').create({
+      ...h.context, modules: h.modules, esc: String, iconHtml: () => '', displaySessionTitle: String,
+      sessionTraceLabel: () => '', providerBindingSummary: () => '',
+    });
+    const rail = { innerHTML: '' };
+    h.context.document.getElementById = id => id === 'gdConversationRail' ? rail : null;
+    h.workspace.syncNavigation({ visible: true, projectId: h.context.projectId(), sessions: h.state.sessions,
+      title: h.context.navigationSessionTitle, open: id => { rail.navigation = tasks.openSession(id); },
+      create: () => { rail.navigation = tasks.startEntry(); } });
+    const clickRail = (selector, button) => {
+      rail.onclick({ target: { closest: candidate => candidate === selector ? button : null } });
+      return rail.navigation;
+    };
+    await clickRail('[data-gpi-rail-session]', { dataset: { gpiRailSession: sibling.session_id } });
+    assert.equal(h.state.session, sibling);
+    const finishSave = () => { h.save.resolve({ attached_skills: [h.skill] }); return h.startup; };
+    if (saveFirst) await finishSave();
+    const next = deferred();
+    h.api.createPiCopilotSession = () => next.promise;
+    const creation = clickRail('[data-gpi-rail-new]', {});
+    if (!saveFirst) await finishSave();
+    assert.deepEqual(h.hostDraft.skills, [h.skill]);
+    assert.equal(h.state.creating, true, 'the new create holds the lock while its API call is pending');
+    next.resolve({ session: row('next-a') });
+    await creation;
+    assert.equal(h.state.session?.session_id, 'next-a');
+    assert.doesNotMatch(view.activatePanel(), /data-gpi-(?:create|new-workspace)\s+disabled/);
+  });
+}
 
 test('a restored Hub question with a leading newline stays in its conversation', async () => {
   const h = await startHubAttachment();
