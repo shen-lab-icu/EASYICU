@@ -339,7 +339,8 @@ def test_provider_http_requires_explicit_endpoint(discovery, mode, endpoint):
         body["model"] = "alpha-model"
     url = ENDPOINT.removesuffix("/models") if mode == "setup" else ENDPOINT
     response = client.post(url, json={**body, **endpoint})
-    assert len(calls) == 0, "verification ran without a valid explicit endpoint"
+    if calls:
+        pytest.fail("verification ran without a valid explicit endpoint")
     assert response.status_code == 422
     assert response.json()["detail"]["error"] == "pi_provider_request_invalid"
     assert not settings._CONFIG_PATH.exists()

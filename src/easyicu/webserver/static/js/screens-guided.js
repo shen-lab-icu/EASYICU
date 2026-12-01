@@ -75,6 +75,7 @@
   let guidedSessionRequest = null;
   let selectedGuidedDraft = null;
   let guidedRestoreNeedsChoice = false;
+  let guidedRestoreRefused = false;
   let pendingGuidedGoal = null;
   let guidedFrontdoorSeedText = null;
   let guidedDraftRemoval = null;
@@ -1927,6 +1928,18 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     else restoreGuidedProjectThread(result, selectedGuidedDraft, 'draft');
     return true;
   }
+  function showGuidedRestoreRefusal() {
+    guidedRestoreNeedsChoice = true;
+    guidedRestoreRefused = true;
+    const main = document.querySelector('.gd-main');
+    if (main?.classList.contains('gd-project-rail-collapsed')) {
+      window.EU_GUIDED_PROJECTS?.setProjectRailCollapsed(false);
+      main.classList.remove('gd-project-rail-collapsed');
+    }
+    const picker = document.querySelector('#gdSessions .gd-project-picker');
+    if (picker) picker.open = true;
+    renderGuidedRestoreNotice();
+  }
   function loadGuidedDrafts(force) {
     if (!window.EU_API || !window.EU_API.loadGuidedDrafts) return Promise.resolve(null);
     if (!force && (guidedDrafts.loading || guidedDrafts.data || guidedDrafts.error)) {
@@ -1949,13 +1962,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
         if (restored !== false || selectedGuidedDraft || piProjectOwner.requestedProjectId() !== requestedId) return;
         if (continuity?.remembered() === requestedId) continuity.forget(requestedId);
         piProjectOwner.syncLocation('', '');
-        const main = document.querySelector('.gd-main');
-        if (main?.classList.contains('gd-project-rail-collapsed')) {
-          window.EU_GUIDED_PROJECTS?.setProjectRailCollapsed(false);
-          main.classList.remove('gd-project-rail-collapsed');
-        }
-        const picker = document.querySelector('#gdSessions .gd-project-picker');
-        if (picker) picker.open = true;
+        showGuidedRestoreRefusal();
         return;
       }
       if (requestedId === null) piProjectOwner.syncLocation('', '');
@@ -1963,6 +1970,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       const rememberedId = continuity?.remembered();
       if (rememberedId && await restoreGuidedProject(rememberedId) === false) {
         continuity.forget(rememberedId);
+        showGuidedRestoreRefusal();
       }
     }).catch(err => {
       guidedDrafts = { loading: false, error: err.message || String(err), data: null };
@@ -3020,7 +3028,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     try {
       const row = hosted.landingProject(localDraftRows());
       if (row) {
-        await restoreGuidedProject(row.id);
+        if (await restoreGuidedProject(row.id) === false) showGuidedRestoreRefusal();
         return;
       }
       const result = await window.EU_API.createGuidedDraft(blankGuidedDraftPayload(hosted.DEFAULT_PROJECT_TITLE));
@@ -3299,8 +3307,24 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     },
   };
 
+  function renderGuidedRestoreNotice() {
+    const notice = document.getElementById('gdRestoreRefused');
+    if (selectedGuidedDraft) guidedRestoreRefused = false;
+    if (!guidedRestoreRefused) {
+      notice?.remove();
+      return;
+    }
+    if (notice) return;
+    const message = t(
+      'This project could not be restored from the confirmed workspace. Choose a project to continue.',
+      '无法在已确认的工作区中恢复此项目。请选择一个项目继续。',
+    );
+    document.getElementById('gdFolderControls')?.insertAdjacentHTML('beforebegin',
+      `<div id="gdRestoreRefused" class="gd-empty-local warn" role="status"><div class="ss-m">${esc(message)}</div></div>`);
+  }
   function renderSessions() {
     guidedProjectRenderer('renderProjectRail');
+    renderGuidedRestoreNotice();
   }
 
   /* ============== screen ============== */
@@ -3875,6 +3899,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
             return;
           }
           selectedGuidedDraft = row;
+          renderGuidedRestoreNotice();
           openGuidedProjectMemory(row, localDraftEl, 'draft');
           return;
         }
