@@ -323,6 +323,42 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     assert.equal(retained('["retry-128",').length, 0, 'evict the oldest inactive draft');
     assert.equal(retained('["retry-148","retention-148",').length, 0, 'drop a superseded draft');
     console.log('128 accepted checkpoints left 0 entries; 20 inactive drafts remain after eviction and supersession');
+
+    const releases = [];
+    const beforePressure = decisions().length;
+    server.runs.piProject = [{ run_id: context.jobId, status: 'paused' }];
+    for (let index = 0; index < 20; index += 1) {
+      const projectId = `pressure-${index}`;
+      server.configs[projectId] = server.configs.piProject;
+      server.runs[projectId] = server.runs.piProject;
+      await repaint({ ...context, projectId });
+      view.change.onclick();
+      view.input.value = draft;
+      view.input.oninput();
+      server.decision = new Promise(resolve => { releases.push(resolve); });
+      view.form.onsubmit(submit);
+      assert.ok(view.change.disabled, 'each edit is locked while its response is pending');
+    }
+    const edits = decisions().slice(beforePressure);
+    assert.equal(edits.length, 20, 'all delayed edits were submitted');
+    assert.ok(edits.every(decision => decision.action === 'edit'));
+
+    await repaint();
+    view.change.onclick();
+    const mountedDraft = '{"adults":false}';
+    view.input.value = mountedDraft;
+    view.input.oninput();
+    for (const release of releases) {
+      release({ ok: true, json: async () => ({ error_code: 'pi_review_refused' }) });
+      await flush();
+    }
+    assert.equal(retained('["pressure-').length, 20, 'the detached refused edits fill the inactive cap');
+    assert.deepEqual([view.form.hidden, view.input.value], [false, mountedDraft], 'late refusals leave the mounted editor open');
+    await repaint();
+    assert.deepEqual([view.form.hidden, view.input.value], [false, mountedDraft], 'repainting under cap pressure preserves the mounted draft');
+    assert.equal(retained('["pressure-').length, 19, 'detaching the active editor evicts the oldest inactive draft');
+    assert.equal(retained('["pressure-0",').length, 0, 'the oldest refusal is evicted');
+    console.log('mounted draft survived repaint after 20 late refusals and the inactive cap held at detach');
   } finally {
     document.querySelector = originalQuery;
     global.setTimeout = originalSetTimeout;

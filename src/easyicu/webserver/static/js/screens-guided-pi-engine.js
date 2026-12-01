@@ -299,7 +299,8 @@
       let inactive = 0;
       for (const [id, review] of [...cohortReviews].reverse()) {
         if (review.project === project) review.superseded = id !== key;
-        if (!review.locked && (review.superseded || ++inactive > 20)) cohortReviews.delete(id);
+        if (review.locked) continue;
+        if (review.superseded || (!review.sync && ++inactive > 20)) cohortReviews.delete(id);
       }
     }
     customElements.define('pi-engine-checkpoint', class extends HTMLElement {
@@ -348,7 +349,6 @@
         const feedback = this.querySelector('p');
         const key = JSON.stringify([project, run, card.digest]);
         const review = cohortReviews.get(key) || { project, draft: '', editing: false, locked: false };
-        retainReview(key, review, project);
         input.oninput = () => { review.draft = input.value; };
         const sync = review.sync = message => {
           form.hidden = !review.editing;
@@ -357,7 +357,13 @@
           change.disabled = input.disabled = review.locked;
           if (message) feedback.textContent = message;
         };
-        this.#detach = () => { if (review.sync === sync) review.sync = null; };
+        retainReview(key, review, project);
+        this.#detach = () => {
+          if (review.sync !== sync) return;
+          review.sync = null;
+          // Keep the newly detached review recent if it still belongs to the store.
+          if (cohortReviews.get(key) === review) retainReview(key, review);
+        };
         sync();
         const decide = async (action, changes) => {
           if (review.locked || review.superseded || !this.isConnected) return;
