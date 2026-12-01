@@ -34,6 +34,7 @@ from easyicu.pi_engine.publication_skills import bind_publication_skills
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
+    project_usage,
     read_receipt,
 )
 from easyicu.pi_engine.sandbox import _scan_text
@@ -1697,8 +1698,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
     def engine_run_resource(self, run_id: str) -> tuple[Path, dict[str, Any]]:
         runs = list(run_directories(self.workspace_root, run_id=run_id))
-        if len(runs) == 1 and (receipt := read_receipt(runs[0])):
-            return runs[0], receipt
+        with suppress(OSError, ValueError):
+            receipt = read_receipt(runs[0]) if len(runs) == 1 else None
+            if isinstance(receipt, dict) and receipt:
+                if "model_usage" in receipt:
+                    usage = receipt["model_usage"]
+                    receipt["model_usage"] = project_usage(usage, receipt.get("model"))
+                return runs[0], receipt
         raise PiCopilotError(
             "pi_run_not_found", "This PI engine run is unavailable.", status_code=404
         )

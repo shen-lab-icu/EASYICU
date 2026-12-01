@@ -38,21 +38,7 @@ _BUILDER_IDENTITY_FIELDS = (
 )
 
 
-def _utc_now() -> str:
-    return datetime.now(timezone.utc).isoformat()
-
-
-def read_receipt(run: Path) -> dict[str, Any] | None:
-    path = public_file(run, RECEIPT_FILE)
-    body = None
-    with suppress(OSError, ValueError):
-        body = json.loads(path.read_bytes()) if path else None
-    if isinstance(body, dict) and "model_usage" in body:
-        body["model_usage"] = _model_usage(body["model_usage"], body.get("model"))
-    return body if isinstance(body, dict) else None
-
-
-def _model_usage(value: object, model: object) -> dict[str, Any]:
+def project_usage(value: object, model: object) -> dict[str, Any]:
     model = model.get("id") if isinstance(model, dict) else model
     model = model if isinstance(model, str) and model else None
     fields = dict(schema_version="easyicu.pi-run-usage/1", model=model)
@@ -71,6 +57,15 @@ def _model_usage(value: object, model: object) -> dict[str, Any]:
         cost = None
         reason = reason if reason == "price_unavailable" else "usage_unavailable"
     return dict(fields, **counts, estimated_cost_usd=cost, cost_reason_code=reason)
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def read_receipt(run: Path) -> dict[str, Any] | None:
+    path = public_file(run, RECEIPT_FILE)
+    return json.loads(path.read_bytes()) if path else None
 
 
 def _checkpoint_json(root, path):
@@ -289,7 +284,7 @@ class RunReceipt:
         with self._lock:
             usage = {}
             if model_usage is not ...:
-                usage["model_usage"] = _model_usage(model_usage, self._receipt["model"])
+                usage["model_usage"] = project_usage(model_usage, self._receipt["model"])
             if self._receipt["status"] == "cancelled":
                 if usage and "model_usage" not in self._receipt:
                     self._write(status="cancelled", **usage)

@@ -49,7 +49,10 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
         "run_id": "test-run", "status": "done",
         "started": listed[0]["started"], "ended": listed[0]["ended"],
     }]
+    path = run.workspace / "receipts/run_receipt.json"
+    path.write_text(json.dumps(json.loads(path.read_bytes()) | {"model_usage": {"estimated_cost_usd": float("nan"), "extra_text": "synthetic"}}))
     document = client.get(f"{root}/engine-runs/test-run/receipt").json()
+    assert document["model_usage"]["cost_reason_code"] == "usage_unavailable"
     assert document["job_id"] == "test-run"
     assert document["deliverables"][0]["sha256"]
     url = f"{root}/engine-runs/test-run/files/results/result.json"
@@ -64,3 +67,5 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
     assert client.get(f"{root}/engine-runs/test-run/files/tables/private.json").status_code == 404
     (run.workspace / "results/result.json").write_text('{"status":"modified"}', encoding="utf-8")
     assert client.get(f"{root}/engine-runs/test-run/files/results/result.json").status_code == 404
+    path.write_text('{"model_usage":')
+    assert client.get(f"{root}/engine-runs/test-run/receipt").status_code == 404

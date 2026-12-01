@@ -189,22 +189,6 @@ def _send_and_wait(service, session_id, project, message):
     return turn["job_id"]
 
 
-def test_run_meter_prices_only_the_configured_provider_model(offline_sidecar):
-    gateway = offline_sidecar.gateway
-    gateway.environ.update(EASYICU_PI_INPUT_PRICE_USD_PER_1M_TOKENS="1",
-                           EASYICU_PI_OUTPUT_PRICE_USD_PER_1M_TOKENS="2",
-                           EASYICU_PI_MAX_COST_USD_PER_MESSAGE="1",
-                           EASYICU_PI_MAX_COST_USD_PER_SESSION="2")
-    session = {"session_id": "meter"}
-    gateway.request("session.create", session | {"pi_engine": {"tools": [], "skills": [], "extensions": []}})
-    prompt = session | {"message": "Synthetic meter fixture.", "run_receipt_path": "synthetic.json"}
-    priced = gateway.request("session.prompt", prompt)["model_usage"]
-    assert priced["estimated_cost_usd"] == 0.000011 and priced["cost_reason_code"] is None
-    gateway.request("session.set_model", session | {"model": "unpriced"})
-    unpriced = gateway.request("session.prompt", prompt)["model_usage"]
-    assert unpriced == priced | {"model": "unpriced", "estimated_cost_usd": None, "cost_reason_code": "price_unavailable"}
-
-
 def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
@@ -519,3 +503,19 @@ def _wait_for(condition):
     while not condition() and time.monotonic() < deadline:
         time.sleep(0.02)
     assert condition()
+
+
+def test_run_meter_prices_only_the_configured_provider_model(offline_sidecar):
+    gateway = offline_sidecar.gateway
+    gateway.environ.update(EASYICU_PI_INPUT_PRICE_USD_PER_1M_TOKENS="1",
+                           EASYICU_PI_OUTPUT_PRICE_USD_PER_1M_TOKENS="2",
+                           EASYICU_PI_MAX_COST_USD_PER_MESSAGE="1",
+                           EASYICU_PI_MAX_COST_USD_PER_SESSION="2")
+    session = {"session_id": "meter"}
+    gateway.request("session.create", session | {"pi_engine": {"tools": [], "skills": [], "extensions": []}})
+    prompt = session | {"message": "Synthetic meter fixture.", "run_receipt_path": "synthetic.json"}
+    priced = gateway.request("session.prompt", prompt)["model_usage"]
+    assert priced["estimated_cost_usd"] == 0.000011 and priced["cost_reason_code"] is None
+    gateway.request("session.set_model", session | {"model": "unpriced"})
+    unpriced = gateway.request("session.prompt", prompt)["model_usage"]
+    assert unpriced == priced | {"model": "unpriced", "estimated_cost_usd": None, "cost_reason_code": "price_unavailable"}

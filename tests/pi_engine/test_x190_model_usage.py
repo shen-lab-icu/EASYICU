@@ -74,7 +74,3 @@ def test_receipt_projects_usage_and_accepts_only_one_late_update(tmp_path):
         assert usage["model"] == "model" and usage["cost_reason_code"] == "usage_unavailable"
         assert usage["estimated_cost_usd"] is None
         assert usage["input_tokens"] == (7 if rpc and {"estimated_cost_usd", "cost_reason_code"} & rpc.keys() else 0)
-    atomic_write(path, json.dumps(cancelled | {"model_usage": meter | {"estimated_cost_usd": float("nan"), "extra_text": "synthetic"}}))
-    assert read_receipt(tmp_path)["model_usage"] == meter | {"estimated_cost_usd": None, "cost_reason_code": "usage_unavailable"}
-    atomic_write(path, '{"model_usage":')
-    assert read_receipt(tmp_path) is None
