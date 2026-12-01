@@ -8,7 +8,7 @@ from test_s732_x170_absence_semantics import _TAG, _UNAV, _definitions
 from easyicu.pi_engine import receipts, registry
 from easyicu.pi_engine.replication_absence import absence_issue
 from easyicu.pi_engine.replication_artifacts import _DatabaseResult, _Effect
-from easyicu.pi_engine.tools_replication import definition_digests
+from easyicu.pi_engine.tools_replication import definition_digests, diff_definitions
 
 _POS, _MIS, _EXP = "positive_only_event", "missing_is_unknown", "explicit_negative"
 
@@ -57,6 +57,7 @@ def test_equivalent_labels_replicate(xr_engine, monkeypatch, freeze):  # noqa: F
     assert (row["status"], row["reason"]) == ("replicated_estimate", None)
     assert fitted == [xr_engine[1][1]]
     assert all(_TAG not in v for v in row["definition_differences"].values())
+    assert row["definition_differences"] == {}
 
 
 @pytest.mark.parametrize("freeze", [False, True])
@@ -80,6 +81,8 @@ def test_effective_absence_coding():
     left, right = ({"definitions": _definitions(k, rec)} for k in (_POS, _MIS))
     digest = [definition_digests(d, cross_db=True)["vaso_ind"] for d in (left, right)]
     assert digest[0]["absence_semantics"] == digest[1]["absence_semantics"]
+    assert digest[0]["definitions"] == digest[1]["definitions"]
+    assert _TAG in diff_definitions(definition_digests(left), right)["vaso_ind"]
 
 
 def test_estimate_cannot_carry_absence_marker():

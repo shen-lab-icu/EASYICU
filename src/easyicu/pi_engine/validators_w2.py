@@ -307,12 +307,12 @@ def _timing_records(ctx: ToolContext):
 def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolContext):
     protocol, build, rules, args, hours = _timing_records(ctx)
     index = protocol.index_time if protocol else None
-    risk_set = "landmark" if hours is not None else "admission"
     loc = "receipts/analysis_calls.json"
     issue = partial(_finding, fix_hint="Align T0.", location=loc, severity="warning")
-    if not build:
-        yield issue("definition_window_unavailable", "Record the analysis table build.")
+    if not build.get("definitions"):
+        yield issue("definition_window_unavailable", "Record the analysis table definitions.")
         return
+    risk_set = "landmark" if hours is not None else "admission"
     if index and index.landmark_hours != hours:
         yield issue("time_anchor_mismatch", "Protocol and build time origins differ.")
     path = build.get("path")

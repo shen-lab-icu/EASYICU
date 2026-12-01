@@ -42,6 +42,16 @@ def definition_digests(data: dict | None, *, cross_db: bool = False) -> dict:
         if isinstance(r, dict) and isinstance(k := r.get("key"), str):
             raw = r.get("absence_semantics"), r.get("absence")
             abs_v = (*(effective(*raw) if cross_db else raw), top.get(k))
+            if abs_v[0] != raw[0]:
+                r = r | {"absence_semantics": abs_v[0]}
+                # The producer can also record the raw label in its missingness rule.
+                rules = r.get("rule_elements")
+                slot = rules.get("missingness") if isinstance(rules, dict) else None
+                if isinstance(slot, dict) and slot.get("origin") == "producer":
+                    if slot.get("value") == raw[0]:
+                        r["rule_elements"] = rules | {
+                            "missingness": slot | {"value": abs_v[0]}
+                        }
             v = {f: r.get(f) for f in _FIELDS} | {"absence_semantics": abs_v}
             v["definitions"] = {x: y for x, y in r.items() if x not in skip}
             out[k] = {f: canonical_sha256(y) for f, y in v.items()}
