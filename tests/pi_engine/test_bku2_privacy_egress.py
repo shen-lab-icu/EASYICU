@@ -29,14 +29,15 @@ def _g(ctx: ToolContext, data: dict) -> tuple[dict, str]:
     return guard.guard_output(p, ctx)
 
 
-def _png(path: Path, *chunks: tuple[bytes, bytes]) -> Path:
+def _png(path: Path, *chunks: tuple[bytes, bytes], color=2, before_idat=False) -> Path:
     def ck(k: bytes, d: bytes) -> bytes:
         c = zlib.crc32(k + d) & 0xFFFFFFFF
         return struct.pack(">I", len(d)) + k + d + struct.pack(">I", c)
 
-    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
-    body = ck(b"IHDR", ihdr) + ck(b"IDAT", zlib.compress(b"\x00\xff\xff\xff"))
-    body += b"".join(ck(k, d) for k, d in chunks) + ck(b"IEND", b"")
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, color, 0, 0, 0)
+    idat = ck(b"IDAT", zlib.compress(b"\x00" + b"\xff" * (3 if color else 1)))
+    extra = b"".join(ck(k, d) for k, d in chunks)
+    body = ck(b"IHDR", ihdr) + (extra + idat if before_idat else idat + extra) + ck(b"IEND", b"")
     path.write_bytes(b"\x89PNG\r\n\x1a\n" + body)
     return path
 
@@ -117,11 +118,11 @@ def test_scan_figure_file_blocks_unsafe_and_malformed_figures(tmp_path: Path) ->
 def test_scan_figure_file_allows_clean_svg_png_pdf(tmp_path: Path, hatch, fonttype) -> None:
     assert guard.scan_text_lines(["Aggregate cohort (n=120, n=<10), HR=1.42"]) == []
     for ext in ("svg", "png", "pdf"):
-        with matplotlib.rc_context({"pdf.fonttype": fonttype}):
+        with matplotlib.rc_context({"pdf.fonttype": fonttype, "svg.hashsalt": "synthetic"}):
             p = _mpl(
                 tmp_path / f"ok.{ext}",
                 "Aggregate (n=120, n=<10)",
-                hatch if ext != "svg" else None,
+                hatch,
             )
         assert guard.scan_figure_file(p) == []
 
@@ -140,17 +141,30 @@ def test_scan_png_refuses_hidden_payload(tmp_path, chunk):
     assert guard.scan_figure_file(path) == ["unsafe_artifact"]
 
 
-@pytest.mark.parametrize("case", ["oversized_phys", "maker_note", "before_ihdr"])
+@pytest.mark.parametrize("chunk,color,size,blocked", [
+    (b"tRNS", 2, 7, True), (b"tRNS", 0, 3, True), (b"gAMA", 2, 8, True),
+    (b"pHYS", 2, 9, True), (b"cHRM", 2, 32, False),
+])
+def test_png_standard_chunk_shapes(tmp_path, chunk, color, size, blocked):
+    data = (b"\x00\x00\x75\x30" * 8)[:size]
+    path = _png(tmp_path / "figure.png", (chunk, data), color=color, before_idat=True)
+    assert guard.scan_figure_file(path) == (["unsafe_artifact"] if blocked else [])
+
+
+@pytest.mark.parametrize("case", ["oversized_phys", "maker_note", "before_ihdr", "categorical_exif", None])
 def test_png_format_refusal(tmp_path, case):
     from PIL import Image
 
     path = tmp_path / "figure.png"
-    if case == "maker_note":
+    if case in {"maker_note", "categorical_exif"}:
         image = Image.new("RGB", (1, 1))
         exif = image.getexif()
-        exif[0x927C] = b"\x01\x02\x93\x04\xff\x07opaque"
+        if case == "categorical_exif":
+            exif[270] = "group,category\nalpha,red\nbeta,blue"
+        else:
+            exif[0x927C] = b"\x01\x02\x93\x04\xff\x07opaque"
         image.save(path, exif=exif)
-    else:
+    elif case is not None:
         chunk = (b"pHYs", struct.pack(">IIB", 100, 100, 1) + _ROWS)
         if case == "before_ihdr":
             chunk = (b"gAMA", struct.pack(">I", 45455))
@@ -158,8 +172,9 @@ def test_png_format_refusal(tmp_path, case):
         start = len(data) - 24 - len(chunk[1])
         offset = 8 if case == "before_ihdr" else 33
         path.write_bytes(data[:offset] + data[start:-12] + data[offset:start] + data[-12:])
-    result, status = guard.guard_figure_file(path)
+    result, status = guard.guard_figure_file(path if case is not None else None)
     assert status == "blocked"
+    assert result["error_code"] == "sandbox_artifact_blocked"
     assert result["reasons"] == ["unsafe_artifact"] and result["forward_action"]
 
 
@@ -167,7 +182,7 @@ def test_png_format_refusal(tmp_path, case):
     "kind",
     [
         "embedded", "annotation", "private", "script", "layer",
-        "untyped_font", "richmedia", "richmedia_action",
+        "untyped_font", "richmedia", "richmedia_action", "form", "extra_reference",
     ],
 )
 def test_publish_refuses_hidden_pdf_payload(tmp_path, kind):
@@ -199,6 +214,15 @@ def test_publish_refuses_hidden_pdf_payload(tmp_path, kind):
             doc.xref_set_key(page.xref, "Annots", f"[{annot} 0 R]")
         elif kind == "richmedia_action":
             doc.xref_set_key(doc.pdf_catalog(), "OpenAction", "<</S/Rich#4dediaExecute>>")
+        elif kind == "extra_reference":
+            content = page.get_contents()[0]
+            doc.xref_set_key(doc.pdf_catalog(), "Private", f"{content} 0 R")
+        elif kind == "form":
+            form = doc.get_new_xref()
+            doc.update_object(form, "<</Type/XObject/Subtype/Form/BBox[0 0 100 100]>>")
+            doc.update_stream(form, b"BT /helv 10 Tf 20 20 Td (n=3) Tj ET")
+            _, resource = doc.xref_get_key(page.xref, "Resources")
+            doc.xref_set_key(int(resource.split()[0]), "XObject", f"<</Unused {form} 0 R>>")
         else:
             xref = doc.get_new_xref()
             doc.update_object(xref, "<<>>")

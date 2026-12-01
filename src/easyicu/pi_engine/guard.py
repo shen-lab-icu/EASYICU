@@ -944,18 +944,23 @@ def _decoded(value: str) -> str:
 
 def _png_text(raw: bytes) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
-    allowed = b"IHDR PLTE IDAT IEND tRNS pHYs gAMA sRGB tEXt zTXt iTXt eXIf".split()
-    shapes = rb"IHDR.{10}\0\0[\0\1]|pHYs.{8}[\0\1]|gAMA(?!\0{4}).{4}|sRGB[\0-\3]|IEND|(?:PLTE|IDAT|tRNS|tEXt|zTXt|iTXt|eXIf).*"
+    shapes = rb"IHDR.{10}\0\0[\0\1]|pHYs.{8}[\0\1]|cHRM.{32}|gAMA(?!\0{4}).{4}|sRGB[\0-\3]|IEND|(?:PLTE|IDAT|tRNS|tEXt|zTXt|iTXt|eXIf).*"
+    forbidden, color = set(), {b"cHRM", b"gAMA", b"sRGB"}
+    early = color | {b"PLTE", b"tRNS", b"pHYs"}
+    transparency_size = {0: 2, 2: 6}.get(raw[25])  # IHDR colour type
     while p + 12 <= len(raw):
         end = p + 8 + b2i(raw[p : p + 4], "big")
         ck, crc = raw[p + 4 : p + 8], b2i(raw[end : end + 4], "big")
-        if ck not in allowed or (ck == b"IHDR") != (p == 8):
+        if ck in forbidden or (ck == b"IHDR") != (p == 8):
             raise ValueError
         if end + 4 > len(raw) or zlib.crc32(raw[p + 4 : end]) != crc:
             raise ValueError
         body, p = raw[p + 8 : end], end + 4
         if not re.fullmatch(shapes, ck + body, re.S):
             raise ValueError
+        if ck == b"tRNS" and transparency_size not in (None, len(body)):
+            raise ValueError
+        forbidden.update({b"IDAT": early, b"PLTE": color}.get(ck, ()), early & {ck})
         if ck in (b"tEXt", b"zTXt", b"iTXt"):
             k, sep, r = body.partition(b"\x00")
             ix, z = ck == b"iTXt", ck == b"zTXt"
@@ -967,7 +972,7 @@ def _png_text(raw: bytes) -> list[str]:
             ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
-            allowed.remove(ck)
+            forbidden.add(ck)
             a = rb"[\x09-\x0d\x20-\x7e]"
             le = rb"(?:" + a + rb"\x00){3,}"
             xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
@@ -981,7 +986,8 @@ def _png_text(raw: bytes) -> list[str]:
             wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
             xs += wide
             rows = map(_NUMERIC_FIELDS.fullmatch, "\n".join(xs).splitlines())
-            if sum(map(bool, rows)) > 1:
+            table_rows = re.findall(r"(?m)^[^,;|\n]+[,;|][^\n]+$", "\n".join(xs))
+            if sum(map(bool, rows)) > 1 or len(table_rows) > 1:
                 raise ValueError
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
@@ -1039,6 +1045,7 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
         css = "".join(el.itertext()) if svg and tg == "style" else ""
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
         if not re.fullmatch(r"[\w\s*{}:;#.,%>-]*", css):
             raise ValueError  # CSS url()/data:/@import/quotes/escapes
         if svg and el.tag in meta_tags and el not in metadata:
@@ -1081,7 +1088,9 @@ def _pdf_lines(doc: Any) -> list[str]:
     if doc.embfile_count() or doc.get_ocgs() or doc.version_count != 1:
         raise ValueError
     xrefs = range(1, doc.xref_length())
-    allowed = {doc.xref_xml_metadata()}
+    contents = {page.xref: sorted(page.get_contents()) for page in doc}
+    page_streams = set().union(*contents.values())
+    allowed = {doc.xref_xml_metadata(), *page_streams}
     ref, literal = r"(\d+) \d+ R\b", r"\((?:\\.|[^\\()])*\)"
     owners = {f[0]: "/Font" for page in doc for f in page.get_fonts()}
     for font in tuple(owners):
@@ -1093,8 +1102,6 @@ def _pdf_lines(doc: Any) -> list[str]:
                 owners[int(descriptor.split()[0])] = "/FontDescriptor"
     owners.update({a[0]: "/Annot" for page in doc for a in page.annot_xrefs()})
     for page in doc:
-        allowed.update(page.get_contents())
-        allowed.update(x[0] for x in page.get_xobjects())
         allowed.update(x for image in page.get_images() for x in image[:2])
         for key in ("Pattern", "Shading"):
             kind, value = doc.xref_get_key(page.xref, f"Resources/{key}")
@@ -1108,6 +1115,9 @@ def _pdf_lines(doc: Any) -> list[str]:
     resources = r"/(?:FontFile[23]?|CIDToGIDMap|ToUnicode|AP<</N)\s+" + ref
     for xref in xrefs:
         obj = re.sub(literal, "", doc.xref_object(xref, compressed=True))
+        refs = map(int, re.findall(ref, obj))
+        if sorted(x for x in refs if x in page_streams) != contents.get(xref, []):
+            raise ValueError
         if re.search(blocked, obj):
             raise ValueError
         if owners.get(xref) != doc.xref_get_key(xref, "Type")[1]:
@@ -1143,9 +1153,10 @@ def _pdf_lines(doc: Any) -> list[str]:
 
 
 def scan_figure_file(
-    path: str | Path, *, min_cell: int = 10, payload: bytes | None = None
+    path: str | Path | None, *, min_cell: int = 10, payload: bytes | None = None
 ) -> list[str]:
-    target, ext = Path(path), Path(path).suffix.lower()
+    target = Path(path or "")
+    ext = target.suffix.lower()
     if (
         min_cell < 1
         or ext not in (".svg", ".png", ".pdf")
