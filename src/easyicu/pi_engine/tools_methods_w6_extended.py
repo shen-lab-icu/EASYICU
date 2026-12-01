@@ -18,6 +18,7 @@ from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
 from easyicu.research_agent.robustness.estimators import fit_estimator
 from easyicu.research_agent.robustness.ipw_missing import fit_ipw_complete_case_sensitivity
 
+from . import hospital_followup as _hf
 from .tools_methods_w6 import Probability
 from .tools_w6_common import Column, Covariates, Level, Spec, TableParams, coefficients, interval, read, require, rounded, tool
 
@@ -145,8 +146,10 @@ class Panel(Spec):
 def _panel(params, ctx):
     s = params.model
     trajectory = read(params, ctx, [s.time, s.concept, s.value, s.state], private=(s.stay,))
-    followup = read(SimpleNamespace(table_path=s.followup_path), ctx, [s.death, s.death_time, s.followup_time],
-                    private=(s.followup_stay,))
+    source = SimpleNamespace(table_path=s.followup_path, time_varying=True)
+    followup = read(source, ctx, [s.death, s.death_time, s.followup_time], private=(s.followup_stay,))
+    if set(trajectory[s.stay]) != set(followup[s.followup_stay]):
+        raise _hf.Refused("hospital_followup_cohort_mismatch")
     result = build_early_running_max_exposure_panel(
         trajectory.set_axis(["charttime", "concept", "value_num", "evidence_state", "stay_id"], axis=1),
         followup.set_axis(["hospital_death", "death_time_hours", "hospital_followup_time_hours", "stay_id"], axis=1),
@@ -186,6 +189,8 @@ def _time_varying_cox(params, ctx):
         unique = rows[[s.stay, covariate]].drop_duplicates()[covariate].value_counts()
         if len(unique) == 2:
             require(ctx, *unique)
+            hit = rows[pd.to_numeric(rows[s.event]).eq(1)][[s.stay, covariate]].drop_duplicates()
+            require(ctx, *hit[covariate].value_counts().reindex(unique.index, fill_value=0))
     fit = fit_cluster_robust_time_varying_cox(
         rows, id_col=s.stay, group_col=s.cluster, start_col=s.start, stop_col=s.stop,
         event_col=s.event, covariates=s.covariates,
@@ -284,14 +289,14 @@ def _trends(params, ctx):
 TOOLS = (
     tool("missing_data", "Chained multiple imputation, Rubin pooling, optional tipping point.",
          TableParams[Imputation], _impute),
-    tool("ipw_missing", "Refit declared complete cases with inverse probability weights.",
+    tool("ipw_missing", "Inverse-probability-weighted refit of declared complete cases.",
          TableParams[IPW], _ipw),
-    tool("time_varying_panel", "Build an early running maximum start stop panel and return coverage aggregates.",
+    tool("time_varying_panel", "Early running max start-stop panel, aggregate coverage.",
          TableParams[Panel], _panel),
-    tool("time_varying_cox", "Fit clustered Cox regression on a declared start stop panel.",
+    tool("time_varying_cox", "Clustered Cox on declared start-stop panel.",
          TableParams[TimeVaryingCox], _time_varying_cox),
-    tool("fairness", "Compute subgroup odds ratios and interaction tests in a shared hypothesis family.",
+    tool("fairness", "Subgroup ORs/interaction tests. Shared hypothesis family.",
          TableParams[Fairness], _fairness),
-    tool("ordered_trends", "Compute Wilson intervals, Cochran-Armitage and Jonckheere-Terpstra tests.",
+    tool("ordered_trends", "Wilson intervals, Cochran-Armitage and Jonckheere-Terpstra tests.",
          TableParams[Trends], _trends),
 )

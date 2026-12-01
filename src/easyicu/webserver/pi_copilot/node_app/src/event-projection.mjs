@@ -4,14 +4,7 @@
    in the SDK session; only lifecycle times and typed receipt facts cross. */
 
 const MAX_TEXT_CHARS = 12000;
-const WORKSPACE_FILE_TOOLS = new Set([
-  "easyicu_read_project_file",
-  "easyicu_write_project_file",
-  "easyicu_edit_project_file",
-  "easyicu_check_project_file",
-  "easyicu_preview_project_file",
-]);
-
+const DOCUMENT_MEDIA_TYPES = { pdf: "application/pdf", md: "text/markdown", html: "text/html" };
 function boundedText(value, limit = MAX_TEXT_CHARS) {
   return String(value ?? "").slice(0, limit);
 }
@@ -70,7 +63,7 @@ function eventTimestamp(event, { useMessageTimestamp = false } = {}) {
 
 function safeRelativeFile(value) {
   const file = boundedText(value, 240).trim().replaceAll("\\", "/");
-  if (!file || file.startsWith("/") || file.includes("\0")) return "";
+  if (!file || /^(?:\/|[A-Za-z]:|[a-z][a-z0-9+.-]*:\/\/)|[\x00-\x1f\x7f]/i.test(file)) return "";
   const parts = file.split("/");
   if (parts.some((part) => !part || part === "." || part === "..")) return "";
   return file;
@@ -83,13 +76,14 @@ function safeStableId(value, limit = 160) {
 
 function safeJobId(value) {
   const text = boundedText(value, 160).trim();
+  if (!text || text.includes("..")) return "";
   return /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(text) ? text : "";
 }
 
 function safeArtifactName(value) {
   const name = boundedText(value, 160).trim();
-  if (!name || name.includes("/") || name.includes("\\") || !name.endsWith(".json")) return "";
-  return /^[A-Za-z0-9_.-]+$/.test(name) ? name : "";
+  if (!name || name.includes("/") || name.includes("\\") || name.includes("..") || !name.endsWith(".json")) return "";
+  return /^[A-Za-z0-9][A-Za-z0-9_.-]*\.json$/.test(name) ? name : "";
 }
 
 function safeResearchDocumentName(value) {
@@ -103,12 +97,13 @@ function safeSystemValidationDocumentName(value) {
 }
 
 function safeSha256(value) {
-  const text = boundedText(value, 64).trim().toLowerCase();
+  const text = typeof value === "string" && value.length <= 64 ? value.toLowerCase() : "";
   return /^[a-f0-9]{64}$/.test(text) ? text : "";
 }
 
 function safeLiteratureUrl(value) {
   const text = boundedText(value, 500).trim();
+  if (text.includes("..")) return "";
   return /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/[0-9]{1,12}\/$/.test(text)
     || /^https:\/\/doi\.org\/10\.[0-9]{4,9}\/[A-Za-z0-9._;()/:+-]+$/.test(text)
     ? text : "";
@@ -116,9 +111,13 @@ function safeLiteratureUrl(value) {
 
 function projectedResource(value) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  if (value.sha256 != null && !safeSha256(value.sha256)) return undefined;
+  for (const [key, limit] of [["file", 240], ["artifact", 160], ["run_id", 160], ["url", 500], ["job_id", 160]]) {
+    if (value[key] != null && (typeof value[key] !== "string" || value[key].length > limit || value[key] !== value[key].trim())) return undefined;
+  }
   if (value.kind === "literature_source") {
     const url = safeLiteratureUrl(value.url);
-    const title = boundedText(value.title || value.label, 500).trim();
+    const title = value.title || value.label;
     if (!url || !title) return undefined;
     const authorityClass = value.authority_class === "literature_method"
       ? "literature_method" : "literature_retrieval_candidate";
@@ -127,18 +126,18 @@ function projectedResource(value) {
     return {
       kind: "literature_source",
       url,
-      label: boundedText(value.label || title, 160),
+      label: value.label || title,
       title,
       year: boundedText(value.year, 16),
-      venue: boundedText(value.venue, 240),
-      relevance: boundedText(value.relevance, 1200),
-      doi: boundedText(value.doi, 240),
-      pmid: boundedText(value.pmid, 32),
+      venue: value.venue ?? "",
+      relevance: value.relevance ?? "",
+      doi: value.doi ?? "",
+      pmid: value.pmid ?? "",
       media_type: "text/html",
       authority_class: authorityClass,
       ...(retrievalFit ? {
         retrieval_fit: retrievalFit,
-        retrieval_rationale: boundedText(value.retrieval_rationale, 600),
+        retrieval_rationale: value.retrieval_rationale ?? "",
       } : {}),
     };
   }
@@ -181,7 +180,7 @@ function projectedResource(value) {
       run_id: runId,
       artifact,
       label: boundedText(value.label || artifact, 160),
-      media_type: boundedText(value.media_type || "application/octet-stream", 120),
+      media_type: DOCUMENT_MEDIA_TYPES[artifact.split(".").at(-1)] || "application/octet-stream",
       ...(sha256 ? { sha256 } : {}),
     };
   }
@@ -348,22 +347,6 @@ function projectedIdeaMining(value) {
   return projected.idea.idea_title || projected.selected_idea_id ? projected : undefined;
 }
 
-function toolResource(toolName, args) {
-  const name = boundedText(toolName, 160);
-  if (!WORKSPACE_FILE_TOOLS.has(name)) return undefined;
-  let params = args;
-  if (typeof params === "string") {
-    try { params = JSON.parse(params); } catch { return undefined; }
-  }
-  return projectedResource({
-    kind: name === "easyicu_preview_project_file" ? "webpage" : "file",
-    file: params?.file,
-    media_type: name === "easyicu_preview_project_file" ? "text/html" : "text/plain",
-    checked_sha256: name === "easyicu_preview_project_file"
-      ? params?.checked_sha256 : undefined,
-  });
-}
-
 // Keep in sync with the host's service.ALLOWED_TURN_ACTIONS. Only host-owned
 // details may identify the action the browser can request for this turn.
 const ALLOWED_TURN_ACTIONS = new Set([
@@ -409,6 +392,11 @@ function toolReceipt(result) {
   };
 }
 
+function opaqueToolCallId(value) {
+  // Keep the same key as the host request and the replay transcript.
+  return typeof value === "string" ? value : "";
+}
+
 export function normalizePiEvent(event) {
   if (!event || typeof event !== "object") return undefined;
   const at = eventTimestamp(["message_end", "turn_end"].includes(event.type) ? {} : event, {
@@ -425,9 +413,6 @@ export function normalizePiEvent(event) {
   }
   if (event.type === "message_update") {
     const update = event.assistantMessageEvent || {};
-    if (update.type === "text_delta") {
-      return { type: "text_delta", at, delta: boundedText(update.delta, 8000) };
-    }
     if (update.type === "thinking_start") return { type: "thinking_start", at };
     if (update.type === "thinking_delta") {
       return undefined;
@@ -436,20 +421,18 @@ export function normalizePiEvent(event) {
     return undefined;
   }
   if (event.type === "tool_execution_start") {
-    const resource = toolResource(event.toolName, event.args);
     return {
       type: "tool_start",
       at,
-      tool_call_id: boundedText(event.toolCallId, 160),
+      tool_call_id: opaqueToolCallId(event.toolCallId),
       tool_name: boundedText(event.toolName, 160),
-      ...(resource ? { resource } : {}),
     };
   }
   if (event.type === "tool_execution_update") {
     return {
       type: "tool_progress",
       at,
-      tool_call_id: boundedText(event.toolCallId, 160),
+      tool_call_id: opaqueToolCallId(event.toolCallId),
       tool_name: boundedText(event.toolName, 160),
     };
   }
@@ -458,20 +441,22 @@ export function normalizePiEvent(event) {
     return {
       type: "tool_end",
       at,
-      tool_call_id: boundedText(event.toolCallId, 160),
+      tool_call_id: opaqueToolCallId(event.toolCallId),
       tool_name: boundedText(event.toolName, 160),
       is_error: Boolean(
-        event.isError || receipt.status === "blocked" || receipt.status === "failed",
+        event.isError === true || receipt.status === "blocked" || receipt.status === "failed",
       ),
       ...receipt,
     };
   }
   if (event.type === "message_end" && event.message?.role === "assistant") {
     const errorCode = modelErrorCode(event.message);
+    const content = event.message.content;
     return {
       type: "message_end",
       at,
       stop_reason: boundedText(event.message.stopReason || "complete", 80),
+      ...(Array.isArray(content) && content.length ? { text_blocks: content.filter(item => item?.type === "text").map(item => item.text) } : {}),
       ...(errorCode ? { error_code: errorCode } : {}),
     };
   }
@@ -520,7 +505,7 @@ export function projectTranscriptMessage(message) {
       timestamp,
       content: [{
         type: "tool_result",
-        tool_call_id: boundedText(message.toolCallId, 160),
+        tool_call_id: opaqueToolCallId(message.toolCallId),
         tool_name: boundedText(message.toolName, 160),
         is_error: Boolean(
           message.isError || receipt.status === "blocked" || receipt.status === "failed",
@@ -531,19 +516,17 @@ export function projectTranscriptMessage(message) {
   }
 
   const parts = [];
-  for (const item of content.slice(0, 80)) {
+  for (const item of (role === "assistant" ? content : content.slice(0, 80))) {
     if (!item || typeof item !== "object") continue;
     if (item.type === "text") {
-      parts.push({ type: "text", text: boundedText(item.text, MAX_TEXT_CHARS) });
+      parts.push({ type: "text", text: role === "assistant" ? item.text : boundedText(item.text, MAX_TEXT_CHARS) });
     } else if (item.type === "thinking" && role === "assistant") {
       if (String(item.thinking || "").trim()) parts.push({ type: "thinking" });
     } else if (item.type === "toolCall") {
-      const resource = toolResource(item.name, item.arguments);
       parts.push({
         type: "tool_call",
-        tool_call_id: boundedText(item.id, 160),
+        tool_call_id: opaqueToolCallId(item.id),
         tool_name: boundedText(item.name, 160),
-        ...(resource ? { resource } : {}),
       });
     }
   }

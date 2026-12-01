@@ -20,6 +20,7 @@ from typing import Any, Callable, Deque, Dict, Mapping, Optional
 import psutil
 
 from easyicu.webserver import state_paths
+from easyicu.pi_engine.review_checkpoint import REFUSED, REQUIRED
 
 from .contracts import (
     PROTOCOL_VERSION,
@@ -149,6 +150,7 @@ class _PendingRequest:
     error: Optional[PiCopilotError] = None
     process: Optional[subprocess.Popen[str]] = None
     host_tools: _HostToolClock = field(default_factory=_HostToolClock)
+    tool_calls: dict[str, str] = field(default_factory=dict)
 
 
 class PiGatewayClient:
@@ -894,6 +896,11 @@ class PiGatewayClient:
                     # UI progress rendering cannot alter the Pi/scientific
                     # authority result. The final response still arrives.
                     pass
+            if call_id := event.get("tool_call_id"):
+                if event.get("type") == "tool_start":
+                    pending.tool_calls[str(call_id)] = str(event.get("tool_name"))
+                elif event.get("type") == "tool_end":
+                    pending.tool_calls.pop(str(call_id), None)
             return
         if not isinstance(payload.get("ok"), bool):
             pending.error = PiCopilotError(
@@ -922,15 +929,12 @@ class PiGatewayClient:
                     status_code=502,
                 )
             else:
-                pending.error = PiCopilotError(
+                from .resource_lifecycle import capacity_copilot_error
+
+                pending.error = capacity_copilot_error(
                     str(error.get("code") or "pi_gateway_error"),
                     str(error.get("message") or "The Pi gateway request failed."),
-                    status_code=502,
-                    details=(
-                        dict(error.get("details"))
-                        if isinstance(error.get("details"), dict)
-                        else {}
-                    ),
+                    error.get("details"),
                 )
         pending.done.set()
 
@@ -966,7 +970,7 @@ class PiGatewayClient:
             return
         params = payload.get("params")
         params = params if isinstance(params, dict) else {}
-        if set(params) - {"name", "arguments"}:
+        if set(params) - {"name", "arguments", "tool_call_id"}:
             self._send_tool_error(
                 request_id,
                 "pi_tool_request_invalid",
@@ -981,6 +985,21 @@ class PiGatewayClient:
         )
         tool_context = pending.tool_context
         session_id = tool_context.session.session_id
+        call_id = params.get("tool_call_id")
+        if (
+            not isinstance(call_id, str)
+            or not call_id.strip()
+            or pending.tool_calls.get(call_id) != tool_name
+        ):
+            self._send_tool_error(
+                request_id,
+                "pi_tool_call_id_invalid",
+                "The Pi host rejected a tool request without a matching active call ID.",
+            )
+            return
+        pending.tool_calls.pop(call_id)
+        gate = getattr(tool_context, "review_gate", None)
+        deadline = time.monotonic() + HOST_TOOL_SIDECAR_TIMEOUT_SECONDS - 10
         with self._state_lock:
             dispatcher = self._tool_dispatcher
         if dispatcher is None:
@@ -1003,6 +1022,16 @@ class PiGatewayClient:
             return self._tool_executor(tool_name, tool_arguments, tool_context)
 
         def respond(outcome: HostToolOutcome) -> None:
+            def live():
+                return not pending.done.is_set() and time.monotonic() < deadline
+
+            if gate and (outcome.result or {}).get("error_code") == REQUIRED:
+                if gate(
+                    tool_name, call_id, live,
+                    lambda result: respond(HostToolOutcome(result=result)),
+                ):
+                    return
+                outcome.result["error_code"] = REFUSED
             pending.host_tools.finish(request_id)
             self._write_tool_outcome(request_id, outcome)
 
@@ -1142,19 +1171,20 @@ class PiGatewayClient:
             status["startup_readiness"] = dict(self._startup_diagnostic)
         return status
 
-    def maintain_sessions(self, *, exclude_session_id: str = "") -> Dict[str, Any]:
+    def maintain_sessions(
+        self, *, exclude_session_id: str = "", memory_pressure: str = ""
+    ) -> Dict[str, Any]:
         """Ask an already-running sidecar to unload safe idle sessions."""
 
         with self._state_lock:
             process = self._process
         if process is None or process.poll() is not None:
             return {"running": False, "maintained": False}
+        params = {"exclude_session_id": str(exclude_session_id or "")}
+        if memory_pressure in {"soft", "emergency"}:
+            params["memory_pressure"] = memory_pressure
         try:
-            status = self.request(
-                "runtime.maintain",
-                {"exclude_session_id": str(exclude_session_id or "")},
-                timeout=5,
-            )
+            status = self.request("runtime.maintain", params, timeout=5)
         except (OSError, PiCopilotError) as exc:
             return {
                 "running": process.poll() is None,

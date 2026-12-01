@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from pathlib import Path
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, TypeAdapter, model_validator
+
+from .contracts import EngineConfig, FlowStep, ToolContext
+from .guard import _unique_pairs, guard_output
 
 _DIRECTORY = "results/replication"
+_PROGRESS = "receipts/replication_progress.json"
+DatabaseState = Literal["queued", "running", "done", "failed"]
+_PROGRESS_SCHEMA = TypeAdapter(dict[str, DatabaseState])
 _ARTIFACT_NAME = re.compile(r"[a-p]{16}\.json\Z")
 _SCHEMA = "easyicu.pi_engine.replication/1"
 _RATIOS = {"or", "hr", "rr", "irr", "odds_ratio", "hazard_ratio", "risk_ratio", "rate_ratio",
@@ -56,6 +64,7 @@ class _DatabaseResult(BaseModel):
     direction: Literal[-1, 0, 1] | None = None
     direction_agreement: bool | None = None
     ci_overlap: bool | None = None
+    cohort_flow: list[FlowStep] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def supported_effect(self) -> _DatabaseResult:
@@ -98,6 +107,81 @@ class ReplicationReport(BaseModel):
     databases: dict[str, _DatabaseResult]
     pooled: _Pooled
     concordance: _Concordance
+    primary_cohort_flow: list[FlowStep] = Field(default_factory=list)
+
+
+def write_replication_progress(workspace: Path, states: dict[str, DatabaseState]) -> None:
+    from .tools_results import _write_artifact
+
+    _write_artifact(workspace, _PROGRESS, _PROGRESS_SCHEMA.dump_json(states))
+
+
+def read_replication_progress(workspace: Path) -> dict[str, DatabaseState]:
+    from .tools_data import get_packaged_registry
+    from .tools_results import _open_artifact
+
+    try:
+        with _open_artifact(workspace, _PROGRESS) as handle:
+            body = handle.read(4097)
+            if len(body) > 4096:
+                return {}
+            states = _PROGRESS_SCHEMA.validate_python(
+                json.loads(body, object_pairs_hook=_unique_pairs)
+            )
+    except (OSError, ValueError, RecursionError):
+        return {}
+    registered = {entry.name for entry in get_packaged_registry()}
+    return states if states.keys() <= registered else {}
+
+
+def replication_run_card(run: Path, receipt: dict) -> dict:
+    from .tools_data import get_packaged_registry
+    from .tools_results import _IO_ERRORS, _open_artifact
+
+    projection = {"reports": [], "incomplete": False}
+    config = EngineConfig.model_validate(receipt["engine_config"])
+    ctx = ToolContext("", run.name, run, {}, config, run / "guard_log.jsonl")
+    registered = {entry.name for entry in get_packaged_registry()}
+    limit = 4 << 20
+    deliverables = receipt.get("deliverables")
+    if not isinstance(deliverables, list):
+        return {"reports": [], "incomplete": True}
+    for item in deliverables:
+        if not (
+            isinstance(item, dict)
+            and isinstance(item.get("path"), str)
+            and item["path"].strip()
+            and isinstance(item.get("sha256"), str)
+            and re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+        ):
+            projection["incomplete"] = True
+            continue
+        path = item["path"]
+        directory, _, filename = path.rpartition("/")
+        if directory != _DIRECTORY or not _ARTIFACT_NAME.fullmatch(filename):
+            continue
+        try:
+            with _open_artifact(run, path) as handle:
+                body = handle.read(limit + 1)
+            if len(body) > limit or hashlib.sha256(body).hexdigest() != item["sha256"]:
+                raise ValueError("Replication report does not match the run receipt.")
+            raw = json.loads(body, object_pairs_hook=_unique_pairs)
+            report = ReplicationReport.model_validate(raw, strict=True)
+            flows = {report.primary_database: report.primary_cohort_flow}
+            flows.update((db, row.cohort_flow) for db, row in report.databases.items())
+            if len(flows) <= len(report.databases) or not flows.keys() <= registered:
+                raise ValueError("Replication databases are unrecognized or repeated.")
+            data = {
+                db: [step.model_dump(exclude={"reason"}) for step in steps]
+                for db, steps in flows.items()
+            }
+            public, verdict = guard_output({"status": "ok", "data": data}, ctx)
+            if verdict == "blocked":
+                raise ValueError("Replication flow was withheld by the privacy guard.")
+            projection["reports"].append(public["data"])
+        except (*_IO_ERRORS, KeyError, ValueError, RecursionError):
+            projection["incomplete"] = True
+    return projection
 
 
 def replication_artifacts(workspace: Path) -> list[Path]:

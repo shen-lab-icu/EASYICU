@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
+from datetime import datetime
+from hashlib import sha256
 from html import escape as html_escape
+import logging
 import json
 from mimetypes import guess_type
-from typing import Annotated, Literal
+import re
+from typing import Annotated, Literal, get_args
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -25,8 +30,16 @@ from pydantic import (
 
 from easyicu.databases.profiles import iter_database_profiles
 from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
-from easyicu.pi_engine.config import available_skills
-from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.config import available_skills, validate_privacy
+from easyicu.pi_engine.contracts import EngineConfig, GuardStatus
+from easyicu.pi_engine.guard import _safe_files
+from easyicu.pi_engine.receipts import RECEIPT_FILE
+from easyicu.pi_engine.registry import all_tools
+from easyicu.pi_engine.replication_artifacts import replication_run_card
+from easyicu.pi_engine.review_checkpoint import permits
+from easyicu.pi_engine.run_trust import attach_run_trust
+from easyicu.pi_engine.tools_results import _open_artifact
+from easyicu.pi_engine.workspace import public_file
 from easyicu.webserver.pi_copilot import get_pi_copilot_service
 from easyicu.webserver.ideas import mining as idea_mining
 from easyicu.webserver.pi_copilot.contracts import (
@@ -41,9 +54,11 @@ from easyicu.webserver.pi_copilot.provider_config import (
     PiProviderDeclarationState,
     declaration_error,
 )
+from easyicu.webserver.pi_copilot.service import RUN_MODEL_FILE
 from easyicu.webserver import codex_account_sessions
 from easyicu.webserver.pi_copilot import openrouter_login
 from easyicu.webserver.pi_copilot.workspace_csv_download import (
+    MAX_CSV_BYTES,
     csv_preview_bridge,
     is_same_origin,
     read_csv_download_form,
@@ -738,11 +753,146 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
     )
 
 
+# JavaScript's Number.MAX_SAFE_INTEGER is also the receipt policy limit.
+_RECEIPT_MIN_CELL_MAX = 2**53 - 1
+_RUN_STATUS = ("running", "paused", "done", "failed", "cancelled", "refused")
+_GUARD_STATUS = get_args(GuardStatus)
+_RECEIPT_PROVIDERS = (
+    f"{DEFAULT_PROVIDER} openai openrouter anthropic openai-codex codex ollama "
+    "deepseek qwen google gemini mock replay local custom claude"
+).split()
+_MODEL_ID = r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}"
+_ADVISORY_CATALOGUE = """\
+Recount eligible flow.|flow_mismatch flow_arithmetic_mismatch flow_missing flow_count_unavailable analysis_n_unavailable analysis_n_mismatch
+Verify value, unit and precision.|number_unbound quantity_kind_mismatch ci_claim_mismatch metric_claim_mismatch number_role_mismatch
+Verify the registered definitions and disclosures.|definition_disclosure_missing unregistered_definition unregistered_variant event_absence_disclosure_missing unknown_absence_coded_negative absence_receipt_unreadable disclosure_profile_undeclared recorded_definition_mismatch concept_dictionary_drift
+Remove identifiers and publish guarded aggregates.|small_cell_statistics identifier_in_results row_values_in_results identifier_in_manuscript row_values_in_manuscript figure_privacy_issue
+Provide the corresponding readable artifact.|results_unreadable manuscript_missing manuscript_unreadable analysis_receipts_unreadable analysis_script_unreadable validator_input_missing requested_deliverable_missing
+Verify time zero, eligibility and measurement windows.|invalid_time_window time_anchor_mismatch invalid_timing_records definition_window_unavailable post_time_zero_exposure post_time_zero_eligibility outcome_based_eligibility prediction_risk_set_precedes_entry event_time_before_origin_reported
+Check the adjustment set and rule out outcome leakage.|adjustment_inputs_unavailable composite_exposure_unverified outcome_feature_leakage outcome_concept_leakage mediator_adjustment collider_adjustment exposure_component_adjustment feature_window_unavailable outcome_window_leakage post_prediction_time_feature adjusted_balance_unavailable post_adjustment_imbalance positivity_violation
+Reconcile reported statistics with their denominators and scale.|invalid_proportion negative_result_count events_exceed_n invalid_confidence_interval estimate_outside_interval nonpositive_ratio invalid_percentage observed_rate_count_mismatch invalid_p_value invalid_auroc invalid_brier_score invalid_calibration_slope low_events_per_variable table_one_contract table_one_flow_n_mismatch table_one_group_n_mismatch table_one_n_unavailable table_one_analysis_n_mismatch confidence_interval_method_mislabeled scale_coherence_mismatch
+Check analysis inputs and model assumptions.|effect_measure_unspecified requested_effect_measure_missing competing_risks_disclosure_missing cox_ph_check_missing viability_inputs_unavailable cohort_too_small minority_outcome_too_small predictor_coverage_unavailable too_few_observed_predictors variation_unavailable primary_contrast_no_variation exposure_group_spec_unavailable exposure_group_rules_overlap exposure_group_gap exposure_group_unreachable
+Check the source binding and prediction evaluation design.|results_source_mismatch outcome_definition_mismatch prediction_receipt_unreadable prediction_split_unavailable prediction_metric_out_of_bounds prediction_table_inconsistent prediction_subject_overlap prediction_split_unit calibration_direction_mismatch target_trial_binding_incomplete
+Reconcile replication and sensitivity results with the primary analysis.|robustness_variants_undeclared robustness_primary_unavailable robustness_variant_unavailable robustness_tier_mismatch robustness_null_inclusion_mismatch robustness_variant_repeats_primary sensitivity_count_mismatch replication_disclosure_issue
+Check missingness, event times and variable coding.|lossy_numeric_coercion scalar_cast_before_reduction variable_aggregation_mismatch variable_method_mismatch registered_physiologic_exact_zero event_timing_indeterminate observation_semantics_receipt_missing event_partition_incomplete event_partition_not_closed event_receipt_contradictory conditional_time_partition_incomplete conditional_time_denominator_not_closed conditional_time_eligible_count_not_closed event_absent_with_time event_time_before_origin temporal_validity_blocked nominal_group_used_as_linear_term nominal_group_read_as_ordered single_imputation_forward_backward_fill single_imputation_interpolation single_imputation_fillna_method single_imputation_aggregate_fill single_imputation_bare_estimator
+Review trajectory construction and stability tables.|degenerate_cluster_partition trajectory_future_imputation trajectory_zero_imputation cluster_stability_missing cluster_stability_resamples_invalid cluster_stability_provenance_invalid cluster_stability_replay_mismatch outcome_by_cluster_schema_missing outcome_by_cluster_replay_mismatch
+Review manuscript claims and reporting requirements.|observational_causal_overclaim reader_display_label_issue manuscript_section_incomplete unknown_literature_citation incomplete_literature_reference reporting_checklist_item_open reporting_checklist_item_unavailable
+Check the figure against its source and review the SVG.|figure_upstream_unavailable figure_source_mismatch figure_claim_boundary_incomplete figure_svg_unreadable figure_svg_layout_issue figure_svg_value_missing
+Reconcile the deliverables with the requested analysis.|question_requirements_unreadable question_requirement_unanswered typed_requirement_not_covered typed_requirement_unknown typed_requirement_capability_gap excluded_deliverable_present
+"""
+_FINDING_HINTS = {}
+for _row in _ADVISORY_CATALOGUE.splitlines():
+    _hint, _codes = _row.split("|")
+    _FINDING_HINTS.update(dict.fromkeys(_codes.split(), _hint))
+
+
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
-def get_pi_engine_receipt(run_id: ShortText) -> dict:
-    return _call_pi_engine(
-        lambda: get_pi_copilot_service().engine_run_resource(run_id)[1]
-    )
+def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None) -> dict:
+    service = get_pi_copilot_service()
+    resource = service.engine_run_resource
+    receipt = None
+    with suppress(OSError, ValueError, RecursionError):
+        run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
+    if not isinstance(receipt, dict):
+        raise HTTPException(404, detail={"error": "pi_run_not_found"})
+
+    def matches(value, pattern):
+        return isinstance(value, str) and re.fullmatch(pattern, value)
+
+    def timestamp(value):
+        if isinstance(value, str) and value.endswith("+00:00"):
+            with suppress(ValueError):
+                if datetime.fromisoformat(value).isoformat() == value:
+                    return value
+
+    def records(value):
+        items = value if isinstance(value, list) else ()
+        return (row for row in items if isinstance(row, dict))
+
+    public = dict(run_id=run.name, job_id=run.name, status="unknown")
+    if (status := receipt.get("status")) in _RUN_STATUS:
+        public["status"] = status
+    if started := timestamp(receipt.get("started")):
+        public["started"] = started
+    public["ended"] = timestamp(receipt.get("ended"))
+    folder = run.parent / ".private" / run.name
+    with suppress(OSError, ValueError, RecursionError):
+        with _open_artifact(folder, RUN_MODEL_FILE) as handle:
+            launch = json.loads(handle.read(4096))
+        if isinstance(launch, dict):
+            model = {}
+            if (provider := launch.get("provider")) in _RECEIPT_PROVIDERS:
+                model["provider"] = provider
+            if matches(launch.get("id"), _MODEL_ID):
+                model["id"] = launch["id"]
+            if model:
+                public["model"] = model
+    if "database_progress" in receipt:
+        public["database_progress"] = receipt["database_progress"]
+    names = {spec.name for spec in all_tools(EngineConfig())} | {"unknown_tool"}
+    public["tools_called"] = []
+    for row in records(receipt.get("tools_called")):
+        guard, name = row.get("guard_status"), row.get("tool")
+        call = dict(guard_status=guard if guard in _GUARD_STATUS else "unknown")
+        if isinstance(name, str) and name in names:
+            call["tool"] = name
+        if stamp := timestamp(row.get("ts")):
+            call["ts"] = stamp
+        public["tools_called"].append(call)
+    files, registrations = {}, {}
+    for item in records(receipt.get("deliverables")):
+        path, digest = item.get("path"), item.get("sha256")
+        if _safe_files([path]) and path != RECEIPT_FILE and matches(digest, r"[a-f0-9]{64}"):
+            registrations.setdefault(path, set()).add(digest)
+    for path, digests in registrations.items():
+        with suppress(OSError, ValueError, RuntimeError, KeyError, TypeError):
+            if not (file := public_file(run, path)):
+                continue
+            with _open_artifact(run, path) as handle:
+                raw = handle.read(MAX_CSV_BYTES + 1)
+            digest = sha256(raw).hexdigest()
+            if len(raw) > MAX_CSV_BYTES or digest not in digests:
+                continue
+            entry = files[path] = dict(path=path, bytes=len(raw), available=False)
+            entry["review_state"] = "unreviewed"
+            served, body = service.engine_run_file(run.name, path)
+            if served == file and sha256(body).hexdigest() == digest:
+                entry.update(bytes=len(body), available=True)
+                if permits(folder, path, digest):
+                    entry["review_state"] = "approved"
+    public["deliverables"] = list(files.values())
+    public["unavailable_deliverables"] = len(registrations) - len(files)
+    public["validator_findings"] = []
+    for row in records(receipt.get("validator_findings")):
+        code, severity = row.get("code"), row.get("severity")
+        if severity not in ("error", "warning") or not isinstance(code, str):
+            continue
+        if hint := _FINDING_HINTS.get(code):
+            finding = dict(code=code, severity=severity, fix_hint=hint)
+            if isinstance(location := row.get("location"), str):
+                if (path := location.partition("#")[0]) in files:
+                    finding["location"] = path
+            public["validator_findings"].append(finding)
+    public["replication"] = {"reports": [], "incomplete": True}
+    config = receipt.get("engine_config")
+    if isinstance(config, dict) and {"min_cell", "round_to"} <= config.keys():
+        with suppress(ValueError, RecursionError):
+            settings = EngineConfig.model_validate_json(json.dumps(config))
+            validate_privacy(settings.model_copy(update={"engine": "pi"}))
+            min_cell = settings.min_cell if settings.min_cell <= _RECEIPT_MIN_CELL_MAX else 10
+            public.update(engine=settings.engine, min_cell=min_cell)
+            if project_id is not None and min_cell == settings.min_cell:
+                card = replication_run_card(run, receipt)
+                json.dumps(card, ensure_ascii=False, allow_nan=False).encode()
+                public["replication"] = card
+    return attach_run_trust(run, public)
+
+
+@router.api_route("/api/copilot/pi/engine-runs/{run_id}/review", methods=["GET", "POST"])
+def engine_review(run_id: ShortText, project_id: ShortText, request: Request, body: dict | None = None) -> dict:
+    if request.method == "POST" and (not is_same_origin(request) or body is None):
+        raise HTTPException(403, detail={"error": "pi_review_refused"})
+    return _call_pi_engine(lambda: get_pi_copilot_service().engine_review(run_id, project_id, body))
 
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
@@ -1002,6 +1152,23 @@ def post_pi_copilot_session(body: PiSessionCreateRequest, request: Request) -> d
         )
     except PiCopilotError as exc:
         _raise_http(exc)
+    except ImportError as exc:
+        # A packaged app missing a module the research engine needs: say what to do
+        # instead of a bare 500 (the server log keeps only the class and module).
+        logging.getLogger(__name__).warning(
+            "research session unavailable: %s %s", type(exc).__name__, getattr(exc, "name", "")
+        )
+        _raise_http(
+            PiCopilotError(
+                "pi_engine_dependency_missing",
+                "研究引擎缺少一个组件，暂时无法开始研究对话。请从 GitHub 下载最新版 EasyICU 覆盖安装；"
+                "如果仍然出现，请把「帮助」页中的诊断信息发给我们。"
+                " The research engine is missing a component, so a research conversation "
+                "cannot start. Install the latest EasyICU from GitHub over this version; if it "
+                "still happens, send us the diagnostics from Help.",
+                status_code=503,
+            )
+        )
 
 
 @router.get("/api/copilot/pi/research-provider/codex/status")
@@ -1631,6 +1798,7 @@ def post_pi_copilot_message(session_id: ShortText, body: PiMessageRequest) -> di
             queue_if_busy=body.queue_if_busy,
             attached_skills=body.attached_skills,
             mentions=body.mentions,
+            review_mode="interactive",
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1820,6 +1988,7 @@ def post_pi_copilot_regenerate(
             message_intent=body.turn_intent,
             idea_source=(body.idea_source.model_dump() if body.idea_source else None),
             message_origin=body.message_origin,
+            review_mode="interactive",
         )
     except PiCopilotError as exc:
         _raise_http(exc)

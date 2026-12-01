@@ -6,13 +6,20 @@ import hashlib
 import json
 import re
 from datetime import datetime, timezone
+from functools import partial
+from mimetypes import MimeTypes
 from pathlib import Path
+from secrets import token_urlsafe
 from typing import Any, Dict, Iterable, List, Literal, Mapping, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from easyicu.pi_engine.contracts import ENGINE_TOOL_PREFIX, EngineConfig
+from easyicu.pi_engine.registry import PLAN_LOCK_FORWARD_ACTION, all_tools
 from easyicu.research_agent.planning.approval_stops import PLAN_APPROVAL_STOPS
 
+from .. import target_trial_setup
+from ..agent_runs import _RUN_ARTIFACT_NAMES, _RUN_DOCUMENT_SPECS
 from ..research_input_progress import project_research_input_state
 from ..run_step_trace import TRACE_ACTION_KEYS, TRACE_FACT_KEYS
 from ..run_record import MAX_ARTIFACT_SIZE_BYTES, RunGate
@@ -20,8 +27,11 @@ from ..stop_next_actions import STOP_POLICIES, project_stop_next_actions
 from ..target_trial_setup import project_target_trial_compile
 from . import cohort_eligibility
 from .contracts import PiCopilotError, plan_approval_allowed
-from .user_visible_text import project_tool_receipt, project_user_turn_text, sanitize_user_visible_text
+from .provider_config import PROVIDER_DEFAULT_MODELS
+from .tool_catalog import ALLOWED_TOOLS, WORKSPACE_TOOLS
+from .user_visible_text import _collapse, project_tool_receipt, project_user_turn_text, sanitize_user_visible_text
 
+_EVENT_TOOL_NAMES = tuple(ALLOWED_TOOLS) + tuple(tool.name for tool in all_tools(EngineConfig()))
 MAX_PROJECTION_BYTES = 32_768
 MAX_TEXT_CHARS = 2_000
 MAX_LIST_ITEMS = 80
@@ -1160,30 +1170,76 @@ def project_run_outcome(
     )
 
 
-def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
-    """Keep only reopenable, path-free references from a normalized Pi event."""
+_CLINICAL_NOTATION = r"mg/kg/min|mL/kg/h|mcg/kg/min|mmol/L|PaO2/FiO2|SpO2/FiO2|P/F|S/F|24h/48h|and/or"
+_UNSAFE_PROSE = re.compile(
+    r"""(?:\b(?:[a-z][\w+.-]*://|www\.|javascript:|data:)[^\s"'<>，。]+"""
+    rf"""|(?<!\S)(?![(\[{{<"'`*]*(?:{_CLINICAL_NOTATION})[.,;:!?\])}}>"'`*，。]*(?!\S))"""
+    r"""(?:[^\s/\\]+[/\\]\S*|[/\\]\S+)"""
+    r"""|\b[\w.-]+\.(?:jsonl?|csv|parquet|tsv|db|sqlite|log|key|env|md|html|pdf|py|ya?ml)\b"""
+    r"|(?<![\w])(?:job_[\w-]+|[a-f0-9]{12}|[a-f0-9]{32,}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})(?![\w]))",
+    re.I,
+)
+_JOB_ID_PAT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}"
+# Pi SessionManager uses short hex IDs with a UUIDv4 fallback on collisions.
+_SESSION_ENTRY_ID_PAT = r"[0-9a-f]{8}(?:-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?"
+_LIT_URL_PAT = r"(?:https://pubmed\.ncbi\.nlm\.nih\.gov/[0-9]{1,12}/|https://doi\.org/10\.[0-9]{4,9}/[A-Za-z0-9._;()/:+\-]+)"
+_MEDIA_TYPES = {
+    **{ext: MimeTypes().guess_type(f"file.{ext}")[0] for ext in "pdf png svg csv json txt html zip".split()},
+    "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "md": "text/markdown",
+}
 
+
+def _resource_media_type(name: str) -> str:
+    return _MEDIA_TYPES.get(Path(name).suffix[1:].lower(), "application/octet-stream")
+
+def _safe_token(value: Any, pattern: str, limit: int = 160) -> Optional[str]:
+    if not isinstance(value, str) or len(value) > limit or ".." in value:
+        return None
+    return value if re.fullmatch(pattern, value, re.ASCII) else None
+
+
+def _digest(value: Any) -> str:
+    return (_safe_token(value, r"[a-fA-F0-9]{64}", 64) or "").lower()
+
+
+def _project_text_blocks(blocks: list[str]) -> list[str]:
+    text = "".join(blocks)
+    if any(pattern.search(text) for pattern in _SENSITIVE_TEXT_PATTERNS[0:4] + _SENSITIVE_TEXT_PATTERNS[5:]):
+        return [""] * len(blocks)
+    masked = _UNSAFE_PROSE.sub(lambda match: "\0" * len(match[0]), text)
+    result, offset = [], 0
+    for block in blocks:
+        part = masked[offset : offset + len(block)].replace("\0", "")
+        cleaned = sanitize_user_visible_text(part, fragment=True)
+        result.append(part if cleaned == _collapse(part, fragment=True) else cleaned)
+        offset += len(block)
+    return result
+
+
+def _project_assistant_text(value: str) -> str:
+    return _project_text_blocks([value])[0]
+
+
+def _project_replay_resource(value: Any, live: bool, event: dict) -> Optional[dict]:
     if not isinstance(value, Mapping):
         return None
     kind = str(value.get("kind") or "").strip()
     if kind == "literature_source":
-        url = _bounded_text(value.get("url"), 500)
-        if not re.fullmatch(
-            r"(?:https://pubmed\.ncbi\.nlm\.nih\.gov/[0-9]{1,12}/|"
-            r"https://doi\.org/10\.[0-9]{4,9}/[A-Za-z0-9._;()/:+\-]+)",
-            url,
-        ):
+        url = _safe_token(value.get("url"), _LIT_URL_PAT, 500)
+        plain = ("label", "title", "venue", "relevance", "retrieval_rationale")
+        if not url or any(_UNSAFE_PROSE.search(str(value.get(key) or "")) for key in plain):
             return None
         resource = {
             "kind": kind,
             "url": url,
             "label": _bounded_text(value.get("label"), 160),
             "title": _bounded_text(value.get("title"), 500),
-            "year": _bounded_text(value.get("year"), 16),
+            "year": _safe_token(str(value.get("year")), r"[0-9]{4}"),
             "venue": _bounded_text(value.get("venue"), 240),
-            "doi": _bounded_text(value.get("doi"), 240),
-            "pmid": _bounded_text(value.get("pmid"), 32),
-            "authority_class": stable_code(value.get("authority_class")),
+            "doi": _safe_token(value.get("doi"), r"10\.[0-9]{4,9}/[A-Za-z0-9._;()/:+\-]+", 240),
+            "pmid": _safe_token(str(value.get("pmid")), r"[0-9]{1,12}"),
+            "authority_class": _safe_token(value.get("authority_class"), r"literature_(?:method|retrieval_candidate)"),
         }
         retrieval_fit = stable_code(value.get("retrieval_fit"))
         if retrieval_fit in {
@@ -1204,26 +1260,25 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         "system_validation_document",
     }:
         run_id = stable_code(value.get("run_id"))
-        artifact = _bounded_text(value.get("artifact"), 160)
-        digest = _bounded_text(value.get("sha256"), 64).lower()
-        if (
-            not run_id
-            or not artifact
-            or Path(artifact).name != artifact
-            or not re.fullmatch(r"[a-f0-9]{64}", digest)
-        ):
+        artifact = value.get("artifact")
+        digest = _digest(value.get("sha256"))
+        allowed = _RUN_DOCUMENT_SPECS if kind.endswith("document") else _RUN_ARTIFACT_NAMES
+        if not run_id or not isinstance(artifact, str) or artifact not in allowed:
             return None
+        if not digest and (not live or value.get("sha256") is not None):
+            return None
+        label = _project_assistant_text(str(value.get("label") or ""))
         return {
             "kind": kind,
             "run_id": run_id,
             "artifact": artifact,
-            "label": _bounded_text(value.get("label") or artifact, 160),
-            "media_type": _bounded_text(value.get("media_type"), 120),
-            "sha256": digest,
+            "label": _bounded_text(label, 160) or artifact,
+            "media_type": _resource_media_type(artifact),
+            **({"sha256": digest} if digest else {}),
         }
     if kind == "idea_plan":
         run_id = stable_code(value.get("run_id"))
-        artifact = _bounded_text(value.get("artifact"), 160)
+        artifact = value.get("artifact")
         if not run_id or artifact != "idea_plan.json":
             return None
         return {
@@ -1238,11 +1293,11 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         }
     if kind == "data_package_review":
         study_id = stable_code(value.get("study_context_id"))
-        digest = _bounded_text(value.get("review_sha256"), 64).lower()
+        digest = _digest(value.get("review_sha256"))
         revision = value.get("study_revision")
         if (
             not study_id
-            or not isinstance(revision, int)
+            or type(revision) is not int
             or revision < 0
             or not re.fullmatch(r"[a-f0-9]{64}", digest)
         ):
@@ -1257,7 +1312,7 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         }
     if kind == "data_workbench_snapshot":
         view = stable_code(value.get("view"))
-        digest = _bounded_text(value.get("snapshot_sha256"), 64).lower()
+        digest = _digest(value.get("snapshot_sha256"))
         if (
             view
             not in {
@@ -1282,7 +1337,6 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         study_id = stable_code(value.get("study_context_id"))
         revision = value.get("study_revision")
         state = stable_code(value.get("state"))
-        job_id = stable_code(value.get("job_id"))
         source_id = stable_code(value.get("source_id"))
         expected_database = stable_code(value.get("expected_database"))
         entry_mode = stable_code(value.get("entry_mode"))
@@ -1292,7 +1346,7 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
         if (
             route != "extraction"
             or not study_id
-            or not isinstance(revision, int)
+            or type(revision) is not int
             or revision < 0
             or state not in {"setup", "running", "review"}
             or (source_id and not re.fullmatch(r"src_[a-f0-9]{12}", source_id))
@@ -1308,8 +1362,7 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
             "study_context_id": study_id,
             "study_revision": revision,
             "label": _bounded_text(value.get("label") or "Data Extraction", 160),
-            "media_type": "application/vnd.easyicu.native-workspace",
-            **({"job_id": job_id} if job_id else {}),
+            "media_type": "application/octet-stream",
             **({"source_id": source_id} if source_id else {}),
             **({"entry_mode": entry_mode} if entry_mode else {}),
             **({"extraction_scope": extraction_scope} if extraction_scope else {}),
@@ -1320,23 +1373,25 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
             ),
         }
     if kind in {"file", "webpage"}:
-        file_name = _bounded_text(value.get("file"), 240).replace("\\", "/")
+        file_name = _safe_token(value.get("file"), r"[^:\\\x00-\x1f\x7f]+", 240) or ""
         parts = file_name.split("/")
         if (
             not file_name
+            or event.get("status") != "ok"
+            or event.get("tool_name") not in WORKSPACE_TOOLS
             or file_name.startswith("/")
             or any(part in {"", ".", ".."} for part in parts)
         ):
             return None
-        digest = _bounded_text(value.get("sha256"), 64).lower()
-        checked_digest = _bounded_text(value.get("checked_sha256"), 64).lower()
-        if kind == "webpage" and not re.fullmatch(r"[a-f0-9]{64}", checked_digest):
+        digest = _digest(value.get("sha256"))
+        checked_digest = _digest(value.get("checked_sha256"))
+        if not checked_digest and (kind == "webpage" or not digest):
             return None
         return {
             "kind": kind,
             "file": file_name,
             "label": _bounded_text(value.get("label") or parts[-1], 160),
-            "media_type": _bounded_text(value.get("media_type"), 120),
+            "media_type": _resource_media_type(file_name),
             **(
                 {"sha256": digest}
                 if re.fullmatch(r"[a-f0-9]{64}", digest)
@@ -1347,74 +1402,153 @@ def _project_replay_resource(value: Any) -> Optional[Dict[str, Any]]:
     return None
 
 
-def project_transcript(
-    rows: Any, *, limit: int = 200
-) -> list[Dict[str, Any]]:
-    """Bound the transcript and strip machine-facing identifiers from replies.
+_TRANSCRIPT_TOOL_BLOCKS = ("tool_call", "tool_result")
+_TRANSCRIPT_OMISSION = {"type": "text", "text": "[Content unavailable]"}
 
-    Assistant turns have machine-facing identifiers removed from their text.
-    Reasoning prose and model-directed tool summaries stay in the SDK session.
-    User turns remain verbatim except for exact,
-    known host-generated legacy action text that was previously persisted
-    under the user role.
-    """
 
+def _project_call(value, handle):
+    return handle("call", value) if isinstance(value, str) and value.strip() else None
+
+
+def project_transcript(rows: Any, *, limit: int = 200, handle=None):
+    """Project public transcript rows and replace malformed content in place."""
     if not isinstance(rows, list):
         return []
     projected: list[Dict[str, Any]] = []
     for row in rows[:limit]:
-        if not isinstance(row, Mapping):
+        role = row.get("role") if isinstance(row, Mapping) else None
+        content = row.get("content") if isinstance(row, Mapping) else None
+        if role not in ("assistant", "user", "tool", "system-notice") or not isinstance(content, list):
+            projected.append({"role": "system-notice", "content": [dict(_TRANSCRIPT_OMISSION)]})
             continue
-        role = str(row.get("role") or "")
-        if role not in {"assistant", "user", "tool"}:
-            projected.append(dict(row))
-            continue
-        content = row.get("content")
-        if not isinstance(content, list):
-            projected.append(dict(row))
-            continue
-        blocks: list[Any] = []
+        assistant_text = []
+        blocks: list[dict] = []
         for block in content:
-            if isinstance(block, Mapping) and block.get("type") == "tool_result":
-                blocks.append(project_tool_receipt(block))
-                continue
-            if (
-                isinstance(block, Mapping)
-                and block.get("type") == "text"
-                and isinstance(block.get("text"), str)
-            ):
-                blocks.append(
-                    {
-                        **block,
-                        "text": (
-                            sanitize_user_visible_text(block["text"])
-                            if role == "assistant"
-                            else project_user_turn_text(block["text"])
-                        ),
-                    }
+            kind = block.get("type") if isinstance(block, Mapping) else None
+            if kind in _TRANSCRIPT_TOOL_BLOCKS:
+                event_type = "tool_start" if kind == "tool_call" else "tool_end"
+                fields = _EVENT_FIELDS[event_type].split() + (
+                    "receipt resource resources job_id required_action grantable_by_turn".split()
                 )
+                receipt = project_pi_replay_event(
+                    {key: block.get(key) for key in fields} | {"type": event_type},
+                    # History links submitted jobs by their validated host job ID.
+                    live=True,
+                    private=True,
+                    handle=handle or (lambda *_: None),
+                )
+                receipt.pop("at")
+                if not block.get("tool_name"):
+                    receipt.pop("tool_name")
+                receipt["type"] = kind
+                blocks.append(receipt)
                 continue
-            if (
-                isinstance(block, Mapping)
-                and block.get("type") == "thinking"
-            ):
-                if role != "assistant":
-                    continue
+            if kind == "text" and role != "tool" and isinstance(block.get("text"), str):
+                projected_block = {"type": "text", "text": block["text"]}
+                if role == "user":
+                    projected_block["text"] = project_user_turn_text(block["text"])
+                else:
+                    assistant_text.append(projected_block)
+                blocks.append(projected_block)
+                continue
+            if kind == "thinking" and role == "assistant":
                 blocks.append({"type": "thinking"})
                 continue
-            blocks.append(block)
-        projected.append({**row, "content": blocks})
+            blocks.append(dict(_TRANSCRIPT_OMISSION))
+        texts = _project_text_blocks([block["text"] for block in assistant_text])
+        for block, text in zip(assistant_text, texts, strict=True):
+            block["text"] = text
+        public = {"role": role, "content": blocks}
+        for key, pattern in (
+            ("entry_id", _SESSION_ENTRY_ID_PAT),
+            ("timestamp", _EVENT_TIME),
+            ("stop_reason", _EVENT_TOKENS["stop_reason"]),
+            ("error_code", _EVENT_TOKENS["error_code"]),
+        ):
+            if value := _safe_token(row.get(key), pattern):
+                public[key] = value
+        projected.append(public)
     return projected
 
 
-def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]]:
-    """Return one bounded UX replay event without text deltas or tool arguments."""
+_EVENT_TIME = r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)"
+_LIVE_ACTIONS = frozenset("configure idea literature extract run provider_run report_revision cancel workspace_write mcp_read".split())
+_EVENT_TOKENS = {
+    "status": r"ok|blocked|not_found|failed|error",
+    "stop_reason": r"stop|length|toolUse|error|aborted|complete",
+    "error_code": "|".join("""
+        pi_model_context_limit pi_model_rate_limited pi_model_provider_unavailable pi_model_provider_error
+        pi_shell_provider_call_without_message pi_shell_token_budget_exhausted
+        pi_shell_message_provider_call_budget_exhausted pi_shell_session_provider_call_budget_exhausted
+        pi_shell_message_cost_budget_exhausted pi_shell_session_cost_budget_exhausted
+        invalid_mode malformed_input empty_input non_icu_out_of_scope
+    """.split()),
+}
+_EVENT_FIELDS = {
+    "tool_start": "tool_call_id tool_name",
+    "tool_progress": "tool_call_id tool_name",
+    "tool_end": "tool_call_id tool_name status code is_error",
+    "message_end": "stop_reason code error_code",
+    "turn_start": "turn_index",
+    "turn_end": "turn_index",
+    "retry": "attempt max_attempts",
+    "agent_cycle_end": "will_retry",
+    "compaction_end": "aborted",
+}
+_HANDOFF_TOOLS = {
+    "easyicu_extraction_submitted": "easyicu_start_extraction",
+    "easyicu_demo_source_preparation_submitted": "easyicu_prepare_demo_source",
+    "easyicu_run_submitted": "easyicu_run",
+    "easyicu_full_run_submitted": "easyicu_run easyicu_request_replan easyicu_resume",
+    "easyicu_report_repair_submitted": "easyicu_repair_report",
+    target_trial_setup.TARGET_TRIAL_COMPILE_SUBMITTED: "easyicu_state_target_trial",
+}
+_EVENT_TOKENS["code"] = "|".join(list(_HANDOFF_TOOLS) + """
+    pi_scope_refused plan_lock_mismatch
+    ok study_context_ready study_context_projected study_context_updated capability_policy_projected
+    easyicu_research_workflow_projected easyicu_local_source_workspace_ready easyicu_active_export_reused
+    easyicu_plan_projected easyicu_evidence_projected easyicu_validation_projected easyicu_run_projected
+    easyicu_result_projected easyicu_manuscript_projected easyicu_idea_mined easyicu_idea_handoff_prepared
+    easyicu_idea_literature_adjudicated easyicu_idea_feasibility_assessed easyicu_idea_handoff_accepted
+    pi_workspace_preview_ready pi_action_authorization_required pi_action_grant_consumed
+    pi_session_data_source_confirmation_required pi_workspace_runtime_qa_failed pi_gateway_timeout easyicu_data_package_review_ready
+""".split())
 
-    event_type = stable_code(event.get("type"))
-    if event_type == "model_changed":
-        return {"type": "model_changed", "role": "system",
-                "previous_model": _bounded_text(event.get("previous_model"), 256),
-                "model": _bounded_text(event.get("model"), 256)}
+
+def _new_handle(kind: str, _value: str) -> str:
+    return f"{kind}-{token_urlsafe(12)}"
+
+
+def submitted_pi_event_job(event: Mapping[str, Any]) -> Optional[str]:
+    if event.get("type") != "tool_end" or event.get("status") != "ok" or event.get("is_error", False) is not False:
+        return None
+    code, name = event.get("code"), event.get("tool_name")
+    if isinstance(code, str) and name in _HANDOFF_TOOLS.get(code, "").split():
+        return _safe_token(event.get("job_id"), _JOB_ID_PAT)
+    return None
+
+
+def _optional_projection(value: Any) -> Any:
+    try:
+        return ensure_safe_projection(value)
+    except PiCopilotError:
+        return None
+
+
+def project_pi_replay_event(event, *, live=False, private=False, handle=_new_handle):
+    event_type = event.get("type") if isinstance(event, Mapping) else None
+    if not isinstance(event_type, str):
+        return None
+    at = _safe_token(event.get("at"), _EVENT_TIME, 32) or ""
+    if live and event_type == "text_complete" and isinstance(event.get("delta"), str):
+        delta = _project_assistant_text(event["delta"])
+        return {"type": "text_delta", "at": at, "delta": delta}
+    if event_type == "model_changed" and not live:
+        payload = {"type": event_type, "role": "system"}
+        for key in ("previous_model", "model"):
+            value = event.get(key)
+            payload[key] = value if value in PROVIDER_DEFAULT_MODELS.values() else "model"
+        return payload
     if event_type not in {
         "run_start",
         "turn_start",
@@ -1435,59 +1569,74 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
         return None
     payload: Dict[str, Any] = {
         "type": event_type,
-        "at": _bounded_text(event.get("at"), 64),
+        "at": at,
     }
-    for key in (
-        "turn_index",
-        "phase",
-        "attempt",
-        "max_attempts",
-        "tool_call_id",
-        "tool_name",
-        "status",
-        "code",
-        "owner",
-        "stop_reason",
-        "error_code",
-        "job_id",
-    ):
+    for key in _EVENT_FIELDS.get(event_type, "").split():
         value = event.get(key)
-        if value is None or isinstance(value, (dict, list)):
-            continue
-        if key in {"turn_index", "phase", "attempt", "max_attempts"}:
-            try:
-                payload[key] = int(value)
-            except (TypeError, ValueError):
-                continue
-        else:
-            payload[key] = _bounded_text(value, 240)
-    if event.get("reason") is not None:
-        payload["reason_code"] = stable_code(event.get("reason"))
-    if event.get("is_error") is not None:
-        payload["is_error"] = bool(event.get("is_error"))
-    if event.get("will_retry") is not None:
-        payload["will_retry"] = bool(event.get("will_retry"))
-    if event.get("aborted") is not None:
-        payload["aborted"] = bool(event.get("aborted"))
-    if event_type == "tool_end":
-        payload.update({key: value for key, value in project_tool_receipt(event).items() if key == "receipt"})
-    resource = _project_replay_resource(event.get("resource"))
+        if key == "tool_name":
+            payload[key] = value if value in _EVENT_TOOL_NAMES else "tool"
+        elif key == "tool_call_id":
+            if call := _project_call(value, handle):
+                payload[key] = call
+        elif key in _EVENT_TOKENS:
+            if token := _safe_token(value, _EVENT_TOKENS[key]):
+                payload[key] = token
+        elif key in ("is_error", "will_retry", "aborted"):
+            if isinstance(value, bool):
+                payload[key] = value
+        elif type(value) is int and 0 <= value < 2**53:
+            payload[key] = value
+    if event_type.startswith("compaction_"):
+        reason = event.get("reason_code", event.get("reason"))
+        if reason in ("threshold", "overflow", "manual"):
+            payload["reason_code"] = reason
+    if live and event_type == "message_end":
+        blocks = event.get("text_blocks")
+        if isinstance(blocks, list):
+            payload["text_blocks"] = _project_text_blocks([x for x in blocks if isinstance(x, str)])
+    if event_type != "tool_end":
+        return payload
+    if (
+        payload.get("code") == "plan_lock_mismatch"
+        and payload.get("status") == "error"
+        and payload.get("tool_name", "").startswith(ENGINE_TOOL_PREFIX)
+    ):
+        payload["forward_action"] = PLAN_LOCK_FORWARD_ACTION
+    if job_id := submitted_pi_event_job(event):
+        payload["job_id"] = job_id if private else handle("job", job_id)
+    if receipt := project_tool_receipt(event).get("receipt"):
+        payload["receipt"] = receipt
+        receipt["question_evidence"] = [
+            clean for item in event["receipt"]["question_evidence"][:4]
+            if isinstance(item, str) and (clean := _project_assistant_text(item)[:300])
+        ]
+    def project_resource(raw: Any):
+        return _optional_projection(_project_replay_resource(raw, live, payload))
+
+    resource = project_resource(event.get("resource"))
     if resource is not None:
         payload["resource"] = resource
     resources = [
         projected
-        for raw in (
-            event.get("resources") if isinstance(event.get("resources"), list) else []
-        )[:80]
-        if (projected := _project_replay_resource(raw)) is not None
+        for raw in (event["resources"] if isinstance(event.get("resources"), list) else [])[:80]
+        if (projected := project_resource(raw)) is not None
     ]
-    if resources:
+    if resources and _projection_bytes(resources) < MAX_PROJECTION_BYTES // 2:
         payload["resources"] = resources
+    if live:
+        action = event.get("required_action")
+        if isinstance(action, str) and action in _LIVE_ACTIONS:
+            payload["required_action"] = action
+        for key in ("grantable_by_turn", "host_rebind_after_turn"):
+            if isinstance(event.get(key), bool):
+                payload[key] = event[key]
     idea_mining = event.get("idea_mining")
     if isinstance(idea_mining, Mapping):
         idea = idea_mining.get("idea")
         feasibility = idea_mining.get("feasibility")
         if isinstance(idea, Mapping):
+            mapped = idea.get("mapped_concepts")
+            slots = idea.get("unresolved_slots")
             concepts = [
                 {
                     key: _bounded_text(row.get(key), 180)
@@ -1505,7 +1654,7 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
                     if isinstance(row.get("available"), bool)
                     else {}
                 )
-                for row in list(idea.get("mapped_concepts") or [])[:24]
+                for row in (mapped if isinstance(mapped, list) else [])[:24]
                 if isinstance(row, Mapping)
             ]
             payload["idea_mining"] = {
@@ -1533,7 +1682,7 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
                     "mapped_concepts": concepts,
                     "unresolved_slots": [
                         _bounded_text(value, 120)
-                        for value in list(idea.get("unresolved_slots") or [])[:8]
+                        for value in (slots if isinstance(slots, list) else [])[:8]
                     ],
                     "design_support": (
                         {
@@ -1569,7 +1718,24 @@ def project_pi_replay_event(event: Mapping[str, Any]) -> Optional[Dict[str, Any]
                     else {}
                 ),
             }
-    return ensure_safe_projection(payload)
+            _clean_design_support(payload["idea_mining"]["idea"]["design_support"])
+    if "idea_mining" in payload and not _optional_projection(payload):
+        payload.pop("idea_mining")
+    return payload
+
+
+def _clean_design_support(ds: Dict[str, Any]) -> None:
+    if digest := _digest(ds.pop("file_sha256", None)):
+        ds["file_sha256"] = digest
+    if isinstance(ds.get("citations"), list):
+        cites = [dict(r) for r in ds["citations"][:4] if isinstance(r, Mapping)]
+        for item in cites:
+            if url := _safe_token(item.pop("url", None), _LIT_URL_PAT, 500):
+                item["url"] = url
+        ds["citations"] = cites
+
+
+project_browser_pi_event = partial(project_pi_replay_event, live=True)
 
 
 def project_capabilities(payload: Mapping[str, Any]) -> Dict[str, Any]:

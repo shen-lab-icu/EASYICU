@@ -35,7 +35,8 @@ function harness(language = 'zh', initial = session()) {
     loadPiCopilotSession: async (id, projectId) => { calls.push(['session', id, projectId]); return { session: copy(state.session) }; },
     loadPiCopilotConversationModels: async (id, projectId) => {
       calls.push(['catalogue', id, projectId]);
-      return { models: state.session.model_connection.provider === 'codex' ? ['model-a', 'account-next'] : ['model-a', 'model-b'] };
+      return { model_connection: copy(state.session.model_connection),
+        models: state.session.model_connection.provider === 'codex' ? ['model-a', 'account-next'] : ['model-a', 'model-b'] };
     },
     setPiCopilotConversationModel: async (id, body) => {
       calls.push(['switch', id, body]);
@@ -89,15 +90,68 @@ test('API and account selections update only the acknowledged conversation and h
     const h = harness('zh', session(provider)); const node = h.control();
     await h.menu.load(node);
     const model = provider === 'codex' ? 'account-next' : 'model-b';
-    assert.deepEqual(h.calls[1], ['catalogue', 'conversation-a', 'project-a']);
+    const lookups = provider === 'codex' ? ['catalogue'] : ['session', 'catalogue'];
+    assert.deepEqual(h.calls, lookups.map(method => [method, 'conversation-a', 'project-a']));
     assert.match(node.html(), /data-gpi-pick-model/);
     h.clickModel(node, model); await tick();
     assert.equal(h.calls.filter(row => row[0] === 'switch').length, 1);
-    assert.deepEqual(copy(h.calls[2]), ['switch', 'conversation-a', { project_id: 'project-a', model }]);
+    assert.deepEqual(copy(h.calls[lookups.length]), ['switch', 'conversation-a', { project_id: 'project-a', model }]);
     assert.equal(h.state.session.model_connection.model, model);
     assert.equal(h.state.sessions[0].model_connection.model, model);
     assert.equal(node.span.textContent, provider + ' · ' + model);
     assert.equal(node.open, false);
+  }
+});
+
+test('account catalogue confirms its connection and keeps the server order', async () => {
+  const h = harness('en', session('codex'));
+  const node = h.control();
+  const model_connection = copy(h.state.session.model_connection);
+  const models = ['gpt-6.10-luna', 'gpt-6.2-sol', 'gpt-5.6-sol'];
+  h.api.loadPiCopilotConversationModels = async () => ({ model_connection, models });
+  await h.menu.load(node);
+  assert.deepEqual([...h.menu.state.models], models);
+  model_connection.model = 'changed-model';
+  await h.menu.load(node);
+  assert.match(node.html(), /connection changed/i);
+  assert.doesNotMatch(node.html(), /data-gpi-pick-model/);
+});
+
+test('account switch is optimistic, then rolls back with a typed runtime error', async () => {
+  const h = harness('en', session('codex'));
+  const node = h.control();
+  const pending = defer();
+  await h.menu.load(node);
+  h.api.setPiCopilotConversationModel = () => pending.promise;
+  const selection = h.menu.select(node, 'account-next');
+  assert.equal(node.span.textContent, 'codex · account-next');
+  assert.equal(node.rows[0].ariaBusy, 'true');
+  assert.match(node.html(), /gpi-running-spinner/);
+  assert.match(node.html(), /data-gpi-pick-model="account-next"[^>]*aria-checked="true"/);
+  assert.equal(h.state.session.model.id, 'model-a');
+  pending.reject(Object.assign(new Error('synthetic internal detail'), {
+    code: 'pi_session_model_unavailable', details: { reason_code: 'account_model_lookup_failed' },
+  }));
+  await selection;
+  assert.equal(node.span.textContent, 'codex · model-a');
+  assert.equal(node.rows[0].ariaBusy, 'false');
+  assert.match(node.html(), /EasyICU could not load the selected account model/);
+  assert.doesNotMatch(node.html(), /unsupported|synthetic internal detail/i);
+});
+
+test('account picker localizes runtime failures separately from catalog absence', async () => {
+  const h = harness('zh', session('codex'));
+  const node = h.control();
+  await h.menu.load(node);
+  for (const reason of ['account_registry_load_failed', 'account_model_start_failed', 'account_model_switch_failed', 'model_not_in_account_catalog']) {
+    h.api.setPiCopilotConversationModel = async () => {
+      throw Object.assign(new Error('synthetic internal detail'), {
+        code: 'pi_session_model_unavailable', details: { reason_code: reason },
+      });
+    };
+    await h.menu.select(node, 'account-next');
+    assert.match(node.html(), reason === 'model_not_in_account_catalog' ? /已保存的连接中没有此模型/ : /EasyICU 无法加载所选账户模型/);
+    assert.equal(node.span.textContent, 'codex · model-a');
   }
 });
 
@@ -154,7 +208,7 @@ test('reopening and a reload read the acknowledged binding and current catalogue
 
 test('delayed catalogue success or rejection cannot repaint another binding', async () => {
   for (const rejected of [false, true]) {
-    const h = harness(); const pending = defer(); h.api.loadPiCopilotConversationModels = () => h.state.session.model_connection.provider === 'openai' ? pending.promise : Promise.resolve({ models: ['account-next'] });
+    const h = harness(); const pending = defer(); h.api.loadPiCopilotConversationModels = () => h.state.session.model_connection.provider === 'openai' ? pending.promise : Promise.resolve({ model_connection: copy(h.state.session.model_connection), models: ['account-next'] });
     const old = h.control(); const loading = h.menu.load(old); await tick();
     h.state.session = session('codex', 'conversation-b');
     const current = h.control(); await h.menu.load(current);

@@ -33,6 +33,10 @@ test('explicit draft revision reports missing or malformed updated output withou
   assert.equal(draftOwner.current([old, ask, { ...plain, text: '```easyicu-research-draft\n{bad}\n```' }]).updateFailed, true);
   assert.equal(draftOwner.current([old, { role: 'user', text: 'Please update the discussion draft.' }, plain]).updateFailed, true);
   assert.equal(draftOwner.current([old, { role: 'user', text: '不要更新草案，只回答问题' }, plain]).updateFailed, false);
+  for (const text of ['Don’t update the discussion draft.', '不要更新讨论稿。']) {
+    assert.equal(draftOwner.current([old, { role: 'user', text }, plain]).updateFailed, false, text);
+  }
+  assert.equal(draftOwner.current([old, { role: 'user', text: '请更新讨论稿。' }, plain]).updateFailed, true);
   assert.equal(draftOwner.current([old, { role: 'user', text: '继续检查字典' }, plain]).updateFailed, false);
   assert.equal(draftOwner.current([old, ask]).updateFailed, false);
   assert.equal(draftOwner.current([old, ask, { ...plain, complete: false }]).updateFailed, false);

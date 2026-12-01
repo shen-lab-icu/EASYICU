@@ -69,6 +69,7 @@ DEFAULTS: Dict[str, Any] = {
     "tool_audit_enabled": True,
     "density": "comfortable",
     "reduce_motion": False,
+    "codex_executable_path": None,
 }
 
 #: Keys this store used to accept. None of them ever had a reader: the API
@@ -305,7 +306,11 @@ def _write_settings(payload: Dict[str, Any], config_path: Path | None = None) ->
     config_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = config_path.with_name(config_path.name + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    key = "codex_executable_path"
+    changed = payload[key] != _read_raw(config_path).get(key)
     tmp.replace(config_path)
+    if changed and (mod := sys.modules.get("easyicu.webserver.codex_account_sessions")):
+        mod.shutdown_all()
 
 
 def _defaults() -> Dict[str, Any]:
@@ -453,6 +458,7 @@ def settings_response(settings: Dict[str, Any]) -> Dict[str, Any]:
     }
     if is_hosted():
         result.pop("export_dir", None)
+        result.pop("codex_executable_path", None)
         for key in storage_locations.STORAGE_KEYS:
             result.pop(key, None)
     else:

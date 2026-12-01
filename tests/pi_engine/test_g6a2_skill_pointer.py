@@ -265,9 +265,9 @@ def test_pointer_added_only_after_guard_for_ok_results(workspace, monkeypatch):
     original = registry._guard_result
     seen = []
 
-    def inspect_guard(public, ctx, *, advisory):
+    def inspect_guard(public, ctx, *, advisory, tool_name):
         seen.append(public.copy())
-        return original(public, ctx, advisory=advisory)
+        return original(public, ctx, advisory=advisory, tool_name=tool_name)
 
     monkeypatch.setattr(registry, "_guard_result", inspect_guard)
     result = registry.dispatch(SOURCES, {}, ctx)
@@ -337,7 +337,7 @@ def test_utf8_bom_front_matter_routes_to_section(workspace):
     assert pointer.get("excerpt") == "Read this."
 
 
-def test_discarded_audit_dispatch_preserves_first_excerpt(workspace, monkeypatch):
+def test_failed_audit_dispatch_preserves_first_excerpt(workspace, monkeypatch):
     skills, ctx = workspace
     _skill(skills, "guidance", tools=[BUILD], sections={BUILD: "Read this."})
     calls = []
@@ -355,11 +355,12 @@ def test_discarded_audit_dispatch_preserves_first_excerpt(workspace, monkeypatch
     monkeypatch.setattr(discovery_safeguards, "observe", unavailable)
     discarded = _build(ctx, "crea")
     assert discarded.get("error_code") == "discovery_audit_failed"
-    assert calls == [True]
+    assert calls == []
 
     monkeypatch.setattr(discovery_safeguards, "observe", lambda n, a, c, run: run(n, a, c))
     visible = _build(ctx, "crea").get("skills", [{}])[0]
     assert visible.get("excerpt") == "Read this."
+    assert calls == [True]
 
 
 def test_first_use_cache_keeps_at_most_64_runs(workspace):

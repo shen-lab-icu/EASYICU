@@ -135,3 +135,76 @@ test('a replay downloads by run_ref; a refusal is said in plain words beside the
   assert.equal(trust.replayRefusal('replay_digest_mismatch'), '运行记录不完整或已改动，不能生成回放。');
   assert.equal(trust.replayRefusal('something_else'), '无法生成回放。');
 });
+
+test('pi run chips render only when live state is true/valid and disappear when false or unknown', () => {
+  const sha = 'a'.repeat(64);
+  const full = { local_compute: true, network_off_during_analysis: true, read_only_data: true, spec_sha256: sha };
+  const extractChips = html => [...html.matchAll(/data-gpi-trust-chip="([^"]+)"/g)].map(m => m[1]);
+  const zh = harness();
+  const fullZh = zh.trust.piChipsHtml(full);
+  assert.deepEqual(extractChips(fullZh), ['local_compute', 'network_off_during_analysis', 'read_only_data', 'spec_sha256']);
+  assert.match(fullZh, /在本机运行.*分析期间断网.*数据只读挂载.*方案 sha256 aaaaaaaaaaaa/);
+  // Every individual chip disappears when false or null/unknown (forcing any chip on fails this check).
+  for (const key of ['local_compute', 'network_off_during_analysis', 'read_only_data', 'spec_sha256']) {
+    for (const bad of [false, null, undefined, key === 'spec_sha256' ? 'not-a-sha' : 'true']) {
+      const rendered = zh.trust.piChipsHtml({ ...full, [key]: bad });
+      assert.ok(!extractChips(rendered).includes(key), `${key}=${String(bad)} must not render`);
+    }
+  }
+  assert.equal(zh.trust.piChipsHtml({ local_compute: false, network_off_during_analysis: null, read_only_data: undefined, spec_sha256: null }), '');
+  assert.equal(zh.trust.piChipsHtml(null), '');
+});
+
+test('run rendering escapes artifact cells and preserves manuscript prose and missing estimates', async () => {
+  for (const [lang, chip] of [['en', 'Runs on your computer'], ['zh', '在本机运行']]) {
+    const declared = {}, listeners = {};
+    const files = ['results/result_tables.json', 'manuscript/manuscript.md'];
+    const fixture = {
+      'engine-config': { engine: 'pi', disabled_tool_groups: [], disabled_tools: [], disabled_skills: [] },
+      'engine-runs': [{ run_id: 'r1', status: 'done' }],
+      'engine-runs/r1/receipt': {
+        run_id: 'r1', job_id: 'r1', status: 'done', engine: 'pi', min_cell: 10, tools_called: [],
+        replication: { reports: [], incomplete: true },
+        validator_findings: [{ code: 'number_unbound', severity: 'error', fix_hint: 'Verify value, unit and precision.' }],
+        deliverables: files.map(path => ({ path, review_state: 'approved', available: true, bytes: 100 })),
+        trust: { chips: { local_compute: true, network_off_during_analysis: null, read_only_data: null, spec_sha256: null } },
+      },
+      ['engine-runs/r1/files/' + files[0]]: {
+        estimates: [
+          { id: 'zero', measure: 'RD', estimate: 0 },
+          { id: 'missing', measure: 'HR', estimate: null },
+          { id: 'suppressed', measure: 'HR', estimate: null, n: '<10', status: 'completed_with_suppression' },
+        ],
+        tables: [{ id: 'overall', title: 'Outcome-free summary', columns: ['Group label', 'Aggregate'], rows: [
+          ['<b>scalar</b>', { html: '<em>canary</em>' }], ['Readable', { toString: null }],
+        ] }],
+      },
+      ['engine-runs/r1/files/' + files[1]]: 'Quote: [evidence missing: example]\n<!-- evidence missing: example -->',
+    };
+    const win = {
+      EU_LANG: lang,
+      EasyICU: { guidedPi: { declare: (n, a) => { declared[n] = a; }, optional: n => declared[n] || null } },
+      fetch: async url => {
+        const value = fixture[new URL(url, 'http://local').pathname.slice('/api/copilot/pi/'.length)];
+        return { ok: value !== undefined, json: async () => value, text: async () => value };
+      },
+    };
+    const document = { addEventListener: (k, fn) => { listeners[k] = fn; }, querySelectorAll: () => [], querySelector: () => null };
+    const ctx = vm.createContext({ window: win, document, URL, Date, setTimeout, clearTimeout });
+    for (const f of ['html-escape.js', 'screens-guided-pi-run-trust.js', 'screens-guided-pi-engine.js']) {
+      vm.runInContext(fs.readFileSync(path.join(JS, f), 'utf8'), ctx, { filename: f });
+    }
+    declared.piEngine.render({ projectId: 'p1' });
+    await declared.piEngine.load('p1');
+    listeners.toggle({ target: { open: true, dataset: { gpiEngineOpen: 'deliverables:r1' } } });
+    await settle();
+    const html = declared.piEngine.render({ projectId: 'p1' });
+    assert.ok(html.includes(chip));
+    assert.match(html, /&lt;b&gt;scalar&lt;\/b&gt;.*&lt;em&gt;canary&lt;\/em&gt;/);
+    assert.doesNotMatch(html, /<em>canary<\/em>|<b>scalar<\/b>|data-gpi-held-back|data-gpi-trust-usage/);
+    assert.match(html, /\[evidence missing: example\]\s*&lt;!-- evidence missing: example --&gt;/);
+    assert.match(html, /<td>zero<\/td><td>RD<\/td><td>0\.00<\/td>/);
+    assert.match(html, /<td>missing<\/td><td>HR<\/td><td><\/td>/);
+    assert.match(html, /<td>&lt;10<\/td>/);
+  }
+});

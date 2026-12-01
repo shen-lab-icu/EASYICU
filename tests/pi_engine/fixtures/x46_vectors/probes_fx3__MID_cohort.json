@@ -1,0 +1,116 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "initial",
+    "n": 70000
+   },
+   {
+    "step": "eligible",
+    "n": 69993,
+    "excluded": 7
+   }
+  ],
+  "estimates": [],
+  "subgroups": [
+   {
+    "label": "g0",
+    "n": 3000
+   },
+   {
+    "label": "g1",
+    "n": 3137
+   },
+   {
+    "label": "g2",
+    "n": 3274
+   },
+   {
+    "label": "g3",
+    "n": 3411
+   },
+   {
+    "label": "g4",
+    "n": 3548
+   },
+   {
+    "label": "g5",
+    "n": 3685
+   },
+   {
+    "label": "g6",
+    "n": 3822
+   },
+   {
+    "label": "g7",
+    "n": 3959
+   },
+   {
+    "label": "g8",
+    "n": 4096
+   },
+   {
+    "label": "g9",
+    "n": 4233
+   },
+   {
+    "label": "g10",
+    "n": 4370
+   },
+   {
+    "label": "g11",
+    "n": 4507
+   },
+   {
+    "label": "g12",
+    "n": 4644
+   },
+   {
+    "label": "g13",
+    "n": 4781
+   },
+   {
+    "label": "g14",
+    "n": 4918
+   },
+   {
+    "label": "g15",
+    "n": 5055
+   },
+   {
+    "label": "g16",
+    "n": 5192
+   },
+   {
+    "label": "g17",
+    "n": 5329
+   },
+   {
+    "label": "g18",
+    "n": 5466
+   },
+   {
+    "label": "g19",
+    "n": 5603
+   }
+  ],
+  "tables": [],
+  "missing_reasons": {},
+  "round_to": 10
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.1.excluded": "positive"
+  }
+ }
+}

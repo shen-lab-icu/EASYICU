@@ -24,7 +24,7 @@ from easyicu.research_agent.discovery.idea_mining_pubmed import (
     _pubmed_phrase_clause,
 )
 from easyicu.research_agent.literature import PubMedLiteratureClient, parse_pubmed_esummary
-from easyicu.research_agent.providers.factory import build_provider_client
+from easyicu.research_agent.providers.factory import authorized_complete, build_provider_client
 from easyicu.research_agent.providers.protocol import LLMMessage
 from easyicu.resources import registered_definition
 
@@ -278,7 +278,7 @@ def _call_product_model_json(system_prompt: str, user_prompt: str) -> dict[str, 
             try:
                 patched = {**env, **({f"{provider.upper()}_API_KEY": api_key} if api_key and provider in ("openai", "openrouter") else {})}
                 client = build_provider_client(provider=provider, model=model, request_timeout=30.0, title="easyicu-ideas-signals", environment=patched, base_url_override=base_url or None)
-                raw = client.complete([LLMMessage(role="system", content=system_prompt), LLMMessage(role="user", content=user_prompt)], max_tokens=600, temperature=0.0)
+                raw = authorized_complete(client, [LLMMessage(role="system", content=system_prompt), LLMMessage(role="user", content=user_prompt)], max_tokens=600, temperature=0.0)
             except Exception:
                 return None
     if not raw or "{" not in raw or "}" not in raw:
@@ -477,8 +477,8 @@ def _run_novelty(params: NoveltyParams, ctx: ToolContext) -> ToolResult:
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    ToolSpec("pe_ideas_demand", "ideas", "Demand: guideline gaps, recent systematic reviews, ClinicalTrials.gov RCTs. Verbatim source quotes.", DemandParams, _run_demand, mutating=True),
-    ToolSpec("pe_ideas_novelty", "ideas", "Semantic novelty search + product-model reranking (PubMed, ClinicalTrials.gov, medRxiv), verbatim "
-                                          "quotes. Rank demand x novelty x feasibility. Sources required. Drop addressed ideas or reframe as "
-                                          "replication.", NoveltyParams, _run_novelty, mutating=True),
+    ToolSpec("pe_ideas_demand", "ideas", "Demand from guideline gaps, recent systematic reviews, ClinicalTrials.gov RCTs. Quote verbatim.", DemandParams, _run_demand, mutating=True),
+    ToolSpec("pe_ideas_novelty", "ideas", "Semantic novelty search (PubMed/ClinicalTrials.gov/medRxiv). Product-model rerank. "
+                                          "Cite source IDs and verbatim quotes. Rank demand*novelty*feasibility. "
+                                          "Drop addressed ideas or reframe as replication.", NoveltyParams, _run_novelty, mutating=True),
 )

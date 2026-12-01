@@ -1,6 +1,6 @@
 [package]
 name = "easyicu-desktop"
-version = "0.1.8"
+version = "0.1.9"
 description = "Local-first desktop shell for EasyICU"
 authors = ["Haibo Zhu and EasyICU contributors"]
 edition = "2021"
@@ -13,6 +13,10 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2.5.6", features = [] }
 
 [dependencies]
-tauri = { version = "2.11.5", features = [] }
+tauri = { version = "2.11.5", features = ["dynamic-acl"] }
 tauri-plugin-shell = "2.3.5"
 uuid = { version = "1.18.1", features = ["v4"] }
+semver = "1"
+serde_json = "1"
+tauri-plugin-updater = "2"
+tauri-plugin-process = "2"

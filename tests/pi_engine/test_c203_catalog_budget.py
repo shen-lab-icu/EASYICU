@@ -76,7 +76,7 @@ def test_catalog_only_shallows_oversized_schemas():
             continue
         small += 1
         properties = full.get("properties", {})
-        if spec.name.startswith("pe_methods_"):
+        if spec.name.startswith("pe_methods_") and spec.name != "pe_methods_ext":
             # G2 endpoint labels are catalog-only; dispatch strips them before the method model.
             label = {"type": "string"}
             properties.update({key: label for key in ENDPOINT_LABELS})
@@ -85,7 +85,10 @@ def test_catalog_only_shallows_oversized_schemas():
                 idea_id={"type": "string", "description": "Idea name."},
                 spec_hash={"type": "string", "description": "pe_spec_freeze SHA-256."},
             )
-        assert _compact(published[spec.name]) == _compact(full), spec.name
+        if spec.name == "pe_methods_prediction_validation":
+            nested = full["$defs"]["Prediction"]["properties"]["validation"]
+            nested["title"] = "PredictionValidationSpec"
+        assert published[spec.name] == full, spec.name
     assert small and large
 
 

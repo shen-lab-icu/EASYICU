@@ -1,6 +1,5 @@
 import json
 from pathlib import Path
-import subprocess
 import sys
 from types import SimpleNamespace
 
@@ -11,6 +10,10 @@ from easyicu.pi_engine import (
     validators_w2 as validators,
 )
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
+from tests.support.pi_launch import (
+    private_pi_tmp_path as private_pi_tmp_path,
+    run_synthetic_pi,
+)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
 import gateway_pi as gateway
@@ -132,15 +135,9 @@ def test_manuscript_source(tmp_path, monkeypatch, binding, scope):
     assert scope in seen["source_database"].lower()
 
 
-def test_synthetic_de1_end_to_end(tmp_path):
-    run = tmp_path / "run"
-    script = Path(__file__).resolve().parents[2] / "tools/pi_engine/run_engine_pi.sh"
-    result = subprocess.run(
-        [str(script), "DE1", str(run), "--stub", "--synthetic"],
-        capture_output=True,
-        text=True,
-        timeout=120,
-    )
+def test_synthetic_de1_end_to_end(private_pi_tmp_path):
+    run = private_pi_tmp_path / "run"
+    result = run_synthetic_pi(run)
     assert result.returncode == 0, result.stderr
     for path in ("work/engine_identity.json", "work/receipts/run_receipt.json"):
         record = json.loads((run / path).read_text())

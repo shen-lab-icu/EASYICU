@@ -1,0 +1,654 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "s0",
+    "n": 9000
+   },
+   {
+    "step": "s1",
+    "n": 8700,
+    "excluded": 300
+   },
+   {
+    "step": "s2",
+    "n": 8400,
+    "excluded": 300
+   },
+   {
+    "step": "s3",
+    "n": 8100,
+    "excluded": 300
+   },
+   {
+    "step": "s4",
+    "n": 7800,
+    "excluded": 300
+   },
+   {
+    "step": "s5",
+    "n": 7500,
+    "excluded": 300
+   },
+   {
+    "step": "s6",
+    "n": 7200,
+    "excluded": 300
+   },
+   {
+    "step": "s7",
+    "n": 6900,
+    "excluded": 300
+   },
+   {
+    "step": "s8",
+    "n": 6600,
+    "excluded": 300
+   },
+   {
+    "step": "s9",
+    "n": 6300,
+    "excluded": 300
+   },
+   {
+    "step": "s10",
+    "n": 6000,
+    "excluded": 300
+   },
+   {
+    "step": "s11",
+    "n": 5700,
+    "excluded": 300
+   },
+   {
+    "step": "s12",
+    "n": 5400,
+    "excluded": 300
+   },
+   {
+    "step": "s13",
+    "n": 5100,
+    "excluded": 300
+   },
+   {
+    "step": "s14",
+    "n": 4800,
+    "excluded": 300
+   },
+   {
+    "step": "s15",
+    "n": 4500,
+    "excluded": 300
+   },
+   {
+    "step": "s16",
+    "n": 4200,
+    "excluded": 300
+   },
+   {
+    "step": "s17",
+    "n": 3900,
+    "excluded": 300
+   },
+   {
+    "step": "s18",
+    "n": 3600,
+    "excluded": 300
+   },
+   {
+    "step": "s19",
+    "n": 3300,
+    "excluded": 300
+   },
+   {
+    "step": "s20",
+    "n": 3000,
+    "excluded": 300
+   },
+   {
+    "step": "s21",
+    "n": 2700,
+    "excluded": 300
+   },
+   {
+    "step": "s22",
+    "n": 2400,
+    "excluded": 300
+   },
+   {
+    "step": "s23",
+    "n": 2100,
+    "excluded": 300
+   },
+   {
+    "step": "s24",
+    "n": 2094,
+    "excluded": 6
+   }
+  ],
+  "estimates": [],
+  "subgroups": [],
+  "tables": [
+   {
+    "id": "big",
+    "columns": [
+     "label",
+     "n",
+     "events"
+    ],
+    "rows": [
+     [
+      "big0",
+      1110,
+      301
+     ],
+     [
+      "big1",
+      526,
+      140
+     ],
+     [
+      "big2",
+      975,
+      263
+     ],
+     [
+      "big3",
+      3692,
+      251
+     ],
+     [
+      "big4",
+      3119,
+      413
+     ],
+     [
+      "big5",
+      1729,
+      58
+     ],
+     [
+      "big6",
+      4006,
+      24
+     ],
+     [
+      "big7",
+      3203,
+      231
+     ],
+     [
+      "big8",
+      4986,
+      400
+     ],
+     [
+      "big9",
+      27,
+      366
+     ],
+     [
+      "big10",
+      3658,
+      146
+     ],
+     [
+      "big11",
+      1884,
+      312
+     ],
+     [
+      "big12",
+      847,
+      471
+     ],
+     [
+      "big13",
+      2610,
+      25
+     ],
+     [
+      "big14",
+      192,
+      23
+     ],
+     [
+      "big15",
+      4445,
+      14
+     ],
+     [
+      "big16",
+      3132,
+      361
+     ],
+     [
+      "big17",
+      1784,
+      226
+     ],
+     [
+      "big18",
+      247,
+      280
+     ],
+     [
+      "big19",
+      1826,
+      401
+     ],
+     [
+      "big20",
+      3597,
+      490
+     ],
+     [
+      "big21",
+      4071,
+      293
+     ],
+     [
+      "big22",
+      1919,
+      186
+     ],
+     [
+      "big23",
+      1901,
+      356
+     ],
+     [
+      "big24",
+      1802,
+      399
+     ],
+     [
+      "big25",
+      3775,
+      497
+     ],
+     [
+      "big26",
+      2383,
+      484
+     ],
+     [
+      "big27",
+      186,
+      223
+     ],
+     [
+      "big28",
+      4568,
+      482
+     ],
+     [
+      "big29",
+      829,
+      105
+     ],
+     [
+      "big30",
+      2438,
+      71
+     ],
+     [
+      "big31",
+      2735,
+      468
+     ],
+     [
+      "big32",
+      4112,
+      489
+     ],
+     [
+      "big33",
+      3467,
+      269
+     ],
+     [
+      "big34",
+      1565,
+      165
+     ],
+     [
+      "big35",
+      2337,
+      310
+     ],
+     [
+      "big36",
+      4100,
+      443
+     ],
+     [
+      "big37",
+      4149,
+      211
+     ],
+     [
+      "big38",
+      4835,
+      446
+     ],
+     [
+      "big39",
+      292,
+      255
+     ],
+     [
+      "big40",
+      1998,
+      390
+     ],
+     [
+      "big41",
+      3321,
+      222
+     ],
+     [
+      "big42",
+      1427,
+      197
+     ],
+     [
+      "big43",
+      4505,
+      461
+     ],
+     [
+      "big44",
+      3079,
+      54
+     ],
+     [
+      "big45",
+      3605,
+      349
+     ],
+     [
+      "big46",
+      4175,
+      65
+     ],
+     [
+      "big47",
+      1351,
+      276
+     ],
+     [
+      "big48",
+      3231,
+      199
+     ],
+     [
+      "big49",
+      4021,
+      385
+     ],
+     [
+      "big50",
+      252,
+      250
+     ],
+     [
+      "big51",
+      366,
+      167
+     ],
+     [
+      "big52",
+      4869,
+      306
+     ],
+     [
+      "big53",
+      3234,
+      341
+     ],
+     [
+      "big54",
+      1405,
+      96
+     ],
+     [
+      "big55",
+      4124,
+      126
+     ],
+     [
+      "big56",
+      110,
+      404
+     ],
+     [
+      "big57",
+      1644,
+      286
+     ],
+     [
+      "big58",
+      4501,
+      128
+     ],
+     [
+      "big59",
+      3323,
+      273
+     ]
+    ]
+   },
+   {
+    "id": "mid",
+    "columns": [
+     "label",
+     "n",
+     "events"
+    ],
+    "rows": [
+     [
+      "mid0",
+      241,
+      56
+     ],
+     [
+      "mid1",
+      357,
+      194
+     ],
+     [
+      "mid2",
+      702,
+      386
+     ],
+     [
+      "mid3",
+      2753,
+      447
+     ],
+     [
+      "mid4",
+      1272,
+      138
+     ],
+     [
+      "mid5",
+      2491,
+      118
+     ],
+     [
+      "mid6",
+      2495,
+      28
+     ],
+     [
+      "mid7",
+      2390,
+      358
+     ],
+     [
+      "mid8",
+      658,
+      230
+     ],
+     [
+      "mid9",
+      2625,
+      211
+     ],
+     [
+      "mid10",
+      2971,
+      450
+     ],
+     [
+      "mid11",
+      2095,
+      496
+     ]
+    ]
+   }
+  ],
+  "missing_reasons": {
+   "cohort_flow.s24.excluded": {
+    "code": "privacy_suppressed"
+   }
+  },
+  "round_to": "harness default"
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ],
+   [
+    "cohort_flow.1.n",
+    "cohort_flow.2.n",
+    "cohort_flow.2.excluded"
+   ],
+   [
+    "cohort_flow.2.n",
+    "cohort_flow.3.n",
+    "cohort_flow.3.excluded"
+   ],
+   [
+    "cohort_flow.3.n",
+    "cohort_flow.4.n",
+    "cohort_flow.4.excluded"
+   ],
+   [
+    "cohort_flow.4.n",
+    "cohort_flow.5.n",
+    "cohort_flow.5.excluded"
+   ],
+   [
+    "cohort_flow.5.n",
+    "cohort_flow.6.n",
+    "cohort_flow.6.excluded"
+   ],
+   [
+    "cohort_flow.6.n",
+    "cohort_flow.7.n",
+    "cohort_flow.7.excluded"
+   ],
+   [
+    "cohort_flow.7.n",
+    "cohort_flow.8.n",
+    "cohort_flow.8.excluded"
+   ],
+   [
+    "cohort_flow.8.n",
+    "cohort_flow.9.n",
+    "cohort_flow.9.excluded"
+   ],
+   [
+    "cohort_flow.9.n",
+    "cohort_flow.10.n",
+    "cohort_flow.10.excluded"
+   ],
+   [
+    "cohort_flow.10.n",
+    "cohort_flow.11.n",
+    "cohort_flow.11.excluded"
+   ],
+   [
+    "cohort_flow.11.n",
+    "cohort_flow.12.n",
+    "cohort_flow.12.excluded"
+   ],
+   [
+    "cohort_flow.12.n",
+    "cohort_flow.13.n",
+    "cohort_flow.13.excluded"
+   ],
+   [
+    "cohort_flow.13.n",
+    "cohort_flow.14.n",
+    "cohort_flow.14.excluded"
+   ],
+   [
+    "cohort_flow.14.n",
+    "cohort_flow.15.n",
+    "cohort_flow.15.excluded"
+   ],
+   [
+    "cohort_flow.15.n",
+    "cohort_flow.16.n",
+    "cohort_flow.16.excluded"
+   ],
+   [
+    "cohort_flow.16.n",
+    "cohort_flow.17.n",
+    "cohort_flow.17.excluded"
+   ],
+   [
+    "cohort_flow.17.n",
+    "cohort_flow.18.n",
+    "cohort_flow.18.excluded"
+   ],
+   [
+    "cohort_flow.18.n",
+    "cohort_flow.19.n",
+    "cohort_flow.19.excluded"
+   ],
+   [
+    "cohort_flow.19.n",
+    "cohort_flow.20.n",
+    "cohort_flow.20.excluded"
+   ],
+   [
+    "cohort_flow.20.n",
+    "cohort_flow.21.n",
+    "cohort_flow.21.excluded"
+   ],
+   [
+    "cohort_flow.21.n",
+    "cohort_flow.22.n",
+    "cohort_flow.22.excluded"
+   ],
+   [
+    "cohort_flow.22.n",
+    "cohort_flow.23.n",
+    "cohort_flow.23.excluded"
+   ],
+   [
+    "cohort_flow.23.n",
+    "cohort_flow.24.n",
+    "cohort_flow.24.excluded"
+   ],
+   [
+    "subgroups.37.events",
+    "subgroups.69.events"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.24.excluded": "positive"
+  }
+ }
+}

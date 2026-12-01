@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from functools import partial
 import json
 import math
@@ -17,10 +18,22 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 from pydantic import (
-    BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr,
-    StringConstraints, model_validator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetPydanticSchema,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    StringConstraints,
+    model_serializer,
+    model_validator,
 )
 from pydantic import ValidationError
+
+from pydantic.json_schema import WithJsonSchema
+from scipy.stats import beta
 
 from easyicu.research_agent.execution.runners.landmark_categorical_association_executor import (
     landmark_eligibility_mask,
@@ -32,6 +45,7 @@ from easyicu.research_agent.execution.runners.trajectory_stability_executor impo
 from easyicu.research_agent.figures.base import km_estimate
 from easyicu.research_agent.contracts.dependence import PlannedDependenceRequirement
 from easyicu.research_agent.contracts.table_one import table_one_frame_findings
+from easyicu.research_agent.methods.ordered_trends import wilson_interval
 from easyicu.research_agent.methods.patient_cluster_survival import (
     bind_groups, clustered_ph_test, cox_fit_arguments, fit_landmark_cox, groups_for,
 )
@@ -51,10 +65,13 @@ from easyicu.research_agent.robustness.estimators import EstimatorResult, fit_es
 from easyicu.research_agent.schema import AnalysisStep, TableOneSpec, TableOneTest
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from . import hospital_followup as _hf
+from . import methods_dx8b as dx8b
 from .contracts import Estimate, ResultTable, ToolContext, ToolResult, ToolSpec
 from .errors import exception_label, masked_cause, validation_fields
+from .landmark_exposure import exposure_window_end
 from .receipts import read_builder_definitions
-from .registry import _invalid_fields
+from .registry import _invalid_fields, _published_parameters
 from .tools_data import ABSENCE_SEMANTICS_METADATA, LANDMARK_HOURS_METADATA, LandmarkHours, _FIXED_FOLLOWUP
 
 from .tools_methods_tte import TTEParams, run_tte
@@ -79,12 +96,51 @@ class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+MissingExposure = Literal["fail", "assessable_complete_case"]
+CompactMissingExposure = Annotated[MissingExposure, WithJsonSchema({"type": "string"})]
+_ASSESSABLE_DISCLOSURE = ContextVar("assessable_subset", default=None)
+
+
+class _AssessableSpec(_Spec):
+    missing_exposure: CompactMissingExposure = Field(default_factory=lambda: "fail")
+
+    @model_serializer(mode="wrap")
+    def _dump_options(self, handler):
+        payload = handler(self)
+        if self.missing_exposure == "fail":
+            payload.pop("missing_exposure", None)
+        return payload
+
+
 Model = TypeVar("Model", bound=_Spec)
+
+
+def _inline_assessable_model(schema, handler):
+    """Inline single-use schemas and compact equivalent nullable types."""
+    reference = handler(schema)
+    model = handler.resolve_ref_schema(reference)
+    fields = model.get("properties", {})
+    if "missing_exposure" not in fields:
+        return reference
+    if variables := fields.get("variables"):
+        variables["items"] = _published_parameters(
+            handler.resolve_ref_schema(variables["items"])
+        )
+        group_by = fields["group_by"]
+        column, _ = group_by.pop("anyOf")
+        group_by.update(column | {"type": ["string", "null"]})
+    return _published_parameters(model)
+
+
+_INLINE_MODEL = GetPydanticSchema(get_pydantic_json_schema=_inline_assessable_model)
+_DESCRIBE_LEVEL = Annotated[
+    Level, WithJsonSchema({"type": ["boolean", "integer", "number", "string"]})
+]
 
 
 class TableParams(_Spec, Generic[Model]):
     table_path: str = Field(description="<ws>-relative tables/ Parquet")
-    model: Model
+    model: Annotated[Model, _INLINE_MODEL]
 
 
 class _Grouped(_Spec):
@@ -96,13 +152,37 @@ class DescribeVariable(_Spec):
     test: TableOneTest = "none_descriptive_smd_only"
     column: Column
     summary: Literal["both", "mean_sd", "median_iqr", "count_percent"] = "both"
-    levels: list[Level] = Field(default_factory=list, max_length=20)
+    levels: list[_DESCRIBE_LEVEL] = Field(default_factory=list, max_length=20)
 
 
-class DescribeSpec(_Grouped):
+class DescribeSpec(_AssessableSpec):
+    missing_exposure: MissingExposure = Field(default_factory=lambda: "fail")
+    strategy: Literal["table_one", "prevalence"] = Field(
+        default_factory=lambda: "table_one"
+    )
+    ci_method: Literal["wilson", "jeffreys"] = Field(default_factory=lambda: "wilson")
+    group_by: Column | None = Field(default_factory=lambda: None)
+    group_levels: list[_DESCRIBE_LEVEL] = Field(default_factory=list, max_length=12)
     p_values_required: StrictBool = False
     variables: list[DescribeVariable] = Field(min_length=1, max_length=40)
     missing_group: Literal["fail", "exclude_and_report"] = "fail"
+
+    @model_validator(mode="after")
+    def _grouping(self):
+        levels = self.group_levels
+        if bool(self.group_by) != bool(levels) or len(levels) == 1:
+            raise ValueError("Declare a group column and at least two levels.")
+        # Match categorical comparison: integral floats equal integers, but booleans are distinct.
+        if self.strategy == "prevalence" and len(
+            {(type(v) is bool, v) for v in levels}
+        ) != len(levels):
+            raise ValueError("Group levels must be distinct.")
+        if self.strategy == "table_one":
+            if not self.group_by:
+                raise ValueError("Table one requires a group column and levels.")
+            if (self.missing_exposure, self.ci_method) != ("fail", "wilson"):
+                raise ValueError("Table one requires default exposure and CI options.")
+        return self
 
 
 class _SurvivalGrid(_Grouped):
@@ -138,7 +218,7 @@ class _RiskSetSpec(_Spec):
     )
 
 
-class CoxSpec(_RiskSetSpec):
+class CoxSpec(_RiskSetSpec, _AssessableSpec):
     duration: Column
     event: Column
     covariates: Covariates
@@ -148,13 +228,23 @@ class CoxSpec(_RiskSetSpec):
     )
 
 
-class RegressionSpec(_Spec):
+class RegressionSpec(_AssessableSpec):
     outcome: Column
     covariates: Covariates
 
 
-class LogisticSpec(RegressionSpec, _RiskSetSpec):
-    pass
+class LinearSpec(dx8b.RegressionOptions, RegressionSpec):
+    covariates: Annotated[list[Column], Field(min_length=1, max_length=40)]
+
+
+class LogisticSpec(LinearSpec, _RiskSetSpec):
+    risk_set: Literal["admission", "landmark"] | None = None
+    landmark_hours: LandmarkHours | None = None
+    marginal_exposure: dx8b.OptionColumn = dx8b.UNSET
+
+
+class RegressionParams(TableParams[Model]):
+    table_path: str
 
 
 class PropensitySpec(RegressionSpec):
@@ -223,6 +313,10 @@ def _count(n, ctx):
     return ((int(n) + step // 2) // step) * step
 
 
+def _optional_count(n, ctx):
+    return _count(n, ctx) if n >= _minimum(ctx) else None
+
+
 def _small_cell():
     return _SmallCellError("The analysis has insufficient support for disclosure.")
 
@@ -264,6 +358,8 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
                     raise OSError("regular file required")
                 origin = _check_risk_set(risk_set, handle) if risk_set is not None else None
                 metadata = pq.ParquetFile(handle).schema_arrow.metadata or {}
+                if _hf.META in metadata:
+                    _hf.reopen(metadata[_hf.META], ctx.source, params)
                 semantics = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
                 handle.seek(0)
                 frame = pd.read_parquet(
@@ -272,14 +368,44 @@ def _read(params, ctx, columns, *, private=(), risk_set: _RiskSetSpec | None = N
     except OSError:
         raise _MethodError("The workspace Parquet table could not be opened.") from None
 
-    if not isinstance(getattr(params, "model", None), DescribeSpec):
+    model = getattr(params, "model", None)
+    unassessable = {}
+    if not (isinstance(model, DescribeSpec) and model.strategy == "table_one"):
         for column in columns:
             kind = semantics.get(column)
-            if kind == "positive_only_event" and frame[column].isna().any():
+            if kind == "positive_only_event" and (
+                missing := int(frame[column].isna().sum())
+            ):
+                mode = semantics.get(column + "\x00")
+                eligible = mode == "assessable_negative" and isinstance(
+                    model, _AssessableSpec
+                )
+                if eligible and model.missing_exposure == "assessable_complete_case":
+                    unassessable[column] = missing
+                    continue
                 message = "Unknowns remain; restrict to assessable stays or window."
                 if semantics.get(column + "\0") == "as_recorded":
                     message = 'Unknowns. Rebuild with absence: "assessable_negative".'
+                if eligible:
+                    message += " Opt in with missing_exposure=assessable_complete_case."
                 raise _AbsenceError(message, column=column, kind=kind)
+    if unassessable:
+        total = len(frame)
+        frame = frame.dropna(subset=list(unassessable))
+        if not _supported(len(frame), ctx):
+            raise _small_cell()
+        count = partial(_optional_count, ctx=ctx)
+        excluded_n = count(total - len(frame))
+        subset = dict(
+            policy=model.missing_exposure,
+            columns=list(unassessable),
+            # The total can reveal a small excluded count alongside the denominator.
+            total_n=count(total) if excluded_n is not None else None,
+            excluded_unassessable_n=excluded_n,
+            assessable_n=count(len(frame)),
+            unassessable_by_column={col: count(n) for col, n in unassessable.items()},
+        )
+        _ASSESSABLE_DISCLOSURE.set(subset)
     return (frame, origin) if return_origin else frame
 
 
@@ -429,13 +555,63 @@ def _counts_plot(ctx, method, rows):
     return [_figure(ctx, method, lambda ax: ax.bar(labels, counts), ylabel="Rounded count")]
 
 
+def _prevalence_ci(k, n, method):
+    if method == "wilson":
+        ci = wilson_interval(k, n, alpha=0.05)
+        return _interval(ci.estimate, ci.ci_low, ci.ci_high)
+    lo, hi = beta.ppf([0.025, 0.975], k + 0.5, n - k + 0.5)
+    return _interval(k / n, float(lo) if k else 0.0, float(hi) if k < n else 1.0)
+
+
+def _prevalence(spec, frame, variables, missing_group, ctx):
+    count = partial(_optional_count, ctx=ctx)
+    groups = [("Overall", frame)]
+    if by := spec.group_by:
+        labels = _group_labels(frame[by], spec.group_levels)
+        names = (f"group_{i}" for i in range(1, len(spec.group_levels) + 1))
+        groups = ((name, frame.loc[labels.eq(name)]) for name in names)
+    estimates, rows, groups_n = [], [], []
+    for group, subset in groups:
+        groups_n.append([group, count(len(subset))])
+        for variable in variables:
+            series = subset[variable].dropna()
+            n, k = len(series), _binary(series)
+            safe = _supported(n, ctx, k)
+            denom, events = count(n), count(k) if safe else None
+            estimate = Estimate(
+                id=f"prevalence_{len(estimates) + 1}",
+                label=f"{variable} ({group})",
+                measure="proportion",
+                method=f"binomial_{spec.ci_method}",
+                **(_prevalence_ci(k, n, spec.ci_method) if safe else {}),
+                n=denom if safe else None,
+                events=events,
+                supported=safe,
+                unsupported_reason=None if safe else "small_cell",
+            )
+            estimates.append(estimate)
+            rows.append([variable, group, denom, events, count(len(subset) - n)])
+    if not any(item.supported for item in estimates):
+        raise _small_cell()
+    cols = ["variable", "group", "n", "events", "missing_n"]
+    table = ResultTable(id="prevalence", title="Prevalence", columns=cols, rows=rows)
+    tables = [table, _group_table(groups_n, events=False)]
+    if missing_group:
+        tables.append(_EXCLUDED_ROWS(rows=[["missing_group", count(missing_group)]]))
+    return _result("Prevalence estimated.", estimates, tables, ci_method=spec.ci_method)
+
+
 def _describe(params, ctx):
     spec = params.model
-    frame = _read(params, ctx, [spec.group_by, *(item.column for item in spec.variables)])
-    missing_group = int(frame[spec.group_by].isna().sum())
+    variables = [item.column for item in spec.variables]
+    by = spec.group_by
+    frame = _read(params, ctx, ([by] if by else []) + variables)
+    missing_group = int(frame[by].isna().sum()) if by else 0
     if missing_group and spec.missing_group == "fail":
         raise _MethodError("The grouping column has missing values; set missing_group to exclude_and_report to "
                            "describe rows with a known group, or restrict the table first.", column=spec.group_by)
+    if spec.strategy == "prevalence":
+        return _prevalence(spec, frame, variables, missing_group, ctx)
     group_levels = _declared_levels(frame[spec.group_by], spec.group_levels, column=spec.group_by)
     _closed(frame[spec.group_by], group_levels, column=spec.group_by)
     levels = {}
@@ -633,6 +809,9 @@ def _km(params, ctx):
 
 def _landmark(params, ctx):
     spec = params.model
+    end = exposure_window_end(ctx, params.table_path, spec.group_by)
+    if end is not None and end > spec.landmark_hours:
+        raise _RiskSetMismatch("The exposure must be known by the landmark.")
     rows = _read(params, ctx, [spec.event, spec.event_time, spec.observation_duration, spec.group_by])
     valid, alive, observed = landmark_eligibility_mask(
         rows, outcome_column=spec.event, event_time_column=spec.event_time,
@@ -761,30 +940,45 @@ def _check_fit(fit: EstimatorResult, n: int):
 def _regression(params, ctx, *, kind):
     spec = params.model
     columns = [spec.outcome, *spec.covariates]
-    rows = _complete(_read(params, ctx, columns, risk_set=spec if kind == "logistic" else None), columns)
+    private = [spec.patient_cluster] if spec.patient_cluster else []
+    risk_set = spec if kind == "logistic" else None
+    frame = _read(params, ctx, columns, private=private, risk_set=risk_set)
+    if spec.enhanced and any(frame[column].dtype.kind in "mM" for column in columns):
+        raise _MethodError("Regression requires numeric model columns.")
+    rows = _complete(frame, columns)
     events = _binary(rows[spec.outcome]) if kind == "logistic" else None
     if not _supported(len(rows), ctx, events):
         raise _small_cell()
     _check_binary_terms(rows, spec.covariates, ctx)
-    fit = fit_estimator(cohort=None, X=rows[spec.covariates], y=rows[spec.outcome],
-                        kind=kind, term=spec.covariates[0])
+    design = rows[spec.covariates].copy()
+    groups, spline = dx8b.prepare(rows, spec, design, ctx) if spec.enhanced else (None, None)
+    fit = fit_estimator(cohort=None, X=design, y=rows[spec.outcome], kind=kind, term=spec.covariates[0],
+                        variance_estimator="cluster_robust" if private else "model_based", cluster_groups=groups)
     _check_fit(fit, len(rows))
     terms = {term.term: term for term in fit.terms}
     measure = "OR" if kind == "logistic" else "coefficient"
     estimates = []
+    n = _count(fit.n, ctx)
+    counts = dict(n=n, events=_count(events, ctx) if events is not None else None)
     for index, column in enumerate(spec.covariates, start=1):
+        if column == spec.rcs:
+            continue
         term = terms[column]
         estimates.append(Estimate(
-            id=f"{kind}_{index}", label=column, measure=measure, method=kind,
+            id=f"{kind}_{index}", label=column, measure=measure,
+            method=f"{kind}_patient_cluster" if private else kind,
             **_interval(term.estimate, term.ci_low, term.ci_high),
-            n=_count(fit.n, ctx), events=_count(events, ctx) if events is not None else None,
+            **counts,
         ))
-    group = ["Overall", _count(fit.n, ctx)]
+    group = ["Overall", n]
     if events is not None:
-        group.append(_count(events, ctx))
+        group.append(counts["events"])
+    extra = dx8b.augment(estimates, fit, spec, design, spline, ctx, counts)
+    plotted = [item for item in estimates if item.measure == measure]
     return _result("Regression computed on complete cases.", estimates,
                    [_group_table([group], events=events is not None)],
-                   files=[_effect_plot(ctx, kind, estimates)])
+                   files=[_effect_plot(ctx, kind, plotted)],
+                   **extra)
 
 
 _PROPENSITY_OUTCOME = {
@@ -1011,18 +1205,35 @@ def _trajectory(params, ctx):
     )
 
 
+_EXCLUDED_ROWS = partial(
+    ResultTable, id="excluded_rows", title="Excluded rows", columns=["reason", "n"]
+)
+
+
 def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResult:
+    token = _ASSESSABLE_DISCLOSURE.set(None)
     try:
         if ctx.config.round_to < 10 or ctx.config.round_to % 10:
             raise _MethodError("Count rounding must use a positive multiple of ten.")
         with warnings.catch_warnings(record=True):
             result = run(params, ctx)
+        if result.status == "ok" and (subset := _ASSESSABLE_DISCLOSURE.get()):
+            result.data["assessable_subset"] = subset
+            n = subset["excluded_unassessable_n"]
+            tables = result.data["tables"]
+            excluded = {t["id"]: t["rows"] for t in tables}
+            if "excluded_rows" not in excluded:
+                tables.append(_EXCLUDED_ROWS(rows=[["unassessable", n]]).model_dump())
+            else:
+                excluded["excluded_rows"].append(["unassessable", n])
         if result.status == "ok" and verb:
             from .advisories import study_advisories
 
             if advisories := study_advisories(params, ctx, verb=verb):
                 result.data["advisories"] = advisories
         return result
+    except _hf.Refused as exc:
+        return ToolResult(status="error", summary=str(exc), error_code=str(exc))
     except _SmallCellError as exc:
         return ToolResult(status="error", summary=str(exc), error_code="method_small_cell")
     except _RiskSetMismatch as exc:
@@ -1045,6 +1256,8 @@ def _execute(params: BaseModel, ctx: ToolContext, *, run, verb=None) -> ToolResu
             data["invalid_fields"] = fields
         return ToolResult(status="error", error_code="method_failed", data=data,
                           summary="The declared method could not run on the workspace table; see data.")
+    finally:
+        _ASSESSABLE_DISCLOSURE.reset(token)
 
 
 def _tool(verb, description, params, run):
@@ -1053,20 +1266,20 @@ def _tool(verb, description, params, run):
 
 
 TOOLS: tuple[ToolSpec, ...] = (
-    _tool("describe", "Grouped Table 1.", TableParams[DescribeSpec], _describe),
-    _tool("km", "Grouped Kaplan-Meier survival at declared times + log-rank test.", TableParams[KMSpec], _km),
-    _tool("cox", "Cox fit + PH test. Numeric covariates, optional strata/patient clustering. Admission/landmark tables.", TableParams[CoxSpec], _cox),
-    _tool("logistic", "Complete-case logistic regression, admission/landmark table.",
-          TableParams[LogisticSpec], partial(_regression, kind="logistic")),
-    _tool("linear", "Complete-case linear regression: coefficients and intervals.",
-          TableParams[RegressionSpec], partial(_regression, kind="linear")),
-    _tool("landmark", "Grouped Kaplan-Meier at fixed landmark hours with exposure known then.",
+    _tool("describe", "Table 1 or prevalence.", TableParams[DescribeSpec], _describe),
+    _tool("km", "Grouped Kaplan-Meier, declared times, log-rank test.", TableParams[KMSpec], _km),
+    _tool("cox", "Cox + PH test. Numeric covariates, optional strata/patient clustering, admission/landmark tables.", TableParams[CoxSpec], _cox),
+    _tool("logistic", "Complete-case logistic. Numeric covariates, tables/*.parquet. Match risk set/landmark h from ICU admission.",
+          RegressionParams[LogisticSpec], partial(_regression, kind="logistic")),
+    _tool("linear", "Complete-case linear coefficients/CIs. Numeric covariates, tables/*.parquet.",
+          RegressionParams[LinearSpec], partial(_regression, kind="linear")),
+    _tool("landmark", "Grouped Kaplan-Meier from landmark h. Exposure known by then.",
           TableParams[LandmarkSpec], _landmark),
     _tool("tte", "Target trial: clone-censor weighting or longitudinal MSM.", TTEParams, run_tte),
-    _tool("iptw", "Stabilized IPTW: outcome contrast and covariate balance.",
+    _tool("iptw", "Stabilized IPTW outcome contrast/covariate balance.",
           TableParams[IptwSpec], partial(_propensity, kind="iptw")),
     _tool("psm", "PS matching. caliper auto: 0.2*SD(logit PS), Austin 2011. Number: PS width.",
           TableParams[PsmSpec], partial(_propensity, kind="psm")),
-    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture at declared coordinates. ≥2 declared time windows.",
+    _tool("trajectory", "Observed-data diagonal Gaussian trajectory mixture. Declared coordinates, ≥2 declared time windows.",
           TableParams[TrajectorySpec], _trajectory),
 )

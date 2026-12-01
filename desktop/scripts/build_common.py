@@ -11,7 +11,7 @@ import stat
 import subprocess
 import sys
 import tarfile
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 import urllib.request
 import warnings
 
@@ -44,6 +44,8 @@ _DESKTOP_ANALYSIS_IMPORTS = (
     "matplotlib.backends.backend_pdf", "PIL.TiffImagePlugin",
     "statsmodels.api", "statsmodels.formula.api",
     "sklearn", "pyarrow.parquet", "patsy", "psutil",
+    # Survival / competing-risk method tools (pi engine catalog).
+    "lifelines",
 )
 
 
@@ -829,6 +831,10 @@ def build_backend(python, *, build_root, desktop_root, run, windows=False):
         command += ["--hidden-import", module]
     if windows:
         command += ["--manifest", str(desktop_root / "windows-backend.manifest")]
+    else:
+        # urllib reads the macOS system proxy settings through _scproxy, which it
+        # imports lazily, so analysis does not see it (update check behind a proxy).
+        command += ["--hidden-import", "_scproxy"]
     command.append(str(desktop_root / "backend_entry.py"))
     run(command)
     backend_root = dist / "easyicu-backend"
@@ -840,6 +846,7 @@ def build_backend(python, *, build_root, desktop_root, run, windows=False):
         shutil.rmtree(packaged_root)
     shutil.copytree(backend_root, packaged_root, symlinks=not windows)
     copy_python_sources(installed_package(python, build_root), packaged_root / "_internal/easyicu")
+    strip_local_install_metadata(packaged_root / "_internal")
     packaged = packaged_root / name
     if not windows:
         packaged.chmod(packaged.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -883,3 +890,31 @@ def build_inputs(*, repo_root, desktop_root, python, node, lock) -> dict:
             )
         },
     }
+
+
+def strip_local_install_metadata(root: Path | None) -> int:
+    if not root:
+        return 0
+    base = Path(root)
+    if base.is_symlink() or not base.is_dir():
+        return 0
+    removed = 0
+    for meta in sorted(base.glob("*.dist-info/direct_url.json")):
+        if meta.parent.is_symlink() or meta.is_symlink() or not meta.is_file():
+            continue
+        try:
+            data = json.loads(meta.read_bytes().decode("utf-8"))
+            url = data.get("url") if isinstance(data, dict) else None
+            scheme = urlsplit(url.strip()).scheme.lower() if isinstance(url, str) else ""
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if scheme != "file":
+            continue
+        meta.unlink()
+        removed += 1
+        rec = meta.parent / "RECORD"
+        if rec.is_file() and not rec.is_symlink():
+            prefix = meta.relative_to(base).as_posix() + ","
+            kept = [ln for ln in rec.read_text(encoding="utf-8", errors="replace").splitlines() if not ln.startswith(prefix)]
+            rec.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
+    return removed

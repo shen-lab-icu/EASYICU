@@ -95,8 +95,8 @@
 
   function requestsDraftUpdate(text) {
     const value = String(text || '');
-    if (/(?:不要|无需|不需要|别|停止)\s*(?:再\s*)?(?:更新|修改|修订|完善|重写|刷新)\s*(?:研究|讨论)?草案/i.test(value)
-      || /\b(?:do not|don't|no need to)\s+(?:update|revise|edit|rewrite)\s+(?:the\s+)?(?:discussion\s+|research\s+)?draft\b/i.test(value)) return false;
+    if (/(?:不要|无需|不需要|别|停止)\s*(?:再\s*)?(?:更新|修改|修订|完善|重写|刷新)\s*(?:(?:研究|讨论)?草案|讨论稿)/i.test(value)
+      || /\b(?:do not|don['’]t|no need to)\s+(?:update|revise|edit|rewrite)\s+(?:the\s+)?(?:discussion\s+|research\s+)?draft\b/i.test(value)) return false;
     return /(?:更新|修改|修订|完善|重写|刷新)[\s\S]{0,30}(?:草案|讨论稿)|(?:草案|讨论稿)[\s\S]{0,30}(?:更新|修改|修订|完善|重写|刷新)/i.test(value)
       || /\b(?:update|revise|edit|rewrite|refresh)\b[\s\S]{0,60}\bdraft\b|\bdraft\b[\s\S]{0,60}\b(?:update|revise|edit|rewrite|refresh)\b/i.test(value);
   }

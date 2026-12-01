@@ -1,0 +1,276 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "icu_stays",
+    "n": 4843
+   },
+   {
+    "step": "adult",
+    "n": 4650,
+    "excluded": 193
+   },
+   {
+    "step": "first_stay",
+    "n": 3767,
+    "excluded": 883
+   },
+   {
+    "step": "los_24h",
+    "n": 3006,
+    "excluded": 761
+   },
+   {
+    "step": "outcome_known",
+    "n": 3000,
+    "excluded": 6
+   }
+  ],
+  "estimates": [
+   {
+    "label": "28d_mortality",
+    "n": 3000,
+    "events": 510
+   }
+  ],
+  "subgroups": [
+   {
+    "label": "b0:0",
+    "n": 1694,
+    "events": 323
+   },
+   {
+    "label": "b0:1",
+    "n": 1306,
+    "events": 187
+   },
+   {
+    "label": "b1:0",
+    "n": 1329,
+    "events": 196
+   },
+   {
+    "label": "b1:1",
+    "n": 1671,
+    "events": 314
+   },
+   {
+    "label": "b2:0",
+    "n": 869,
+    "events": 119
+   },
+   {
+    "label": "b2:1",
+    "n": 2131,
+    "events": 391
+   },
+   {
+    "label": "b3:0",
+    "n": 1118,
+    "events": 162
+   },
+   {
+    "label": "b3:1",
+    "n": 1882,
+    "events": 348
+   },
+   {
+    "label": "b4:0",
+    "n": 511,
+    "events": 73
+   },
+   {
+    "label": "b4:1",
+    "n": 2489,
+    "events": 437
+   },
+   {
+    "label": "b5:0",
+    "n": 715,
+    "events": 166
+   },
+   {
+    "label": "b5:1",
+    "n": 2285,
+    "events": 344
+   },
+   {
+    "label": "b6:0",
+    "n": 1523,
+    "events": 213
+   },
+   {
+    "label": "b6:1",
+    "n": 1477,
+    "events": 297
+   },
+   {
+    "label": "b7:0",
+    "n": 1734,
+    "events": 230
+   },
+   {
+    "label": "b7:1",
+    "n": 1266,
+    "events": 280
+   },
+   {
+    "label": "b8:0",
+    "n": 592,
+    "events": 102
+   },
+   {
+    "label": "b8:1",
+    "n": 2408,
+    "events": 408
+   },
+   {
+    "label": "b9:0",
+    "n": 963,
+    "events": 131
+   },
+   {
+    "label": "b9:1",
+    "n": 2037,
+    "events": 379
+   }
+  ],
+  "tables": [],
+  "missing_reasons": {
+   "cohort_flow.outcome_known.excluded": {
+    "code": "privacy_suppressed"
+   }
+  },
+  "round_to": "harness default"
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ],
+   [
+    "cohort_flow.1.n",
+    "cohort_flow.2.n",
+    "cohort_flow.2.excluded"
+   ],
+   [
+    "cohort_flow.2.n",
+    "cohort_flow.3.n",
+    "cohort_flow.3.excluded"
+   ],
+   [
+    "cohort_flow.3.n",
+    "cohort_flow.4.n",
+    "cohort_flow.4.excluded"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.0.n",
+    "subgroups.1.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.0.events",
+    "subgroups.1.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.2.n",
+    "subgroups.3.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.2.events",
+    "subgroups.3.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.4.n",
+    "subgroups.5.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.4.events",
+    "subgroups.5.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.6.n",
+    "subgroups.7.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.6.events",
+    "subgroups.7.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.8.n",
+    "subgroups.9.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.8.events",
+    "subgroups.9.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.10.n",
+    "subgroups.11.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.10.events",
+    "subgroups.11.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.12.n",
+    "subgroups.13.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.12.events",
+    "subgroups.13.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.14.n",
+    "subgroups.15.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.14.events",
+    "subgroups.15.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.16.n",
+    "subgroups.17.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.16.events",
+    "subgroups.17.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.18.n",
+    "subgroups.19.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.18.events",
+    "subgroups.19.events"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.4.excluded": "positive"
+  }
+ }
+}

@@ -15,7 +15,7 @@ from tools.pi_engine.sandbox_pi import pi_node_modules
 _ROOT = Path(__file__).resolve().parents[2]
 _SNAPSHOT = Path(__file__).with_name("t1_catalog_contract.json")
 _STATIC_BYTES = 117_066
-_CATALOG_BYTES = 88_016
+_CATALOG_BYTES = 87_786
 
 
 def _schema_contract(schema):
@@ -53,6 +53,8 @@ def test_published_catalog_contract():
     published = catalog(EngineConfig(engine="pi"))
     for tool in published:
         Draft202012Validator.check_schema(tool["parameters"])
+    replication, = (tool for tool in published if tool["name"] == "pe_replicate_across_dbs")
+    assert "in other bound DBs" in replication["description"]
     expected = json.loads(_SNAPSHOT.read_text(encoding="utf-8"))
     assert len(published) == len(expected)
     assert _catalog_contract(published) == expected

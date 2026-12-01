@@ -23,10 +23,12 @@ def test_registry_registered_and_autodiscovered_typed_exports_do_not_open_tables
     assert accesses == []
     assert response.status_code == 200
     rows = {item['path']: item for item in response.json()['sources']}
+    candidates = {item['path']: item for item in response.json()['candidates']}
     assert rows[str(registered)]['ok'] is True
-    assert rows[str(discovered)]['ok'] is True
+    assert candidates[str(discovered)]['ok'] is True
     assert rows[str(registered)]['file_count'] == 2
-    assert rows[str(discovered)]['file_count'] == 2
+    assert candidates[str(discovered)]['file_count'] == 2
+    assert response.json()['crossdb_paths'] == [str(registered)]
 
 
 def test_legacy_export_discovery_requires_opt_in_and_state_exports_require_registration(tmp_path, monkeypatch):
@@ -43,7 +45,8 @@ def test_legacy_export_discovery_requires_opt_in_and_state_exports_require_regis
     client = TestClient(app)
 
     def paths():
-        return {row["path"] for row in client.get("/api/workspaces/registry").json()["sources"]}
+        body = client.get("/api/workspaces/registry").json()
+        return {row["path"] for row in body["sources"] + body["candidates"]}
 
     assert paths() == set()
     response = client.post("/api/settings", json={"discover_legacy_exports": True, "export_dir": str(state_export.parent)})

@@ -1,0 +1,32 @@
+{
+  "marginal": {
+    "coverage": 0.6906,
+    "mean_set_size": 1.2265,
+    "empty_fraction": 0.0,
+    "uncertain_fraction": 0.2265,
+    "per_class_coverage": {
+      "class_zero": 0.7159,
+      "class_one": 0.6667
+    }
+  },
+  "mondrian": {
+    "coverage": 0.5193,
+    "mean_set_size": 0.8066,
+    "empty_fraction": 0.1934,
+    "uncertain_fraction": 0.0,
+    "per_class_coverage": {
+      "class_zero": 0.3636,
+      "class_one": 0.6667
+    }
+  },
+  "upper_bound": {
+    "coverage": 1.0,
+    "mean_set_size": 2.0,
+    "empty_fraction": 0.0,
+    "uncertain_fraction": 1.0,
+    "per_class_coverage": {
+      "class_zero": 1.0,
+      "class_one": 1.0
+    }
+  }
+}

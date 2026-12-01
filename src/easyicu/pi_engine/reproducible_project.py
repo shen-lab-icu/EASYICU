@@ -10,7 +10,7 @@ import tomllib
 from contextlib import redirect_stderr, redirect_stdout, suppress
 from importlib.metadata import distribution, version
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 from packaging.version import Version
 
@@ -30,13 +30,17 @@ from easyicu.research_agent.canonical_json import sha256_bytes
 from . import contracts, guard, receipts
 from . import tools_data as data
 from . import tools_results as delivery
+from .builder_context import population_context_from_build
 from .builder_definitions import _resolve_public_definition_id
 from .discovery_safeguards import _db, latest_protocol
+from .methods_ext import _survival_table_binding as survival
+from .project_extension import recipe_extension_schema, replay_extension_arguments
 from .registry import _schema_at, all_tools
 from .replication_artifacts import replication_artifacts
 
 ARCHIVE = "results/reproducible_project.zip"
 _BUILD = "pe_data_build_table"
+_EXT = "pe_methods_ext"
 _RUNNER = """\
 import os
 from pathlib import Path
@@ -102,6 +106,48 @@ def _definitions(build, database):
     return sorted(versions), "\n".join([heading, *notes]), levels
 
 
+def _population_notes(builds, start=1):
+    def rounded(value):
+        return (-1 if value < 0 else 1) * 10 * int((abs(value) + 5) // 10)
+
+    aliases = data.COMPOSITE_CONCEPT_OUTPUT_SOURCES | data.CONCEPT_OUTPUT_LOAD_SOURCES
+    notes = []
+    for i, build in enumerate(builds, start):
+        if (context := population_context_from_build(build)) is None:
+            raise Refusal("project_calls_incomplete")
+        pop, zero = context["population"], context["time_zero"]
+        status = context["dialysis"]["status"]
+        if not (
+            pop["criteria"]
+            or any(v is not None for v in pop["bounds"].values())
+            or zero["anchor"] != "icu_admission"
+            or status != "disabled"
+        ):
+            continue
+        note = dict(time_zero_hours=rounded(zero["time_zero_hours"]), criteria=[])
+        for key in ("age_min_years", "age_max_years", "los_min_hours", "los_max_hours"):
+            if (value := pop["bounds"].get(key)) is not None:
+                note[key] = rounded(value)
+        note.update(anchor=zero["anchor"], binding_policy=zero["binding_policy"])
+        note["dialysis_status"] = status
+        if event := zero.get("event_concept"):
+            if not _resolve_public_definition_id(event, aliases.get(event)):
+                raise Refusal("project_privacy_blocked")
+            note["event_concept"] = event
+        for rule in pop["criteria"]:
+            key = rule["key"]
+            if not _resolve_public_definition_id(key, aliases.get(key)):
+                raise Refusal("project_privacy_blocked")
+            item = {key: rule[key] for key in ("key", "action", "missing_policy")}
+            item.update({key: rounded(value) for key, value in rule["window"].items()})
+            note["criteria"].append(item)
+        title = f"\n\n### Population and time zero for `t{i}` (rounded bounds)"
+        notes.append(title + "\n```json\n" + json.dumps(note, indent=2) + "\n```")
+    if guard.scan_text_lines("".join(notes).splitlines()):
+        raise Refusal("project_privacy_blocked")
+    return "".join(notes)
+
+
 def _estimate(row, minimum):
     row = row | {k: None for k in ("n", "events") if type(row.get(k)) is not int}
     return contracts.Estimate.model_validate(row, context={"min_cell": minimum})
@@ -149,6 +195,22 @@ def _recipe(ctx, document, journal, database):
             raise Refusal("project_cross_database")
         if any(row.get(field) is not None for field in _PROTOCOL_FIELDS):
             raise Refusal(_FROZEN)
+        effective = row["effective_arguments"]
+        table = row["table"]
+        if tool == _EXT:
+            args = effective["params"]
+            if effective["method"] in survival.SURVIVAL_BUILD_KEY_METHODS:
+                key = row["arguments"]["params"]["table_path"]
+                path = survival.resolve_build_table(ctx, key, journal=journal)
+                if not path or path in paths[row["builder_definition_count"] :]:
+                    raise ValueError
+                build = journal["tables"][path]
+                if (table, args["table_path"]) not in ((None, key), (build, path)):
+                    raise ValueError
+                table = build
+                args = args | {"table_path": path}
+            elif table is None:
+                raise Refusal("project_calls_incomplete")
         cutoff = row["builder_definition_count"]
         if type(cutoff) is not int or not 0 < cutoff <= len(paths):
             raise ValueError
@@ -158,10 +220,11 @@ def _recipe(ctx, document, journal, database):
             raise ValueError
         if seen.get(path) != i:
             names[i] = f"t{len(disclosures) + 1}"
-            calls.append([_BUILD, row["table"] | {"name": names[i]}])
+            calls.append([_BUILD, table | {"name": names[i]}])
             disclosures.append(builds[i])
             seen[path] = i
-        args = row["effective_arguments"] | {"table_path": f"tables/{names[i]}.parquet"}
+        portable = {"table_path": f"tables/{names[i]}.parquet"}
+        args = effective | ({"params": args | portable} if tool == _EXT else portable)
         outputs[len(calls)] = row
         calls.append([tool, args])
     if any(path in seen and seen[path] < i for i, path in enumerate(paths)):
@@ -187,18 +250,28 @@ def _recipe(ctx, document, journal, database):
     return recipe, outputs, disclosures
 
 
-def _scan(value, schema, allowed, path=(), levels=None):
+def _scan(value, schema, allowed, path=(), levels=None, extension=False):
     if isinstance(value, (list, dict)):
         items = value.items() if isinstance(value, dict) else enumerate(value)
         for key, item in items:
             if key == "declare" and item:
                 raise Refusal("project_privacy_blocked")
-            if levels and key in ("group_levels", "levels", "reference_level"):
-                owner = "group_by" if key == "group_levels" else "column"
+            nested = (*path, key)
+            if extension and isinstance(value, dict) and key not in allowed:
+                if next(_schema_at(schema, schema.get("$defs", {}), nested), None) is None:
+                    raise Refusal("project_privacy_blocked")
+            owner = {
+                "group_levels": "group_by",
+                "levels": "column",
+                "reference_level": "column",
+                "event_levels": "event_column",
+                "censored_level": "event_column",
+            }.get(key)
+            if levels and owner:
                 column = value.get(owner, value.get("name"))
-                _scan(item, schema, levels.get(column, ()), (*path, key))
-            elif key != "definition_versions":
-                _scan(item, schema, allowed, (*path, key), levels)
+                _scan(item, schema, levels.get(column, ()), nested, extension=extension)
+            elif extension or key != "definition_versions":
+                _scan(item, schema, allowed, nested, levels, extension)
     elif guard._time_val(value):
         raise Refusal("project_privacy_blocked")
     elif isinstance(value, str) and value not in allowed:
@@ -215,7 +288,7 @@ def _preflight(recipe, config, database):
         if spec.group == "methods" or spec.name == _BUILD
     }
     tables, pending, methods, versions, notes = {}, set(), set(), [], []
-    if set(recipe) != {"calls", "estimates", "tables"}:
+    if recipe.keys() - {"population_notes_digest"} != {"calls", "estimates", "tables"}:
         raise ValueError
     for i, (tool, args) in enumerate(recipe["calls"]):
         if tool == "pe_spec_freeze" or _PROTOCOL_FIELDS & args.keys():
@@ -224,6 +297,10 @@ def _preflight(recipe, config, database):
         typed = spec.params.model_validate(args)
         if args != typed.model_dump(mode="json", exclude_unset=True):
             raise ValueError
+        schema = spec.params.model_json_schema()
+        if tool == _EXT:
+            schema = recipe_extension_schema(args, config.min_cell)
+            args = args["params"]
         levels = tables.get(args.get("table_path"))
         if tool == _BUILD:
             if typed.name != f"t{len(notes) + 1}":
@@ -240,7 +317,7 @@ def _preflight(recipe, config, database):
             allowed = tables[path].keys() | {path}
             pending.discard(path)
             methods.add(i)
-        _scan(args, spec.params.model_json_schema(), allowed, levels=levels)
+        _scan(args, schema, allowed, levels=levels, extension=tool == _EXT)
     if pending or not methods:
         raise ValueError
     for field in ("estimates", "tables"):
@@ -295,6 +372,10 @@ def _manifest(path):
 
 
 def finish_export(ctx, arguments, result):
+    from .review_checkpoint import active
+
+    if active.get():
+        return result
     try:
         results = ctx.workspace / "results"
         with suppress(FileNotFoundError), delivery.SecureDirectory(results) as folder:
@@ -305,7 +386,7 @@ def finish_export(ctx, arguments, result):
         if guard.guard_output(result | {"files": files}, ctx)[1] == "blocked":
             raise Refusal("project_privacy_blocked")
         with delivery._workspace_lock(ctx.workspace):
-            _export(ctx, delivery.ExportPackageParams.model_validate(arguments))
+            delivery._write_artifact(ctx.workspace, ARCHIVE, project_payload(ctx, delivery.ExportPackageParams.model_validate(arguments)))
         return result | {"files": files}
     except (Refusal, concept_dict_audit.ConceptDictDriftError) as exc:
         code = str(exc) if isinstance(exc, Refusal) else _VERSIONS
@@ -314,7 +395,7 @@ def finish_export(ctx, arguments, result):
     return result | {"data": result["data"] | {"project_error_code": code}}
 
 
-def _export(ctx, params):
+def project_payload(ctx, params, saved=None):
     document = delivery._read_results(ctx)
     if next(ctx.workspace.glob("code/sandbox-*/analysis.py"), None):
         raise Refusal("project_sandbox_code")
@@ -328,9 +409,8 @@ def _export(ctx, params):
     if latest_protocol(ctx):
         raise Refusal(_FROZEN)
     projected = delivery._delivery_results(document, params, ctx)
-    saved = _read(ctx.workspace, delivery._EXPORT_RESULTS)
-    if document.cohort_flow != delivery._builder_flow(ctx) or projected != saved:
-        raise Refusal("project_unattributed_numbers")
+    if saved is None:
+        saved = _read(ctx.workspace, delivery._EXPORT_RESULTS)
     extras = ("definition_keys", "intervals", "landmark_hours")
     if document.figures or any(projected.get(key) for key in extras):
         raise Refusal("project_delivery_projection")
@@ -347,9 +427,20 @@ def _export(ctx, params):
         concept_dict_audit.verify_recorded_dict_match(build, require_recorded=True)
         if build.get("source_binding") != binding:
             raise Refusal("project_cross_database")
+    population_notes = _population_notes(builds)
+    if document.cohort_flow != delivery._builder_flow(ctx) or projected != saved:
+        raise Refusal("project_unattributed_numbers")
+    if population_notes:
+        recipe["population_notes_digest"] = sha256_bytes(population_notes.encode())
+    notes += population_notes
     fingerprint = digest(_manifest(Path(ctx.source["path"])))
     if binding:
-        entry = data.bind_snapshot(ctx.source["snapshot_id"], db)
+        entry = data.bind_snapshot(
+            ctx.source["snapshot_id"],
+            db,
+            registry=os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY"),
+            baseline_root=os.environ.get("PI_ENGINE_BASELINE_ROOT"),
+        )
         if (digest(entry.model_dump()), digest(entry.manifest)) != (
             binding,
             fingerprint,
@@ -381,8 +472,8 @@ def _export(ctx, params):
             "requirements.txt": requirements,
             "config.example.toml": 'path = "local-parquet-directory"\nformat = "parquet"\n',
         }.items():
-            archive.writestr(path, text)
-    delivery._write_artifact(ctx.workspace, ARCHIVE, buffer.getvalue())
+            archive.writestr(ZipInfo(path), text)
+    return buffer.getvalue()
 
 
 def _read(root, path):
@@ -408,7 +499,9 @@ def _local_source(root, work, receipt):
     bound.update(snapshot_id="project", restriction="local_project", role="evolve")
     bound.update(path=str(path), manifest=manifest)
     delivery._write_artifact(work, registry.name, encode([bound]))
-    os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"] = str(registry)
+    os.environ.update(
+        PI_ENGINE_SNAPSHOT_REGISTRY=str(registry), PI_ENGINE_BASELINE_ROOT=str(work)
+    )
     return bound | dict(
         binding="evaluator_snapshot", registry_entry_sha256=digest(bound)
     )
@@ -431,10 +524,19 @@ def _replay(root, work):
     versions, expected_notes = _preflight(recipe, config, database)
     if receipt.get("concept_definitions") != versions:
         raise Refusal(_VERSIONS)
-    notes = expected_notes.encode()
+    notes = _read(root, "definitions/used.md")
+    suffix = notes.removeprefix(expected_notes.encode())
+    if (
+        suffix == notes
+        or ("population_notes_digest" in recipe) != bool(suffix)
+        or recipe.get("population_notes_digest")
+        != (sha256_bytes(suffix) if suffix else None)
+        or guard.scan_text_lines(suffix.decode().splitlines())
+    ):
+        raise ValueError
     expected = dict(schema=_SCHEMA, recipe_digest=digest(recipe))
     expected["definitions_digest"] = sha256_bytes(notes)
-    if receipt | expected != receipt or _read(root, "definitions/used.md") != notes:
+    if receipt | expected != receipt:
         raise ValueError
     if any(receipt[k] != v for k, v in _runtime().items()):
         raise Refusal("project_environment_mismatch")
@@ -443,8 +545,17 @@ def _replay(root, work):
         "project", "project", work, source, config, work / "guard"
     )
     for tool, args in recipe["calls"]:
-        if receipts.dispatch_recorded(tool, args, ctx)["status"] != "ok":
+        if tool == _EXT:
+            args = replay_extension_arguments(args, ctx)
+        if (result := receipts.dispatch_recorded(tool, args, ctx))["status"] != "ok":
             raise Refusal("project_replay_failed")
+        if tool == _BUILD:
+            block = _population_notes([result["data"]], int(args["name"][1:])).encode()
+            if not suffix.startswith(block):
+                raise ValueError
+            suffix = suffix[len(block) :]
+    if suffix:
+        raise ValueError
     indices = (i for i, (tool, _) in enumerate(recipe["calls"]) if tool != _BUILD)
     outputs = dict(zip(indices, receipts.read_analysis(ctx)["analyses"], strict=True))
     aggregate = _payload(ctx, recipe, outputs)

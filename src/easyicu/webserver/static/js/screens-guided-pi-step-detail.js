@@ -307,5 +307,11 @@
     return row && row.evidence ? { id: row.evidence.id, sha256: row.evidence.sha256, title: row.name } : null;
   }
 
-  window.EasyICU.guidedPi.declare('stepDetail', { coordinates, evidenceAt, load, render, renderExtraction, validDetail });
+  function checklistOutputs(detail) {
+    // The step route emits a PNG thumbnail only after checking its registered digest.
+    const names = items(detail?.outputs).filter(row => row?.evidence
+      || (row?.kind === 'figure' && /\.png$/i.test(row.name) && row.thumbnail)).map(row => row.name);
+    return [...new Set(names)].join(' · ') || tr('No registered outputs to display.', '没有可展示的已登记输出。');
+  }
+  window.EasyICU.guidedPi.declare('stepDetail', { coordinates, evidenceAt, load, render, renderExtraction, validDetail, checklistOutputs });
 })();

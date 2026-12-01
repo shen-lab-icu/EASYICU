@@ -60,15 +60,35 @@ export async function repairDraftOnce(record, message, cancellationRevision) {
   }
   if (record.abortRevision !== cancellationRevision) return "cancelled";
   const tools = record.session.getActiveToolNames();
+  const { agent } = record.session;
+  const streamFunction = agent.streamFunction;
+  let started = false;
   record.draftRepairAttempted = true;
   try {
     record.session.setActiveToolsByName([]);
     record.draftRepairActive = true;
+    agent.streamFunction = async (model, context, options) => {
+      if (started) throw new Error("Draft repair permits one model request");
+      started = true;
+      const { lazyStream } = await import("@earendil-works/pi-ai");
+      async function* repairEvents() {
+        for await (const event of await streamFunction.call(agent, model, context, options)) {
+          if (event.type.startsWith("toolcall_")) continue;
+          const message = event.type === "done" ? event.message : event.error;
+          if (message?.stopReason === "toolUse" || message?.content?.some(part => part.type === "toolCall")) {
+            yield { type: "error", reason: "error", error: { ...message, content: [], stopReason: "error",
+              errorMessage: "Draft repair requested a tool" } };
+          } else yield event;
+        }
+      }
+      return lazyStream(model, async () => repairEvents(), undefined, options?.signal);
+    };
     await record.session.sendCustomMessage({ customType: "easyicu_draft_repair", content: instruction,
       display: false, details: { purpose: "discussion_draft_only" } }, { triggerTurn: true });
   } catch {
     return "failed";
   } finally {
+    agent.streamFunction = streamFunction;
     record.draftRepairActive = false;
     record.session.setActiveToolsByName(tools);
   }

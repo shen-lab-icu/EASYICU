@@ -1,0 +1,20 @@
+{
+  "receipt": {
+    "row_n": 100,
+    "event_n": 40,
+    "censored_n": 60,
+    "undeclared_event_code_n": null,
+    "event_without_placeable_time_n": null,
+    "censored_without_time_n": 40,
+    "status": "reconciled",
+    "role": "audit_only"
+  },
+  "failed_audit": {
+    "row_n": 100,
+    "event_n": 40,
+    "censored_n": 60,
+    "undeclared_event_code_n": null,
+    "event_without_placeable_time_n": 10,
+    "censored_without_time_n": 40
+  }
+}

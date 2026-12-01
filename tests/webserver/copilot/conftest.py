@@ -21,6 +21,17 @@ else:  # The root collector skips this optional-extra suite before test imports.
 
 
 @pytest.fixture
+def research_engine(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Select the legacy opt-out or exercise PI through the S3051 default."""
+    engine = getattr(request, "param", "legacy")
+    if engine == "legacy":
+        monkeypatch.setenv("EASYICU_ENGINE", "legacy")
+    else:
+        monkeypatch.delenv("EASYICU_ENGINE", raising=False)
+    return engine
+
+
+@pytest.fixture
 def workflow_complete_study() -> dict:
     """A bounded, confirmed StudyContext dict for workflow contract tests."""
 

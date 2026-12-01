@@ -1,0 +1,188 @@
+{
+  "2": {
+    "calibration": {
+      "1": {
+        "bin_1": {
+          "mean_predicted_probability": 0.29443167302089457,
+          "n": 301,
+          "observed_fraction": 0.24584717607973422
+        },
+        "bin_2": {
+          "mean_predicted_probability": 0.7150391916666559,
+          "n": 299,
+          "observed_fraction": 0.7558528428093646
+        }
+      },
+      "2": {
+        "bin_1": {
+          "mean_predicted_probability": 0.28496080833334403,
+          "n": 299,
+          "observed_fraction": 0.24414715719063546
+        },
+        "bin_2": {
+          "mean_predicted_probability": 0.7055683269791053,
+          "n": 301,
+          "observed_fraction": 0.7541528239202658
+        }
+      }
+    },
+    "coefficients": {
+      "1": {
+        "crea": -0.7910419147281653,
+        "lact": -0.9732813805652162
+      },
+      "2": {
+        "crea": 0.7910419147281653,
+        "lact": 0.9732813805652162
+      }
+    },
+    "confusion": [
+      [
+        1,
+        1,
+        226
+      ],
+      [
+        1,
+        2,
+        74
+      ],
+      [
+        2,
+        1,
+        73
+      ],
+      [
+        2,
+        2,
+        227
+      ]
+    ],
+    "intercepts": {
+      "1": 0.009988531285126882,
+      "2": -0.009988531285126882
+    },
+    "metrics": {
+      "balanced_accuracy": 0.755,
+      "macro_f1": 0.7549993194425539,
+      "multiclass_brier": 0.3419160557793851,
+      "multiclass_log_loss": 0.5146931233341938,
+      "n_development": 600,
+      "n_validation": 600
+    }
+  },
+  "3": {
+    "calibration": {
+      "Rapid recovery": {
+        "bin_1": {
+          "mean_predicted_probability": 0.21547424968233103,
+          "n": 668,
+          "observed_fraction": 0.20209580838323354
+        },
+        "bin_2": {
+          "mean_predicted_probability": 0.6852089476422536,
+          "n": 232,
+          "observed_fraction": 0.7112068965517241
+        }
+      },
+      "other": {
+        "bin_1": {
+          "mean_predicted_probability": 0.1839493810876254,
+          "n": 664,
+          "observed_fraction": 0.17319277108433734
+        },
+        "bin_2": {
+          "mean_predicted_probability": 0.7139478854645087,
+          "n": 236,
+          "observed_fraction": 0.7838983050847458
+        }
+      },
+      "slow-recovery": {
+        "bin_1": {
+          "mean_predicted_probability": 0.24479346606369892,
+          "n": 693,
+          "observed_fraction": 0.21933621933621933
+        },
+        "bin_2": {
+          "mean_predicted_probability": 0.6609602094939582,
+          "n": 207,
+          "observed_fraction": 0.714975845410628
+        }
+      }
+    },
+    "coefficients": {
+      "Rapid recovery": {
+        "crea": -0.9000675868321851,
+        "lact": -0.24281615993802672
+      },
+      "other": {
+        "crea": 0.954741019645618,
+        "lact": -0.5184066920250587
+      },
+      "slow-recovery": {
+        "crea": -0.054673432813433516,
+        "lact": 0.7612228519630849
+      }
+    },
+    "confusion": [
+      [
+        "Rapid recovery",
+        "Rapid recovery",
+        192
+      ],
+      [
+        "Rapid recovery",
+        "other",
+        40
+      ],
+      [
+        "Rapid recovery",
+        "slow-recovery",
+        68
+      ],
+      [
+        "other",
+        "Rapid recovery",
+        35
+      ],
+      [
+        "other",
+        "other",
+        216
+      ],
+      [
+        "other",
+        "slow-recovery",
+        49
+      ],
+      [
+        "slow-recovery",
+        "Rapid recovery",
+        60
+      ],
+      [
+        "slow-recovery",
+        "other",
+        44
+      ],
+      [
+        "slow-recovery",
+        "slow-recovery",
+        196
+      ]
+    ],
+    "intercepts": {
+      "Rapid recovery": 0.018110312292235767,
+      "other": -0.10215728944790634,
+      "slow-recovery": 0.08404697715566085
+    },
+    "metrics": {
+      "balanced_accuracy": 0.6711111111111111,
+      "macro_f1": 0.6712172473559347,
+      "multiclass_brier": 0.43557409184695667,
+      "multiclass_log_loss": 0.739164445739374,
+      "n_development": 900,
+      "n_validation": 900
+    }
+  }
+}

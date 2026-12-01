@@ -497,6 +497,8 @@ def build_renal_aki_bundle(
         urine_source_is_rate=urine_source_is_rate,
         interval=interval,
     )
+    if rrt_df is not None and rrt_df.attrs.get("crrt_only"):
+        return reference.assign(aki_reference_rrt_scope="crrt_only")
     resolved_id, resolved_time = _component_keys(
         (crea_df, urine_df, rrt_df), id_col, time_col
     )
@@ -1470,6 +1472,10 @@ def _mimic_iv_profile(
         "positive",
         "component_negative_or_unobserved_coalesced",
     )
+    if rrt_df is not None and rrt_df.attrs.get("crrt_only"):
+        result.loc[~observed, "aki_stage_source_native"] = pd.NA
+        result.loc[~observed, "aki_source_native"] = pd.NA
+        result.loc[~observed, f"{_PROFILE_PREFIX}_ascertainment"] = "indeterminate"
     return result
 
 
@@ -1634,6 +1640,9 @@ def _event_stage_at_exact_rows(
     # ID/time columns), while probing the complete spine in compiled pandas.
     keys = result[[id_col, time_col]].to_numpy()
     index = pd.MultiIndex.from_arrays([keys[:, 0], keys[:, 1]])
+    if rrt_df.attrs.get("crrt_only"):
+        observed = rrt_df.dropna(subset=[value_col])[[source_id, source_time]]
+        stage.loc[index.isin(pd.MultiIndex.from_frame(observed))] = 0
     stage.loc[index.isin(active_keys)] = 3
     return stage
 

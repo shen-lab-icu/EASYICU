@@ -11,6 +11,25 @@ const vm = require('node:vm');
 
 const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve)); };
+test('one Attention request per tick and query, including after a fast response', async () => {
+  const window = {}, requests = [], expirations = [];
+  const document = { readyState: 'loading', querySelector: () => null, addEventListener() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), {
+    window, document, URLSearchParams, setTimeout: expire => expirations.push(expire),
+    fetch: async path => { requests.push(path); return { ok: true, json: async () => ({ items: [] }) }; },
+  });
+  const { loadAttention } = window.EU_API, params = { client_id: 'synthetic', after: 0 };
+  await Promise.all([loadAttention(params), loadAttention(params)]);
+  await loadAttention(params);
+  await loadAttention(params);
+  assert.equal(requests.length, 1);
+  await loadAttention({ ...params, after: 1 });
+  assert.equal(requests.length, 2);
+  expirations.forEach(expire => expire());
+  await loadAttention(params);
+  assert.equal(requests.length, 3);
+});
+
 const ITEMS = [
   { project_id: 'p1', conversation_id: 'c1', run_id: 'r1', kind: 'completed', reason_code: 'run_completed', sequence: 41, timestamp: '2026-10-26T12:00:00Z' },
   { project_id: 'p1', conversation_id: 'c1', run_id: 'r2', kind: 'needs_review', reason_code: 'human_plan_review_required', sequence: 42, timestamp: '2026-10-26T12:01:00Z' },
@@ -28,7 +47,7 @@ function railRow(projectId, markHtml = '') {
   return row;
 }
 
-function harness({ visible = true, bridge = null, rail = [] } = {}) {
+function harness({ visible = true, bridge = null, rail = [], transport = null } = {}) {
   const calls = [];
   const declared = {};
   const store = new Map();
@@ -50,11 +69,12 @@ function harness({ visible = true, bridge = null, rail = [] } = {}) {
     easyicuAttentionBridge: bridge,
   };
   const document = {
-    title: 'EasyICU', visibilityState: visible ? 'visible' : 'hidden', addEventListener() {},
+    title: 'EasyICU', visibilityState: visible ? 'visible' : 'hidden', readyState: 'loading', querySelector: () => null, addEventListener() {},
     querySelectorAll: selector => selector === '.gd-sess[data-project-id]' ? rail : [],
   };
   const intervals = [];
-  const context = vm.createContext({ window, document, setInterval: fn => { intervals.push(fn); return 1; } });
+  const context = vm.createContext({ window, document, URLSearchParams, ...transport, setInterval: fn => { intervals.push(fn); return 1; } });
+  if (transport) vm.runInContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), context);
   for (const file of ['html-escape.js', 'screens-guided-pi-attention.js']) {
     vm.runInContext(fs.readFileSync(path.join(JS, file), 'utf8'), context, { filename: file });
   }
@@ -65,8 +85,39 @@ function harness({ visible = true, bridge = null, rail = [] } = {}) {
     selected = sessionId;
     attention.bind({ projectId: () => 'p1', selectedId: () => selected, openSession: async id => calls.push(['open', id]), onChange: () => changes.push(document.title) });
   };
-  return { attention, calls, document, store, bind, select: id => { selected = id; }, changes, intervals };
+  return { attention, calls, document, store, bind, select: id => { selected = id; }, changes, intervals, api: window.EU_API };
 }
+
+test('a same-cursor poll after acknowledgement keeps the badge clear', async () => {
+  let unread = 1, reads = 0;
+  const expirations = [];
+  const { attention, api, bind, select, document } = harness({ transport: {
+    setTimeout: expire => expirations.push(expire),
+    fetch: async (url, options) => {
+      if (options.method === 'POST') {
+        unread = 0;
+        return { ok: true, json: async () => ({ acknowledged: [41] }) };
+      }
+      reads++;
+      const initial = new URL(url, 'https://synthetic.test').searchParams.get('after') === '0';
+      return { ok: true, json: async () => ({ items: initial ? [ITEMS[0]] : [], next_after: 41, unacknowledged_count: unread }) };
+    },
+  } });
+  bind('');
+  await settle();
+  await attention.poll();
+  assert.equal(document.title, '(1) EasyICU');
+  const other = { client_id: 'another-client', after: 41 };
+  const cached = api.loadAttention(other);
+  select('c1');
+  await attention.seen();
+  await attention.poll();
+  assert.equal(document.title, 'EasyICU');
+  assert.equal(api.loadAttention(other), cached);
+  expirations[1]();
+  await attention.poll();
+  assert.equal(reads, 4, 'the old expiry preserves the replacement read');
+});
 
 test('rows carry their strongest mark and the tab title counts open items', async () => {
   const { attention, calls, document, bind } = harness();

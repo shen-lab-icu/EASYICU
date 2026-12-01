@@ -18,6 +18,7 @@ from easyicu.pi_engine import receipts, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.webserver import demo_source_storage as storage
 from tests.support.official_demo_raw import official_raw as official_raw
+from tests.pi_engine.test_b3_analysis_two_sections import certify_export
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools" / "pi_engine"
@@ -57,7 +58,6 @@ def configure_source(digest, archive_size, scale):
 def prepare_workspace(root):
     for name in ("code", "tables", "figures", "results", "receipts"):
         (root / name).mkdir(parents=True, exist_ok=True)
-    (root / "results/result_tables.json").write_text("{}", encoding="utf-8")
 
 
 def write_fixture_data(official_raw, predictor, response):
@@ -164,6 +164,7 @@ def replay(official_raw, tmp_path, monkeypatch):
         encoding="utf-8",
     )
     PiGateway.write_replay(gateway, workspace / "code" / "pe_tool_replay.py")
+    certify_export(workspace, spec.database)
     bridge_deliverables(run, stage, {})
     ctx = ToolContext("synthetic", "synthetic", workspace, source, config, run / "guard.jsonl")
     return replay_process(tmp_path, spec, ctx)
@@ -374,6 +375,7 @@ def reference_replay(official_raw, tmp_path, monkeypatch):
 
     def run_recipe(**env):
         PiGateway.write_replay(gateway, live.workspace / "code" / "pe_tool_replay.py")
+        certify_export(live.workspace, spec.database)
         bridge_deliverables(run, stage, {})
         return execute(process, tmp_path, fresh.workspace, **env)
 

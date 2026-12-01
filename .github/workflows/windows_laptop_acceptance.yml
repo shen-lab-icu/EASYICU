@@ -1,13 +1,6 @@
 name: Windows laptop acceptance
 
 on:
-  workflow_run:
-    workflows: ["Desktop installers (opt-in)"]
-    types: [completed]
-    branches: [codex/dev9-expansion-20260917]
-  # workflow_run, like workflow_dispatch, is discovered on the default branch.
-  # The dev9 build also calls this workflow at its own commit, so acceptance
-  # works before this file is present on main. No second installer is built.
   workflow_call:
     inputs:
       installer_run_id:
@@ -22,6 +15,9 @@ on:
       model_cassette:
         type: string
         default: ""
+      synthetic_source:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       installer_run_id:
@@ -50,16 +46,11 @@ permissions:
   actions: read
 
 concurrency:
-  group: windows-laptop-acceptance-${{ github.event.workflow_run.head_sha || inputs.ref || github.sha }}
+  group: windows-laptop-acceptance-${{ github.event_name }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || inputs.ref || github.sha }}
   cancel-in-progress: false
 
 jobs:
   acceptance:
-    if: >-
-      github.event_name != 'workflow_run' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.head_branch == 'codex/dev9-expansion-20260917' &&
-       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: windows-latest
     timeout-minutes: 120
     defaults:
@@ -76,7 +67,7 @@ jobs:
       - name: Check out the selected candidate in a clinician-like folder
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || inputs.ref || github.sha }}
+          ref: ${{ inputs.ref || github.sha }}
           path: EasyICU 数据
           persist-credentials: false
 
@@ -136,7 +127,7 @@ jobs:
           architecture: x64
 
       - name: Build the candidate desktop installer
-        if: github.event_name != 'workflow_run' && inputs.installer_run_id == ''
+        if: inputs.installer_run_id == ''
         run: |
           rustup default stable-x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -147,16 +138,16 @@ jobs:
           Copy-Item "$env:EASYICU_DESKTOP_BUILD_DIR\build-inputs.json" $env:WINDOWS_INSTALLER_DIR
 
       - name: Download the completed build's installer and receipt
-        if: github.event_name == 'workflow_run' || inputs.installer_run_id != ''
+        if: inputs.installer_run_id != ''
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: EasyICU-windows-x64
-          run-id: ${{ github.event.workflow_run.id || inputs.installer_run_id }}
+          run-id: ${{ inputs.installer_run_id }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/windows-installer
 
       - name: Prepare only the acceptance driver's locked wheel runtime
-        if: github.event_name == 'workflow_run' || inputs.installer_run_id != ''
+        if: inputs.installer_run_id != ''
         run: |
           python desktop/scripts/build_windows.py --runtime-only
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -180,7 +171,7 @@ jobs:
 
       - name: Install and run desktop first-result acceptance
         env:
-          MEMORY_PRESSURE_GB: ${{ github.event_name == 'workflow_run' && 8 || inputs.memory_pressure_gb }}
+          MEMORY_PRESSURE_GB: ${{ inputs.memory_pressure_gb }}
           MODEL_CASSETTE_PATH: ${{ inputs.model_cassette }}
           SYNTHETIC_SOURCE: ${{ inputs.synthetic_source }}
           SOURCE_COMMIT: ${{ steps.candidate.outputs.sha }}
@@ -243,7 +234,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: windows-laptop-acceptance-${{ github.run_id }}
+          name: windows-laptop-acceptance-${{ github.event_name }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || inputs.ref || github.sha }}
           path: |
             acceptance-results/acceptance.json
             acceptance-results/summary.md

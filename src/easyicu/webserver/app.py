@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import logging
+import time
 from urllib.parse import urlsplit
 from pathlib import Path
 
@@ -295,7 +297,11 @@ async def local_clients_only(request: Request, call_next):
 
 @app.middleware("http")
 async def native_ui_security_headers(request: Request, call_next):
+    started = time.monotonic()
     response = await call_next(request)
+    if request.headers.get("X-EasyICU-Restore") == "1":
+        elapsed_ms = (time.monotonic() - started) * 1000
+        logging.info("guided_restore http %d %.0f", response.status_code, elapsed_ms)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("Referrer-Policy", "no-referrer")
     response.headers.setdefault(

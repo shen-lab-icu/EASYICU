@@ -6,6 +6,7 @@ import pytest
 from test_c195_definitions import BUILD, synthetic as synthetic
 from test_g7_methods_renderer import call, render as render
 from easyicu.pi_engine import tools_data
+from tests.support.pi_plan_locks import with_plan_authority
 
 TOOLS = Path(__file__).resolve().parents[2] / "tools" / "pi_engine"
 WINDOW = dict(start_hours=0, end_hours=24, clip={"end": "none"})
@@ -14,6 +15,7 @@ REPLAY_FIELDS = (None, "units", "absence_semantics", "window", "rule_elements")
 
 
 def test_exposure_reaches_methods(synthetic, render):
+    synthetic = with_plan_authority(synthetic)
     definitions = [dict(key="lact", role="covariate")]
     results = dict(question="Synthetic", database="miiv", definitions=definitions)
     call(synthetic, "pe_results_record", results)

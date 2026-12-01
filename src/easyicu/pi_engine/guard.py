@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import datetime as _dt
 import html
 import json
@@ -13,6 +14,7 @@ import zlib
 from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
+from struct import unpack_from
 from typing import Any, Iterable, get_args
 from urllib.parse import unquote, unquote_plus
 
@@ -21,6 +23,7 @@ from easyicu.research_agent.authority import secret_redaction as redact
 
 from .builder_context import population_context_from_build
 from .builder_definitions import is_definition_record
+from .catalog_egress import metadata_text
 from .contracts import GuardStatus, ToolContext
 
 _CIF_HOUR_GAP = 6
@@ -132,6 +135,7 @@ _INLINE_COUNT = re.compile(
 )
 _NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 _NUMERIC_FIELDS = re.compile(rf"^\s*{_NUMBER}(?:[\s,;|]+{_NUMBER})*\s*$")
+_FIGURE_METADATA_REJECT = re.compile(r".{65}|([,\t;|])[^\r\n]*[\r\n]+[^\r\n]*\1", re.S)
 _FILE_PART = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,79}\Z")
 _COHORT_FLOW_FILE = re.compile(r"cohort_flow_([A-Za-z][A-Za-z0-9_-]{0,63})\.json\Z")
 _SANDBOX_DIRECTORY = re.compile(r"sandbox-[a-f0-9]{32}\Z")
@@ -339,11 +343,12 @@ def _suppress_complementary(raw, proj, minimum: int, pc=None, pre=True, mc=1):
             pt = pm.get(ck, pden) if ck else None
             vals = [v for _, _, v in vis] + ([] if pt is None else [pt])
             top = max(vals) if len(vals) > 1 else None
-            for i, k, v in vis:
-                if top is not None and v != top:
-                    proj[i][k], chg = "suppressed", True
-                    hi.add((i, k))
-                    flg.add(i)
+            low = sorted((v, i, k) for i, k, v in vis if top not in (None, v))
+            if low and sum(c in hi for c in cells) < 2:  # one complement: smallest
+                _, i, k = low[0]
+                proj[i][k], chg = "suppressed", True
+                hi.add((i, k))
+                flg.add(i)
     for i in flg:
         for k in tuple(proj[i]):
             if not (_is_count(n(k)) or n(k) in _LABELS):
@@ -443,11 +448,27 @@ class _CifGrid(dict):
         return [t for t in times if t in published]
 
 
+class _ClockSchema(str):
+    """Name of a builder projection that carries clock descriptors."""
+
+
 def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, p=True):
     if depth > 12:
         raise ValueError("row_like")
     if _time_val(value, name):
         raise ValueError("timestamp_blocked")
+    if name == b"extension_catalog":
+        for leaf in metadata_text(value):
+            text = str(leaf)
+            if _time_val(leaf) or _secret_text(text) or _time_val(text) or "traceback" in text.lower():
+                raise ValueError("unsafe_text")
+            numeric_text = isinstance(leaf, str) and _NUMERIC_FIELDS.fullmatch(text)  # typed numbers stay allowed
+            word = re.fullmatch(r"(?!.*[a-fA-F]{20})(?:[A-Z][a-z]{1,15}){2,4}", text)  # letters-only names (enum class names) are not blobs
+            if numeric_text or _ID_TOKEN.search(text) or _INLINE_COUNT.search(text) or _blob(text) and not word or len(text) > 2000:
+                raise ValueError("unsafe_text")
+            if any(ord(c) < 32 and c not in "\n\r\t" or ord(c) == 127 for c in text):
+                raise ValueError("unsafe_text")
+        return value
     if (
         isinstance(value, dict)
         and (t := _table(value, minimum, step, depth, pc)) is not None
@@ -473,7 +494,10 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 result[key] = item
                 continue
             if isinstance(key, str) and (_time_key(key) or _time_val(key)):
-                raise ValueError("timestamp_blocked")
+                from .target_trial_binding import is_clock_descriptor
+
+                if not isinstance(name, _ClockSchema) or not is_clock_descriptor(name, key, item):
+                    raise ValueError("timestamp_blocked")
             if not isinstance(key, str) or _identifier(key) or _unsafe_text(key):
                 raise ValueError("identifier_key")
             if (
@@ -568,6 +592,10 @@ def _project(value: Any, minimum: int, step: int, *, name="", depth=0, pc=None, 
                 cp = p and not (
                     builder and key in {"cohort_flow", "observation_semantics_audit"}
                 )
+                if (builder and key == "columns") or (
+                    depth == 0 and name == "population_context" and key == "variables"
+                ):
+                    normalized = _ClockSchema(normalized)
                 result[key] = _project(item, minimum, step, name=normalized, depth=depth + 1, pc=c, p=cp)
         records = {}
         for scope, raw, projected in _strata_records(value, result):
@@ -741,11 +769,14 @@ def guard_output(
         blocked, decision = _blocked(code, files)
         if code == "sandbox_artifact_blocked":
             reason = data.get("reason")
+            artifact = data.get("artifact")
             blocked["data"] = {
                 "reason": reason
                 if isinstance(reason, str) and reason in _REASONS
                 else "unsafe_artifact",
             }
+            if isinstance(artifact, str) and re.fullmatch(r"(?:code|results|figures)/artifact-\d{1,3}", artifact):
+                blocked["data"]["artifact"] = artifact
         return blocked, decision
     if status == "error" and code == "sandbox_output_rejected":
         blocked, decision = _blocked(code)
@@ -913,14 +944,50 @@ def scan_text_lines(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
     return sorted(hits)
 
 
-def _png_text(raw: bytes) -> list[str]:
+def publication_hits(lines: Iterable[str], *, min_cell: int = 10) -> list[str]:
+    """Scan published text: normalize quoted, Markdown and signed counts; an explicit zero count is a small cell."""
+    lines = [re.sub(r"([:=]\s*)\+(?=\d)", r"\1", re.sub(r"[\"'`*]", "", s)) for s in lines if isinstance(s, str)]
+    hits = set(scan_text_lines(lines, min_cell=min_cell))
+    if any(_zero_count(s, m) for s in lines for m in _SMALL_TEXT.finditer(s)):
+        hits.add("small_cell")
+    return sorted(hits)
+
+
+def _zero_count(line: str, m: re.Match) -> bool:
+    key, after = re.match(r"\w*", m[0])[0].lower(), line[m.end():]
+    if int(m[1] or m[2]) or re.match(r"\.\d*[1-9]", after):
+        return False
+    absent = re.search(r"(?:^|_)(?:missing|excluded)$", key) and not re.search(r"no[nt]_?missing$", key)
+    return not (absent or m[2] is not None and re.match(r"\s+(?:missing|excluded)\b", after, re.I))
+
+
+def _decoded(value: str) -> str:
+    for _ in range(6):
+        if (nxt := html.unescape(unquote(value))) == value:
+            return value
+        value = nxt
+    raise ValueError
+
+
+def _png_text(raw: bytes, xs: list[str]) -> list[str]:
     p, out, b2i = 8, [], int.from_bytes
+    shapes = rb"IHDR.{10}\0\0[\0\1]|pHYs.{8}[\0\1]|cHRM.{32}|gAMA(?!\0{4}).{4}|sRGB[\0-\3]|IEND|(?:PLTE|IDAT|tRNS|tEXt|zTXt|iTXt|eXIf).*"
+    forbidden, color = set(), {b"cHRM", b"gAMA", b"sRGB"}
+    early = color | {b"PLTE", b"tRNS", b"pHYs"}
+    transparency_size = {0: 2, 2: 6}.get(raw[25])  # IHDR colour type
     while p + 12 <= len(raw):
         end = p + 8 + b2i(raw[p : p + 4], "big")
         ck, crc = raw[p + 4 : p + 8], b2i(raw[end : end + 4], "big")
+        if ck in forbidden or (ck == b"IHDR") != (p == 8):
+            raise ValueError
         if end + 4 > len(raw) or zlib.crc32(raw[p + 4 : end]) != crc:
             raise ValueError
         body, p = raw[p + 8 : end], end + 4
+        if not re.fullmatch(shapes, ck + body, re.S):
+            raise ValueError
+        if ck == b"tRNS" and transparency_size not in (None, len(body)):
+            raise ValueError
+        forbidden.update({b"IDAT": early, b"PLTE": color}.get(ck, ()), early & {ck})
         if ck in (b"tEXt", b"zTXt", b"iTXt"):
             k, sep, r = body.partition(b"\x00")
             ix, z = ck == b"iTXt", ck == b"zTXt"
@@ -929,21 +996,16 @@ def _png_text(raw: bytes) -> list[str]:
             la, tk, d = r[2:].split(b"\x00", 2) if ix else (b"", b"", r[z:])
             t = zlib.decompress(d) if z or (ix and r[0]) else d
             dec = t.decode("utf-8" if ix else "latin1", "replace")
+            if k == b"XML:com.adobe.xmp":
+                out += _svg_lines(dec, svg=False)
             ks = [k.decode("latin1")] + ([tk.decode("utf-8", "replace")] if tk else [])
             out += [la.decode("utf-8", "replace"), *(f"{x}: {dec}" for x in ks)]
         elif ck == b"eXIf":
-            a = rb"[\x09-\x0d\x20-\x7e]"
-            le = rb"(?:" + a + rb"\x00){3,}"
-            xs = [m.decode("latin1") for m in re.findall(a + rb"{2,}", body)]
-            body = re.sub(rb"^(Exif\0\0)?(II\*\0|MM\0\*)", b"", body)
-            # Skip legacy padding only before a complete, aligned raw UTF-16 payload.
-            le_pad = rb"^(?:[A-Z]\0){1,2}(?=[a-z]\0(?:[^\0]\0){2,}\Z)"
-            be_pad = rb"^(?:\0[A-Z]){1,2}(?=\0[a-z](?:\0[^\0]){2,}\Z)"
-            body = re.sub(le_pad + rb"|" + be_pad, b"", body)
-            u = re.findall(rb"(?<!" + a + rb")" + le, body) + re.findall(le, body)
-            be = re.findall(rb"(?:\x00" + a + rb"){3,}", body)
-            wide = [m.decode("utf-16-le" if m[0] else "utf-16-be") for m in u + be]
-            xs += wide
+            forbidden.add(ck)
+            rows = map(_NUMERIC_FIELDS.fullmatch, "\n".join(xs).splitlines())
+            invalid = not xs or any(_FIGURE_METADATA_REJECT.search(_decoded(s)) for s in xs)
+            if sum(map(bool, rows)) > 1 or invalid or any("\0" in s for s in xs):
+                raise ValueError
             out += [re.sub(r"(?<!\d)(\d{4}):(\d\d):(\d\d)", r"\1-\2-\3", s) for s in xs]
         elif ck == b"IEND":
             if p == len(raw):
@@ -957,16 +1019,86 @@ def _nt(e, d):
     return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
 
 
+_MPL_ID = r"(?:[mph]|image|C[0-9a-f]{1,4}_[0-9a-f]{1,4}_)(?![0-9]{10})[0-9a-f]{10}"  # matplotlib hex ids
+_SVG_REFS = re.compile(rf"#(?:{_MPL_ID}|[0-9a-fA-F]{{3,8}})\b")  # ids and colours
+_XMP_PACKET = (
+    r"""\A\ufeff?\s*<\?xpacket begin=(["'])\ufeff?\1 id=(["'])W5M0MpCehiHzreSzNTczkc9d\2\?>"""
+    r"""(?P<body>.*)<\?xpacket end=(["'])[rw]\4\?>\s*\Z"""
+)
+_SVG_DOCTYPE = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
+_SVG_NS = {"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://purl.org/dc/elements/1.1/",
+           "http://creativecommons.org/ns#", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"}
+
+
+def _png_lines(raw: bytes) -> list[str]:
+    if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
+        raise ValueError
+    from PIL import Image
+
+    with Image.open(BytesIO(raw)) as im:
+        im.load()
+        tiff = im.info.get("exif", b"")[6:].removeprefix(b"Exif\0\0")
+        texts = []
+        if "exif" in im.info:
+            order = {b"II*\0": "<", b"MM\0*": ">"}[tiff[:4]]
+            offset = unpack_from(order + "I", tiff, 4)[0]
+            if not 8 <= offset <= len(tiff) - 6:
+                raise ValueError
+            count = unpack_from(order + "H", tiff, offset)[0]
+            end = offset + 2 + 12 * count
+            if unpack_from(order + "I", tiff, end)[0]:
+                raise ValueError
+            types = {270: (2,), 37510: (1, 7)}
+            for position in range(offset + 2, end, 12):
+                tag, kind, size, start = unpack_from(order + "HHII", tiff, position)
+                if not size or kind not in types.get(tag, (1,)):
+                    raise ValueError
+                in_chunk = 8 <= start <= len(tiff) - size
+                overlaps = start < end + 4 and start + size > offset
+                if size > 4 and (not in_chunk or overlaps):
+                    raise ValueError
+            exif = im.getexif()
+            if len(exif) != count or exif.keys() - {270, 37510, *range(40091, 40096)}:
+                raise ValueError
+            for tag, value in exif.items():
+                codec = "utf-16-le"
+                if tag == 270:
+                    value, codec = value.encode("latin1"), "ascii"
+                elif tag == 37510:
+                    prefix, value = value[:8], value[8:]
+                    be = order == ">" and (any(value[1::2]) or not value[::2].isascii())
+                    bom = value[:2] in (b"\xff\xfe", b"\xfe\xff")
+                    wide = "utf-16" if bom else ("utf-16-be" if be else "utf-16-le")
+                    codec = {b"ASCII\0\0\0": "ascii", b"UNICODE\0": wide}[prefix]
+                texts.append(value.decode(codec).rstrip("\0"))
+    return _png_text(raw, texts)
+
+
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
+    decl = [" ".join(d.split()) for d in re.findall(r"<!(?!--|\[CDATA\[)[^>]*>", txt)]
+    ns = [u for _, (_, u) in ET.iterparse(BytesIO(txt.encode()), events=("start-ns",))]
+    body = txt if svg else re.sub(_XMP_PACKET, r"\g<body>", txt, flags=re.S)
+    if decl not in ([], [_SVG_DOCTYPE] * svg) or re.search(r"<\?(?!xml\s)", body):
+        raise ValueError  # declarations, instructions and namespace URIs are not scanned content
+    if len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
+        raise ValueError
     root = ET.fromstring(txt)
+    out = ["xmlns=" + re.sub(r"[\"']", " ", _decoded(u)) for u in ns if u not in _SVG_NS]
     if svg and root.tag.rsplit("}", 1)[-1].lower() != "svg":
         raise ValueError
     jts = ("text", "title", "desc", "foreignobject", "metadata")
     meta_tags = ("metadata", "{http://www.w3.org/2000/svg}metadata")
-    out = [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
+    out += [*map(html.unescape, re.findall(r"<!--(.*?)-->", txt, re.S))]
     metadata = set()
     for el in root.iter():
         tg, tx = el.tag.rsplit("}", 1)[-1].lower(), (el.text or "").strip()
+        fields = (tx, (el.tail or "").strip(), *el.attrib.values()) if not svg else ()
+        if any(map(_FIGURE_METADATA_REJECT.search, map(_decoded, fields))):
+            raise ValueError
+        css = "".join(el.itertext()) if svg and tg == "style" else ""
+        css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        if not re.fullmatch(r"[\w\s*{}:;#.,%>-]*", css):
+            raise ValueError  # CSS url()/data:/@import/quotes/escapes
         if svg and el.tag in meta_tags and el not in metadata:
             metadata.update(el.iter())
         dc = (el.tag == _DC_D if svg else el.tag in _XMP_DT) and not el
@@ -979,26 +1111,91 @@ def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
             t = ""
         out.extend(s for s in (t, el.tail) if s)
         for ak, av in el.attrib.items():
-            an, al = (x := ak.rsplit("}", 1)[-1]), x.lower()
+            an, al, av = (x := ak.rsplit("}", 1)[-1]), x.lower(), _decoded(av)
             if not svg or el in metadata:
                 if not av or (ak in _XMP_DT and _DC_RE.fullmatch(av.strip())):
                     continue
                 v = f"date={av}" if ak in _XMP_DT else f"{_normalize(an)}={av}"
-            elif al in ("id", "class", "title", "desc") or al[:5] in ("data-", "aria-"):
-                if al == "id" and re.fullmatch(r"[mp][0-9a-f]{10}", av):
-                    continue
-                v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
-            else:
+            elif re.search(r"data:", av, re.I):
+                if not (al == "href" and av.startswith("data:image/png;base64,")):
+                    raise ValueError
+                out += _png_lines(base64.b64decode(re.sub(r"\s", "", av[22:]), validate=True))
                 continue
+            elif al in ("id", "class", "title", "desc", "href") or al[:5] in ("data-", "aria-"):
+                if al in ("id", "href") and re.fullmatch(f"#?{_MPL_ID}", av):
+                    continue
+                if al == "id" and re.fullmatch(r"[A-Z][A-Za-z]{2,40}_\d{1,5}", av):
+                    av = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", av)  # mpl group ids
+                v = f"{_normalize(an[5:])}={av}" if al[:5] == "data-" else av
+            else:  # presentation attributes too: name=value, minus matplotlib's random clip/marker refs
+                v = f"{_normalize(an)}={_SVG_REFS.sub('#ref', av)}"
             out.append(v.removeprefix("resource=http://purl.org/dc/dcmitype/"))
             if _identifier(av) or _time_key(av):
                 out.append(f"{_normalize(av)}=1")
     return out
 
 
-def _pdf_lines(doc: Any) -> list[str]:
+def _pdf_lines(doc: Any, clip: Any) -> list[str]:
+    if doc.embfile_count() or doc.get_ocgs() or doc.version_count != 1:
+        raise ValueError
+    xrefs = range(1, doc.xref_length())
+    contents, probes = {}, []
+    for page in doc:
+        refs = sorted(page.get_contents())
+        if not all(map(doc.xref_is_stream, refs)):
+            raise ValueError
+        contents[page.xref] = refs
+        kind, value = doc.xref_get_key(page.xref, "Contents")
+        if kind == "xref" and (owner := int(value.split()[0])) not in refs:
+            contents[owner], contents[page.xref] = refs, [owner]
+        probes.extend((x, doc.xref_get_key(page.xref, "Resources")[1]) for x in refs)
+    page_streams = set().union(*contents.values())
+    allowed = {doc.xref_xml_metadata(), *page_streams}
+    ref, literal = r"(\d+) \d+ R\b", r"\((?:\\.|[^\\()])*\)"
+    owners = {f[0]: "/Font" for page in doc for f in page.get_fonts()}
+    for font in tuple(owners):
+        kind, kids = doc.xref_get_key(font, "DescendantFonts")
+        for xref in (font, *map(int, re.findall(ref, kids if kind == "array" else ""))):
+            owners[xref] = "/Font"
+            kind, descriptor = doc.xref_get_key(xref, "FontDescriptor")
+            if kind == "xref":
+                owners[int(descriptor.split()[0])] = "/FontDescriptor"
+    owners.update({a[0]: "/Annot" for page in doc for a in page.annot_xrefs()})
+    for page in doc:
+        allowed.update(x for image in page.get_images() for x in image[:2])
+        for key in ("Pattern", "Shading"):
+            kind, value = doc.xref_get_key(page.xref, f"Resources/{key}")
+            if kind == "xref":
+                value = doc.xref_object(int(value.split()[0]), compressed=True)
+            value = re.sub(literal, "", value)
+            for asset in map(int, re.findall(ref, value)):
+                if doc.xref_get_key(asset, f"{key}Type")[0] == "int":
+                    allowed.add(asset)
+    blocked = r"/(?:EmbeddedFiles|EmbeddedFile|FileAttachment|EF|AF|JavaScript|XFA|RichMedia(?:Execute)?)(?![\w#.-])"
+    resources = r"/(?:FontFile[23]?|CIDToGIDMap|ToUnicode|AP<</N)\s+" + ref
+    for xref in xrefs:
+        obj = re.sub(literal, "", doc.xref_object(xref, compressed=True))
+        refs = map(int, re.findall(ref, obj))
+        if sorted(x for x in refs if x in page_streams) != contents.get(xref, []):
+            raise ValueError
+        if re.search(blocked, obj):
+            raise ValueError
+        if re.search(r"/Subtype/Form\b|/PatternType 1\b", obj):
+            probes.append((xref, doc.xref_get_key(xref, "Resources")[1]))
+        if owners.get(xref) != doc.xref_get_key(xref, "Type")[1]:
+            continue
+        kind, glyphs = doc.xref_get_key(xref, "CharProcs")
+        if kind == "xref":
+            glyphs = doc.xref_object(int(glyphs.split()[0]), compressed=True)
+        glyph_refs = list(map(int, re.findall(ref, glyphs)))
+        font_resources = doc.xref_get_key(xref, "Resources")[1]
+        probes.extend((x, font_resources) for x in glyph_refs)
+        allowed.update(glyph_refs, map(int, re.findall(resources, obj)))
+    if any(doc.xref_is_stream(x) and x not in allowed for x in xrefs):
+        raise ValueError
     lines, dk = [p.get_text("text") for p in doc], ("creationDate", "modDate")
     lines += [t for _, t, *_ in doc.get_toc() or () if type(t) is str]
+    lines += [*doc.resolve_names()]  # named destinations
     its = [(k, v, True) for k, v in (doc.metadata or {}).items()]
     for p in doc:
         for link in p.get_links() or ():
@@ -1017,13 +1214,37 @@ def _pdf_lines(doc: Any) -> list[str]:
     for k, v, pr in its:
         if type(v) is str and v and not (k in dk and _PDF_DT.fullmatch(v.strip())):
             lines.append(f"{k}: {v}" if pr else v)
+    probe = doc.new_page()
+    for xref, resources in probes:
+        doc.xref_set_key(probe.xref, "Resources", resources)
+        doc.xref_set_key(probe.xref, "Contents", f"{xref} 0 R")
+        probe = doc.reload_page(probe)
+        paints = []
+        previous = -2
+        for span in probe.get_texttrace():
+            sequence = span["seqno"]
+            if sequence > previous + 1:
+                paints.append("\n")
+            paints.extend(chr(char[0]) for char in span["chars"])
+            previous = sequence
+        drawn = "".join(paints)
+        text = probe.get_text(clip=clip)
+        matches = "".join(drawn.split()) == "".join(text.split())
+        digits = re.findall(r"\d+", drawn) == re.findall(r"\d+", text)
+        if re.search(r"[\ufffd\0]", drawn) or not matches or not digits:
+            raise ValueError
+        if any(_NUMERIC_FIELDS.fullmatch(view) for view in (text, drawn)):
+            raise ValueError  # unlabelled numeric stream
+        lines.extend((text, drawn))
+    doc.delete_page(-1)
     return lines + (_svg_lines(x, svg=False) if (x := doc.get_xml_metadata()) else [])
 
 
 def scan_figure_file(
-    path: str | Path, *, min_cell: int = 10, payload: bytes | None = None
+    path: str | Path | None, *, min_cell: int = 10, payload: bytes | None = None
 ) -> list[str]:
-    target, ext = Path(path), Path(path).suffix.lower()
+    target = Path(path or "")
+    ext = target.suffix.lower()
     if (
         min_cell < 1
         or ext not in (".svg", ".png", ".pdf")
@@ -1037,25 +1258,23 @@ def scan_figure_file(
         if ext == ".svg":
             lines = _svg_lines(raw.decode("utf-8"))
         elif ext == ".png":
-            if raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[-8:] != b"IEND\xaeB`\x82":
-                raise ValueError
-            from PIL import Image
-
-            with Image.open(BytesIO(raw)) as im:
-                im.load()
-            lines = _png_text(raw)
+            lines = _png_lines(raw)
         else:
             if not raw.startswith(b"%PDF-") or not raw.rstrip().endswith(b"%%EOF"):
                 raise ValueError
             import pymupdf
 
             with pymupdf.open(stream=raw, filetype="pdf") as doc:
-                if doc.is_repaired or doc.needs_pass or not len(doc):
+                attached = any(a.type[0] == pymupdf.PDF_ANNOT_FILE_ATTACHMENT for p in doc for a in p.annots() or ())
+                acts = r"/(?:JavaScript|JS|OpenAction|AA|SubmitForm|ImportData|XFA)\b"
+                scripted = any(re.search(acts, doc.xref_object(x)) for x in range(1, doc.xref_length()))
+                if doc.is_repaired or doc.needs_pass or not len(doc) or doc.embfile_count() or attached or doc.get_ocgs() or scripted:
                     raise ValueError
-                lines = _pdf_lines(doc)
+                lines = _pdf_lines(doc, pymupdf.INFINITE_RECT())
+                lines.extend(p.get_label() for p in doc if p.get_label())
     except Exception:
         return ["unsafe_artifact"]
-    return scan_text_lines(lines, min_cell=min_cell)
+    return publication_hits(lines, min_cell=min_cell)
 
 
 def guard_figure_file(path, *, min_cell: int = 10) -> tuple[dict, GuardStatus]:

@@ -132,7 +132,7 @@ def test_windowed_lab_records_all_slots_and_origins(synthetic):
     assert rules["censoring"]["value"] == record["window"]["clip"]
     assert rules["censoring"]["value"]["end"] == "icu_discharge_or_death"
     assert "not clipped at ICU discharge" in rules["censoring"]["disclosure"]
-    assert rules["code_list"]["value"] == 2
+    assert rules["code_list"]["value"]["definition_id"] == "synthetic_lab@2"
 
 
 @pytest.mark.parametrize(

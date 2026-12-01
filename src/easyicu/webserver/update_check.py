@@ -15,9 +15,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import ipaddress
 import json
+import logging
 import os
 import re
+import ssl
 import threading
+import time
 from typing import Any, Callable
 from urllib.parse import urlsplit
 import urllib.request
@@ -31,13 +34,20 @@ REPOSITORY_RELEASES = "https://github.com/shen-lab-icu/EASYICU/releases/"
 DEFAULT_FEED = "https://api.github.com/repos/shen-lab-icu/EASYICU/releases?per_page=30"
 FEED_ENV = "EASYICU_UPDATE_FEED_URL"  # an IT mirror, or a local QA feed
 SWITCH_ENV = "EASYICU_UPDATE_CHECK"  # "0" turns the check off
-TIMEOUT_SECONDS = 4.0
+TIMEOUT_SECONDS = 10.0  # behind a proxy the GitHub API can take a few seconds
+RETRY_SECONDS = 60.0
+REFRESH_SECONDS = 30.0
 MAX_BYTES = 2_000_000
-SNOOZE = timedelta(days=7)
+SNOOZE = timedelta(days=1)
+SUMMARY_LINES = 3
+SUMMARY_CHARS = 160
 _TAG = re.compile(r"v((?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2})")
 
 _lock = threading.Lock()
 _cached: dict[str, Any] | None = None
+_retry: threading.Timer | None = None
+_last_refresh_at: float | None = None
+_log = logging.getLogger(__name__)
 
 
 def parse_version(value: Any) -> tuple[int, int, int] | None:
@@ -62,8 +72,30 @@ def newest_release(releases: Any, *, link_prefix: str | None = REPOSITORY_RELEAS
         version = parse_version(match.group(1))
         if best is None or version > best[0]:
             best = (version, {"version": match.group(1), "release_url": link,
-                              "prerelease": row.get("prerelease") is True})
+                              "prerelease": row.get("prerelease") is True,
+                              "summary": release_summary(row.get("body"))})
     return best[1] if best else None
+
+
+def release_summary(body: Any) -> list[str]:
+    """Up to three plain-text lines from the release's "What's new" list (or
+    its first list items), Markdown emphasis and links removed."""
+    lines = [line.strip() for line in str(body or "").splitlines()]
+    start = next((i + 1 for i, line in enumerate(lines)
+                  if re.match(r"^(#+\s*|\*\*)what.s new", line, re.I)), 0)
+    out: list[str] = []
+    for line in lines[start:]:
+        if start and out and not line.startswith(("-", "*")):
+            break
+        if not line.startswith(("- ", "* ")):
+            continue
+        text = re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line[2:])
+        text = re.sub(r"[*_`]", "", text).strip()
+        if text:
+            out.append(text if len(text) <= SUMMARY_CHARS else text[: SUMMARY_CHARS - 1].rstrip() + "…")
+        if len(out) == SUMMARY_LINES:
+            break
+    return out
 
 
 def compare(current: str, latest: dict[str, Any] | None) -> dict[str, Any]:
@@ -72,7 +104,7 @@ def compare(current: str, latest: dict[str, Any] | None) -> dict[str, Any]:
     if mine is None or not latest:
         return payload
     payload.update(latest_version=latest["version"], release_url=latest["release_url"],
-                   prerelease=latest["prerelease"])
+                   prerelease=latest["prerelease"], summary=list(latest.get("summary") or []))
     payload["status"] = "update_available" if parse_version(latest["version"]) > mine else "current"
     return payload
 
@@ -93,10 +125,27 @@ def feed_url() -> str | None:
     return raw if parts.scheme == "http" and loopback else None
 
 
+def _tls_context() -> ssl.SSLContext:
+    """Verify against certifi's CA bundle: a frozen app has no system CA path
+    (with the default context every check failed silently)."""
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:  # certifi absent or unreadable: fall back to the platform store
+        return ssl.create_default_context()
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    # ProxyHandler() reads the environment and, on macOS, the system proxy settings.
+    return urllib.request.build_opener(
+        urllib.request.ProxyHandler(), urllib.request.HTTPSHandler(context=_tls_context()))
+
+
 def fetch_releases(url: str) -> Any:
     request = urllib.request.Request(url, headers={
         "Accept": "application/vnd.github+json", "User-Agent": "EasyICU-Desktop"})
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed or vetted URL
+    with _opener().open(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed or vetted URL
         body = response.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
         raise ValueError("feed_too_large")
@@ -117,10 +166,10 @@ def _snoozed(version: str, now: datetime) -> bool:
 
 
 def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | None = None,
-                  now: datetime | None = None) -> dict[str, Any]:
+                  now: datetime | None = None, refresh: bool = False) -> dict[str, Any]:
     """One answered check per backend process; a failed one is asked again on the
     next page load. Snoozing is read on every call."""
-    global _cached
+    global _cached, _last_refresh_at
     if current is None:
         from easyicu import __version__ as current
     if deployment_kind() != "desktop":
@@ -129,17 +178,53 @@ def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | N
     if os.environ.get(SWITCH_ENV) == "0" or url is None:
         return {"schema_version": SCHEMA, "status": "disabled", "current_version": current}
     with _lock:
-        if _cached is None or _cached.get("current_version") != current:
+        refreshed = False
+        if refresh:
+            checked_at = time.monotonic()
+            refreshed = _last_refresh_at is None or checked_at - _last_refresh_at >= REFRESH_SECONDS
+            if refreshed:
+                _last_refresh_at = checked_at
+        cached = _cached if _cached and _cached.get("current_version") == current else None
+        if refreshed or (not refresh and cached is None):
             try:
                 releases = (fetch or fetch_releases)(url)
-            except Exception:  # offline, proxy, TLS, HTTP or JSON failure: stay quiet
-                return compare(current, None)
-            _cached = compare(current, newest_release(
-                releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
-        payload = dict(_cached)
-    if payload["status"] == "update_available" and _snoozed(payload["latest_version"], now or datetime.now(timezone.utc)):
+            except Exception as exc:  # offline, proxy, TLS, HTTP or JSON failure: quiet in the UI
+                _log.warning("update check failed: %s", type(exc).__name__)
+                _schedule_retry(current, url, fetch)
+                cached = None
+            else:
+                cached = _cached = compare(current, newest_release(
+                    releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
+        payload = dict(cached) if cached is not None else compare(current, None)
+    if refresh:
+        payload["refreshed"] = refreshed
+    elif payload["status"] == "update_available" and _snoozed(payload["latest_version"], now or datetime.now(timezone.utc)):
         payload["status"] = "snoozed"
     return payload
+
+
+def _schedule_retry(current: str, url: str, fetch: Callable[[str], Any] | None) -> None:
+    """One background retry after a failed check (the caller holds ``_lock``), so
+    a page that asked during a network blip gets an answer on its next load."""
+    global _retry
+    if _retry is not None:
+        return
+
+    def again() -> None:
+        global _cached
+        try:
+            releases = (fetch or fetch_releases)(url)
+        except Exception as exc:
+            _log.warning("update check retry failed: %s", type(exc).__name__)
+            return
+        with _lock:
+            if _cached is None:
+                _cached = compare(current, newest_release(
+                    releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
+
+    _retry = threading.Timer(RETRY_SECONDS, again)
+    _retry.daemon = True
+    _retry.start()
 
 
 def snooze(version: str, *, now: datetime | None = None) -> dict[str, Any]:
@@ -171,6 +256,10 @@ def open_release_page(*, opener: Callable[[str], bool] = webbrowser.open) -> dic
 
 
 def reset_cache() -> None:
-    global _cached
+    global _cached, _retry, _last_refresh_at
     with _lock:
         _cached = None
+        _last_refresh_at = None
+        if _retry is not None:
+            _retry.cancel()
+        _retry = None

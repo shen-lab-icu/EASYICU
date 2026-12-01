@@ -3,12 +3,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 from easyicu.pi_engine import discovery_safeguards, registry
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
 from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.contracts.product_files import EMPTY_BIBTEX
+from tests.support.pi_plan_locks import with_plan_authority
 
 
 @pytest.fixture
@@ -17,14 +19,15 @@ def ctx(tmp_path):
         (tmp_path / directory).mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
         (tmp_path / "manuscript" / name).write_text("% synthetic\n" if name.endswith(".bib") else "synthetic")
-    return ToolContext(
+    (tmp_path / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+    return with_plan_authority(ToolContext(
         "session",
         "run",
         tmp_path,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
         tmp_path / "guard",
-    )
+    ))
 
 
 def estimate(key="fit_response_term", **overrides):
@@ -185,7 +188,7 @@ def test_bibliography_recovery_preserves_feedback_and_pending_nudge(ctx):
     assert record(ctx, estimate())["status"] == "ok"
     bibliography = ctx.workspace / "manuscript/references.bib"
     bibliography.write_text(EMPTY_BIBTEX)
-    (ctx.workspace / "manuscript/manuscript.md").write_text("## Introduction\nSynthetic.")
+    (ctx.workspace / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT + "## Introduction\nSynthetic.")
     receipt = ctx.workspace / "receipts/deliverables.json"
     assert export(ctx) == {k: v for k, v in json.loads(receipt.read_text()).items() if k != "files"}
     bibliography.write_text("@article{synthetic, title={Synthetic}}")
@@ -389,7 +392,7 @@ def test_g2b_sandbox_receipt_keeps_published_contract(ctx, monkeypatch):
     args = {"code": "pass"}
     assert dispatch_recorded(name, {**args, "endpoint_id": "e1", "roles": {"outcome": "icu_death"}}, ctx)["status"] == "error"
     assert dispatch_recorded(name, args, ctx)["status"] == "ok"
-    assert read_analysis(ctx)["analyses"] == [{"tool": name}]
+    assert read_analysis(ctx)["analyses"] == [{"tool": name, "sandbox_script": None}]
 
 
 def test_g2b_primary_endpoint_sections(ctx, monkeypatch):

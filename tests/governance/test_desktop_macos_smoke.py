@@ -37,7 +37,7 @@ def test_macos_and_windows_smokes_read_the_backend_log_alike():
 
 def test_the_backend_is_launched_with_the_shells_arguments():
     shell = (DESKTOP / "src-tauri/src/lib.rs").read_text()
-    start = shell.split("fn start_backend", 1)[1].split(".env(DESKTOP_TOKEN_ENV", 1)[0]
+    start = shell.split("fn spawn_backend", 1)[1].split(".env(DESKTOP_TOKEN_ENV", 1)[0]
     shell_flags = re.findall(r'"(--[a-z-]+)"\.to_string\(\)', start)
     app = Path("/Applications/EasyICU.app")
     command = load_script("smoke_macos").backend_command(
@@ -49,3 +49,27 @@ def test_the_backend_is_launched_with_the_shells_arguments():
     smoke = (DESKTOP / "scripts/smoke_macos.py").read_text()
     assert '"X-EasyICU-Desktop-Token": token' in smoke
     assert 'GET /api/catalog HTTP/1.1' in shell and '"/api/catalog"' in smoke
+
+
+def _smoke():
+    return load_script("smoke_macos")
+
+
+def test_the_smoke_fails_when_the_engine_catalog_cannot_load_or_lost_a_module():
+    check = _smoke().engine_catalog_failure
+    ok = {"runtime": {"engine_catalog": {"loaded": True, "tool_count": 40, "disabled_tool_modules": []}}}
+    assert check(ok) is None
+    missing = {"runtime": {"engine_catalog": {"loaded": True, "tool_count": 30,
+                                               "disabled_tool_modules": ["tools_methods_w6"]}}}
+    assert "tools_methods_w6" in check(missing)
+    assert "ModuleNotFoundError" in check({"runtime": {"engine_catalog": {"loaded": False, "error": "ModuleNotFoundError"}}})
+    assert check({"runtime": {"engine_catalog": {"loaded": True, "tool_count": 0, "disabled_tool_modules": []}}})
+    assert check({"http_status": 500})
+
+
+def test_the_smoke_fails_when_the_update_check_never_reaches_the_feed():
+    check = _smoke().update_check_failure
+    assert check([{"status": "unavailable"}, {"status": "current"}]) is None
+    assert check([{"status": "update_available"}]) is None
+    assert check([{"status": "unavailable"}] * 3)
+    assert check([{"request_error": "TimeoutError"}])

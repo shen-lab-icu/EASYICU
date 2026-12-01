@@ -17,9 +17,20 @@ see the [README](../README.md).
 ## macOS 桌面包
 
 当前桌面构建目标为 macOS 14+ / Apple Silicon。具体经过测试的系统版本以
-发行说明为准。打开提供的 `.dmg`，把 `EasyICU.app`
-拖入 Applications，再启动应用。安装包自带运行环境，不需要 Git 或源码目录。
-本地测试构建只有 ad-hoc 签名；公开分发需要完成 Developer ID 签名与公证。
+发行说明为准。将下列命令中的 `vX.Y.Z` 换成提供 `install_macos.sh` 的发行标签，
+然后在终端运行：
+
+```bash
+curl -fsSL https://github.com/shen-lab-icu/EASYICU/releases/download/vX.Y.Z/install_macos.sh | bash
+```
+
+脚本用同一发行版本的 `SHA256SUMS.txt` 校验 DMG 的 SHA-256。安装无需 `sudo`，
+优先使用 `/Applications`，没有写权限时使用 `~/Applications`。脚本只移除已安装的
+`EasyICU.app` 的隔离属性，并给出打开命令。此安装方式用于未经 Developer ID
+签名和公证的临床预览版。
+
+也可打开 `.dmg`，将 `EasyICU.app` 拖入 Applications。桌面包自带运行环境。
+其他平台可参阅[从源代码安装](#python-wheel)。
 
 工作区旁的旧 `EasyICU.app` 是本机源码启动器，它通过 `project-path.txt`
 定位源码；桌面构建产物则来自 `desktop/src-tauri/target/release/bundle/`。

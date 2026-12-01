@@ -1,0 +1,64 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "initial",
+    "n": 45
+   },
+   {
+    "step": "eligible",
+    "n": 40,
+    "excluded": 5
+   }
+  ],
+  "estimates": [
+   {
+    "label": "x",
+    "n": 40,
+    "events": 12
+   }
+  ],
+  "subgroups": [
+   {
+    "label": "a",
+    "n": 22,
+    "events": 6
+   },
+   {
+    "label": "b",
+    "n": 18,
+    "events": 6
+   }
+  ],
+  "tables": [],
+  "missing_reasons": {},
+  "round_to": 10
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ],
+   [
+    "cohort_flow.1.n",
+    "subgroups.0.n",
+    "subgroups.1.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.0.events",
+    "subgroups.1.events"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.1.excluded": "positive",
+   "subgroups.0.events": "small",
+   "subgroups.1.events": "small"
+  }
+ }
+}

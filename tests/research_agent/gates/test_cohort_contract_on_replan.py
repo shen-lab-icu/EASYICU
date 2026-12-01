@@ -115,4 +115,7 @@ def test_replanner_grown_cohort_step_with_empty_definition_is_flagged(
     records = manifest.get("per_step_records", [])
     cohort_records = [r for r in records if r.get("step_id") == "01_cohort_definition"]
     assert cohort_records and cohort_records[-1].get("status") == "contract_failed"
+    assert cohort_records[-1]["generation_mode"] == "system"
+    assert cohort_records[-1]["diagnostic_only"] is True
+    assert cohort_records[-1]["contract_findings"][0]["validator"] == "cohort_contract"
     assert any(r.get("status") == "ok" for r in records if r not in cohort_records)

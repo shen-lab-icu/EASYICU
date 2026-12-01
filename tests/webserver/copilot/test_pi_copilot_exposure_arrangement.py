@@ -121,8 +121,9 @@ def test_no_offer_when_another_requirement_needs_review(current_review, addition
     assert exposure_arrangement_offer("question_requirement_not_covered", current_review) is None
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_selected_arrangement_reaches_revision_turn(
-    tmp_path, study_state, monkeypatch, current_review
+    tmp_path, study_state, monkeypatch, current_review, research_engine
 ):
     import time
 
@@ -187,10 +188,20 @@ def test_selected_arrangement_reaches_revision_turn(
             message_intent="confirm_exposure_arrangement",
         )
 
-    with pytest.raises(PiCopilotError, match="exposure arrangement changed"):
+    with pytest.raises(PiCopilotError, match="exposure arrangement changed") as stale:
         click("Please revise the research plan for review. A different choice.")
+    assert (stale.value.code, stale.value.status_code) == ("plan_revision_source_changed", 409)
     assert not any(method == "session.prompt" for method, *_ in gateway.calls)
     selection = offer["options"][offer["default_option"]]["zh"]
+    if research_engine == "pi":
+        with pytest.raises(PiCopilotError) as unsupported:
+            click(selection)
+        assert (unsupported.value.code, unsupported.value.status_code) == (
+            "plan_revision_source_changed", 409,
+        )
+        assert not any(method == "session.prompt" for method, *_ in gateway.calls)
+        return
+
     receipt = click(selection)
     job = service_module.jobs.MANAGER.get(receipt["job_id"])
     deadline = time.monotonic() + 5

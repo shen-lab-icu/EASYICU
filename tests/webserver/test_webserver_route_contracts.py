@@ -49,6 +49,8 @@ EXPECTED_SYSTEM_ROUTES = [
     ("GET", "/api/settings"),
     ("POST", "/api/settings"),
     ("POST", "/api/settings/reset"),
+    ("POST", "/api/settings/codex-path/validate"),
+    ("POST", "/api/settings/codex-path"),
     ("GET", "/api/capabilities"),
     ("GET", "/api/capabilities/research-workflows"),
     ("GET", "/api/capabilities/method-skills/{skill_id}/package"),
@@ -70,6 +72,8 @@ EXPECTED_SYSTEM_OPERATION_NAMES = [
     "get_settings",
     "post_settings",
     "post_settings_reset",
+    "post_codex_path",
+    "post_codex_path",
     "get_capabilities",
     "get_research_workflows",
     "get_method_skill_package",
@@ -105,6 +109,26 @@ EXPECTED_COPILOT_ROUTES = [
 ]
 
 EXPECTED_PI_COPILOT_ROUTES = [
+    ("POST", "/api/copilot/pi/multi-database", "propose"),
+    ("POST", "/api/copilot/pi/multi-database/follow-up", "followup"),
+    ("POST", "/api/copilot/pi/multi-database/approve", "approve"),
+    ("POST", "/api/copilot/pi/multi-database/cancel", "cancel"),
+    ("GET", "/api/copilot/pi/multi-database/{batch_id}", "status"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/append-options", "get_append_options"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/follow-ups", "get_result_followups"),
+    ("POST", "/api/copilot/pi/sessions/{session_id}/append-run", "post_append_run"),
+    ("GET", "/api/copilot/pi/sessions/{session_id}/skills", "get_attachable_skills"),
+    ("PUT", "/api/copilot/pi/sessions/{session_id}/draft-skills", "put_draft_skills"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/default-skills", "get_default_skills"),
+    ("PUT", "/api/copilot/pi/projects/{project_id}/default-skills", "put_default_skills"),
+    ("GET", "/api/copilot/pi/sessions/{session_id}/mentions", "search_mentions"),
+    ("POST", "/api/copilot/pi/sessions/{session_id}/mentions/resolve", "resolve_mention"),
+    ("PUT", "/api/copilot/pi/sessions/{session_id}/draft-mentions", "put_draft_mentions"),
+    ("GET", "/api/copilot/pi/preferences", "get_preferences"),
+    ("PATCH", "/api/copilot/pi/preferences", "update_preferences"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/usage", "get_run_usage"),
+    ("GET", "/api/copilot/pi/sessions/{session_id}/usage", "get_conversation_usage"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/scientific-review", "get_run_scientific_review"),
     ("GET", "/api/copilot/pi/status", "get_pi_copilot_status"),
     (
         "GET",
@@ -120,6 +144,8 @@ EXPECTED_PI_COPILOT_ROUTES = [
     ("PUT", "/api/copilot/pi/engine-config", "put_pi_engine_config"),
     ("GET", "/api/copilot/pi/engine-runs", "get_pi_engine_runs"),
     ("GET", "/api/copilot/pi/engine-runs/{run_id}/receipt", "get_pi_engine_receipt"),
+    ("GET", "/api/copilot/pi/engine-runs/{run_id}/review", "engine_review"),
+    ("POST", "/api/copilot/pi/engine-runs/{run_id}/review", "engine_review"),
     (
         "GET",
         "/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}",
@@ -200,6 +226,11 @@ EXPECTED_PI_COPILOT_ROUTES = [
         "POST",
         "/api/copilot/pi/research-provider/codex/model",
         "post_pi_copilot_codex_model",
+    ),
+    (
+        "POST",
+        "/api/copilot/pi/research-provider/codex/verify",
+        "post_pi_copilot_codex_verify",
     ),
     (
         "GET",
@@ -468,7 +499,9 @@ EXPECTED_IDEAS_ROUTES = [
 EXPECTED_LOCAL_DATA_ROUTES = [
     ("GET", "/api/fs/list", "fs_list"),
     ("POST", "/api/fs/mkdir", "fs_mkdir"),
+    ("GET", "/api/data/candidates", "data_candidates"),
     ("POST", "/api/data/scan", "data_scan"),
+    ("POST", "/api/data/setup-candidates", "data_setup_candidates"),
     ("POST", "/api/workspace/summary", "workspace_summary"),
 ]
 
@@ -632,9 +665,27 @@ def _router_routes(router) -> list[APIRoute]:
     return [route for route in router.routes if isinstance(route, APIRoute)]
 
 
+def _registered_api_routes(routes, prefix=""):
+    for route in routes:
+        if isinstance(route, APIRoute):
+            yield route, prefix + route.path
+        elif (included := getattr(route, "original_router", None)) is not None:
+            yield from _registered_api_routes(
+                included.routes, prefix + route.include_context.prefix
+            )
+
+
+def _route_triplets(routes):
+    return [
+        (method, path, route.name)
+        for route, path in _registered_api_routes(routes)
+        for method in sorted(route.methods or set())
+    ]
+
+
 def _router_registration_indices(router) -> list[int]:
     """Support both eager and lazy FastAPI ``include_router`` versions."""
-    endpoints = {route.endpoint for route in _router_routes(router)}
+    endpoints = {route.endpoint for route, _ in _registered_api_routes(router.routes)}
     indices = [
         index
         for index, route in enumerate(app.routes)
@@ -651,34 +702,14 @@ def _router_registration_index(router) -> int:
 
 
 def _assert_router_contract(router, expected: list[tuple]) -> None:
-    routes = _router_routes(router)
-    endpoints = {route.endpoint for route in routes}
-    actual = [
-        (method, route.path, route.name)
-        for route in routes
-        for method in sorted(route.methods or set())
-    ]
-    eager_app_routes = [
-        route
-        for route in app.routes
-        if isinstance(route, APIRoute) and route.endpoint in endpoints
-    ]
-    eager_app_actual = [
-        (method, route.path, route.name)
-        for route in eager_app_routes
-        for method in sorted(route.methods or set())
-    ]
     registration_indices = _router_registration_indices(router)
+    mounted = [app.routes[index] for index in registration_indices]
 
-    assert actual == expected
-    if eager_app_routes:
-        assert eager_app_actual == expected
-    else:
-        assert len(registration_indices) == 1
-        assert (
-            getattr(app.routes[registration_indices[0]], "original_router", None)
-            is router
-        )
+    assert _route_triplets(router.routes) == expected
+    assert _route_triplets(mounted) == expected
+    if not any(isinstance(route, APIRoute) for route in mounted):
+        assert len(mounted) == 1
+        assert getattr(mounted[0], "original_router", None) is router
     assert registration_indices == list(
         range(
             registration_indices[0],

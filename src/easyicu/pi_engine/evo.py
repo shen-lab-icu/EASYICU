@@ -176,7 +176,11 @@ def stage_study(
         source.update(binding="synthetic", path=str(root / "data/synthetic"))
     else:
         entry = bind_snapshot(
-            study.snapshot_id, study.database, excluded=(task, skills, root, *excluded)
+            study.snapshot_id,
+            study.database,
+            registry=os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY"),
+            baseline_root=os.environ.get("PI_ENGINE_BASELINE_ROOT"),
+            excluded=(task, skills, root, *excluded),
         )
         metadata = {"release": entry.release, "restriction": entry.restriction}
         source.update(

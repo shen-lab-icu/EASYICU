@@ -31,6 +31,10 @@ from typing import (
 from ..authority.evidence_store import sha256_of_file
 from ..authority.runtime_artifacts import current_step_records
 from ..contracts.primary_cohort import primary_analysis_cohort_producer_uses_universe
+from ..planning.cohort_contract import (
+    _step_owns_primary_cohort_contract,
+    cohort_definition_contract_issue,
+)
 from ..repairs.semantic_boundary import SemanticRepairRecorder
 from ..schema import AnalysisPlan, AnalysisStep, ValidationFinding
 from .budget_epoch import (
@@ -313,6 +317,51 @@ def record_invalid_provider_receipt(*, step, step_record, error, receipt_path, s
     emit_progress("step", f"Step {step.step_id} failed closed: provider-call receipt invalid.",
                   status="failed", run_id=run_id, step_id=step.step_id,
                   current_step=step_order.get(step.step_id, 0) + 1, total_steps=total_steps)
+
+
+def step_contract_preflight(
+    *,
+    step: AnalysisStep,
+    plan: AnalysisPlan,
+    analysis_path: Path,
+    measurement_findings: Sequence[ValidationFinding],
+    measurement_issues: list[str],
+) -> tuple[dict[str, Any], Sequence[ValidationFinding], str] | None:
+    """Classify contract failures the Coder has no authority to repair."""
+
+    fields: dict[str, Any] = {
+        "status": "contract_failed",
+        "diagnostic_only": True,
+        "generation_mode": "system",
+    }
+    if (
+        _step_owns_primary_cohort_contract(step)
+        and not analysis_path.exists()
+        and (issue := cohort_definition_contract_issue(plan)) is not None
+    ):
+        finding = ValidationFinding.model_validate(issue)
+        fields["contract_findings"] = [finding.model_dump()]
+        # The plan gate already reports the issue at run level.
+        return fields, (), finding.message
+    if not measurement_issues:
+        return None
+    fields.update(
+        measurement_provenance_preflight=True,
+        measurement_provenance_repair_suppressed=True,
+        measurement_provenance_terminal_reason="locked_cohort_data_quality_failed",
+        measurement_provenance_terminal_issues=measurement_issues,
+        contract_findings=[finding.model_dump() for finding in measurement_findings],
+        step_summary={},
+        llm_repair_used=False,
+        code_repair_attempts=0,
+        contract_repair_attempts=0,
+    )
+    message = (
+        "Locked-cohort measurement provenance failed before code "
+        f"generation for {step.step_id}; retained diagnostics "
+        "without attempting a repair."
+    )
+    return fields, measurement_findings, message
 
 
 def _step_register_current_step_numeric_claims(

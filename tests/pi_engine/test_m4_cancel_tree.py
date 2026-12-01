@@ -250,7 +250,7 @@ def test_cancel_api_kills_subagent_and_sandbox_tree(tmp_path: Path, monkeypatch:
         session_id = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
         service.authorize_data_source(session_id, project_id=project, action="reuse_project_source")
 
-        turn = service.send_message(session_id, project_id=project, message="Run subagent and sandbox.", message_origin="typed")
+        turn = service.send_message(session_id, project_id=project, message="Run subagent and sandbox for the ICU cohort.", message_origin="typed")
         job_id = turn["job_id"]
         job = jobs.MANAGER.get(job_id)
         assert job is not None

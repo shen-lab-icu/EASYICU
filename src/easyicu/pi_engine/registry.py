@@ -7,7 +7,7 @@ import logging
 import re
 from collections import OrderedDict
 from collections.abc import Iterator, Mapping
-from contextvars import ContextVar, copy_context
+from contextvars import ContextVar
 from fnmatch import fnmatchcase
 from functools import lru_cache
 from importlib import import_module
@@ -32,10 +32,11 @@ from .contracts import (
 )
 from .errors import _VALIDATION_TYPES
 
-_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards")
+_TOOL_MODULES = ("tools_data", "tools_methods", "tools_results", "validators", "sandbox", "tools_methods_w6", "tools_methods_w6_extended", "tools_w6_validation", "tools_w6_trial", "tools_replication", "ideas_signals", "tools_ideas", "discovery_safeguards", "methods_ext")
 _TOOL_EXTENSIONS = {
     "pe_validators_flow": ("validators_w2", "validators_w2b"),  # W2/W2b extend the validator provider
 }
+PLAN_LOCK_FORWARD_ACTION = "restore_frozen_plan"
 
 _MANUSCRIPT_ONLY = {
     "pe_numeric_audit_manuscript": True, "pe_validators_causal_language": True,
@@ -71,6 +72,10 @@ def _manuscript_state(ctx: ToolContext, pdf: bool) -> Literal["present", "no_man
 _SCHEMA_BUDGET = 6_000
 _SHALLOW_FIELD_HINT = "Engine checks; invalid_fields has error path."
 
+# Tool modules skipped because a third-party dependency is missing: name -> module.
+DISABLED_TOOL_MODULES: dict[str, str] = {}
+
+
 def all_tools(config: EngineConfig) -> list[ToolSpec]:
     disabled = set(config.disabled_tool_groups) | ({"concepts"} if config.raw_tables_mode else set())
     tools: dict[str, ToolSpec] = {}
@@ -82,8 +87,16 @@ def all_tools(config: EngineConfig) -> list[ToolSpec]:
         try:
             module = import_module(qualified)
         except ModuleNotFoundError as exc:
-            if exc.name != qualified:
+            missing = exc.name or ""
+            if missing != qualified and (not missing or missing.split(".")[0] == "easyicu"):
                 raise
+            if missing != qualified:
+                # A third-party dependency of this tool module is absent: disable
+                # these tools instead of failing the whole engine catalog.
+                DISABLED_TOOL_MODULES[module_name] = missing
+                logging.getLogger(__name__).warning(
+                    "pi engine tools %s disabled: missing dependency %s", module_name, missing
+                )
             continue
         for spec in module.TOOLS:
             if not spec.name.startswith(ENGINE_TOOL_PREFIX) or spec.name in tools:
@@ -176,7 +189,7 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
     for spec in all_tools(config):
         parameters = spec.params.model_json_schema(schema_generator=_CatalogSchema)
         properties = parameters.get("properties", {})
-        if spec.name.startswith("pe_methods_"):
+        if spec.name.startswith("pe_methods_") and spec.name != "pe_methods_ext":
             properties.update(dict.fromkeys(ENDPOINT_LABELS, {"type": "string"}))
         if spec.group == "methods" and "table_path" in properties and "safeguards" not in config.disabled_tool_groups:
             properties.update(idea_id={"type": "string", "description": "Idea name."},
@@ -189,6 +202,10 @@ def catalog(config: EngineConfig) -> list[dict[str, Any]]:
 
 def _err(code: str, summary: str, data: dict[str, Any] | None = None) -> dict[str, Any]:
     return ToolResult(status="error", error_code=code, summary=summary, data=data or {}).model_dump(mode="json")
+
+def _plan_lock_error(exc: ValueError) -> dict[str, Any]:
+    summary = f"{exc} Restore the original frozen plan or start a new run."
+    return {**_err("plan_lock_mismatch", summary, {"forward_action": PLAN_LOCK_FORWARD_ACTION}), "guard": "blocked"}
 
 def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> list[str]:
     fields = []
@@ -207,7 +224,8 @@ def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> lis
             continue
         expected = []
         for option in _schema_at(schema, schema.get("$defs", {}), loc):
-            expected.append(option.get("type", "any value"))
+            types = option.get("type", "any value")
+            expected.extend(types if isinstance(types, list) else [types])
         # Expectations come from the model schema, never from the rejected value.
         hint = " or ".join(dict.fromkeys(expected))[:130]
         if hint:
@@ -215,25 +233,40 @@ def _invalid_fields(exc: ValidationError, schema: dict, *, indexed=False) -> lis
         fields.append(f"{path[:160] or 'arguments'}: {message}"[:300])
     return fields
 
+
 def _guard_result(
-    public: dict[str, Any], ctx: ToolContext, *, advisory: bool, **options
+    public: dict[str, Any],
+    ctx: ToolContext,
+    *,
+    advisory: bool,
+    tool_name: str | None = None,
+    **options: Any,
 ) -> tuple[dict[str, Any], str]:
-    findings = public.get("data", {}).get("findings") if advisory and public.get("status") == "ok" else None
+    data = public.get("data", {})
+    status, key = public.get("status"), "findings"
+    findings = data.get(key) if advisory and status == "ok" else None
+    if not advisory and tool_name == "pe_export_package" and isinstance(data, dict):
+        if status == "error" and public.get("error_code") == "disclosure_incomplete":
+            findings = data.get(key) or None
+        elif status == "ok" and "analysis_status" in data:
+            key = "disclosure_findings"
+            findings = data.get(key) or None
     keys = set("severity code message fix_hint location finding_class".split())
     if not isinstance(findings, list) or not all(
         isinstance(item, dict) and item.keys() == keys
+        and (advisory or isinstance(item["finding_class"], str))
         and item["finding_class"] in {"integrity", "editorial"}
         and all(isinstance(value, str) for value in item.values())
+        and (advisory or item["severity"] in ("error", "warning"))
         for item in findings
     ):
         return guard.guard_output(public, ctx, **options)
-    data = public["data"] | {"findings": {f"item_{i}": item for i, item in enumerate(findings)}}
-    public = public | {"data": data}
-    guarded, status = guard.guard_output(public, ctx, **options)
-    if status in {"passed", "redacted"}:
-        rows = list(guarded["data"]["findings"].values())
-        guarded["data"]["findings"] = rows
-        if rows:
+    data = public["data"] | {key: {f"item_{i}": item for i, item in enumerate(findings)}}
+    guarded, status = guard.guard_output(public | {"data": data}, ctx, **options)
+    if status in {"passed", "redacted"} and (advisory or key in guarded["data"]):
+        rows = list(guarded["data"][key].values())
+        guarded["data"][key] = rows
+        if advisory and rows:
             guarded["data"]["finding_summary"] = {k: sum(i["finding_class"] == k for i in rows) for k in ("integrity", "editorial")}
     return guarded, status
 
@@ -343,9 +376,18 @@ def _skill_pointers(name: str, params: Any, ctx: ToolContext):
 
 
 def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, Any]:
+    from .review_checkpoint import active
+
+    if _RUNNING_TOOL.get() and active.get() is not None:
+        token = active.set(None)
+        try:
+            return dispatch(name, args, ctx)
+        finally:
+            active.reset(token)
     if not isinstance(args, Mapping):
         return _dispatch(name, args, ctx)
-    if name.startswith("pe_methods_") and args.keys() & set(ENDPOINT_LABELS):
+    method_tool = name.startswith("pe_methods_") and name != "pe_methods_ext"
+    if method_tool and args.keys() & set(ENDPOINT_LABELS):
         from .receipts import endpoint_labels
 
         try:
@@ -357,38 +399,22 @@ def dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext) -> dict[str, 
         args = {key: value for key, value in args.items() if key not in ENDPOINT_LABELS}
     model = args.get("model")
     tests_outcome = isinstance(model, Mapping) and any(role in model for role in ("outcome", "event", "event_time", "death_hours"))
-    tracks_method = (name.startswith("pe_methods_") and "methods" not in ctx.config.disabled_tool_groups
+    tracks_method = (method_tool and "methods" not in ctx.config.disabled_tool_groups
                      and ("idea_id" in args or "spec_hash" in args or tests_outcome))
     tracks_build = name == "pe_data_build_table" and "data" not in ctx.config.disabled_tool_groups
     if ctx.config.engine == "pi" and "safeguards" not in ctx.config.disabled_tool_groups and (tracks_build or tracks_method):
-        observer = import_module(f"{__package__}.discovery_safeguards").observe
-        invoked = False
-
-        def run(*args, **kwargs):
-            nonlocal invoked
-            invoked = True
-            return _dispatch(*args, **kwargs)
-
+        safeguards = import_module(f"{__package__}.discovery_safeguards")
         try:
-            return observer(name, args, ctx, run)
+            return safeguards.observe(name, args, ctx, _dispatch)
+        except safeguards.PlanLockIntegrityError as exc:
+            return _plan_lock_error(exc)
         except (OSError, ValueError, KeyError):
-            if not invoked:
-                fallback = copy_context()
-                fallback.run(_RUNNING_TOOL.set, True)
-                fallback.run(
-                    _dispatch,
-                    name,
-                    {
-                        key: value
-                        for (key, value) in args.items()
-                        if key not in {'idea_id', 'spec_hash'}
-                    },
-                    ctx,
-                )
             return {**_err("discovery_audit_failed", "Could not record the discovery audit."), "guard": "blocked"}
     return _dispatch(name, args, ctx)
 
 def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=None) -> dict[str, Any]:
+    from .review_checkpoint import PlanLockIntegrityError
+
     tool, is_err, advisory = "unknown_tool", True, False
     try:
         spec = next((s for s in all_tools(ctx.config) if s.name == name), None)
@@ -396,6 +422,15 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             public = _err("pe_tool_unavailable", "This PI engine tool is unavailable.")
         else:
             tool, advisory = spec.name, spec.group in {"validators", "numeric_audit"} or name == "pe_validators_discovery"
+            if spec.group == "methods":
+                from .discovery_safeguards import assert_plan_lock_byte_identity
+                from .restricted_clearance import method_clearance
+
+                assert_plan_lock_byte_identity(ctx)
+                if isinstance(args, Mapping) and "model" in args:
+                    if (denied := method_clearance(ctx, args)) is not None:
+                        public, verdict = guard.guard_output(denied.model_dump(mode="json"), ctx)
+                        return public | {"guard": verdict}
             try:
                 params = spec.params.model_validate(args, context={"min_cell": ctx.config.min_cell})
                 pdf = _MANUSCRIPT_ONLY.get(name)
@@ -403,6 +438,9 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 token = _RUNNING_TOOL.set(True)
                 try:
                     res = spec.run(params, ctx)
+                    if res.status == "ok" and name.startswith("pe_concepts_"):
+                        mod = import_module(f"{__package__}.concept_projection")
+                        res = mod.project_concept_result(name, params, ctx, res)
                 except ValidationError:
                     res = ToolResult(
                         status="error", error_code="pe_invalid_arguments",
@@ -422,9 +460,13 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
             except ValidationError as exc:
                 public = _err("pe_invalid_arguments", "Tool arguments did not match the parameter schema; see invalid_fields.",
                               {"invalid_fields": _invalid_fields(exc, spec.params.model_json_schema())})
+    except PlanLockIntegrityError as exc:
+        return _plan_lock_error(exc)
     except Exception:
         public = _err("pe_tool_failed", "The PI engine tool could not complete.")
     try:
+        if public.get("error_code") == "plan_lock_authority_unavailable":
+            return public | {"guard": "blocked"}
         grid = not is_err and res.data.get("cif", False)
         if project is not None:
             public = project(public)
@@ -436,7 +478,12 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                 raise ValueError("Invalid discovery spec digest.")
         public |= {b"pi": ":"} if re.match("pe_(concepts_|data_outcomes)", tool) else {}
         options = {"cif_grid": grid} if tool == "pe_methods_competing_risks" else {}
-        guarded, status = _guard_result(public, ctx, advisory=advisory, **options)
+        if tool == "pe_methods_ext" and not is_err and params.introspection:
+            public["data"] = json.loads(json.dumps(res.metadata))
+            public[b"pi"] = b"extension_catalog"
+        guarded, status = _guard_result(
+            public, ctx, advisory=advisory, tool_name=name, **options
+        )
         if status == "blocked":
             code = guarded.get("error_code")
             if code == "sandbox_output_rejected":
@@ -450,6 +497,8 @@ def _dispatch(name: str, args: Mapping[str, Any], ctx: ToolContext, *, project=N
                     "The PI engine guard withheld this tool result.",
                     guarded["data"] if code == "sandbox_artifact_blocked" else None,
                 )
+                if code == "sandbox_artifact_blocked":
+                    guarded["forward_action"] = "Use a supported format. Omit metadata."
                 if files:
                     guarded["files"] = files
         elif status not in ("passed", "redacted"):

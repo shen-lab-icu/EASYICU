@@ -14,7 +14,7 @@ from easyicu.extensions.skill_attachments import attachment_payload
 from easyicu.webserver.mention_objects import resolved_payload
 
 from .contracts import PiCopilotError, utc_now
-from .projections import project_pi_replay_event
+from .projections import _new_handle, project_pi_replay_event, submitted_pi_event_job
 
 from easyicu.webserver import state_paths
 from easyicu.webserver.attention_store import AttentionStore, AttentionUnavailable
@@ -27,6 +27,11 @@ MAX_CHILD_JOBS = 64
 DEFAULT_TURN_PAGE_SIZE = 48
 MAX_TURN_PAGE_SIZE = 100
 _NON_USER_TURN_KINDS = frozenset({"host_action", "reply_continuation", "workspace_retry"})
+_CALL_EVENTS = ("tool_start", "tool_progress", "tool_end")
+
+
+def _call_key(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()
 
 
 class PiConversationReplayStore:
@@ -44,6 +49,8 @@ class PiConversationReplayStore:
             else state_paths.state_root() / "pi-copilot-replay"
         )
         self._lock = threading.RLock()
+        self._event_handles: dict[tuple[str, str, str], str] = {}
+        self._live_calls: dict[str, tuple[str, int]] = {}
         self.attention = AttentionStore(self.root.with_name(f"{self.root.name}.attention.sqlite3"))
 
     def _path(self, session_id: str) -> Path:
@@ -61,7 +68,7 @@ class PiConversationReplayStore:
             "child_jobs": [],
         }
 
-    def _read(self, session_id: str, project_id: str) -> Dict[str, Any]:
+    def _read(self, session_id: str, project_id: Optional[str]) -> Dict[str, Any]:
         path = self._path(session_id)
         try:
             if path.stat().st_size > MAX_REPLAY_BYTES:
@@ -72,8 +79,8 @@ class PiConversationReplayStore:
                 )
             payload = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return self._empty(session_id, project_id)
-        except json.JSONDecodeError as exc:
+            return self._empty(session_id, project_id or "")
+        except (json.JSONDecodeError, UnicodeDecodeError) as exc:
             raise PiCopilotError(
                 "pi_replay_store_invalid",
                 "The Copilot conversation replay is invalid JSON.",
@@ -90,7 +97,7 @@ class PiConversationReplayStore:
             )
         if (
             payload.get("session_id") != session_id
-            or payload.get("project_id") != project_id
+            or (project_id is not None and payload.get("project_id") != project_id)
         ):
             raise PiCopilotError(
                 "pi_replay_scope_mismatch",
@@ -108,6 +115,8 @@ class PiConversationReplayStore:
         return payload
 
     def _write(self, payload: Dict[str, Any]) -> None:
+        if "call_count" not in payload:
+            self._index_calls(payload)
         payload["updated_at"] = utc_now()
         payload["turns"] = list(payload.get("turns") or [])[-MAX_TURNS:]
         payload["child_jobs"] = list(payload.get("child_jobs") or [])[-MAX_CHILD_JOBS:]
@@ -139,6 +148,7 @@ class PiConversationReplayStore:
                 os.fsync(handle.fileno())
             tmp.chmod(0o600)
             tmp.replace(self._path(str(payload["session_id"])))
+            self._live_calls.pop(payload["session_id"], None)
             try:
                 self.attention.observe_replay(payload)
             except AttentionUnavailable:
@@ -347,7 +357,7 @@ class PiConversationReplayStore:
         job_id: str,
         event: Mapping[str, Any],
     ) -> None:
-        projected = project_pi_replay_event(event)
+        projected = project_pi_replay_event(event, private=True, handle=lambda _, value: _call_key(value))
         if projected is None:
             return
         with self._lock:
@@ -366,10 +376,17 @@ class PiConversationReplayStore:
                     "The Pi replay turn was not initialized.",
                     status_code=409,
                 )
+            key = projected.get("tool_call_id")
+            if key:
+                calls = self._index_calls(payload)
+                ordinal = projected["call_ordinal"] = calls.get(key, payload["call_count"] + 1)
+                payload["call_count"] = max(payload["call_count"], ordinal)
             turn["events"] = (list(turn.get("events") or []) + [projected])[
                 -MAX_EVENTS_PER_TURN:
             ]
             self._write(payload)
+            if key:
+                self._live_calls[session_id] = key, ordinal
 
     def finish_turn(
         self,
@@ -555,12 +572,75 @@ class PiConversationReplayStore:
             "next_cursor": str(start) if start > 0 else None,
         }
 
+    @staticmethod
+    def _index_calls(payload: dict) -> dict[str, int]:
+        """Index event-local digests and preserve ordinals through replay retention."""
+        count = payload.get("call_count", 0)
+        count = count if type(count) is int and count >= 0 else 0
+        calls: dict[str, int] = {}
+        for turn in payload["turns"]:
+            events = turn.get("events") if isinstance(turn, dict) else None
+            for event in events if isinstance(events, list) else ():
+                if not isinstance(event, dict) or event.get("type") not in _CALL_EVENTS:
+                    continue
+                key, ordinal = event.get("tool_call_id"), event.get("call_ordinal")
+                if not isinstance(key, str) or not key.strip():
+                    continue
+                if type(ordinal) is not int or not 0 < ordinal <= count:
+                    key = _call_key(key)
+                    ordinal = calls.get(key, count + 1)
+                    count = max(count, ordinal)
+                    event.update(tool_call_id=key, call_ordinal=ordinal)
+                calls[key] = ordinal
+        payload["call_count"] = count
+        return calls
+
+    def event_handle(self, session_id: str, *, project_id: Optional[str] = None):
+        calls = None
+
+        def handle(kind: str, value: str) -> Optional[str]:
+            nonlocal calls
+            if kind != "call":
+                return self._event_handle(session_id, kind, value)
+            key = _call_key(value)
+            with self._lock:
+                if project_id is None:
+                    live_key, ordinal = self._live_calls.get(session_id, ("", 0))
+                    if live_key == key:
+                        return f"call-{ordinal}"
+                if calls is None or project_id is None:
+                    calls = self._index_calls(self._read(session_id, project_id))
+                ordinal = calls.get(key)
+            return f"call-{ordinal}" if ordinal is not None else None
+
+        return handle
+
+    def _event_handle(self, session_id: str, kind: str, value: str) -> str:
+        with self._lock:
+            handle = self._event_handles.setdefault((session_id, kind, value), _new_handle(kind, value))
+            self._event_handles[session_id, kind, handle] = handle
+            return handle
+
+    def _public_events(self, session_id: str, turn: Mapping[str, Any], calls: dict[str, int]):
+        events = turn.get("events")
+
+        def handle(kind: str, value: str) -> Optional[str]:
+            if kind == "call":
+                ordinal = calls.get(value)
+                return f"call-{ordinal}" if ordinal is not None else None
+            return self._event_handle(session_id, kind, value)
+
+        return [
+            projected for raw in (events if isinstance(events, list) else [])[-MAX_EVENTS_PER_TURN:]
+            if (projected := project_pi_replay_event(raw, handle=handle)) is not None
+        ]
+
     def prior_failed_attempts(self, *, session_id: str, project_id: str) -> list[Dict[str, Any]]:
         """Read replaced attempt diagnostics without reviving branch authority."""
         with self._lock:
             payload = self._read(session_id, project_id)
+        calls = self._index_calls(payload)
         event_keys = {"type", "at", "tool_call_id", "tool_name", "status", "code", "error_code", "message_id", "stop_reason", "aborted"}
-        event_types = {"run_start", "run_end", "thinking_start", "thinking_end", "message_start", "message_end", "tool_start", "tool_end", "auto_retry_start", "auto_retry_end"}
         return [
             {
                 "job_id": str(turn.get("job_id") or ""),
@@ -569,8 +649,7 @@ class PiConversationReplayStore:
                 "ended_at": turn.get("ended_at"),
                 "events": [
                     {key: value for key, value in event.items() if key in event_keys}
-                    for event in (turn.get("events") or [])[-MAX_EVENTS_PER_TURN:]
-                    if isinstance(event, Mapping) and event.get("type") in event_types
+                    for event in self._public_events(session_id, turn, calls)
                 ],
             }
             for turn in payload["turns"]
@@ -588,17 +667,19 @@ class PiConversationReplayStore:
     ) -> Dict[str, Any]:
         with self._lock:
             payload = self._read(session_id, project_id)
+        calls = self._index_calls(payload)
         active_turns = [
             {key: value for key, value in row.items()
              if key not in {"user_message", "message_origin", "assistant_reply"}}
+            | {"events": self._public_events(session_id, row, calls)}
             for row in payload["turns"]
             if isinstance(row, dict) and not row.get("superseded")
         ]
         active_child_job_ids = {
-            str(event.get("job_id") or "").strip()
-            for turn in active_turns
-            for event in (turn.get("events") or [])
-            if isinstance(event, Mapping) and str(event.get("job_id") or "").strip()
+            job_id
+            for turn in payload["turns"] if isinstance(turn, Mapping) and not turn.get("superseded")
+            for event in (turn["events"] if isinstance(turn.get("events"), list) else ())
+            if isinstance(event, Mapping) and (job_id := submitted_pi_event_job(event))
         }
         active_child_job_ids.update(
             str(turn.get("child_job_id") or "").strip()
@@ -643,3 +724,4 @@ class PiConversationReplayStore:
     def retire(self, session_id: str) -> None:
         with self._lock:
             self._path(session_id).unlink(missing_ok=True)
+            self._live_calls.pop(session_id, None)

@@ -37,6 +37,8 @@
 
   function render(options) {
     const { tr, esc, icon } = options;
+    const layout = options.layout;
+    const scoped = layout && !Object.prototype.hasOwnProperty.call(layout, 'results');
     return `<header class="gpi-head">
       <div class="gpi-head-title"><span class="gpi-kicker" title="${esc(kickerText(options))}">${esc(kickerText(options))}</span><span class="gpi-head-separator" aria-hidden="true">/</span><span class="gpi-title" title="${esc(options.sessionTitle)}"><span class="gpi-session-title-text">${esc(options.sessionTitle)}</span></span>${liveStatus(options)}</div>
       <div class="gpi-head-meta">
@@ -47,10 +49,11 @@
           <div class="gpi-layout-popover" role="group" aria-label="${tr('Visible workspace panels', '工作区显示面板')}">
             <strong>${tr('Workspace panels', '工作区面板')}</strong>
             ${[
-              ['progress', tr('Project progress', '项目进度')],
+              ['progress', scoped ? tr('Current task', '当前任务') : tr('Project progress', '项目进度')],
               ['results', tr('Project results', '项目成果')],
               ['notes', tr('Project notes', '项目笔记')],
-            ].map(([key, label]) => `<button type="button" data-gpi-layout-toggle="${key}" aria-label="${esc(label)}" aria-pressed="${Boolean(options.layout && options.layout[key])}"><span>${esc(label)}</span><span aria-hidden="true">${options.layout && options.layout[key] ? '✓' : ''}</span></button>`).join('')}
+            ].filter(([key]) => !layout || Object.prototype.hasOwnProperty.call(layout, key))
+              .map(([key, label]) => `<button type="button" data-gpi-layout-toggle="${key}" aria-label="${esc(label)}" aria-pressed="${Boolean(layout?.[key])}"><span>${esc(label)}</span><span aria-hidden="true">${layout?.[key] ? '✓' : ''}</span></button>`).join('')}
           </div>
         </details>
         ${options.hosted ? (options.helpHtml || '') : ''}

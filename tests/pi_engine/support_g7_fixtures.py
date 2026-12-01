@@ -6,6 +6,7 @@ from easyicu.pi_engine import tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.scores import icu_mortality
 from easyicu.table import ICUTable
+from tests.support.pi_plan_locks import with_plan_authority
 
 
 _HOURS = 24
@@ -27,8 +28,8 @@ def source(tmp_path, monkeypatch):
     death.iloc[26:29] = pd.NA
     death_time.iloc[26:29] = np.nan
 
-    ctx = ToolContext("session", "run", tmp_path, {"database": "miiv", "path": str(tmp_path)},
-                      EngineConfig(engine="pi"), tmp_path / "guard.jsonl")
+    ctx = with_plan_authority(ToolContext("session", "run", tmp_path, {"database": "miiv", "path": str(tmp_path)},
+                      EngineConfig(engine="pi"), tmp_path / "guard.jsonl"))
     monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: SimpleNamespace(database="miiv"))
     monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (ids.to_list(), {"source_icu_stays": {"n": len(ids)}}))
     definition = tools_data.registered_definition

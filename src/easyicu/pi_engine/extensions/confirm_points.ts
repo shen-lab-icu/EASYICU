@@ -23,7 +23,7 @@ const QuestionnaireParams = Type.Object({ confirm_point: Type.Optional(StringEnu
 type QuestionnaireInput = Static<typeof QuestionnaireParams> & { questions: Array<{ id: string; prompt: string; options: Array<{ value: string; label: string; description?: string }>; recommended?: string }>; payload?: Record<string, unknown> };
 type ConfirmPayload =
 	| { databases: string[] }
-	| { eligibility_scope: string | null; eligibility_options: string[] }
+	| { eligibility_scope: string | null; eligibility_options: string[]; summary?: DesignSummary; open_choices?: Record<string, { value: string | null; options: string[] }> }
 	| { deliverables: string[]; plan_digest: string };
 
 interface ConfirmationRecord {
@@ -38,7 +38,32 @@ interface ConfirmationRecord {
 
 const cleanList = (v: unknown): string[] | null => (Array.isArray(v) && v.every((s) => typeof s === "string" && s.trim()) ? [...new Set(v.map((s) => s.trim()))] : null);
 const splitValues = (raw?: string): string[] => (raw ? [...new Set(raw.split(",").map((s) => s.trim()).filter(Boolean))] : []);
-const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[]}, export={deliverables?:string[],plan_digest:string}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
+// X216/X214: optional typed CP2 design summary (short strings <=200 chars, lists <=12 items) and open plan-choice question ids.
+const DESIGN_FIELDS = ["time_zero", "grace_period", "treatment_strategies", "eligibility", "confounders", "limitations"], LIST_FIELDS = ["treatment_strategies", "confounders", "limitations"];
+const OPEN_CHOICES = ["definition_scope", "sensitivity_pair", "phenotyping_scope"];
+type DesignSummary = Record<string, string | string[]>;
+// Control/format/line-separator characters could fake a prompt line; a visible character is required.
+const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
+const BLANKISH = /[\u115f\u1160\u2800\u3164\uffa0\ufffc]/gu;
+const shortStr = (v: unknown): string | null => (typeof v === "string" && v.trim().length <= 200 && !UNSAFE.test(v) && VISIBLE.test(v.replace(BLANKISH, "")) ? v.trim() : null);
+function cleanSummary(v: unknown): DesignSummary | null {
+	if (!v || typeof v !== "object" || Array.isArray(v) || !Object.keys(v).length || Object.keys(v).some((k) => !DESIGN_FIELDS.includes(k))) return null;
+	const out: DesignSummary = {};
+	for (const k of DESIGN_FIELDS.filter((f) => f in v)) {
+		const raw: unknown = Reflect.get(v, k), list = Array.isArray(raw) && raw.length && raw.length <= 12 ? raw.map(shortStr) : null;
+		const val = LIST_FIELDS.includes(k) ? (list?.every(Boolean) ? [...new Set(list as string[])] : null) : shortStr(raw);
+		if (!val) return null;
+		out[k] = val;
+	}
+	return out;
+}
+const summaryText = (s?: DesignSummary): string => (s ? `Design summary:\n${Object.entries(s).map(([k, v]) => `- ${k.replace(/_/g, " ")}: ${Array.isArray(v) ? v.join("; ") : v}`).join("\n")}\n\n` : "");
+// X213b: deliverable keys the host derived from the user's request (soft lower bound: every include, no exclude); never a refusal.
+function requestFits(): ((o: string[]) => boolean) | undefined {
+	const r = Object(Reflect.get(globalThis, Symbol.for("easyicu.pi.requestedDeliverables"))), inc = cleanList(r.include), exc = cleanList(r.exclude);
+	return inc && exc && inc.length + exc.length ? (o) => inc.every((k) => o.includes(k)) && !o.some((k) => exc.includes(k)) : undefined;
+}
+const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[],summary?:{time_zero|grace_period|eligibility:string<=200,treatment_strategies|confounders|limitations:string[]<=12}} with optional definition_scope|sensitivity_pair|phenotyping_scope questions answered from their options, export={deliverables?:string[],plan_digest:string}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
 
 function buildTypedPayload(
 	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers?: Array<{ id: string; value: string }>,
@@ -64,16 +89,24 @@ function buildTypedPayload(
 			return isDb && answers && bound.length && vals.some((d) => !bound.includes(d)) ? { error: "unbound database" } : { payload: isDb ? { databases: vals } : { deliverables: vals, plan_digest: planDigest } };
 	}
 	if (point === "study_design") {
-    if (keys.some(k => k !== "eligibility_scope" && k !== "eligibility_options")) {
+    if (keys.some(k => k !== "eligibility_scope" && k !== "eligibility_options" && k !== "summary")) {
       return { error: "unknown study design payload key" };
     }
 		const q = params.questions.find((item) => item.id === "eligibility_scope"), offered = q ? (cleanList(q.options.map((o) => o.value)) ?? []) : [], expOpts = p?.eligibility_options === undefined ? undefined : cleanList(p.eligibility_options), eligibility_options = q ? offered : (expOpts ?? []), rawScope = p?.eligibility_scope, expScope = typeof rawScope === "string" ? rawScope.trim() : null;
 		if ((p?.eligibility_options !== undefined && (!expOpts?.length || (q && !expOpts.every((x) => offered.includes(x))))) || (rawScope !== undefined && (!expScope || !eligibility_options.includes(expScope)))) return { error: "invalid eligibility payload" };
+		const summary = p?.summary === undefined ? undefined : cleanSummary(p.summary), oq = params.questions.filter((i) => OPEN_CHOICES.includes(i.id));
+		if (summary === null) return { error: "invalid design summary" };
+		const open_choices: Record<string, { value: string | null; options: string[] }> = {};
+		for (const oc of oq) {
+			const options = oc.options.map((o) => o.value), value = answers ? (answers.find((a) => a.id === oc.id)?.value ?? "") : null;
+			if (oc.id in open_choices || new Set(options).size !== options.length || options.some((o) => o !== o.trim()) || (oc.recommended !== undefined && !options.includes(oc.recommended)) || (value !== null && !options.includes(value))) return { error: `open choice ${oc.id} must be answered from its offered options` };
+			open_choices[oc.id] = { value, options };
+		}
     const scope = q ? (answers?.find(a => a.id === q.id)?.value.trim() || null) : expScope;
     if (answers && (!scope || !eligibility_options.length)) {
       return { error: "eligibility scope and options are required" };
     }
-    return { payload: { eligibility_scope: scope, eligibility_options } };
+    return { payload: { eligibility_scope: scope, eligibility_options, ...(summary ? { summary } : {}), ...(oq.length ? { open_choices } : {}) } };
 	}
   return keys.length ? { error: "unexpected questionnaire payload" } : {};
 }
@@ -119,7 +152,8 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const point: ConfirmPoint | "custom" = params?.confirm_point ?? "custom";
-			const preErr = buildTypedPayload(point, params as QuestionnaireInput).error; if (preErr) return errRes(point, preErr);
+			const pre = buildTypedPayload(point, params as QuestionnaireInput); if (pre.error) return errRes(point, pre.error);
+			const intro = summaryText(pre.payload && "summary" in pre.payload ? pre.payload.summary : undefined); // X216: shown once, at the first prompt
 			if (params.confirm_point && !seenPoints.has(params.confirm_point) && seenPoints.size >= 3) {
 				return {
 					content: [{ type: "text", text: "Confirmation limit reached (at most 3 confirm points per run)." }],
@@ -131,20 +165,25 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 			const answers: Array<{ id: string; value: string; label: string }> = [];
 
 			for (const q of params.questions) {
-				const rec = (q.recommended ? q.options.find((o) => o.value === q.recommended) : undefined) ?? q.options[0];
+				const first = (q.recommended ? q.options.find((o) => o.value === q.recommended) : undefined) ?? q.options[0];
+				// X213b: keep the recommendation if it fits the request, else the first offered option that does, else unchanged; the UI user sees all options.
+				const fits = point === "export" && q.id === "deliverables" ? requestFits() : undefined;
+				const rec = (fits && [first, ...q.options].find((o) => fits(splitValues(o.value)))) || first;
 				if (headless) {
 					answers.push({ id: q.id, value: rec.value, label: rec.label });
 					continue;
 				}
 				const labels = q.options.map((o) => (o.description ? `${o.label} — ${o.description}` : o.label));
-				const picked = await ctx.ui.select(q.prompt, labels);
+				// The selector returns a display string, so number the choices if their labels collide.
+				const choices = new Set(labels).size === labels.length ? labels : labels.map((label, i) => `${i + 1}. ${label}`);
+				const picked = await ctx.ui.select(answers.length ? q.prompt : intro + q.prompt, choices);
 				if (!picked) {
 					return {
 						content: [{ type: "text", text: `User cancelled confirmation (${point}).` }],
 						details: { point, cancelled: true, answers },
 					};
 				}
-				const idx = labels.indexOf(picked);
+				const idx = choices.indexOf(picked);
 				const opt = idx >= 0 ? q.options[idx] : rec;
 				answers.push({ id: q.id, value: opt.value, label: opt.label });
 			}

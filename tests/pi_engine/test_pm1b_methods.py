@@ -12,7 +12,9 @@ import pytest
 
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.contracts import EngineConfig, Estimate, ResultTable, ToolContext
-from support_g7_fixtures import frame as frame
+import support_g7_fixtures
+
+frame = support_g7_fixtures.frame
 
 
 @pytest.fixture
@@ -93,6 +95,57 @@ def test_methods_smoke(methods, ctx, frame, method, model, measure):
         if method != "trajectory":
             assert all(row.ci_low <= row.estimate <= row.ci_high for row in supported)
     json.dumps(result.model_dump(), allow_nan=False)
+
+
+def test_landmark_enforces_recorded_exposure_cutoff(ctx, frame, monkeypatch):
+    from easyicu.pi_engine import tools_data
+    from easyicu.pi_engine.receipts import dispatch_recorded
+    from easyicu.table import ICUTable
+
+    ctx = replace(ctx, source={"database": "miiv", "path": str(ctx.workspace)})
+    stays = frame.index.to_list()
+    endpoints = [{"key": key} for key in ("flag", "follow", "observed")]
+    definition = SimpleNamespace(sub_concepts=(), depends_on=())
+    monkeypatch.setattr(tools_data, "registered_definition", lambda _: definition)
+    demo = SimpleNamespace(database="miiv")
+    monkeypatch.setattr(tools_data, "verified_public_demo_raw", lambda _: demo)
+    monkeypatch.setattr(tools_data, "_select_stays", lambda *_: (stays, {}))
+
+    def load(key, **_kwargs):
+        values = frame[[key]].rename_axis("stay_id").reset_index()
+        if key == "arm":
+            timed = pd.concat([values.assign(hour=3.0), values.assign(hour=8.0)])
+            return {key: ICUTable(timed, ["stay_id"], index_column="hour")}
+        return {key: values}
+
+    monkeypatch.setattr(tools_data.api, "load_concepts", load)
+    for name, start, end in [("early", 0, 4), ("late", 7, 9)]:
+        clip = {"end": "none"}
+        window = dict(start_hours=start, end_hours=end, clip=clip)
+        exposure = dict(key="arm", aggregation="first", window=window)
+        build = dict(name=name, concepts=[exposure, *endpoints])
+        built = dispatch_recorded("pe_data_build_table", build, ctx)
+        assert (built["status"], built["guard"]) == ("ok", "passed")
+
+    tool = "pe_methods_landmark"
+    args = {"table_path": "tables//late.parquet", "model": LANDMARK}
+    late = dispatch(tool, args, ctx)
+    assert (late["status"], late["guard"]) == ("error", "passed")
+    assert late["error_code"] == "method_risk_set_mismatch"
+    assert "known by the landmark" in late["summary"]
+    assert not late["data"] and not late["files"]
+    assert not (ctx.workspace / "figures").exists()
+
+    args["table_path"] = "tables/early.parquet"
+    early = dispatch_recorded(tool, args, ctx)
+    assert (early["status"], early["guard"]) == ("ok", "passed")
+    assert early["files"]
+
+    receipt = ctx.workspace / "receipts" / "analysis_calls.json"
+    receipt.write_text("{", encoding="utf-8")
+    invalid = dispatch(tool, args, ctx)
+    assert (invalid["status"], invalid["guard"]) == ("error", "passed")
+    assert invalid["error_code"] == "method_failed" and not invalid["files"]
 
 
 def test_describe_individual_cells_are_suppressed(methods, ctx, frame):

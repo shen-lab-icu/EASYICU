@@ -4,16 +4,19 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import json
 import logging
 from functools import cache
+from hashlib import file_digest, sha256
 from math import inf, lcm
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+from shutil import copyfileobj
 import stat
 import sys
+from tempfile import TemporaryDirectory
 from threading import Lock, get_ident
 import time
 from typing import Annotated, Literal, get_args
@@ -34,8 +37,8 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
-from easyicu import api
-from easyicu.api.concepts import registered_definition_versions
+from easyicu import api, storage_layout
+from easyicu.api.concepts import _MIMIC_CODE_REFERENCES, registered_definition_versions
 from easyicu.concept.availability_signal import ConceptAvailabilityRecord, ConceptEvaluationReason, table_availability
 from easyicu.concept.catalog import CONCEPT_DESCRIPTIONS, CONCEPT_DICTIONARY, CONCEPT_GROUPS_INTERNAL
 from easyicu.concept.export_metadata import AbsenceSemantics, ABSENCE_SEMANTICS_EXEMPTIONS, concept_declares_event_status
@@ -45,7 +48,7 @@ from easyicu.concept_output_sources import (
     COMPOSITE_LOADER_SUPPORT,
     CONCEPT_OUTPUT_LOAD_SOURCES,
 )
-from easyicu.databases.profiles import get_packaged_registry
+from easyicu.databases.profiles import get_database_profile, get_packaged_registry
 from easyicu.databases.research_capabilities import (
     ResearchCapabilityProfile,
     research_capability_profile,
@@ -90,11 +93,14 @@ from easyicu.runtime.platform_compat import SecureDirectory
 from easyicu.scores import icu_mortality
 from easyicu.scores.sepsis import suspected_infection_inputs, suspected_infection_mode
 from easyicu.scores.aki_profiles import rrt_modalities_complete, rrt_sources_resolved
+from easyicu.storage_binding import binding_unit
+from easyicu.storage_layout import CONVERSION_MANIFEST, CONVERSION_MANIFEST_SCHEMA
 from easyicu.table.utils import aggregate_by
 from easyicu.utils.time_units import (
     ICU_TIME_POST_DISCHARGE_HOURS,
     ICU_TIME_PRE_ADMISSION_HOURS,
 )
+from easyicu.webserver import hosted
 from easyicu.webserver.demo_source_storage import verified_public_demo_raw
 from easyicu.webserver.raw_source_authority import derive_raw_source_first_icu_stay, group_raw_stays
 
@@ -106,13 +112,21 @@ from .builder_aki import (
     criterion_combinations,
     is_aki,
 )
+from . import hospital_followup as _hf
 from .builder_context import builder_context_fields
 from .builder_definitions import RuleSlot, definition_record
+from . import review_checkpoint as review
 from .contracts import ToolContext, ToolResult, ToolSpec
 from .errors import exception_label
 from .errors import masked_cause as _masked_cause
-from .guard import NO_PATIENT_COUNT, _count, safe_text
-from .receipts import read_analysis, update_failed_builds, write_cohort_flow
+from .guard import NO_PATIENT_COUNT, _count, _reject_constant, _unique_pairs
+from .guard import safe_text
+from .table_names import identifier_table_name
+from .receipts import write_cohort_flow
+from .receipts import read_analysis
+from .receipts import update_failed_builds
+from . import target_trial_binding as _trial_bind
+from .target_trial_clock import endpoint_clock_consistency
 
 _OUTCOMES = tuple(CONCEPT_GROUPS_INTERNAL["outcome"])
 _ADULT_YEARS = 18
@@ -149,13 +163,15 @@ class SnapshotEntry(EmptyParams):
 
 
 def _input_members(
-    root: Path, *, task: bool = False
+    root: Path, *, task: bool = False, check_path=None
 ) -> Iterator[tuple[str, Path, os.stat_result]]:
     if not root.is_dir() or root.is_symlink():
         raise Refused("invalid_input_directory")
     directories = [root]
     for directory in directories:
         for member in directory.iterdir():
+            if check_path is not None:
+                check_path(member)
             key = member.relative_to(root).as_posix()
             if task and re.search(
                 r"sealed[_-]?ref|build[_-]?ref|scor(?:er|ing)|baseline_s2432", key, re.I
@@ -228,15 +244,32 @@ def _snapshot_cache_cutoff() -> int:
     return time.time_ns() - 1_000_000_000
 
 
-def default_snapshot_registry() -> Path:
-    return Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
-
-
 def bind_snapshot(
-    snapshot_id: str, database: str, *, excluded: tuple[Path, ...] = ()
+    snapshot_id: str,
+    database: str,
+    *,
+    registry: str | Path | None = None,
+    baseline_root: str | Path | None = None,
+    excluded: tuple[Path, ...] = (),
 ) -> SnapshotEntry:
-    default = default_snapshot_registry()
-    reg = Path(os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY", default))
+    if registry is None:
+        registry = os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY")
+    if registry is None or not str(registry).strip():
+        raise Refused("snapshot_registry_unconfigured")
+    if baseline_root is None:
+        baseline_root = os.environ.get("PI_ENGINE_BASELINE_ROOT")
+    raw_str = str(baseline_root) if baseline_root is not None else ""
+    if not raw_str.strip():
+        raise Refused("snapshot_exclusion_unconfigured")
+    raw = Path(raw_str)
+    if (
+        raw_str != raw_str.strip()
+        or not raw.is_absolute()
+        or ".." in raw.parts
+        or re.search(r"[\x00-\x1f\x7f-\x9f]", raw_str)
+    ):
+        raise Refused("snapshot_exclusion_invalid")
+    reg = Path(registry)
     try:
         if not reg.is_absolute() or ".." in reg.parts:
             raise ValueError
@@ -278,11 +311,6 @@ def bind_snapshot(
         raise Refused("role_not_allowed")
     if entry.database != database:
         raise Refused("snapshot_database_mismatch")
-    raw = Path(
-        os.environ.get(
-            "PI_ENGINE_BASELINE_ROOT", Path.home() / "easyicu_dev9/baseline_s2432"
-        )
-    )
     baseline = Path(os.path.realpath(raw.parent)) / raw.name
     if baseline.is_relative_to(path) or (
         path.is_relative_to(baseline)
@@ -526,8 +554,8 @@ class BuildTableParams(EmptyParams):
         return self
 
 
-def _error(summary: str) -> ToolResult:
-    return ToolResult(status="error", summary=summary)
+def _error(summary: str, code: str | None = None) -> ToolResult:
+    return ToolResult(status="error", summary=summary, error_code=code)
 
 
 def bound_source_info(source: dict) -> tuple[str, str | None]:
@@ -567,6 +595,8 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
     if params.model_fields_set - {"strategy"}:
         return _error("These inputs require the availability strategy.")
     profile = _profile(ctx)
+    _, source_label = bound_source_info(ctx.source)
+    release = ctx.source.get("release")
     supplied_format = ctx.source.get("format")
     source_format = (
         supplied_format
@@ -582,14 +612,20 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
                 "format": source_format,
                 **(
                     {
-                        "label": bound_source_info(ctx.source)[1],
+                        "label": source_label,
                         **{
                             k: ctx.source[k]
-                            for k in ("binding", "release", "source_id")
+                            for k in ("binding", "source_id")
                             if ctx.source.get(k)
                         },
+                        # A bare numeric version is rejected as numeric text.
+                        **(
+                            {"release": release}
+                            if isinstance(release, str) and release and safe_text(release)
+                            else {}
+                        ),
                     }
-                    if bound_source_info(ctx.source)[1]
+                    if source_label
                     else {}
                 ),
             },
@@ -621,6 +657,8 @@ def _feasibility_frame(path, ctx, concepts):
                 raise OSError("private regular file required")
             parquet = pq.ParquetFile(handle)
             metadata = parquet.schema_arrow.metadata or {}
+            if _hf.META in metadata:
+                _hf.reopen(metadata[_hf.META], ctx.source)
             tags = json.loads(metadata.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
             if not isinstance(tags, dict):
                 raise ValueError("Invalid table absence metadata.")
@@ -638,7 +676,7 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
     data = avail.hypothesis_cross_database_feasibility(concepts=keys, databases=dbs)
     if params.table:
         if any(map(_is_stay_outcome, keys)) or set(keys) & _FIXED_FOLLOWUP:
-            return _error("Feasibility requires non-outcome concepts.")
+            return _error("Feasibility requires non-outcome concepts.", "pe_outcome")
         label = avail.normalize_database_name(bound_source_info(ctx.source)[0])
         try:
             db = label.removesuffix("_demo")
@@ -650,6 +688,8 @@ def _source_feasibility(params: SourcesParams, ctx: ToolContext) -> ToolResult:
             probes = avail.real_data_concept_feasibility(
                 keys, db, lambda projected: _feasibility_frame(path, ctx, projected)
             )
+        except _hf.Refused as exc:
+            return _error(str(exc), "pe_feasibility")
         except Refused as exc:
             return _error(str(exc))
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
@@ -700,13 +740,9 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
     definition = registered_definition(key)
     label, _, unit = CONCEPT_DICTIONARY.get(key, (key, "", ""))
     description = CONCEPT_DESCRIPTIONS.get(key, ("",))[0]
-    return {
-        "definition": description
-        or (definition.description if definition else None)
-        or label,
-        "units": list(definition.units or ())
-        if definition
-        else ([unit] if unit else []),
+    row = {
+        "definition": description or (definition.description if definition else None) or label,
+        "units": list(definition.units or ()) if definition else ([unit] if unit else []),
         "source_tables": _source_tables(profile, key),
         "available": bool(cell.mapped) or cell.derivation_status == "degraded",
         "availability": cell.derivation_status
@@ -716,6 +752,11 @@ def _definition_row(profile: ResearchCapabilityProfile, key: str) -> dict:
             definition.definition_version if definition else None
         ),
     }
+
+    if key == "acute_rrt_input":
+        # The legacy version label resembles a timestamp to the egress guard.
+        row.pop("definition_version")
+    return row
 
 
 def _construct_answerability(params: SearchParams, ctx: ToolContext) -> ToolResult:
@@ -817,6 +858,10 @@ def _lookup_concept(params: GetParams, ctx: ToolContext) -> ToolResult:
             "variants": _variants(key),
         },
     )
+
+
+def mimic_code_reference_path(key: str) -> str:
+    return _MIMIC_CODE_REFERENCES[key]
 
 
 def _get(params: GetParams, ctx: ToolContext) -> ToolResult:
@@ -1029,8 +1074,10 @@ def _load_column(
     sofa_inputs: tuple[str, ...] = (),
 ):
     key = column.key
+    companion = _trial_bind.onset_source(key)
+    source_key = "death" if key == _trial_bind.DEATH_TIME else companion or key
     load_key = CONCEPT_OUTPUT_LOAD_SOURCES.get(
-        key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else key
+        source_key, "kdigo_aki" if key in AKI_REFERENCE_VALUES else source_key
     )
     definition = registered_definition(load_key)
     # Composite callbacks, including scores, retain the product's regular grid.
@@ -1040,6 +1087,8 @@ def _load_column(
         else None
     )
     w = column.window
+    if (companion and not w) or (key == _trial_bind.DEATH_TIME and w):
+        raise _ColumnError("Invalid window for a trial companion.")
     if w and w.start_hours < 0 and key in _SEPSIS_CRITERIA and w.clip.start == "none":
         si = ["abx", "samp"] if suspected_infection_mode(database) == "and" else ["abx"]
         sofa_inputs = (*si, *(set(definition.sub_concepts) & {"sofa", "sofa2"}))
@@ -1129,7 +1178,7 @@ def _load_column(
                 f"through {ICU_TIME_POST_DISCHARGE_HOURS:g} hours after ICU discharge, with inclusive bounds."
             ),
         )
-    if column.window is None:
+    if column.window is None and key != _trial_bind.DEATH_TIME:
         point_stay_outcome = (
             _is_stay_outcome(key)
             and getattr(item, "dur_var", None) is None
@@ -1163,6 +1212,13 @@ def _load_column(
         hours = hours.dt.total_seconds() / 3600
     if not pd.api.types.is_numeric_dtype(hours) or pd.api.types.is_bool_dtype(hours):
         raise _ColumnError("Expected numeric ICU-relative hours.")
+    if key == _trial_bind.DEATH_TIME:
+        if getattr(item, "time_basis", None) != RELATIVE_HOURS:
+            raise _ColumnError("Expected a verified ICU-admission clock.")
+        try:
+            return _trial_bind.death_companion(frame, hours, database, id_col), record
+        except ValueError as exc:
+            raise _ColumnError(str(exc)) from exc
     if (frame[key].notna() & ~np.isfinite(hours).fillna(False)).any():
         raise _ColumnError("Observed concept values have an invalid ICU-relative time.")
     start, end = column.window.start_hours, column.window.end_hours
@@ -1208,6 +1264,19 @@ def _load_column(
             owner["observed"] = observed.loc[in_window].set_axis(
                 frame.loc[in_window, id_col]
             )
+    if companion:
+        if aggregation not in {"first", "min"}:
+            raise _ColumnError("Onset companions require first or min.")
+        status = frame[key]
+        if status.notna().any() and not _trial_bind.binary_domain(status):
+            raise _ColumnError("Onset requires a binary event-status stream.")
+        if record is not None and record.missing_tables:
+            raise _ColumnError("Onset requires complete treatment source capture.")
+        pos = status.eq(1).fillna(False) & in_window.fillna(False)
+        onset = hours[pos].groupby(frame.loc[pos, id_col]).min().astype(float)
+        values = onset.rename(key).rename_axis(id_col).reset_index()
+        values.attrs["pi_definition"] = owner | {"source_concept": companion, "units": "hours"}
+        return values, record
     if aggregation == "max" and concept_declares_event_status(key, definition):
         present = frame[key].eq(1) & in_window
         owner["event_hours"] = hours.loc[present].groupby(frame[id_col]).min()
@@ -1517,6 +1586,7 @@ def _stage_table(
     *,
     landmark_hours: float | None = None,
     absence_semantics: dict[str, str] | None = None,
+    hf: bytes | None = None,
 ) -> Iterator[os.stat_result]:
     destination.parent.mkdir(exist_ok=True)
     staged = f".{uuid4().hex}.parquet"
@@ -1533,6 +1603,7 @@ def _stage_table(
                     ).encode()
                 if landmark_hours is not None:
                     metadata[LANDMARK_HOURS_METADATA] = str(landmark_hours).encode()
+                metadata.update({_hf.META: hf} if hf else {})
                 pq.write_table(parquet.replace_schema_metadata(metadata), stream)
             yield directory.stat(staged)
             directory.replace(staged, destination.name)
@@ -1629,7 +1700,7 @@ def _pre_icu_info(item, pre: tuple[int, int], db: str, ctx: ToolContext) -> dict
 
 
 def _is_stay_outcome(key: str) -> bool:
-    if key in _OUTCOMES:
+    if key in _OUTCOMES or key in _hf.KEYS or key in {_ICU_FOLLOWUP, _ICU_DEATH_TIME, _trial_bind.DEATH_TIME}:
         return True
     definition = registered_definition(key)
     category = getattr(definition, "category", None)
@@ -1637,6 +1708,10 @@ def _is_stay_outcome(key: str) -> bool:
 
 
 def _build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+    from .restricted_clearance import outcome_clearance
+
+    if (refusal := outcome_clearance(ctx, params)) is not None:
+        return refusal
     for prev in read_analysis(ctx).get("failed_builds", []):
         if isinstance(prev, dict) and prev.get("window") is not None:
             hit, cur = _slot_win(params, prev)
@@ -1761,12 +1836,217 @@ def _observation_audit(table, columns, semantics, pairs):
     return dict(observation_semantics_audit=audits, temporal_validity_audit=temporal)
 
 
-def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
+_LOCAL_BINDING = "confirmed_local_source.json"
+_LOCAL_REFUSED = "pe_local_source_refused"
+_CONVERT_FIRST = "pe_local_source_convert_first"
+_LOCAL_ERRORS = (OSError, ValueError, RuntimeError, TypeError, KeyError)
+
+
+def _absolute_source(path):
+    if not path.is_absolute() or ".." in path.parts or "\0" in str(path):
+        raise Refused(_LOCAL_REFUSED)
+    return path
+
+
+def _check_local_manifest_paths(node, root, check_path):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key in {"path", "file", "root", "status_file"} or key.endswith(
+                ("_path", "_root")
+            ):
+                if value is not None:
+                    path = Path(value)
+                    windows_path = PureWindowsPath(value)
+                    if (
+                        not value.strip()
+                        or ".." in windows_path.parts
+                        or (not path.is_absolute() and windows_path.anchor)
+                    ):
+                        raise Refused(_LOCAL_REFUSED)
+                    check_path(root / path)
+            elif isinstance(value, (dict, list)):
+                _check_local_manifest_paths(value, root, check_path)
+    elif isinstance(node, list):
+        for value in node:
+            _check_local_manifest_paths(value, root, check_path)
+
+
+def _local_identity(source, excluded=(), *, view=None):
+    from .tools_results import _open_artifact
+
+    root = _absolute_source(Path(source["path"]))
+    default_root = Path.home() / "easyicu_dev9/baseline_s2432"
+    baseline = Path(os.getenv("PI_ENGINE_BASELINE_ROOT", str(default_root)))
+    registry = os.getenv("PI_ENGINE_SNAPSHOT_REGISTRY")
+    # Deny-list only (train41 37b1013e4 removed the implicit binding default).
+    reg = Path(registry) if registry else Path.home() / "easyicu_dev9/eval_registry/snapshots.json"
+    protected = [baseline, *excluded]
+    with suppress(FileNotFoundError):
+        with _open_artifact(reg.parent, reg.name) as stream:
+            protected.extend(Path(row["path"]) for row in json.load(stream))
+    protected.extend(p.resolve() for p in tuple(protected))
+    reserved = (
+        r"^(baseline_s2432$|eval_design_s2432$|eval_registry$|(?:build|sealed)[_-]?ref)"
+    )
+
+    def check_path(path):
+        _absolute_source(path)
+        if (
+            not path.is_relative_to(root)
+            or any(path.is_relative_to(p) or p.is_relative_to(path) for p in protected)
+            or any(re.match(reserved, part, re.I) for part in path.parts)
+        ):
+            raise Refused(_LOCAL_REFUSED)
+
+    manifest_path = root / CONVERSION_MANIFEST
+    check_path(root)
+    check_path(manifest_path)
+    with SecureDirectory(root) as selected:
+        try:
+            with _open_artifact(root, CONVERSION_MANIFEST) as stream:
+                raw = stream.read(4_194_305)
+                info = os.fstat(stream.fileno())
+        except FileNotFoundError:
+            raise Refused(_CONVERT_FIRST) from None
+        if len(raw) > 4_194_304:
+            raise Refused(_LOCAL_REFUSED)
+        manifest = json.loads(
+            raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+        )
+        db = research_capability_profile(source["database"]).schema_database
+        if manifest["schema_version"] != CONVERSION_MANIFEST_SCHEMA:
+            raise Refused(_LOCAL_REFUSED)
+        if Path(manifest["data_path"]) != root:
+            raise Refused(_LOCAL_REFUSED)
+        if research_capability_profile(manifest["database"]).schema_database != db:
+            raise Refused(_LOCAL_REFUSED)
+        # Storage also follows cached provenance when a rewrite preserves size and mtime.
+        cache_key = (str(manifest_path), info.st_size, info.st_mtime_ns)
+        if "derived_from" in manifest or storage_layout._DERIVED_FROM.get(cache_key):
+            raise Refused(_LOCAL_REFUSED)
+        if not isinstance(manifest["tables"], list):
+            raise Refused(_LOCAL_REFUSED)
+        _check_local_manifest_paths(manifest, root, check_path)
+        expected = {CONVERSION_MANIFEST: sha256(raw).hexdigest()}
+        tables = set()
+        for table in manifest["tables"]:
+            label = table["table"]
+            if (
+                not isinstance(label, str)
+                or not label.strip()
+                or not isinstance(table["outputs"], list)
+            ):
+                raise Refused(_LOCAL_REFUSED)
+            label = label.strip().casefold()
+            if label in tables:
+                raise Refused(_LOCAL_REFUSED)
+            tables.add(label)
+            for output in table["outputs"]:
+                relative = PurePosixPath(output["relative_path"])
+                name = relative.as_posix()
+                if (
+                    relative.anchor
+                    or "\\" in name
+                    or name in expected
+                    or relative.suffix != ".parquet"
+                ):
+                    raise Refused(_LOCAL_REFUSED)
+                expected[name] = output.get("sha256")
+        if len(expected) == 1 or None in expected.values():
+            raise Refused(_CONVERT_FIRST)
+        members = list(_input_members(root, check_path=check_path))
+        if expected.keys() != {name for name, _, _ in members}:
+            raise Refused(_LOCAL_REFUSED)
+        versions = {}
+        for name, path, info in members:
+            with _open_artifact(root, name) as stream:
+                if view is None:
+                    digest = file_digest(stream, "sha256").hexdigest()
+                else:
+                    target = view / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("x+b") as copy:
+                        copyfileobj(stream, copy)
+                        copy.seek(0)
+                        digest = file_digest(copy, "sha256").hexdigest()
+                signature = _stat_signature(os.fstat(stream.fileno()))
+            if digest != expected[name] or signature != _stat_signature(info):
+                raise Refused(_LOCAL_REFUSED)
+            versions[str(path)] = (*signature[2:], signature[1], signature[0])
+        selected.assert_still_selected()
+        return canonical_sha256([selected.identity, expected, versions]), versions
+
+
+def local_confirmation(source):
+    if not source or hosted.is_hosted():
+        return None
+    try:
+        profile = get_database_profile(source["database"])
+        return None if profile.parent_key else _local_identity(source)[0]
+    except _LOCAL_ERRORS as exc:
+        return _CONVERT_FIRST if str(exc) == _CONVERT_FIRST else None
+
+
+def local_source_binding(ctx: ToolContext, *, write=False, optional=False, view=None):
+    from .tools_results import _open_artifact
+
+    identity = ctx.source.get("local_content")
+    if identity in (None, _CONVERT_FIRST):
+        if optional and (write or not os.path.lexists(ctx.private_dir / _LOCAL_BINDING)):
+            return
+        raise Refused(identity or _LOCAL_REFUSED)
+    if hosted.is_hosted() or not ctx.private_dir:
+        raise Refused(_LOCAL_REFUSED)
+    expected = canonical_sha256([ctx.session_id, ctx.run_id, identity]).encode()
+    if write:
+        with AnchoredDirectory.open(ctx.private_dir) as d:
+            d.publish_immutable_bytes(_LOCAL_BINDING, expected)
+        return
+    with _open_artifact(ctx.private_dir, _LOCAL_BINDING) as h:
+        if os.name == "posix" and os.fstat(h.fileno()).st_mode != stat.S_IFREG | 0o600:
+            raise Refused(_LOCAL_REFUSED)
+        if h.read(65) != expected:
+            raise Refused(_LOCAL_REFUSED)
+    actual, versions = _local_identity(ctx.source, (ctx.workspace, ctx.private_dir), view=view)
+    if actual != identity:
+        raise Refused(_LOCAL_REFUSED)
+    return versions
+
+
+def local_source_view(ctx: ToolContext, stack: ExitStack) -> Path:
+    """Use only bytes captured from the checked descriptors in this call."""
+    view = Path(stack.enter_context(TemporaryDirectory(dir=Path(ctx.private_dir))))
+    local_source_binding(ctx, view=view)
+    info = (view / CONVERSION_MANIFEST).stat()
+    key = (str(view / CONVERSION_MANIFEST), info.st_size, info.st_mtime_ns)
+    stack.callback(storage_layout._CONVERSION_INDEX.pop, key, None)
+    stack.callback(storage_layout._DERIVED_FROM.pop, key, None)
+    return view
+
+
+def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
+    with ExitStack() as stack:
+        return _run_build_table_in_scope(params, ctx, stack, freeze=freeze)
+
+
+def _run_build_table_in_scope(params, ctx, stack, *, freeze):
+    from .definition_variants import record_pinned_definitions, stated_definitions
+
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or identifier_table_name(params.name):
+        return ToolResult(
+            status="error",
+            error_code="pe_invalid_arguments",
+            summary="Use a lowercase table name of up to forty-eight characters without identifier tokens.",
+        )
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
-    if any(key not in _OUTCOMES and not _renal_outcome(key) for key in outcome_keys):
+    if not _hf.valid(outcomes, params.concepts, params.landmark_hours):
+        return _error("Use all hospital follow-up keys at ICU entry.", "pe_followup")
+    hospital = outcome_keys & _hf.KEYS
+    allowed = {*_OUTCOMES, _trial_bind.DEATH_TIME}
+    if any(key not in allowed and not _renal_outcome(key) for key in outcome_keys - hospital):
         return _error("outcomes must be registered outcome or renal concepts")
-    terminal_outcomes = set(_OUTCOMES).union(AKI_REFERENCE_VALUES)
+    terminal_outcomes = allowed.union(AKI_REFERENCE_VALUES)
     columns = [*params.concepts, *outcomes]
     keys = [column.key for column in columns]
     concepts = [
@@ -1848,7 +2128,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 data={"column": outcome_concept},
             )
         if any(
-            column.window is not None and column.window.end_hours > hours
+            column.window is not None
+            and column.window.end_hours > hours
+            and not _trial_bind.onset_source(column.key)
             for column in params.concepts
         ):
             return ToolResult(
@@ -1870,25 +2152,48 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                     "Choose a later endpoint or set landmark_hours before the outcome horizon."
                 ),
             )
+    local = False
     try:
         profile = _profile(ctx)
         database = profile.schema_database
         source = Path(ctx.source["path"])
         if ctx.source.get("binding") == "evaluator_snapshot":
-            entry = bind_snapshot(ctx.source["snapshot_id"], database)
+            entry = bind_snapshot(
+                ctx.source["snapshot_id"],
+                database,
+                registry=os.environ.get("PI_ENGINE_SNAPSHOT_REGISTRY"),
+                baseline_root=os.environ.get("PI_ENGINE_BASELINE_ROOT"),
+            )
             if source != Path(entry.path) or ctx.source[
                 "registry_entry_sha256"
             ] != canonical_sha256(entry.model_dump()):
                 raise ValueError
-        elif (
-            demo := verified_public_demo_raw(source)
-        ) is None or demo.database != database:
-            raise ValueError
-    except (KeyError, TypeError, ValueError, OSError):
-        return _error("A verified, bound analysis source is required.")
+        elif (demo := verified_public_demo_raw(source)) is not None:
+            if demo.database != database:
+                raise ValueError
+        else:
+            source = local_source_view(ctx, stack)
+            local = True
+    except _LOCAL_ERRORS as exc:
+        if str(exc) == _CONVERT_FIRST:
+            hint = "Convert to a checksummed EasyICU export first. 请先转换为带校验摘要的 EasyICU 导出。"
+            return ToolResult(status="error", summary=hint, error_code=_CONVERT_FIRST)
+        summary = "A verified, bound analysis source is required."
+        return _error(summary, "pe_source" if hospital else _LOCAL_REFUSED)
+    if hospital:
+        try:
+            run, hf = _hf.authorize(
+                ctx.source, database, params.include_patient_key, view=source if local else None
+            )
+        except _hf.Refused as exc:
+            data = {"cause": exc.cause} if exc.cause else {}  # value-free lower code
+            return _error(str(exc), str(exc)).model_copy(update={"data": data})
     if any(
-        registered_definition(column.key) is None
+        column.key not in hospital
+        and registered_definition(column.key) is None
         and not profile.concept(column.key).defined
+        and column.key != _trial_bind.DEATH_TIME
+        and not _trial_bind.onset_source(column.key)
         for column in columns
     ):
         return _error("All columns must use exact registered concept or outcome keys.")
@@ -1970,8 +2275,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     definitions = []
     landmark = {}
     try:
-        with _mute_extraction_logs():
+        scope = binding_unit() if local else nullcontext()
+        with _mute_extraction_logs(), scope:
             id_col = api.get_id_col_for_database(database)
+            if hospital:
+                endpoint = run()
             stays, flow = _select_stays(params.population, database, source)
             initial_selection_size = len(stays)
             population = params.population
@@ -2040,6 +2348,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 table[id_col].tolist(), flow, profile, source, id_col, enabled
             )
             table = table.loc[table[id_col].isin(stays)]
+            if hospital:
+                table = _hf.attach(table, flow, endpoint, id_col)
+                stays = table[id_col].tolist()
             screen = dict(screen, reason="disabled by analyst") if disabled else screen
             rules["chronic_dialysis"] = screen
             definitions.append(definition_record("population", rules))
@@ -2070,7 +2381,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
             explicit_missing = "missing_components" in params.model_fields_set
             keys = _output_names(columns)
             for column, name in zip(columns, keys):
-                record = None
+                record = applied_pins = None
                 owner = {}
                 mode = None
                 executed = ["window", "tie_break"] if column.window else []
@@ -2130,6 +2441,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                             values, record = _load_column(
                                 column, database, source, id_col, stays, **load_options
                             )
+                            applied_pins = column.definition_versions
                     except _ColumnError as exc:
                         if exc.detail.get("error_code") == "pe_pre_icu_no_data":
                             raise
@@ -2310,6 +2622,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ))
                 if name != column.key:
                     definitions[-1]["key"], window["concept_key"] = name, column.key
+                record_pinned_definitions(definitions[-1], applied_pins)
             if hours is not None:
                 try:
                     time_columns = _landmark_followup(
@@ -2360,11 +2673,25 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 else None
             )
             non_missing = {key: int(table[key].count()) for key in keys}
+            clock_consistency = endpoint_clock_consistency(table, hours or 0)
             audit = {}
             if ctx.private_dir:
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
+            if local and hospital:
+                local_source_binding(ctx)
+            if review.active.get():
+                records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
+                versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})
+                flow_keys = ("step", "n_before", "n_excluded", "n_remaining")
+                display = {"definition": ["population@1", *versions],
+                           "eligibility": rules,
+                           "flow": {"columns": list(flow_keys), "rows": [[row[k] for k in flow_keys] for row in exact]}}
+                tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
+                gate = review.offer(ctx, "cohort", tool, args, display, display)
+                if gate is not None or freeze is not None:
+                    return gate
             public.extend(
                 {"step": "absence:" + row["key"], **row["absence_assessment"]}
                 for row in definitions
@@ -2375,6 +2702,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 ctx.workspace / relative,
                 landmark_hours=hours,
                 absence_semantics=absence_semantics,
+                hf=hf if hospital else None,
             ) as generation:
                 stamp = f"{ctx.config.min_cell}/{generation.st_ino:x}-{generation.st_mtime_ns:x}"
                 flow_path = write_cohort_flow(
@@ -2413,7 +2741,12 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
     for key in keys:
         absence_semantics.pop(key + "\0", None)
     from .advisories import study_advisories as advise
+    from .discovery_safeguards import latest_protocol
+
     advisories = advise(params, ctx, len(table), non_missing, absence_semantics)
+    question = getattr(latest_protocol(ctx), "question", None)
+    if isinstance(question, str):
+        advisories.update(stated_definitions(question, database))
     patient_n = _public_count(n_patients, ctx) if n_patients is not None else None
     result = ToolResult(
         status="ok",
@@ -2434,6 +2767,11 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext) -> ToolResult:
                 key: {
                     "dtype": str(table[key].dtype),
                     "non_missing": _public_count(non_missing[key], ctx),
+                    **({"clock_consistent": clock_consistency[key]}
+                       if key in clock_consistency else {}),
+                    **({"is_binary": True}
+                       if _trial_bind.DEATH_TIME in keys and _trial_bind.binary_domain(table[key])
+                       else {}),
                 }
                 for key in keys
             },

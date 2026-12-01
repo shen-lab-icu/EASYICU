@@ -219,22 +219,41 @@ def test_kernel_receipt_is_issued_only_for_equal_installed_and_frozen_identity(m
         common.verify_kernel_identity(Path("python"), Path("build"), Path("backend"))
 
 
-def test_tauri_uses_locked_windows_target_and_rejects_stale_installers(tmp_path, monkeypatch):
+@pytest.mark.parametrize("signed_update", [False, True])
+def test_tauri_uses_locked_windows_target_and_rejects_stale_installers(tmp_path, monkeypatch, signed_update):
     module = load_script("build_windows")
     node, cli = fake_node(tmp_path)
     target = tmp_path / "cargo target"
+    monkeypatch.setenv("EASYICU_TAURI_UPDATER", str(signed_update).lower())
     monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.setattr(module, "BUILD_ROOT", tmp_path)
     bundle = target / module.TARGET / "release/bundle/nsis"
     bundle.mkdir(parents=True)
     stale = bundle / "stale.exe"
     stale.write_bytes(b"old")
+    stale_signature = bundle / "orphan.exe.sig"
+    stale_signature.write_bytes(b"old signature")
     calls = []
-    monkeypatch.setattr(module, "_run", lambda command, **kw: calls.append(command))
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if "--config" in command:
+            config = Path(command[command.index("--config") + 1])
+            assert config.is_relative_to(module.BUILD_ROOT)
+            assert json.loads(config.read_text(encoding="utf-8")) == {"bundle": {"createUpdaterArtifacts": True}}
+
+    monkeypatch.setattr(module, "_run", run)
     with pytest.raises(RuntimeError, match="exactly one"):
         module._build_tauri(node)
-    assert not stale.exists()
+    assert not stale.exists() and not stale_signature.exists()
     assert calls[0] == [str(node), str(cli), "ci"]
-    assert calls[-1][-7:] == ["build", "--target", module.TARGET, "--bundles", "nsis", "--", "--locked"]
+    build = calls[-1][calls[-1].index("build"):]
+    assert build[:5] == ["build", "--target", module.TARGET, "--bundles", "nsis"]
+    assert build[-2:] == ["--", "--locked"]
+    if signed_update:
+        assert build[5] == "--config" and not Path(build[6]).exists()
+    else:
+        assert build[5:] == ["--", "--locked"]
 
 
 def test_windows_main_writes_installer_digest_and_kernel_receipt(tmp_path, monkeypatch):
@@ -337,7 +356,9 @@ def test_windows_packaging_and_smoke_workflow_are_per_user():
     workflow = yaml.safe_load((ROOT / ".github/workflows/desktop_windows_build.yml").read_text())
     # PyYAML's YAML 1.1 resolver reads GitHub's 'on' as boolean True.
     triggers = workflow.get("on") or workflow.get(True)
-    assert triggers["push"] == {"branches": ["codex/dev9-expansion-20260917"], "tags": ["v*"]}
+    # Builds use release tags and the nightly timer instead of dev9 branch pushes.
+    assert triggers["push"] == {"tags": ["v*"]}
+    assert triggers["schedule"] == [{"cron": "17 19 * * *"}]
     assert "workflow_dispatch" in triggers
     job = workflow["jobs"]["installer"]
     assert job["runs-on"] == "windows-latest"

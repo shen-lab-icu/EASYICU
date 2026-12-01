@@ -282,7 +282,10 @@ def test_public_definition_ids(synthetic):
     version = resolve_definition_id("crrt_mode_input").rsplit("@", 1)[1]
     record = definition_record("crrt_mode_input", population_rules={})
     assert record["definition_id"] == f"crrt_mode_input@sha1-{version[:12]}"
-    assert record["rule_elements"]["code_list"]["value"] == f"sha1-{version[:12]}"
+    assert (
+        record["rule_elements"]["code_list"]["value"]["definition_id"]
+        == record["definition_id"]
+    )
     payload = _build(synthetic)
     payload["data"]["definitions"] = [record]
     projected, guard = guard_output(payload, synthetic)

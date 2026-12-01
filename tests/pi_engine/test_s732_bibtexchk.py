@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import pytest
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
@@ -69,7 +70,7 @@ def _export(ctx: ToolContext, bib: str, md: str) -> dict:
     )
     ms = ctx.workspace / "manuscript"
     ms.mkdir(exist_ok=True)
-    (ms / "manuscript.md").write_text(md, encoding="utf-8")
+    (ms / "manuscript.md").write_text(md + "\n\n" + COMPLETE_MANUSCRIPT, encoding="utf-8")
     (ms / "manuscript.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
     (ms / "references.bib").write_text(bib, encoding="utf-8")
     return dispatch("pe_export_package", {}, ctx)

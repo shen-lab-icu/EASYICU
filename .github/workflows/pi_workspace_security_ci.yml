@@ -69,8 +69,8 @@ concurrency:
   # Same policy as the runner-image gate: a burst of pushes must not leave
   # several full runs racing; feature branches cancel the run they supersede
   # while main keeps every run so the merge record stays complete.
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   scoped-security-gate:

@@ -5,6 +5,15 @@
    ============================================================ */
 
 *{ box-sizing: border-box; }
+/* WCAG AA muted-ink floor across both the base neutral palette (tokens.css)
+   and the warm paper skin (guided-pi-skin.css / module-shell-skin.css).
+   html:root beats :root specificity so skin shells inheriting --skin-muted-2
+   into --ink-4 stay >= 4.5:1 on paper (#f7f6f2), sunken (#efede7), and
+   primary-tint/soft fills while staying softer than --ink-3 / --skin-muted. */
+html:root{
+  --ink-4: #5b6578;
+  --skin-muted-2: #69625a;
+}
 /* Shell owner: clip the page's horizontal axis so an off-canvas fixed drawer
    (the closed Copilot dock #cpDock, right:0 + translateX(100%)) cannot extend
    the document scroll width and let the whole body scroll sideways ~71px.

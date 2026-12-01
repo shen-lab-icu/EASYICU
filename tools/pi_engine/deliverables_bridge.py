@@ -2,6 +2,7 @@
 from __future__ import annotations
 import ast
 from collections import defaultdict, deque
+from contextlib import ExitStack, suppress
 import hashlib
 import json
 import math
@@ -10,7 +11,10 @@ from pathlib import Path
 import stat
 from typing import Any
 from easyicu.pi_engine.flow_projection import flow_with_denominators
-from easyicu.pi_engine.guard import _SANDBOX_DIRECTORY, _safe_files, safe_file_part
+from easyicu.pi_engine.guard import (
+    _reject_constant, _SANDBOX_DIRECTORY, _safe_files, _unique_pairs, safe_file_part,
+)
+from easyicu.runtime.platform_compat import SecureDirectory, lock_exclusive
 from sandbox_pi import import_s2432
 
 REQUIRED_S2432_SECTIONS = ("cohort_flow", "definition_keys", "exposure_summaries", "outcomes", "estimates", "intervals", "missing_reasons")
@@ -42,6 +46,10 @@ def _run_sandbox_script(order, filename, source):
 _LINEAGE_PREFIXES = ("pe_data_", "pe_concepts_", "pe_methods_", "pe_replicate_")
 _UNVERIFIED_ACTION = "Run pe_export_package to certify deliverables before bridging."
 _CERTIFIED = ("manuscript/manuscript.pdf", "manuscript/references.bib", "deliverables/result_tables.json")
+_COLLECTED = (*(Path(rel).name for rel in _CERTIFIED), "analysis.py", "run.log")
+_UNSAFE_PATH = "deliverable_path_unsafe"
+# The host run root is outside the agent and compute mounts.
+_PROVENANCE = ".deliverables-bridge.json"
 
 
 def project_results_document(doc: dict[str, Any]) -> dict[str, Any]:
@@ -77,57 +85,105 @@ def _has_file(p: Path) -> bool:
     return p.is_file() and not p.is_symlink() and p.stat().st_size > 0
 
 
-def _nonreg(p: Path) -> bool:
-    return os.path.lexists(p) and (p.is_symlink() or not p.is_file())
+def _identity(info: os.stat_result) -> tuple[int, int, int, int]:
+    return info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns
+
+
+def _read_regular(
+    path: Path | str, directory: int | None = None, *, single_link: bool = False,
+) -> tuple[bytes, os.stat_result]:
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags, dir_fd=directory), "rb") as fh:
+        before = os.fstat(fh.fileno())
+        if not stat.S_ISREG(before.st_mode) or (single_link and before.st_nlink != 1):
+            raise ValueError("regular file required")
+        payload = fh.read(before.st_size + 1)
+        after = os.fstat(fh.fileno())
+        if len(payload) != before.st_size or _identity(before) != _identity(after):
+            raise ValueError("file changed while reading")
+        return payload, after
 
 
 def _read_safe(path: Path) -> tuple[bytes, int]:
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
     try:
-        with os.fdopen(os.open(path, flags), "rb") as fh:
-            st = os.fstat(fh.fileno())
-            return (fh.read(), st.st_nlink) if stat.S_ISREG(st.st_mode) else (b"", 0)
-    except OSError:
+        payload, info = _read_regular(path)
+        return payload, info.st_nlink
+    except (OSError, ValueError):
         return b"", 0
 
 
-def _atomic_write_bytes(dst: Path, data: bytes) -> bool:
-    tmp = dst.parent / f".{dst.name}.{os.urandom(6).hex()}.tmp"
+def _atomic_write_bytes(
+    directory: int, name: str, data: bytes, previous: os.stat_result | None,
+) -> os.stat_result:
+    tmp = f".{name}.{os.urandom(6).hex()}.tmp"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    fd = os.open(tmp, flags, 0o600, dir_fd=directory)
+    created = os.fstat(fd)
     try:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        os.replace(tmp, dst)
-        return True
-    except OSError:
-        tmp.exists() and tmp.unlink(missing_ok=True)
-        return False
+            fh.flush()
+            temporary = _entry(directory, tmp)
+            if temporary is None or not os.path.samestat(temporary, created):
+                raise OSError("temporary artifact selector changed")
+            if previous is None:
+                os.link(tmp, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)
+                os.unlink(tmp, dir_fd=directory)
+            else:
+                current = _entry(directory, name)
+                if current is None or _identity(current) != _identity(previous):
+                    raise OSError("artifact selector changed")
+                os.replace(tmp, name, src_dir_fd=directory, dst_dir_fd=directory)
+            info, published = os.fstat(fh.fileno()), _entry(directory, name)
+            if published is None or _identity(published) != _identity(info):
+                raise OSError("published artifact selector changed")
+            return info
+    finally:
+        temporary = _entry(directory, tmp)
+        if temporary is not None and os.path.samestat(temporary, created):
+            with suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=directory)
 
 
-def _certified_digests(work: Path) -> dict[Any, Any]:
-    receipt = work / "receipts/deliverables.json"
-    if receipt.parent.is_symlink() or not _has_file(receipt):
-        return {}
+def _open_directory(stack: ExitStack, parent: int, name: str) -> int:
+    fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    stack.callback(os.close, fd)
+    return fd
+
+
+def _assert_selected(parent: int, name: str, child: int) -> None:
+    selected = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not os.path.samestat(selected, os.fstat(child)):
+        raise OSError(_UNSAFE_PATH)
+
+
+def _entry(directory: int, name: str) -> os.stat_result | None:
     try:
-        files, h = json.loads(_read_safe(receipt)[0])["files"], set("0123456789abcdef")
-        d = {e["path"]: e["sha256"] for e in files if isinstance(files, list)}
-        w, ok = work.resolve(), len(d) == len(files) and _safe_files(list(d))
-        ok &= all(type(v) is str and len(v) == 64 and set(v) <= h for v in d.values())
-        return d if ok and all(w in (work / p).resolve().parents for p in d) else {}
-    except (OSError, ValueError, KeyError, TypeError, RuntimeError):
-        return {}
+        return os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
 
 
-def _verify_deliverable(src: Path, dst: Path, expected: Any) -> bool:
-    t, syms = (dst if _has_file(dst) else src), (dst.parent, src.parent)
-    bad = _nonreg(dst) or not _has_file(t) or any(p.is_symlink() for p in syms)
-    payload, nlink = (b"", 0) if bad or not expected else _read_safe(t)
-    if not payload or hashlib.sha256(payload).hexdigest() != expected:
-        if not _nonreg(dst) and not dst.parent.is_symlink() and dst.is_file():
-            dst.unlink(missing_ok=True)
-        return False
-    return _atomic_write_bytes(dst, payload) if t != dst or nlink != 1 else True
+def _certified_digests(work: int) -> dict[str, str]:
+    with ExitStack() as stack:
+        receipts = _open_directory(stack, work, "receipts")
+        payload, info = _read_regular("deliverables.json", receipts, single_link=True)
+        _assert_selected(work, "receipts", receipts)
+        selected = _entry(receipts, "deliverables.json")
+        if selected is None or _identity(selected) != _identity(info):
+            return {}
+        files = json.loads(payload, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)["files"]
+        if not isinstance(files, list):
+            return {}
+        digests = {entry["path"]: entry["sha256"] for entry in files}
+        hex_digits = set("0123456789abcdef")
+        valid = (
+            len(digests) == len(files)
+            and _safe_files(list(digests))
+            and all(path in digests for path in _CERTIFIED)
+            and all(isinstance(d, str) and len(d) == 64 and set(d) <= hex_digits for d in digests.values())
+        )
+        return digests if valid else {}
 
 
 def _replay_calls(path: Path) -> list[dict[str, Any]]:
@@ -172,10 +228,10 @@ def _lineage_arguments(args: dict[str, Any]) -> dict[str, Any]:
     return {"concept": concepts, "window": windows, "transform": transforms}
 
 
-def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
+def _lineage_bytes(run: Path, replay: Path) -> bytes | None:
     journal = run / "guard.jsonl"
     if not (_has_file(journal) or _has_file(replay)):
-        return False
+        return None
     calls, pending, by_order = _replay_calls(replay), defaultdict(deque), {}
     for call in calls:
         if "order" in call:
@@ -198,8 +254,7 @@ def _write_lineage(run: Path, replay: Path, dest: Path) -> bool:
                         **_lineage_arguments(args if isinstance(args, dict) else {}),
                         "status": status, "check_ids": checks if isinstance(checks, list) and
                         all(map(_lineage_label, checks)) else None})
-    raw = "".join(f"{json.dumps(r, allow_nan=False)}\n" for r in records).encode()
-    return _atomic_write_bytes(dest, raw)
+    return "".join(f"{json.dumps(r, allow_nan=False)}\n" for r in records).encode()
 
 
 def _sandbox_scripts(run):
@@ -253,7 +308,7 @@ def _sandbox_scripts(run):
             yield 0, name, "unrecorded", ""
 
 
-def _write_analysis(run, replay, dest):
+def _analysis_bytes(run: Path, replay: Path) -> bytes:
     section_one = "CALLS = []"
     if not replay.parent.is_symlink() and _has_file(replay):
         section_one = replay.read_text(encoding="utf-8").rstrip()
@@ -281,44 +336,167 @@ def _write_analysis(run, replay, dest):
     if "def _finish_replay(" in section_one:
         refs_arg = ", replay_refs" if "replay_refs = main(*args)" in section_one else ""
         parts.append(f'if __name__ == "__main__":\n    _finish_replay(Path(args[0]){refs_arg})')
-    return _atomic_write_bytes(dest, ("\n".join(parts) + "\n").encode())
+    return ("\n".join(parts) + "\n").encode()
 
 
-def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
-    work, deliv = run / "work", run / "work/deliverables"
-    if any(p.is_symlink() or (p.exists() and not p.is_dir()) for p in (work, deliv)):
-        out = {Path(r).name: False for r in (*_CERTIFIED, "analysis.py", "run.log")}
-        out["withheld"] = dict.fromkeys(out, "deliverable_unverified")
-        return out | {"next_action": _UNVERIFIED_ACTION}
-    deliv.mkdir(parents=True, exist_ok=True)
-    digests, bridged = _certified_digests(work), {}
-    for rel in _CERTIFIED:
-        name = Path(rel).name
-        bridged[name] = _verify_deliverable(work / rel, deliv / name, digests.get(rel))
-    replay, a = work / "code" / _REPLAY, deliv / "analysis.py"
-    bridged["analysis.py"] = not _nonreg(a) and _write_analysis(run, replay, a)
-    lin = deliv / "lineage.jsonl"
-    if _nonreg(lin):
-        bridged["lineage.jsonl"] = False
-    elif _write_lineage(run, replay, lin):
-        bridged["lineage.jsonl"] = True
+def _write_analysis(run: Path, replay: Path, dest: Path) -> bool:
+    """Write the assembled analysis for callers outside the S2432 bridge."""
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with SecureDirectory(dest.parent) as directory:
+            _atomic_write_bytes(directory.fd, dest.name, _analysis_bytes(run, replay),
+                                _entry(directory.fd, dest.name))
+        return True
+    except OSError:
+        return False
+
+
+def _load_provenance(root: int) -> dict[str, list]:
+    try:
+        payload, info = _read_regular(_PROVENANCE, root, single_link=True)
+        if info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
+            return {}
+        records = json.loads(payload, object_pairs_hook=_unique_pairs)
+        return records if isinstance(records, dict) else {}
+    except (OSError, ValueError, RecursionError):
+        return {}
+
+
+def _is_owned(directory: int, name: str, record: Any) -> bool:
+    if not isinstance(record, list) or len(record) != 5:
+        return False
+    try:
+        selected = _entry(directory, name)
+        if selected is None or not stat.S_ISREG(selected.st_mode) or list(_identity(selected)) != record[:4]:
+            return False
+        payload, opened = _read_regular(name, directory)
+        if [*_identity(opened), hashlib.sha256(payload).hexdigest()] != record:
+            return False
+        selected = _entry(directory, name)
+        return selected is not None and _identity(selected) == _identity(opened)
+    except (OSError, ValueError):
+        return False
+
+
+def _remove_owned(directory: int, name: str, records: dict) -> None:
+    if _is_owned(directory, name, records.get(name)):
+        with suppress(OSError):
+            os.unlink(name, dir_fd=directory)
+
+
+def _verified_payload(directory: int, name: str, digest: str) -> tuple[bytes, os.stat_result]:
+    payload, info = _read_regular(name, directory)
+    if not payload or hashlib.sha256(payload).hexdigest() != digest:
+        raise ValueError("artifact digest mismatch")
+    current = _entry(directory, name)
+    if current is None or _identity(info) != _identity(current):
+        raise ValueError("artifact selector changed")
+    return payload, info
+
+
+def _verify_deliverable(directory: int, source: int | None, name: str, digest: str, publish) -> bool:
+    if source is None:
+        return False
+    try:
+        destination = _entry(directory, name)
+        if destination is not None and not stat.S_ISREG(destination.st_mode):
+            return False
+        selected = directory if destination is not None else source
+        payload, info = _verified_payload(selected, name, digest)
+        return publish(name, payload, destination) if destination is None or info.st_nlink != 1 else True
+    except (OSError, ValueError):
+        return False
+
+
+def _withheld_all(reason: str) -> dict[str, Any]:
+    return dict.fromkeys(_COLLECTED, False) | {
+        "withheld": dict.fromkeys(_COLLECTED, reason), "next_action": _UNVERIFIED_ACTION,
+    }
+
+
+def _bridge_certified(run: int, work: int, directory: int, digests, records, stage, receipt):
+    def publish(name: str, payload: bytes, previous: os.stat_result | None) -> bool:
+        info = _atomic_write_bytes(directory, name, payload, previous)
+        records[name] = [*_identity(info), hashlib.sha256(payload).hexdigest()]
+        _atomic_write_bytes(run, _PROVENANCE, json.dumps(records).encode(), _entry(run, _PROVENANCE))
+        return True
+
+    def publish_generated(name: str, payload: bytes | None) -> bool:
+        existing = _entry(directory, name)
+        if existing is not None and not _is_owned(directory, name, records.get(name)):
+            return False
+        return payload is None or publish(name, payload, existing)
+
+    bridged = {}
+    with ExitStack() as stack:
+        manuscript = None
+        with suppress(OSError):
+            manuscript = _open_directory(stack, work, "manuscript")
+        for rel in _CERTIFIED:
+            folder, name = rel.split("/")
+            source = directory if folder == "deliverables" else manuscript
+            bridged[name] = _verify_deliverable(directory, source, name, digests[rel], publish)
+            if not bridged[name]:
+                _remove_owned(directory, name, records)
+
+    pinned_run, pinned_work = Path(f"/proc/self/fd/{run}"), Path(f"/proc/self/fd/{work}")
+    replay = pinned_work / "code" / _REPLAY
+    bridged["analysis.py"] = publish_generated("analysis.py", _analysis_bytes(pinned_run, replay))
+    lineage = _lineage_bytes(pinned_run, replay)
+    if lineage is not None or _entry(directory, "lineage.jsonl") is not None:
+        bridged["lineage.jsonl"] = publish_generated("lineage.jsonl", lineage)
     withheld = {k: "deliverable_unverified" for k, ok in bridged.items() if not ok}
-    log_dst = deliv / "run.log"
-    bridged["run.log"] = False
-    if _nonreg(log_dst):
+    lines = ["EasyICU engine=pi aggregate execution receipt", *(f"{k}={stage.get(k, 'unknown')}" for k in ("qid", "arm", "db", "source_id", "source_version", "archive_sha256", "seed")), f"model={receipt.get('model', 'unknown')}", f"registry_mode={receipt.get('registry_mode', 'unknown')}", f"tool_calls_total={sum(receipt.get('tools_called', {}).values())}", f"guard_summary={json.dumps(receipt.get('guard_summary', {}), sort_keys=True)}"]
+    if withheld:
+        lines.append(f"withheld={json.dumps(withheld, sort_keys=True)}")
+        lines.append(f"next_action={_UNVERIFIED_ACTION}")
+    bridged["run.log"] = publish_generated("run.log", ("\n".join(lines) + "\n").encode())
+    if not bridged["run.log"]:
         withheld["run.log"] = "deliverable_unverified"
-    elif not _has_file(log_dst) or log_dst.lstat().st_nlink != 1:
-        lines = ["EasyICU engine=pi aggregate execution receipt", *(f"{k}={stage.get(k, 'unknown')}" for k in ("qid", "arm", "db", "source_id", "source_version", "archive_sha256", "seed")), f"model={receipt.get('model', 'unknown')}", f"registry_mode={receipt.get('registry_mode', 'unknown')}", f"tool_calls_total={sum(receipt.get('tools_called', {}).values())}", f"guard_summary={json.dumps(receipt.get('guard_summary', {}), sort_keys=True)}"]
-        if withheld:
-            lines.append(f"withheld={json.dumps(withheld, sort_keys=True)}")
-            lines.append(f"next_action={_UNVERIFIED_ACTION}")
-        ok = _atomic_write_bytes(log_dst, ("\n".join(lines) + "\n").encode())
-        bridged["run.log"] = ok
-        if not ok:
-            withheld["run.log"] = "deliverable_unverified"
     if withheld:
         bridged.update(withheld=withheld, next_action=_UNVERIFIED_ACTION)
     return bridged
+
+
+def bridge_deliverables(run: Path, stage: dict[str, Any], receipt: dict[str, Any]) -> dict[str, Any]:
+    try:
+        if ".." in run.parts:
+            return _withheld_all(_UNSAFE_PATH)
+        with SecureDirectory(run) as root, ExitStack() as stack:
+            lock_exclusive(root.fd)
+            work = _open_directory(stack, root.fd, "work")
+            directory = None
+            with suppress(FileNotFoundError):
+                directory = _open_directory(stack, work, "deliverables")
+
+            def assert_selected() -> None:
+                root.assert_still_selected()
+                _assert_selected(root.fd, "work", work)
+                if directory is not None:
+                    _assert_selected(work, "deliverables", directory)
+
+            assert_selected()
+            try:
+                digests = _certified_digests(work)
+            except (OSError, ValueError, KeyError, TypeError, RecursionError):
+                digests = {}
+            assert_selected()
+            records = _load_provenance(root.fd)
+            if not digests:
+                if directory is not None:
+                    for name in (*_COLLECTED, "lineage.jsonl"):
+                        _remove_owned(directory, name, records)
+                return _withheld_all("deliverable_unverified")
+            if directory is None:
+                os.mkdir("deliverables", mode=0o700, dir_fd=work)
+                directory = _open_directory(stack, work, "deliverables")
+            result = _bridge_certified(root.fd, work, directory, digests, records, stage, receipt)
+            assert_selected()
+            return result
+    except OSError:
+        return _withheld_all(_UNSAFE_PATH)
+    except (ValueError, SyntaxError, KeyError, TypeError, AttributeError, RecursionError):
+        return _withheld_all("deliverable_unverified")
 
 
 def write_run_receipt(run: Path, receipt: dict[str, Any]) -> Path:
@@ -339,7 +517,45 @@ def write_run_receipt(run: Path, receipt: dict[str, Any]) -> Path:
     return dest
 
 
+def _collection_certified(run: Path) -> bool:
+    """Require both export certification and the launcher's completed bridge receipt."""
+    try:
+        if ".." in run.parts:
+            return False
+        with SecureDirectory(run) as root, ExitStack() as stack:
+            work = _open_directory(stack, root.fd, "work")
+            directory = _open_directory(stack, work, "deliverables")
+            receipts = _open_directory(stack, work, "receipts")
+            payload, _ = _read_regular("run_receipt.json", receipts, single_link=True)
+            finalized = json.loads(payload, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+            if finalized.get("engine") != "pi" or "withheld" in finalized:
+                return False
+            digests = _certified_digests(work)
+            if not digests:
+                return False
+            for rel in _CERTIFIED:
+                _verified_payload(directory, Path(rel).name, digests[rel])
+            records = _load_provenance(root.fd)
+            if not all(_is_owned(directory, name, records.get(name)) for name in ("analysis.py", "run.log")):
+                return False
+            root.assert_still_selected()
+            _assert_selected(root.fd, "work", work)
+            _assert_selected(work, "deliverables", directory)
+            _assert_selected(work, "receipts", receipts)
+            return True
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def collect_certified_deliverables(run: Path, *, collector):
+    if _collection_certified(run):
+        return collector(run)
+    return None
+
+
 def scan_deliverables_smalln(run: Path) -> str:
+    if not _collection_certified(run):
+        return "unavailable"
     smalln_scan, deliv = import_s2432("smalln_scan"), run / "work/deliverables"
     json_files = [p for p in sorted(deliv.rglob("*.json")) if p.is_file() and not p.is_symlink()] if deliv.is_dir() and not deliv.is_symlink() else []
     if not json_files:

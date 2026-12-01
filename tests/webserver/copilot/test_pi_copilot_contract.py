@@ -641,6 +641,7 @@ def test_completed_run_projects_only_digest_bound_review_evidence() -> None:
     ]
 
 
+@pytest.mark.usefixtures("research_engine")
 def test_bound_project_source_requires_explicit_confirmation(
     tmp_path: Path,
     study_state: dict[str, Any],
@@ -681,10 +682,12 @@ def test_bound_project_source_requires_explicit_confirmation(
     )["sessions"][0]
     assert listed_session["title"].startswith("Help me refine the research question")
     assert listed_session["title"].endswith("…")
+    # The host turn reservation is released once the reply is delivered.
     assert [call[0] for call in gateway.calls] == [
         "session.create",
         "session.state",
         "session.prompt",
+        "session.release",
     ]
     context = gateway.tool_contexts[-1]
     assert context.session.data_source_authorization.status == "pending"
@@ -700,6 +703,63 @@ def test_bound_project_source_requires_explicit_confirmation(
     assert confirmed["extraction_scope"] == "study_required"
 
 
+def test_pi_engine_validates_arguments_before_registering_an_idea(
+    tmp_path: Path,
+    study_state: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("EASYICU_ENGINE", raising=False)
+    source_path = tmp_path / "synthetic-source"
+    source_path.mkdir()
+    study_state["data_source"] = {"database": "mimiciv", "path": str(source_path)}
+    rejected = []
+    accepted = []
+
+    class Gateway(FakeGateway):
+        def request(self, method, params, **kwargs):
+            response = super().request(method, params, **kwargs)
+            if method != "session.prompt":
+                return response
+            context = kwargs["tool_context"]
+            assert params["bound_db"] == "mimiciv"
+            ledger = context.pi_engine_receipt.run.workspace / "receipts/discovery.jsonl"
+            for arguments in (None, {}, {"idea_id": " "}, {"idea_id": "test", "approve": True}):
+                result = tool_module.execute_tool("pe_idea_register", arguments, context)
+                rejected.append((result, ledger.exists()))
+            unavailable = tool_module.execute_tool("pe_batch_proposal", {}, context)
+            rejected.append((unavailable, ledger.exists()))
+            result = tool_module.execute_tool("pe_idea_register", {"idea_id": "test"}, context)
+            accepted.append((result, ledger))
+            return response
+
+    gateway = Gateway()
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
+    project_id = "project-pi-tool-arguments"
+    try:
+        session_id = service.create_session(project_id=project_id, external_llm_opt_in=True)[
+            "session"
+        ]["session_id"]
+        confirmed = service.authorize_data_source(
+            session_id, project_id=project_id, action="use_study_required_data",
+        )["session"]["data_source_authorization"]
+        assert confirmed["status"] == "confirmed"
+        _await_turn_job(service.send_message(
+            session_id, project_id=project_id, message="Register the proposed research idea.",
+        ))
+        assert [
+            (result["status"], result["error_code"], result["files"], ledger_written)
+            for result, ledger_written in rejected
+        ] == [("error", "pe_invalid_arguments", [], False)] * 4 + [
+            ("error", "pe_tool_unavailable", [], False),
+        ]
+        assert all(result["data"]["invalid_fields"] for result, _ in rejected[:-1])
+        (result, ledger), = accepted
+        assert (result["status"], result["guard"]) == ("ok", "passed")
+        assert [json.loads(line)["idea_id"] for line in ledger.read_text().splitlines()] == ["test"]
+    finally:
+        service.close()
+
+
 def _await_turn_job(submitted: dict[str, Any]) -> None:
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
@@ -707,17 +767,19 @@ def _await_turn_job(submitted: dict[str, Any]) -> None:
         if job and job.status != "running":
             break
         time.sleep(0.01)
-    assert job is not None and job.status == "done"
+    assert job is not None
+    assert job.status == "done", job.error
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_model_authored_option_click_cannot_mint_privileged_grant(
     tmp_path: Path,
     study_state: dict[str, Any],
+    research_engine: str,
 ) -> None:
     """A clicked option the model wrote is conversation input, not authorship.
 
-    The same authorization sentence mints ``extract`` when the user typed it,
-    and mints nothing when the host marks it as a model-authored option click.
+    Only a typed legacy turn can mint the legacy ``extract`` grant.
     """
 
     gateway = FakeGateway()
@@ -736,7 +798,9 @@ def test_model_authored_option_click_cannot_mint_privileged_grant(
     )
     _await_turn_job(typed)
     typed_context = gateway.tool_contexts[-1]
-    assert "extract" in typed_context.allowed_actions
+    assert typed_context.allowed_actions == (
+        frozenset({"extract"}) if research_engine == "legacy" else frozenset()
+    )
 
     clicked = service.send_message(
         session_id,
@@ -749,7 +813,7 @@ def test_model_authored_option_click_cannot_mint_privileged_grant(
     clicked_context = gateway.tool_contexts[-1]
     assert clicked_context is not typed_context
     assert "extract" not in clicked_context.allowed_actions
-    assert clicked_context.grant.consume_once("extract") != "granted"
+    assert clicked_context.grant.consume_once("extract") == "missing"
 
 
 def test_reading_legacy_pending_project_source_does_not_create_consent(
@@ -783,10 +847,12 @@ def test_reading_legacy_pending_project_source_does_not_create_consent(
     assert restored == record.data_source_authorization.model_dump(mode="json")
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_exact_registered_path_in_message_binds_source_before_provider(
     tmp_path: Path,
     study_state: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    research_engine: str,
 ) -> None:
     source = {
         "id": "src-message-path",
@@ -826,18 +892,23 @@ def test_exact_registered_path_in_message_binds_source_before_provider(
     prompt_call = next(call for call in gateway.calls if call[0] == "session.prompt")
     assert "/private/export" not in prompt_call[1]["message"]
     assert "EasyICU host-verified local data source" in prompt_call[1]["message"]
-    assert gateway.tool_contexts[-1].session.data_source_authorization.status == "confirmed"
-    assert (
-        gateway.tool_contexts[-1]
-        .session.data_source_authorization.confirmation_mode
-        == "select_local_source"
-    )
+    authorization = gateway.tool_contexts[-1].session.data_source_authorization
+    if research_engine == "legacy":
+        assert authorization.status == "confirmed"
+        assert authorization.confirmation_mode == "select_local_source"
+    else:
+        assert authorization.status == "pending"
+        assert authorization.reason == "project_source_confirmation_required"
+        assert authorization.confirmation_mode is None
+        assert prompt_call[1]["bound_db"] == ""
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_blank_project_first_turn_gets_typed_entry_clarification(
     tmp_path: Path,
     study_state: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    research_engine: str,
 ) -> None:
     monkeypatch.setattr(
         service_module,
@@ -866,13 +937,19 @@ def test_blank_project_first_turn_gets_typed_entry_clarification(
         time.sleep(0.01)
 
     prompt_call = next(call for call in gateway.calls if call[0] == "session.prompt")
-    assert prompt_call[1]["intent"] == "clarify_research_entry"
+    if research_engine == "legacy":
+        assert prompt_call[1]["intent"] == "clarify_research_entry"
+    else:
+        assert "intent" not in prompt_call[1]
+        assert prompt_call[2].pi_engine_receipt.run.run_id == submitted["job_id"]
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_blank_project_without_a_direction_gets_typed_discovery_entry(
     tmp_path: Path,
     study_state: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    research_engine: str,
 ) -> None:
     monkeypatch.setattr(
         service_module,
@@ -901,13 +978,19 @@ def test_blank_project_without_a_direction_gets_typed_discovery_entry(
         time.sleep(0.01)
 
     prompt_call = next(call for call in gateway.calls if call[0] == "session.prompt")
-    assert prompt_call[1]["intent"] == "idea_discovery_entry"
+    if research_engine == "legacy":
+        assert prompt_call[1]["intent"] == "idea_discovery_entry"
+    else:
+        assert "intent" not in prompt_call[1]
+        assert prompt_call[2].pi_engine_receipt.run.run_id == submitted["job_id"]
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_copilot_message_passes_bounded_idea_source_to_gateway_and_tool_context(
     tmp_path: Path,
     study_state: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    research_engine: str,
 ) -> None:
     monkeypatch.setattr(
         service_module,
@@ -933,7 +1016,7 @@ def test_copilot_message_passes_bounded_idea_source_to_gateway_and_tool_context(
     submitted = service.send_message(
         session["session_id"],
         project_id="project-idea-source",
-        message="请从这篇文章发掘创新方向",
+        message="请从这篇文章发掘重症医学创新方向",
         allowed_actions={"idea", "literature"},
         message_intent="idea_mining_entry",
         idea_source=source,
@@ -946,7 +1029,12 @@ def test_copilot_message_passes_bounded_idea_source_to_gateway_and_tool_context(
         time.sleep(0.01)
 
     prompt_call = next(call for call in gateway.calls if call[0] == "session.prompt")
-    assert prompt_call[1]["idea_source"] == source
+    if research_engine == "legacy":
+        assert prompt_call[1]["idea_source"] == source
+    else:
+        assert "idea_source" not in prompt_call[1]
+        assert "intent" not in prompt_call[1]
+        assert prompt_call[2].pi_engine_receipt.run.run_id == submitted["job_id"]
 
 
 def test_data_preparation_choice_distinguishes_study_required_and_full_extract(
@@ -1001,9 +1089,11 @@ def test_data_preparation_choice_distinguishes_study_required_and_full_extract(
     assert "entry_mode" not in confirmed["resource"]
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_edited_plan_turn_keeps_edit_and_host_transition_intents_separate(
     tmp_path: Path,
     study_state: dict[str, Any],
+    research_engine: str,
 ) -> None:
     gateway = FakeGateway()
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
@@ -1036,12 +1126,18 @@ def test_edited_plan_turn_keeps_edit_and_host_transition_intents_separate(
         if method == "session.regenerate"
     )
     assert regenerate["intent"] == "user_edited_message"
-    assert regenerate["turn_intent"] == "confirm_formal_plan_generation"
+    if research_engine == "legacy":
+        assert regenerate["turn_intent"] == "confirm_formal_plan_generation"
+    else:
+        assert "turn_intent" not in regenerate
+        assert gateway.tool_contexts[-1].pi_engine_receipt.run.run_id == submitted["job_id"]
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_edited_fresh_plan_turn_forwards_the_replan_transition(
     tmp_path: Path,
     study_state: dict[str, Any],
+    research_engine: str,
 ) -> None:
     gateway = FakeGateway()
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
@@ -1074,7 +1170,11 @@ def test_edited_fresh_plan_turn_forwards_the_replan_transition(
         if method == "session.regenerate"
     )
     assert regenerate["intent"] == "user_edited_message"
-    assert regenerate["turn_intent"] == "confirm_fresh_plan_generation"
+    if research_engine == "legacy":
+        assert regenerate["turn_intent"] == "confirm_fresh_plan_generation"
+    else:
+        assert "turn_intent" not in regenerate
+        assert gateway.tool_contexts[-1].pi_engine_receipt.run.run_id == submitted["job_id"]
 
 
 def test_edited_turn_restores_snapshot_before_building_tool_authority(
@@ -1132,10 +1232,12 @@ def test_edited_turn_restores_snapshot_before_building_tool_authority(
     assert gateway.tool_contexts[-1].session.binding.study_revision == 4
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_in_place_plan_replacement_preserves_current_study_context(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     study_state: dict[str, Any],
+    research_engine: str,
 ) -> None:
     """Replacing a plan reply must not rewind later scientific decisions."""
 
@@ -1181,7 +1283,11 @@ def test_in_place_plan_replacement_preserves_current_study_context(
         if method == "session.regenerate"
     )
     assert regenerate["intent"] == "replace_plan_response_preserve_study"
-    assert regenerate["turn_intent"] == "confirm_fresh_plan_generation"
+    if research_engine == "legacy":
+        assert regenerate["turn_intent"] == "confirm_fresh_plan_generation"
+    else:
+        assert "turn_intent" not in regenerate
+        assert gateway.tool_contexts[-1].pi_engine_receipt.run.run_id == submitted["job_id"]
 
 
 def test_regenerate_without_turn_snapshot_fails_closed(
@@ -1291,10 +1397,12 @@ def test_capacity_rejected_regenerate_does_not_restore_study_context(
     assert session_id not in service._busy_sessions
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_explicit_prepared_source_reference_preserves_agent_default_scope(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     study_state: dict[str, Any],
+    research_engine: str,
 ) -> None:
     gateway = FakeGateway()
     source_path = str(study_state["data_source"]["path"])
@@ -1337,17 +1445,31 @@ def test_explicit_prepared_source_reference_preserves_agent_default_scope(
         created["session"]["session_id"],
         project_id="project-prepared-source-choice",
     )["session"]
-    assert session["data_source_authorization"]["status"] == "confirmed"
-    assert session["data_source_authorization"]["confirmation_mode"] == (
-        "reuse_project_source"
-    )
+    authorization = session["data_source_authorization"]
+    if research_engine == "pi":
+        # TA36: on Pi the text binds nothing; the typed host action confirms.
+        assert authorization["status"] == "pending"
+        assert authorization["reason"] == "project_source_confirmation_required"
+        assert authorization["confirmation_mode"] is None
+        session = service.authorize_data_source(
+            created["session"]["session_id"],
+            project_id="project-prepared-source-choice",
+            action="reuse_project_source",
+        )["session"]
+        authorization = session["data_source_authorization"]
+    assert authorization["status"] == "confirmed"
+    assert authorization["confirmation_mode"] == "reuse_project_source"
+    assert authorization.get("reason") is None
+    assert authorization["extraction_scope"] == "reuse_prepared_full"
     assert session["binding"]["study_revision"] == study_state["revision"]
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_prepared_project_source_is_available_in_the_same_provider_turn(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     study_state: dict[str, Any],
+    research_engine: str,
 ) -> None:
     gateway = FakeGateway()
     source_path = str(study_state["data_source"]["path"])
@@ -1372,25 +1494,48 @@ def test_prepared_project_source_is_available_in_the_same_provider_turn(
         external_llm_opt_in=True,
     )
 
-    submitted = service.send_message(
-        created["session"]["session_id"],
-        project_id="project-prepared-local-same-turn",
-        message="确认使用已准备好的完整本地 MIMIC-IV v3.1，并生成新的分析计划。",
-    )
-    deadline = time.monotonic() + 3
-    job = None
-    while time.monotonic() < deadline:
-        job = service_module.jobs.MANAGER.get(submitted["job_id"])
-        if job and job.status != "running":
-            break
-        time.sleep(0.01)
+    session_id = created["session"]["session_id"]
 
-    assert job is not None and job.status == "done"
+    def turn(message: str) -> None:
+        submitted = service.send_message(
+            session_id,
+            project_id="project-prepared-local-same-turn",
+            message=message,
+        )
+        deadline = time.monotonic() + 3
+        job = None
+        while time.monotonic() < deadline:
+            job = service_module.jobs.MANAGER.get(submitted["job_id"])
+            if job and job.status != "running":
+                break
+            time.sleep(0.01)
+        assert job is not None and job.status == "done"
+
+    message = "确认使用已准备好的完整本地 MIMIC-IV v3.1，并生成新的分析计划。"
+    turn(message)
+    if research_engine == "pi":
+        # TA36: on Pi this text binds nothing in its own turn; after the typed
+        # host action the next turn carries the prepared source.
+        text_only = gateway.tool_contexts[-1]
+        assert text_only.session.data_source_authorization.status == "pending"
+        assert text_only.pi_engine_receipt.run.source == {}
+        service.authorize_data_source(
+            session_id,
+            project_id="project-prepared-local-same-turn",
+            action="reuse_project_source",
+        )
+        turn(message)
     turn_context = gateway.tool_contexts[-1]
-    assert turn_context.session.data_source_authorization.status == "confirmed"
-    assert turn_context.session.data_source_authorization.confirmation_mode == (
-        "reuse_project_source"
-    )
+    authorization = turn_context.session.data_source_authorization
+    assert authorization.status == "confirmed"
+    assert authorization.reason is None
+    assert authorization.confirmation_mode == "reuse_project_source"
+    if research_engine == "pi":
+        assert turn_context.pi_engine_receipt.run.source == {
+            "path": source_path,
+            "database": study_state["data_source"]["database"],
+            "format": study_state["data_source"].get("format") or "auto",
+        }
 
 
 def test_database_mention_in_question_does_not_confirm_a_source(
@@ -1808,7 +1953,10 @@ def test_session_persists_the_callers_opt_in_without_granting_it(
 def test_new_codex_session_uses_one_account_model_for_chat_and_analysis(
     tmp_path: Path,
     study_state: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from easyicu.webserver import codex_account_sessions
+
     base_gateway = FakeGateway()
     account_gateway = FakeGateway()
 
@@ -1842,6 +1990,11 @@ def test_new_codex_session_uses_one_account_model_for_chat_and_analysis(
         account_session_sha256="a" * 64,
     )
 
+    def live_catalog(binding: str) -> list[str]:
+        assert binding == model_connection.account_session_sha256
+        return [model_connection.model]
+
+    monkeypatch.setattr(codex_account_sessions, "discovered_models_for_binding", live_catalog)
     created = service.create_session(
         project_id="project-one-model",
         language="zh",
@@ -1852,6 +2005,7 @@ def test_new_codex_session_uses_one_account_model_for_chat_and_analysis(
     assert not base_gateway.calls
     assert account_gateway.calls[0][0] == "session.create"
     assert account_gateway.calls[0][1]["language"] == "zh"
+    assert account_gateway.calls[0][1]["account_models"] == [model_connection.model]
     assert pool.calls == [(model_connection, True)]
     assert created["session"]["model_connection"] == (
         model_connection.public_projection()
@@ -2901,10 +3055,12 @@ def test_a_conversation_with_history_can_be_deleted_but_not_while_running(
     assert service.list_sessions(project_id="project-task-history")["sessions"] == []
 
 
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_message_grants_are_host_held_and_message_job_is_not_scientific(
     tmp_path: Path,
     study_state: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
+    research_engine: str,
 ) -> None:
     gateway = FakeGateway()
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
@@ -2927,7 +3083,8 @@ def test_message_grants_are_host_held_and_message_job_is_not_scientific(
             break
         time.sleep(0.01)
     assert job is not None and job.status == "done"
-    assert gateway.tool_contexts[-1].allowed_actions == frozenset({"run"})
+    expected_actions = ["run"] if research_engine == "legacy" else []
+    assert gateway.tool_contexts[-1].allowed_actions == frozenset(expected_actions)
 
     study_state["revision"] = 4
     with pytest.raises(PiCopilotError) as stale_tool:
@@ -2943,10 +3100,10 @@ def test_message_grants_are_host_held_and_message_job_is_not_scientific(
     assert record.last_message_job_id == submitted["job_id"]
     assert record.binding.active_job_id is None
     assert record.last_turn_status == "done"
-    assert record.last_turn_allowed_actions == ["run"]
+    assert record.last_turn_allowed_actions == expected_actions
     public = service.get_session(session_id, project_id="project-grants")["session"]
     assert public["active_message_job_id"] is None
-    assert public["last_turn_allowed_actions"] == ["run"]
+    assert public["last_turn_allowed_actions"] == expected_actions
 
     class RecordingManager:
         def __init__(self) -> None:
@@ -2985,11 +3142,13 @@ def test_message_grants_are_host_held_and_message_job_is_not_scientific(
         ("请自行审阅并修订整份研究计划，不要开始分析。", "provider_run"),
     ],
 )
+@pytest.mark.parametrize("research_engine", ["legacy", "pi"], indirect=True)
 def test_current_user_explicit_action_is_host_granted(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     message: str,
     expected_action: str,
+    research_engine: str,
 ) -> None:
     monkeypatch.setattr(
         settings,
@@ -3017,9 +3176,10 @@ def test_current_user_explicit_action_is_host_granted(
         time.sleep(0.01)
 
     assert job is not None and job.status == "done"
-    assert gateway.tool_contexts[-1].allowed_actions == frozenset({expected_action})
+    expected_actions = [expected_action] if research_engine == "legacy" else []
+    assert gateway.tool_contexts[-1].allowed_actions == frozenset(expected_actions)
     record = service._get_record(session_id)
-    assert record.last_turn_allowed_actions == [expected_action]
+    assert record.last_turn_allowed_actions == expected_actions
 
 
 def test_provider_error_marks_message_job_failed_without_raw_network_detail(
@@ -3060,7 +3220,7 @@ def test_provider_error_marks_message_job_failed_without_raw_network_detail(
     submitted = service.send_message(
         session_id,
         project_id="project-provider-error",
-        message="Retry the confirmed action.",
+        message="Retry the confirmed ICU study action.",
     )
     deadline = time.monotonic() + 8
     job = None
@@ -3108,7 +3268,7 @@ def test_conversation_prompt_uses_bounded_host_deadline(
     submitted = service.send_message(
         session_id,
         project_id="project-bounded-prompt",
-        message="Confirm the selected source.",
+        message="Confirm the selected ICU data source.",
     )
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:
@@ -3166,15 +3326,15 @@ def test_pi_replay_projection_excludes_text_deltas_and_sensitive_shapes() -> Non
             "resource": {"path": "/private/source"},
         }
     )
+    call = projected["tool_call_id"]
+    assert call.startswith("call-") and call != "call_1"
     assert projected == {
         "type": "tool_end",
         "at": "2026-08-13T00:00:01Z",
-        "tool_call_id": "call_1",
+        "tool_call_id": call,
         "tool_name": "easyicu_inspect_data_package",
         "status": "ok",
         "code": "easyicu_data_package_review_ready",
-        "owner": "easyicu.webserver.data_package_review",
-        "job_id": "job_1",
     }
 
 

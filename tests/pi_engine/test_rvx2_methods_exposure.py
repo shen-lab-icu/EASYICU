@@ -1,16 +1,21 @@
 import pytest
 from pydantic import create_model
 from test_g7_methods_renderer import call, render as render, section
-from easyicu.pi_engine import discovery_safeguards, tools_results
+from easyicu.pi_engine import discovery_safeguards, tools_results, validators_w2b
 from easyicu.pi_engine.builder_definitions import render_definitions
-from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from tests.support.pi_plan_locks import with_plan_authority
 
 @pytest.fixture
 def ctx(tmp_path):
-    return ToolContext("synthetic", "synthetic", tmp_path, {"database": "mimiciv"}, EngineConfig(engine="pi"), tmp_path / "guard")
+    return with_plan_authority(ToolContext("synthetic", "synthetic", tmp_path, {"database": "mimiciv"}, EngineConfig(engine="pi"), tmp_path / "guard"))
 
 def _freeze(ctx, monkeypatch, exposure=None, trial=None):
     monkeypatch.setattr(discovery_safeguards, "_registered", lambda *_: True)
+    if trial:
+        # This renderer fixture has no native analysis table.
+        accepted = ToolResult(status="ok", summary="Synthetic fixture", data={"findings": []})
+        monkeypatch.setattr(validators_w2b, "review_recorded_trial", lambda *_: accepted)
     call(ctx, "pe_spec_freeze", {
         "idea_id": "synthetic", "discovery_db": "mimiciv", "population": {}, "kind": "descriptive",
         "exposure": exposure, "outcome": {"key": "synthetic_outcome"}, "covariates": [], "target_trial": trial,

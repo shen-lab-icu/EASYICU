@@ -14,6 +14,8 @@ import pytest
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
+from test_b3_analysis_two_sections import certify_export
+from test_m1c_results import COMPLETE_MANUSCRIPT
 
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools/pi_engine"
@@ -127,9 +129,11 @@ def test_stub_gateway_searches_and_records_staged_literature(tmp_path, stub_pdf,
     bibliography = (work / "manuscript/references.bib").read_text(encoding="utf-8")
     assert re.search(r"@article\{Fern-Study,", bibliography)
     assert (packet / "references.bib").read_text(encoding="utf-8") == bib
-    assert dispatch("pe_export_package", {}, ToolContext(
+    (work / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT, encoding="utf-8")
+    feedback = dispatch("pe_export_package", {}, ToolContext(
         "synthetic", "synthetic", work, {}, EngineConfig(engine="pi"), work / "guard.jsonl",
-    ))["data"] == {
+    ))["data"]
+    assert {k: v for k, v in feedback.items() if k != "disclosure_findings"} == {
         "analysis_status": "not_completed",
         "protocol": "missing",
         "reason": "protocol_missing",
@@ -146,13 +150,13 @@ def test_empty_bibliography_fires_recovery_nudge(context, stub_pdf, cite):
     assert dispatch("pe_results_write_manuscript", {
         "sections": {**SECTIONS, "introduction": "" if cite else SECTIONS["introduction"]},
     }, context)["status"] == "ok"
-    if cite:
-        # Model an older or externally supplied manuscript with a dangling citation.
-        with (context.workspace / "manuscript/manuscript.md").open("a", encoding="utf-8") as handle:
+    with (context.workspace / "manuscript/manuscript.md").open("a", encoding="utf-8") as handle:
+        if cite:
             handle.write("\nPrior work [@missing_source] motivates this.\n")
+        handle.write("\n\n" + COMPLETE_MANUSCRIPT)
     result = dispatch("pe_export_package", {}, context)
     assert result["status"] == "ok"
-    assert result["data"] == {"analysis_status": "not_completed", "reason": "empty_bibliography"}
+    assert {k: v for k, v in result["data"].items() if k != "disclosure_findings"} == {"analysis_status": "not_completed", "reason": "empty_bibliography"}
     receipt = json.loads((context.workspace / "receipts/deliverables.json").read_bytes())
     assert receipt["reason"] == "empty_bibliography"
     source = (TOOLS / "pi_runner.mjs").read_text(encoding="utf-8")
@@ -206,6 +210,7 @@ def test_bridge_delivers_standalone_analysis_and_value_free_lineage(tmp_path, mo
     (tmp_path / "guard.jsonl").write_text(
         "".join(json.dumps(row) + "\n" for row in guards), encoding="utf-8",
     )
+    certify_export(tmp_path / "work")
     bridged = bridge_deliverables(tmp_path, {}, {})
     deliverables = tmp_path / "work/deliverables"
     analysis = deliverables / "analysis.py"
@@ -258,6 +263,7 @@ def test_deliverable_analysis_excludes_unparseable_drafts(tmp_path):
     (tmp_path / "guard.jsonl").write_text(
         "".join(json.dumps(record) + "\n" for record in records), encoding="utf-8"
     )
+    certify_export(tmp_path / "work")
     bridge_deliverables(tmp_path, {}, {})
     analysis = (tmp_path / "work" / "deliverables" / "analysis.py").read_text(encoding="utf-8")
     ast.parse(analysis)

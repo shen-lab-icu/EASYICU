@@ -29,6 +29,8 @@ Summarize the plan and applicable advisory adjustments, then call `questionnaire
 - Offer concise confirm options for cohort eligibility scope (for example adult first ICU stay, all adult ICU stays, or custom criteria) instead of guessing silently, through this plan-review confirmation handoff. <!-- carry: src/easyicu/webserver/pi_copilot/cohort_eligibility.py:136 -->
 - When multiple exposures or competing endpoints are named, ask once at design confirmation whether to analyze one primary exposure/endpoint, separate primary and secondary models, or both. <!-- carry: src/easyicu/webserver/pi_copilot/plan_decisions.py:5729 -->
 - At CP2, prepare the frozen protocol with `kind`, `estimand`, `index_time`, and `sensitivity_variants`. Set `amends` for a revision.
+- Send `payload.summary` (time_zero, grace_period, eligibility; treatment_strategies, confounders, limitations as lists).
+- Ask open plan choices in the same call as questions `definition_scope`, `sensitivity_pair`, `phenotyping_scope` (recommended first).
 
 ## Stage 2 — Analyst, Validators & Fix
 1. Call `subagent` with `agent: "analyst"` to execute the plan, writing `<ws>/tables/`, `<ws>/results/result_tables.json`, and `<ws>/figures/`.

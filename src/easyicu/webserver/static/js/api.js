@@ -9,6 +9,7 @@
   'use strict';
 
   window.EU_API = window.EU_API || {};
+  const fetch = (path, options = {}) => (window.EU_GUIDED_STARTUP?.fetch || globalThis.fetch)(path, options);
 
   // A hosted instance marks its index (app.py). Until /api/capabilities
   // answers, the first render then already shows the hosted page, on the
@@ -27,7 +28,7 @@
       try { const payload = await res.json(); d = payload && payload.detail; } catch (e) {}
       throw apiError(path, res, d);
     }
-    return res.json();
+    return window.EU_GUIDED_STARTUP?.json(path, res) ?? res.json();
   }
 
   /* Backend validation errors ship a human sentence in detail.reason next to
@@ -645,7 +646,7 @@
     return getJSON('/api/help/whats-new' + (lastSeenVersion ? '?last_seen_version=' + encodeURIComponent(lastSeenVersion) : ''));
   }
   // Desktop only: whether a newer release is published; failures read as 'unavailable'.
-  function loadUpdateCheck() { return getJSON('/api/help/update-check'); }
+  function loadUpdateCheck(refresh = false) { return getJSON('/api/help/update-check' + (refresh ? '?refresh=1' : '')); }
   function snoozeUpdate(version) { return postJSON('/api/help/update-check/snooze', { version }); }
   function openUpdatePage() { return postJSON('/api/help/update-check/open', {}); }
   // A local diagnostic zip of one run's states and reason codes; nothing is uploaded.
@@ -668,12 +669,28 @@
     return file;
   }
   // Runs and plans that need the researcher, per persistent client id.
+  const attentionReads = new Map();
   function loadAttention(params) {
     const query = new URLSearchParams({ client_id: String(params && params.client_id || ''), after: String(params && params.after || 0), limit: String(params && params.limit || 100) });
-    return getJSON('/api/attention?' + query.toString());
+    const path = '/api/attention?' + query.toString();
+    if (!attentionReads.has(path)) {
+      const request = getJSON(path).finally(() => {
+        // Visibility and timer callbacks can fire just after a fast reply.
+        setTimeout(() => {
+          if (attentionReads.get(path) === request) attentionReads.delete(path);
+        }, 250);
+      });
+      attentionReads.set(path, request);
+    }
+    return attentionReads.get(path);
   }
-  function acknowledgeAttention(body) {
-    return postJSON('/api/attention/ack', body || {});
+  async function acknowledgeAttention(body) {
+    const prefix = '/api/attention?' + new URLSearchParams({ client_id: String(body?.client_id || '') }) + '&';
+    const payload = await postJSON('/api/attention/ack', body || {});
+    for (const path of attentionReads.keys()) {
+      if (path.startsWith(prefix)) attentionReads.delete(path);
+    }
+    return payload;
   }
   // One search over this instance's projects, conversations, runs and files.
   function searchWorkspace(params) {

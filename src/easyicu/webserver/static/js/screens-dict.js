@@ -465,7 +465,7 @@
       <div class="dict-search">
         <span class="ds-ico">${icon('search', 16)}</span>
         <input id="dictSearchInput" type="text" placeholder="${t('Search by code, name or description… (e.g. hr, lactate, 乳酸)', '按代码、名称或说明搜索… (如 hr、lactate、乳酸)')}" value="${dictSearch.replace(/"/g, '&quot;')}" autocomplete="off" spellcheck="false" />
-        <button class="ds-clear" data-dict-clear style="${dictSearch ? '' : 'display:none;'}">${icon('close', 14)}</button>
+        <button type="button" class="ds-clear" data-dict-clear aria-label="${t('Clear search', '清除搜索')}" style="${dictSearch ? '' : 'display:none;'}">${icon('close', 14)}</button>
       </div>
 
       ${catChips()}

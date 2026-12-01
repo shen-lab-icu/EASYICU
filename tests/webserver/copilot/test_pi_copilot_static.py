@@ -100,7 +100,7 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     ) < index.index("js/screens-guided-pi-first-run.js?v=20261130-firstrun3c") < index.index("js/screens-guided-pi.js")
     assert "js/screens-guided-pi-study-workspace.js?v=20261102-ui1" in index
     assert "js/screens-guided-pi-events.js?v=20261130-s3059c" in index
-    assert "js/screens-guided-pi-project.js?v=20261026-projects1" in index
+    assert "js/screens-guided-pi-project.js?v=20261201-8d56ff92393a" in index
     assert "js/screens-guided-pi-data-consent.js?v=20261102-demo2" in index
     assert "js/screens-guided-pi-data-binding.js?v=20261029-journey3" in index
     assert "js/screens-guided-pi-session-navigation.js?v=20261119-firstq2" in index
@@ -142,12 +142,12 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     assert "js/screens-guided-pi-childjob.js?v=20261026-recovered1" in index
     assert "js/screens-guided-pi-error-text.js?v=20261119-b9c" in index
     assert "js/screens-guided-pi.js?v=20261130-s3079" in index
-    assert "js/screens-guided.js?v=20261130-s3056" in index
+    assert "js/screens-guided.js?v=20261201-fe4d50f435bc" in index
     assert (
-        "js/screens-guided-project-continuity.js?v=20260813-project-continuity1"
+        "js/screens-guided-project-continuity.js?v=20261201-d9573a81b000"
         in index
     )
-    assert "js/api.js?v=20261130-s3079" in index
+    assert "js/api.js?v=20261201-d54bf2d3ebaf" in index
     assert index.index("css/guided.css") < index.index("css/guided-pi.css")
     assert index.index("js/screens-guided-pi-literature.js") < index.index(
         "js/screens-guided-pi-markdown.js"
@@ -464,6 +464,7 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "function setProjectDiscoveryLoading(active)" in shell
     assert "return window.EU_API.loadGuidedDrafts" in guided
     assert "await restoreGuidedProject" in guided
+    assert "automatic_restore: true, draft_id: id" in guided
     assert "const draftsReady = loadGuidedDrafts()" in guided
     assert "Promise.allSettled([Promise.resolve(draftsReady), piReady]).then(() => openHostedLandingProject(piOwner)).finally" in guided
     assert guided.index("piOwner.mount(root.querySelector('#gdPiShell'))") < guided.index(
@@ -2206,15 +2207,19 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     )
     assert "easyicu_guided_active_project:v1" in continuity
     assert "window.EU_GUIDED_PROJECT_CONTINUITY" in continuity
+    assert "project_dir" not in continuity
     assert "localStorage.setItem(STORAGE_KEY, id)" in continuity
     assert "EU_GUIDED_PROJECT_CONTINUITY.remember" in guided
-    assert "continuity?.remembered()" in guided and "await restoreGuidedProject(rememberedId)" in guided
+    assert "continuity?.remembered()" in guided and "await restoreGuidedProject(projectId)" in guided
+    assert "result.session.draft_id !== id" in guided
+    assert "[403, 404].includes(failure?.status)" in guided
 
 
 @pytest.mark.parametrize("case", [
     "ordinary_restore", "foreign_url_shows_project_list", "refused_local_remembered",
     "refused_hosted_remembered", "refused_hosted_landing", "refused_url_notice",
-    "hosted_remembered_http_error", "hosted_http_error_after_selection",
+    "hosted_remembered_workspace_refused", "hosted_open_failure_preserves_selection",
+    "off_page_project_uses_workspace_authorization", "transient_open_keeps_pointer", "unregistered_url_opens_picker",
 ])
 def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) -> None:
     node = shutil.which("node")
@@ -2230,10 +2235,11 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
       const owner = { init: noop, restoreSlot: noop, handleClick: noop };
       async function startup(query, pointer, checked, opened, hosted = false, refresh = false, options = {}) {
         const drafts = [{ id: 'foreign' }, { id: 'inside', project_dir: '/synthetic/workspace/nested/project' }];
+        if (options.offPage) drafts.pop();
         if (hosted && (query || options.newer)) drafts[1].updated_at = '2026-11-30';
         const storage = new Map(pointer ? [[key, pointer]] : []);
         if (options.collapsed) storage.set(railKey, '1');
-        const requests = [], binds = [];
+        const requests = [], binds = [], failures = [];
         const listeners = new Map();
         let picker, markup, notice, select;
         let collapsed = !!options.collapsed;
@@ -2257,13 +2263,14 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           history: { replaceState: (_, __, url) => { location.href = new URL(url, location.href).href; } },
           localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
           EU_HTML: { esc: String }, EU_GUIDED_CONTRACTS: { fmtRunTime: () => '' }, EU_GUIDED_IDEA: owner, EU_GUIDED_REVIEW: owner,
-          EU_GUIDED_EXTRACT: owner, EU_GUIDED_PIPELINE: owner, EU_GUIDED_STARTUP: { finish },
+          EU_GUIDED_EXTRACT: owner, EU_GUIDED_PIPELINE: owner,
+          EU_GUIDED_STARTUP: { finish, isActive: () => true, fail: code => failures.push(code) },
           EU_AGENT_STUDY_CONTEXT: { createRunChannel: () => ({}) },
           document: {
             readyState: 'loading',
             addEventListener: (key, fn) => listeners.set(key, fn),
-            getElementById: id => ({ gdSessions: rail, gdFolderControls: controls, gdRestoreRefused: notice })[id] || null,
-            querySelector: selector => ({ '.gd-main': main, '#gdSessions .gd-project-picker': picker })[selector] || null,
+            getElementById: id => ({ gdSessions: rail, gdRestoreRefused: notice })[id] || null,
+            querySelector: selector => ({ '.gd-main': main, '#gdSessions .gd-project-picker': picker, '#gdResearchProjectRail .gd-rail-top': controls })[selector] || null,
             querySelectorAll: () => [],
           },
           setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
@@ -2272,12 +2279,14 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
             assert.equal(path, '/api/guided/project/open');
             const body = JSON.parse(init.body);
             requests.push(body);
-            if (options.httpError && body.draft_id === 'foreign') {
+            if (options.networkError) throw new TypeError('Network unavailable');
+            if (options.openStatus && body.draft_id !== 'inside') {
               if (options.chooseDuringOpen) await pendingOpen;
-              return { ok: false, status: 500, json: async () => ({ detail: 'Unreadable project' }) };
+              return { ok: false, status: options.openStatus, json: async () => ({ detail: 'Unavailable project' }) };
             }
             const session = { draft_id: 'inside', project_dir: '/synthetic/workspace/nested/project' };
-            return { ok: true, json: async () => body.draft_id === 'inside' ? { ok: true, session } : { ok: false, blocked: true } };
+            return { ok: true, json: async () => body.draft_id === 'inside' || options.differentDraft && body.automatic_restore
+              ? { ok: true, session } : { ok: false, blocked: true, error: 'guided_project_restore_unavailable' } };
           },
         });
         context.window = context;
@@ -2320,9 +2329,10 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
         assert.deepEqual(requests.map(body => body.draft_id), checked);
         assert.ok(requests.every(body => body.automatic_restore === true && !('project_dir' in body)));
         assert.deepEqual([...new Set(binds)], opened ? [opened] : []);
+        assert.deepEqual(failures, options.transient ? ['guided_startup_request_failed'] : []);
         if (options.collapsed) assert.equal(storage.get(railKey), '0');
         const remembered = [...storage].filter(([name]) => name !== railKey);
-        assert.deepEqual(remembered, opened ? [[key, opened]] : pointer === 'inside' ? [[key, pointer]] : []);
+        assert.deepEqual(remembered, opened ? [[key, opened]] : pointer === 'inside' || options.transient ? [[key, pointer]] : []);
         if (process.argv[2] === 'foreign_url_shows_project_list' || options.collapsed) {
           assert.match(rail.innerHTML, /data-project-id="inside"/);
           assert.equal(picker.open, true);
@@ -2349,17 +2359,27 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
             return startup('', 'foreign', ['foreign'], null, false, true, { collapsed: true, notice: true, zh: true });
           case 'refused_hosted_remembered':
             return startup('', 'foreign', ['foreign'], null, true, true, { collapsed: true, newer: true, notice: true });
-          case 'hosted_remembered_http_error':
+          case 'hosted_remembered_workspace_refused':
             for (const zh of [false, true]) await startup('', 'foreign', ['foreign'], null, true, true,
-              { collapsed: true, newer: true, notice: true, httpError: true, zh });
+              { collapsed: true, newer: true, notice: true, openStatus: 403, zh });
             return;
-          case 'hosted_http_error_after_selection':
+          case 'hosted_open_failure_preserves_selection':
             return startup('', 'foreign', [], null, true, false,
-              { collapsed: true, newer: true, httpError: true, chooseDuringOpen: true });
+              { collapsed: true, newer: true, openStatus: 500, chooseDuringOpen: true });
           case 'refused_hosted_landing':
             return startup('', null, ['foreign'], null, true, true, { collapsed: true, notice: true });
           case 'refused_url_notice':
-            return startup('&pi_project=foreign&pi_session=last', 'inside', ['foreign'], null, false, true, { notice: true });
+            for (const zh of [false, true]) await startup('&pi_project=foreign&pi_session=last', 'inside', ['foreign'], null, false, true, { notice: true, differentDraft: true, zh });
+            return;
+          case 'off_page_project_uses_workspace_authorization':
+            return startup('', 'inside', ['inside'], 'inside', false, false, { offPage: true });
+          case 'transient_open_keeps_pointer':
+            for (const failure of [{ openStatus: 503 }, { networkError: true }])
+              await startup('', 'foreign', ['foreign'], null, true, false, { ...failure, transient: true, newer: true });
+            return;
+          case 'unregistered_url_opens_picker':
+            for (const zh of [false, true]) await startup('&pi_project=unregistered&pi_session=last', null, ['unregistered'], null, false, true, { openStatus: 404, notice: true, zh });
+            return;
         }
         await startup('&pi_project=foreign&pi_session=last', 'foreign', ['foreign'], null);
         await startup('&pi_project=inside&pi_session=last', null, ['inside'], 'inside');

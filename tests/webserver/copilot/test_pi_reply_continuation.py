@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from easyicu.webserver.pi_copilot import service as service_module
 from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from easyicu.webserver.pi_copilot.reply_continuation import project_recovery_state, public_state, retry_unstarted_reply, validation_context
+from easyicu.webserver.pi_copilot.resource_lifecycle import WebMemoryAdmission
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.webserver.copilot.pi_copilot_contract_fixtures import study_state as _study_state
 from tests.support.pi_reply_continuation import ContinuationGateway, RetryGateway, setup_service
@@ -18,13 +19,60 @@ from tests.support.pi_reply_continuation import ContinuationGateway, RetryGatewa
 study_state = _study_state
 
 
+@pytest.mark.parametrize(
+    ("gateway_type", "recovery_method", "rpc"),
+    [
+        (ContinuationGateway, "continue_reply", "session.continue_reply"),
+        (RetryGateway, "retry_unstarted_reply", "session.retry_failed_turn"),
+    ],
+)
+def test_recovery_tool_events_share_the_session_handle(tmp_path, study_state, gateway_type, recovery_method, rpc):
+    raw_call_id = "host_study_extraction_9b80fa4c2031"
+    start = {"type": "tool_start", "tool_name": "easyicu_read_project_file", "tool_call_id": raw_call_id}
+    progress = {**start, "type": "tool_progress"}
+    end = {**start, "type": "tool_end", "status": "ok", "code": "ok"}
+
+    class RecoveryEventGateway(gateway_type):
+        def request(self, method, params, **kwargs):
+            if method == rpc:
+                for event in (start, progress, end):
+                    kwargs["event_sink"](event)
+            return super().request(method, params, **kwargs)
+
+    service, _, session_id = setup_service(tmp_path, RecoveryEventGateway)
+    scope = {"session_id": session_id, "project_id": "recovery-project"}
+    record = service._get_record(session_id)
+    record.last_turn_allowed_actions = ["workspace_write"]
+    service._save_record(record)
+    service.replay_store.append_event(**scope, job_id="original-failed-job", event=start)
+    submitted = getattr(service, recovery_method)(**scope, source_error_entry_id="failed-entry")
+    job = service_module.jobs.MANAGER.get(submitted["job_id"])
+    deadline = time.monotonic() + 5
+    while job.status == "running" and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert job.status == "done", job.error
+
+    live = [item["event"] for item in job.events if item.get("type") == "pi_event" and "tool_call_id" in item["event"]]
+    original, recovery = service.replay_store.snapshot(**scope)["turns"]
+    reopened = type(service.replay_store)(service.replay_store.root).snapshot(**scope)["turns"]
+    assert reopened == [original, recovery]
+    handle = original["events"][0]["tool_call_id"]
+    assert handle.startswith("call-") and raw_call_id not in handle
+    expected = [(event["type"], handle) for event in (start, progress, end)]
+    for events in (live, recovery["events"]):
+        assert [(event["type"], event["tool_call_id"]) for event in events if "tool_call_id" in event] == expected
 
 
 
 
-def test_continuation_job_has_no_tool_context_and_keeps_original_failed_replay(tmp_path, study_state):
+def test_continuation_job_has_no_tool_context_and_keeps_original_failed_replay(tmp_path, study_state, monkeypatch):
     service, gateway, session_id = setup_service(tmp_path)
+    monkeypatch.setattr(service, "memory_admission", WebMemoryAdmission())
+    monkeypatch.setattr(service.memory_admission, "status", lambda **_: {"pressure": "soft"})
+    maintenance = []
+    gateway.maintain_sessions = lambda **kwargs: maintenance.append(kwargs)
     submitted = service.continue_reply(session_id, project_id="recovery-project", source_error_entry_id="failed-entry")
+    assert maintenance == [{"exclude_session_id": session_id, "memory_pressure": "soft"}]
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         job = service_module.jobs.MANAGER.get(submitted["job_id"])
@@ -178,7 +226,7 @@ def test_unstarted_retry_reuses_only_original_routine_workspace_permission_and_k
     assert [(t.get("kind"), t["status"]) for t in replay["turns"]] == [(None, "failed"), ("workspace_retry", "done")]
     assert replay["turns"][-1]["source_job_id"] == "original-failed-job"
     assert service._get_record(session_id).last_turn_allowed_actions == ["workspace_write"]
-    assert gateway.calls[-1][0] == "session.retry_failed_turn"
+    assert [method for method, _, _ in gateway.calls[-2:]] == ["session.retry_failed_turn", "session.release"]
 
 
 @pytest.mark.parametrize("drift", ["missing_source", "wrong_assistant", "connection", "cancelled"])

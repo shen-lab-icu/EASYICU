@@ -183,7 +183,7 @@ def test_stay_outcome_companion_time_refused(tmp_path, monkeypatch, case):
 
     ctx = _setup(tmp_path, monkeypatch, _load)
     args = {
-        "name": f"ref_{case}",
+        "name": "ref_probe",
         "concepts": [] if is_outcome else [{"key": concept_key}],
         "outcomes": [concept_key] if is_outcome else [],
     }

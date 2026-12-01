@@ -104,6 +104,7 @@ def test_proposal_survives_service_reopen_in_scoped_session_replay(conversation)
         reopened.close()
 
 
+@pytest.mark.usefixtures("research_engine")
 def test_typed_model_tool_prepares_a_card_and_never_approves(conversation):
     service, gateway, session_id, dispatched, _ = conversation
     results = []
@@ -123,7 +124,36 @@ def test_typed_model_tool_prepares_a_card_and_never_approves(conversation):
     assert not (actions.batch_root(batch_id) / "approval.json").exists()
 
 
-@pytest.mark.parametrize("text", ["yes", "在 MIMIC-IV 里也跑一下亚组分析"])
+@pytest.mark.parametrize("research_engine", ["pi"], indirect=True)
+def test_pi_engine_rejects_legacy_batch_tool_before_admission(conversation, research_engine):
+    service, gateway, session_id, dispatched, _ = conversation
+
+    def invoke(context):
+        assert context.pi_engine_receipt.run.config.engine == research_engine
+        for arguments in (
+            None,
+            {"targets": []},
+            {"targets": [{"database": "aumc"}, {"database": "aumc"}]},
+            {"targets": [{"database": "aumc"}]},
+        ):
+            with pytest.raises(PiCopilotError) as error:
+                tools.execute_tool(TOOL, arguments, context)
+            assert error.value.code == "pi_engine_tool_required"
+
+        guarded = tools.execute_tool("pe_data_sources", {}, context)
+        assert (guarded["status"], guarded["error_code"], guarded["guard"]) == (
+            "error", "pi_session_data_source_confirmation_required", "blocked",
+        )
+        assert guarded["files"] == []
+
+    gateway.on_prompt = invoke
+    send(conversation, "Repeat this study across databases.")
+    assert dispatched == []
+    replay = service.get_session(session_id, project_id="project")["session"]["conversation_replay"]
+    assert replay["multi_database_batches"] == []
+
+
+@pytest.mark.parametrize("text", ["yes, use the ICU cohort", "在 MIMIC-IV 里也跑一下亚组分析"])
 def test_ordinary_text_goes_to_the_conversation_without_host_batch_routing(conversation, text):
     _, gateway, _, dispatched, _ = conversation
     send(conversation, text)
@@ -133,6 +163,7 @@ def test_ordinary_text_goes_to_the_conversation_without_host_batch_routing(conve
 
 
 @pytest.mark.parametrize("origin", ["model_option", "host_transition", "unknown", None])
+@pytest.mark.usefixtures("research_engine")
 def test_only_the_current_typed_turn_can_request_a_batch(conversation, origin):
     _, gateway, _, dispatched, _ = conversation
     send(conversation, "Earlier typed text.")
@@ -159,6 +190,7 @@ def test_only_the_current_typed_turn_can_request_a_batch(conversation, origin):
     ([{"database": "aumc", "source_id": "not_registered"}], "multi_database_source_unavailable"),
     ([{"database": "aumc", "path": "/private/source"}], "multi_database_request_invalid"),
 ])
+@pytest.mark.usefixtures("research_engine")
 def test_invalid_targets_never_dispatch(conversation, targets, code):
     _, gateway, _, dispatched, rows = conversation
     if len(targets) > 6:
@@ -236,6 +268,7 @@ def test_a_conversation_with_a_batch_can_be_deleted(conversation):
     assert service.delete_session(session_id, project_id="project")["deleted"] is True
 
 
+@pytest.mark.usefixtures("research_engine")
 def test_busy_browser_proposal_and_expired_tool_callback_cannot_dispatch(conversation):
     service, gateway, session_id, dispatched, _ = conversation
 
@@ -251,6 +284,7 @@ def test_busy_browser_proposal_and_expired_tool_callback_cannot_dispatch(convers
     assert dispatched == []
 
 
+@pytest.mark.usefixtures("research_engine")
 def test_registry_ambiguity_is_refused_and_an_explicit_source_is_preserved(conversation):
     service, gateway, session_id, dispatched, rows = conversation
     rows.append({**rows[0], "id": "second", "path": rows[0]["path"] + "-second"})
@@ -267,6 +301,7 @@ def test_registry_ambiguity_is_refused_and_an_explicit_source_is_preserved(conve
     assert len(service.get_session(session_id, project_id="project")["session"]["conversation_replay"]["multi_database_batches"]) == 1
 
 
+@pytest.mark.usefixtures("research_engine")
 def test_six_distinct_registered_targets_are_admitted(conversation):
     _, gateway, _, dispatched, rows = conversation
     rows.extend(dict(id="fixture_" + db, database=db, path="synthetic-" + db, ok=True)
@@ -277,6 +312,7 @@ def test_six_distinct_registered_targets_are_admitted(conversation):
     assert len(dispatched[0][0].targets) == 6
 
 
+@pytest.mark.usefixtures("research_engine")
 def test_chat_yes_and_model_supplied_approval_never_approve(conversation, monkeypatch):
     service, gateway, session_id, dispatched, _ = conversation
     batch_id = actions.propose(service, request(session_id))["multi_database_batch_id"]

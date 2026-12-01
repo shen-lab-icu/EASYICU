@@ -32,8 +32,8 @@ concurrency:
   # left several full runs (ci.yml medians ~39 min) racing to completion and
   # only the last one mattered. Feature branches and PRs now cancel the run
   # they supersede; main keeps every run so the merge record stays complete.
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ startsWith(github.ref, 'refs/tags/') && github.run_id || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   build-smoke-sbom:

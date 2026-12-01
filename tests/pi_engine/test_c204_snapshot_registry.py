@@ -17,6 +17,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.research_agent.canonical_json import canonical_sha256
+from tests.support.pi_launch import private_pi_tmp_path as private_pi_tmp_path
 
 
 def _write(path, doc):
@@ -70,8 +71,8 @@ class Fixture:
 
 
 @pytest.fixture
-def fixture(tmp_path, monkeypatch):
-    snapshot = tmp_path / "private-snapshot"
+def fixture(private_pi_tmp_path, monkeypatch):
+    snapshot = private_pi_tmp_path / "private-snapshot"
     snapshot.mkdir()
     parquet = snapshot / "fixture.parquet"
     pd.DataFrame({"synthetic": [True] * 21}).to_parquet(parquet)
@@ -85,11 +86,109 @@ def fixture(tmp_path, monkeypatch):
         "manifest": {parquet.name: hashlib.sha256(parquet.read_bytes()).hexdigest()},
     }
     study = {"snapshot_id": entry["snapshot_id"], "database": "miiv", "check_ids": []}
-    built = Fixture(tmp_path, entry, study)
+    built = Fixture(private_pi_tmp_path, entry, study)
     monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(built.register()))
-    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(tmp_path / "baseline"))
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(private_pi_tmp_path / "baseline"))
+    monkeypatch.setenv("TMPDIR", str(private_pi_tmp_path))
     monkeypatch.setattr(evo.launcher(), "run_engine_pi", lambda *_args, **_kwargs: 1)
     return built
+
+
+@pytest.mark.parametrize(
+    ("setting", "reason"),
+    [
+        ("PI_ENGINE_SNAPSHOT_REGISTRY", "snapshot_registry_unconfigured"),
+        ("PI_ENGINE_BASELINE_ROOT", "snapshot_exclusion_unconfigured"),
+    ],
+    ids=["registry", "exclusion"],
+)
+@pytest.mark.parametrize("value", [None, "", "   "], ids=["unset", "empty", "blank"])
+def test_snapshot_stage_requires_configuration(
+    fixture, monkeypatch, setting, reason, value
+):
+    if value is None:
+        monkeypatch.delenv(setting)
+    else:
+        monkeypatch.setenv(setting, value)
+    monkeypatch.setattr(Path, "home", staticmethod(lambda: fixture.root / "home"))
+
+    def unexpected_open(*args):
+        pytest.fail("unconfigured binding must refuse before opening any directory")
+
+    monkeypatch.setattr(tools_data, "SecureDirectory", unexpected_open)
+    attempt = fixture.root / "attempt"
+    with pytest.raises(tools_data.Refused, match=f"^{reason}$"):
+        evo.stage_study(
+            attempt,
+            "fixture",
+            fixture.root / "task",
+            evo.Study.model_validate(fixture.study),
+            fixture.root / "skills",
+            stub=False,
+        )
+    assert not attempt.exists()
+
+
+def test_snapshot_explicit_paths_override_environment(fixture, monkeypatch):
+    monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", "unusable")
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(fixture.root))
+    args = (fixture.entry["snapshot_id"], "miiv")
+    config = dict(registry=fixture.register(), baseline_root=fixture.root / "baseline")
+    assert tools_data.bind_snapshot(*args, **config).model_dump() == fixture.entry
+
+    fixture.entry["path"] = str(config["baseline_root"] / "sealed_ref_fixture")
+    fixture.register()
+    with pytest.raises(tools_data.Refused, match="^snapshot_sealed_path_refused$"):
+        tools_data.bind_snapshot(*args, **config)
+
+
+@pytest.mark.parametrize(
+    ("root", "sealed"),
+    [
+        pytest.param("baseline", True, id="relative"),
+        pytest.param("./baseline", True, id="dot-slash-relative"),
+        pytest.param(" {baseline}", True, id="leading-space"),
+        pytest.param("{baseline} ", True, id="trailing-space"),
+        pytest.param("{baseline}/../other", True, id="nonterminal-parent-other"),
+        pytest.param("{baseline}/../baseline", True, id="nonterminal-parent-self"),
+        pytest.param("baseline", False, id="relative-ordinary-snapshot"),
+        pytest.param("baseline/..", True, id="relative-terminal-parent"),
+        pytest.param("{baseline}/..", True, id="absolute-terminal-parent"),
+        pytest.param("bad\x00root", True, id="relative-nul"),
+        pytest.param("{baseline}\x00root", True, id="absolute-nul"),
+        pytest.param("{baseline}\nroot", True, id="internal-newline"),
+        pytest.param("{baseline}\x7froot", True, id="internal-del"),
+        pytest.param("{baseline}\x85root", True, id="internal-c1"),
+    ],
+)
+def test_snapshot_malformed_exclusion_root_refused(fixture, monkeypatch, root, sealed):
+    baseline = fixture.root / "baseline"
+    baseline.mkdir()
+    if sealed:
+        snapshot = Path(fixture.entry["path"]).rename(baseline / "sealed_ref_probe")
+        fixture.entry["path"] = str(snapshot)
+    registry_path = fixture.register()
+    elsewhere = fixture.root / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+
+    with monkeypatch.context() as patch:
+        accessed = _observe_io(patch)
+        with pytest.raises(tools_data.Refused, match="^snapshot_exclusion_invalid$"):
+            tools_data.bind_snapshot(
+                "fixture-snapshot",
+                "miiv",
+                registry=registry_path,
+                baseline_root=root.format(baseline=baseline),
+            )
+        assert not accessed
+
+
+def test_snapshot_exclusion_root_allows_internal_spaces_and_dots(fixture):
+    entry = tools_data.bind_snapshot(
+        "fixture-snapshot", "miiv", baseline_root=fixture.root / "baseline .. archive"
+    )
+    assert entry.model_dump() == fixture.entry
 
 
 def test_unregistered_snapshot(fixture):
@@ -542,10 +641,12 @@ def test_non_stub_catalog_ceiling_precedes_write(tmp_path, monkeypatch):
 
 
 def test_real_launch_records_evaluator_binding_with_oversized_stub_catalog(
-    tmp_path, monkeypatch
+    private_pi_tmp_path, monkeypatch
 ):
     launch = evo.launcher()
-    task, skills, attempt = (tmp_path / name for name in ("task", "skills", "attempt"))
+    task, skills, attempt = (
+        private_pi_tmp_path / name for name in ("task", "skills", "attempt")
+    )
     task.mkdir()
     (skills / "rules").mkdir(parents=True)
     (task / "prompt.md").write_text("Analyze the synthetic fixture.")

@@ -10,8 +10,9 @@ const vm = require('node:vm');
 
 const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 const ENTRY = { version: '1.1.0', date: '2026-11-02', changes: [{ code: 'x', zh: '新增 <b>搜索</b>', en: 'Adds search' }] };
+const UPCOMING = { ...ENTRY, version: '1.2.0' };
 
-function harness(stored) {
+function harness(stored, installed = ENTRY.version) {
   const calls = [];
   const store = new Map(stored ? [['easyicu.whatsNew.seen', stored]] : []);
   let dialog = null;
@@ -21,8 +22,9 @@ function harness(stored) {
     EU_API: {
       loadWhatsNew: async seen => {
         calls.push(seen);
-        const newer = seen === '1.1.0' ? [] : [ENTRY];
-        return { latest_version: '1.1.0', entries: newer, show_after_update: newer.length > 0 };
+        const newer = seen === '1.1.0' ? [] : seen ? [ENTRY] : [UPCOMING, ENTRY];
+        return { latest_version: UPCOMING.version, installed_version: installed,
+          entries: newer, show_after_update: newer.length > 0 };
       },
     },
     addEventListener() {},
@@ -68,13 +70,26 @@ test('after an update the newer entries show once, as text, and closing acknowle
   assert.equal(dialog().open, false);
   assert.equal(store.get('easyicu.whatsNew.seen'), '1.1.0');
   await whatsNew.check();
+  assert.equal(dialog().open, false);
   assert.deepEqual(calls, ['1.0.0', '1.1.0']);
 });
 
-test('Settings opens every entry, whatever was acknowledged', async () => {
-  const { whatsNew, calls, dialog } = harness('1.1.0');
+test('Settings opens every entry and acknowledges only the installed build', async () => {
+  const { whatsNew, calls, store, dialog } = harness('1.0.0');
   await whatsNew.open();
   assert.deepEqual(calls, ['']);
   assert.match(dialog().innerHTML, /<h2>版本说明<\/h2>/);
   assert.match(dialog().innerHTML, /1\.1\.0/);
+  assert.match(dialog().innerHTML, /1\.2\.0/);
+  dialog().fire('cancel');
+  assert.equal(store.get('easyicu.whatsNew.seen'), '1.1.0');
+});
+
+test('an unknown installed build stays silent and closing the catalog leaves acknowledgement alone', async () => {
+  const { whatsNew, store, dialog } = harness('1.0.0', null);
+  await whatsNew.check();
+  assert.equal(dialog(), null);
+  await whatsNew.open();
+  dialog().fire('cancel');
+  assert.equal(store.get('easyicu.whatsNew.seen'), '1.0.0');
 });

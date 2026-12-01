@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import json
 from logging import getLogger
 from time import monotonic
 from typing import Annotated, Any, Dict, Literal
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from easyicu.research_agent.method_skills import MethodSkillPackageNotFound
+from easyicu.research_agent.providers import codex_app_server as codex
 from easyicu.webserver import capabilities
 from easyicu.webserver import settings as settings_store
 from easyicu.webserver.catalog import build_catalog, build_concept_lineage
@@ -21,6 +24,7 @@ from easyicu.webserver.research_workflows import research_workflow_catalog
 router = APIRouter()
 _logger = getLogger(__name__)
 _boot_diagnostic_clients: dict[str, tuple[float, int]] = {}
+_last_codex_test = None
 
 _BootMark = Literal[
     "app_script", "first_render_start", "first_render_done",
@@ -162,6 +166,8 @@ def post_settings(patch: Dict[str, Any]) -> dict:
     discarded one.
     """
     try:
+        if "codex_executable_path" in patch:
+            raise HTTPException(400, "codex_path_requires_test")
         if "support_contact" in patch:
             raise settings_store.SettingsValidationError([{
                 "key": "support_contact", "code": "read_only_setting",
@@ -177,6 +183,44 @@ def post_settings(patch: Dict[str, Any]) -> dict:
 def post_settings_reset() -> dict:
     """Reset local settings to backend defaults."""
     return settings_store.settings_response(settings_store.reset_settings())
+
+
+@router.post("/api/settings/codex-path")
+@router.post("/api/settings/codex-path/validate")
+async def post_codex_path(request: Request) -> dict:
+    global _last_codex_test
+    test = request.scope["route"].path.endswith("/validate")
+    code = "invalid_request"
+    try:
+        body = json.loads(await request.body(), object_pairs_hook=tuple)
+        ((key, raw),) = body if isinstance(body, tuple) else ()
+        find = test and key == "find_installed" and raw is True
+        if not find and (key != "path" or not isinstance(raw, str)):
+            raise ValueError
+        code = "path_unavailable"
+        path = (
+            await run_in_threadpool(codex.find_installed_codex)
+            if find
+            else codex.selected_codex_path(raw)
+        )
+        selection = path, path.resolve()
+        if test:
+            version = await run_in_threadpool(codex.probe_codex_version, path)
+            _last_codex_test = selection, version
+        elif not _last_codex_test or _last_codex_test[0] != selection:
+            code = "test_required"
+            raise ValueError
+        else:
+            settings_store.update_settings({"codex_executable_path": str(path)})
+        result = {"code": "ok", "version": _last_codex_test[1]}
+        if find:
+            result["path"] = str(path)
+        return result
+    except (TypeError, ValueError, OSError, codex.CodexAppServerError) as exc:
+        if test:
+            _last_codex_test = None
+        code = getattr(exc, "code", code)
+        raise HTTPException(400, {"code": code, "version": None}) from None
 
 
 @router.get("/api/capabilities")

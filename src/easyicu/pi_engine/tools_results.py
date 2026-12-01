@@ -52,6 +52,7 @@ from easyicu.research_agent.reporting.manuscript_sections import (
     _ensure_section_heading,
     manuscript_section_specs,
 )
+from easyicu.research_agent.reporting.manuscript_text_primitives import _sections
 from easyicu.research_agent.reporting.reporting_checklist import (
     build_record_checklist,
     build_strobe_checklist,
@@ -64,6 +65,7 @@ from easyicu.runtime.platform_compat import (
     secure_directory_tree,
 )
 
+from .aggregate_rows import has_unlabelled_total
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import (
     Definition,
@@ -76,7 +78,7 @@ from .contracts import (
     ToolSpec,
 )
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text
+from .guard import _identifier, _is_count, _normalize, _project, _unsafe_text, safe_file_part
 from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -423,6 +425,11 @@ def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> Non
 
 
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
+    if any(map(has_unlabelled_total, params.tables)):
+        return _error(
+            "unlabelled_aggregate_row",
+            "Mark the total row as overall or give it an explicit total label.",
+        )
     with _workspace_lock(ctx.workspace):
         try:
             prior = _read_results(ctx).model_dump()
@@ -507,7 +514,9 @@ def _curated_citations() -> dict[str, CitationRecord]:
     return {record["key"]: CitationRecord.model_validate(record) for record in records}
 
 
-def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
+def _parse_bibtex(
+    text: str, *, starts: set[int] | None = None
+) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
     def close(s: str, i: int, ch: str, quote: bool = False) -> int | None:
         d, q, want = 0, False, {"{": "}", "(": ")", '"': '"'}[ch]
         for t in _BIB_DELIM.finditer(s, i):
@@ -575,6 +584,8 @@ def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]
                     if not (parsed := value(rest, fm.end())):
                         break
                     fields[fm[1].lower()], fpos = parsed
+                    if starts is not None:
+                        starts.add(end - len(rest) + fm.start(1))
                     if not (tail := rest[fpos:].lstrip()).startswith(","):
                         break
                     fpos = len(rest) - len(tail) + 1
@@ -687,9 +698,31 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     from collections import Counter
     from math import log1p
 
+    pubmed = None
+    if ctx.pubmed_egress:
+        from .pubmed import authorized_query, search
+
+        query = authorized_query(params.query, ctx.config.pubmed_question)
+        if query is None:
+            return ToolResult(
+                status="error",
+                error_code="pubmed_query_refused",
+                summary="Use the original question or comma-separated registered concept keys.",
+            )
+        pubmed = search(query, params.limit, ctx.config.pubmed_email, ctx.proxy_env)
+        if pubmed and pubmed["citations"]:
+            return ToolResult(
+                status="ok",
+                summary="Searched PubMed.",
+                data={"source": "pubmed", **pubmed},
+            )
+
     legacy_words = params.query.casefold().split()
     terms = set(_lit_tokens(params.query))
-    packet = _packet_citations(ctx)
+    try:
+        packet = _packet_citations(ctx)
+    except (OSError, ValueError):
+        packet = {}
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
@@ -739,11 +772,12 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
             safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""
         ):
             item["abstract"] = snippet
-        matches[key] = item
+        with suppress(ValueError):
+            matches.update(_project({key: item}, 10, 10))
     return ToolResult(
         status="ok",
         summary="Searched the offline literature sources.",
-        data={"citations": matches},
+        data={"source": "offline_staged", **(pubmed or {}), "citations": matches},
     )
 
 
@@ -825,18 +859,34 @@ def _figure_path(value: str) -> PurePosixPath:
     return path
 
 
+def _workspace_figures(ctx: ToolContext, declared: list[str]):
+    root = ctx.workspace / "figures"
+    found = []
+    if not root.is_symlink():
+        for path in sorted(root.rglob("*.png")):
+            relative = path.relative_to(ctx.workspace)
+            if all(map(safe_file_part, relative.parts)):
+                with suppress(OSError):
+                    info = path.lstat()
+                    if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+                        found.append(relative)
+    return tuple(dict.fromkeys((*map(_figure_path, declared), *found)))
+
+
 def _table_exhibits(document: ResultsDocument) -> tuple[ManuscriptTable, ...]:
-    return tuple(
-        ManuscriptTable(
-            caption=table.title,
-            columns=tuple(table.columns),
-            rows=tuple(
-                tuple("" if cell is None else str(cell) for cell in row)
-                for row in table.rows
-            ),
-        )
-        for table in document.tables
-    )
+    from itertools import zip_longest
+
+    exhibits = []
+    for table in document.tables:
+        labels, cells = [], []
+        for label, column in zip(table.columns, zip_longest(*table.rows)):
+            if any(str(value).strip() for value in column if value is not None):
+                labels.append(label)
+                cells.append(tuple("—" if v is None else str(v) for v in column))
+        if labels:
+            rows = tuple(zip(*cells))
+            exhibits.append(ManuscriptTable(table.title, tuple(labels), rows))
+    return tuple(exhibits)
 
 
 def _markdown_exhibits(
@@ -1034,7 +1084,8 @@ def _recorded_methods(document: ResultsDocument, ctx: ToolContext, coverage: dic
             **(call.get("effective_arguments") or {}),
         }
         table = arguments.pop("table_path", None)
-        for key in ("matching", "weighting", "balance_summary", "tte_methods"):
+        keys = ("assessable_subset", "ci_method")
+        for key in ("matching", "weighting", "balance_summary", "tte_methods", *keys):
             if key in call:
                 arguments[key] = call[key]
         source = f" on **{table}**" if table else ""
@@ -1189,6 +1240,8 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         source = {"reproducibility": "engine_identity.json", "literature": _BIB}.get(
             topic, source
         )
+        if topic == "leakage_screen":
+            source = "code/"
         review.comments.append(ReviewComment(**data, evidence_refs=[source]))
         counts[severity] += 1
 
@@ -1225,6 +1278,10 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         add("methodologist", "info", "literature", "Record supporting references.")
     if errors:
         add("methodologist", "major", "scientific_gate", "Resolve validator findings.")
+    from .leakage_advisory import leakage_advisory_message
+
+    if message := leakage_advisory_message(ctx, document, journal, _open_artifact):
+        add("methodologist", "info", "leakage_screen", message)
 
     reviews = list(critiques.values())
     for review in reviews:
@@ -1268,9 +1325,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
             )
             markdown = markdown if completed else _NOT_COMPLETED_NOTE + markdown
             tables = _table_exhibits(_with_table_one(document, ctx))
-            figure_paths = [
-                _figure_path(path) for path in dict.fromkeys(document.figures)
-            ]
+            figure_paths = _workspace_figures(ctx, document.figures)
             exhibits = _markdown_exhibits(tables, figure_paths)
             unresolved: list[str] = []
             bibliography, bibtex = _literature_bundle(
@@ -1301,7 +1356,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     tex_path.write_text(scaffold_to_latex(
                         markdown=pdf_md, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
-                        figure_paths=pdf_figures, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
+                        figure_paths=pdf_figures, draft_watermark=True, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
                     if not rendered.success:
@@ -1543,11 +1598,18 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from . import review_checkpoint as review
+    from .discovery_safeguards import assert_plan_lock_byte_identity
+    files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
+    from .validators import _finding
+    from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
+
     with _workspace_lock(ctx.workspace):
+        assert_plan_lock_byte_identity(ctx)
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
-            figures = [_figure_path(path).as_posix() for path in document.figures]
+            figures = map(str, _workspace_figures(ctx, document.figures))
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
             replication = [
                 path.relative_to(ctx.workspace).as_posix()
@@ -1556,23 +1618,95 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             for relative in dict.fromkeys(
                 (*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)
             ):
+                if review.active.get() and relative == "receipts/run_receipt.json":
+                    continue
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
-                        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-                        size = os.fstat(handle.fileno()).st_size
+                        payload = handle.read()
                 except FileNotFoundError:
                     if relative in _OPTIONAL_DELIVERABLES:
                         continue
                     raise
-                entries.append({"path": relative, "sha256": digest, "size_bytes": size})
+                if Path(relative).suffix.lower() in _PDF_FIGURES | {".svg"}:
+                    if scan_figure_file(relative, min_cell=ctx.config.min_cell, payload=payload):
+                        raise ValueError("unsafe_artifact")
+                entries.append(_file_entry(relative, payload))
             missing_bibliography = _empty_bibliography(ctx.workspace)
-            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+            interactive = archive = None
+            if interactive := review.active.get():
+                from .receipts import _ANALYSIS_FILE
+                from .reproducible_project import ARCHIVE, project_payload
+
+                cohort = interactive[0]["cohort"]
+                args = params.model_dump(mode="json", exclude_unset=True)
+                with _open_artifact(ctx.workspace, _RESULTS) as handle:
+                    available = [_file_entry(_RESULTS, handle.read()), *entries[1:]]
+                journal = archive = None
+                with suppress(FileNotFoundError), _open_artifact(ctx.workspace, _ANALYSIS_FILE) as handle:
+                    journal = hashlib.file_digest(handle, "sha256").hexdigest()
+                if ctx.config.round_to == 10:
+                    with suppress(Exception):
+                        archive = project_payload(ctx, params, saved=json.loads(aggregate))
+                if archive is not None:
+                    files.append(ARCHIVE)
+                approved = {entry["path"]: entry["sha256"] for entry in available}
+                display = cohort["display"] | {"outputs": sorted({*approved, *files})}
+                binding = [cohort, approved, journal, hashlib.sha256(archive).hexdigest() if archive else None]
+                if gate := review.offer(ctx, "export", "pe_export_package", args, binding, display, approved):
+                    return gate
+            with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
+                markdown = handle.read().decode("utf-8")
             feedback = _analysis_status(document, ctx)
             if feedback.get("protocol") == "missing":
                 with suppress(OSError, ValueError, AttributeError):
                     with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:
                         if json.load(handle).get("protocol_nudged"):
                             feedback["protocol_nudged"] = True
+            sections = _sections(markdown)
+            draft_export = (
+                not missing_bibliography
+                and feedback
+                == {"protocol": "missing", "analysis_status": "not_completed"}
+                and all(
+                    sections.get(key)
+                    for key in "Abstract Introduction Methods Results Discussion Limitations".split()
+                )
+            )
+            audit_markdown = markdown
+            labels = ("Background", "Methods", "Results", "Conclusions")
+            for zh, en in zip(("背景", "方法", "结果", "结论"), labels, strict=True):
+                audit_markdown = re.sub(
+                    rf"(?m)^\*\*{zh}[:：]\*\*", f"**{en}:**", audit_markdown
+                )
+            findings = [
+                item
+                for item in _completeness(audit_markdown, _Completeness(), ctx)
+                if not draft_export or item["code"] != "manuscript_section_incomplete"
+                if item["location"] != f"{_MARKDOWN}#Conclusion"
+                or "Conclusion" in sections
+            ]
+            checklist = _Checklist(database=document.database)
+            findings.extend(_checklist(markdown, checklist, ctx))
+            legacy = (
+                r"(?:^[ \t]*|^[ \t]*-[^\n]*?[:=][ \t]+)"
+                r"(?:\w+_undisclosed|No producer declaration)\.?(?=[ \t\r]*(?:$|\[|\|))"
+            )
+            if re.search(legacy, markdown, re.IGNORECASE | re.MULTILINE):
+                finding = _finding(
+                    "definition_disclosure_incomplete",
+                    "The manuscript contains an unresolved definition placeholder.",
+                    "Disclose the available definition metadata.",
+                    _MARKDOWN,
+                )
+                findings.append(finding)
+            if any(item["severity"] == "error" for item in findings):
+                result = _error("disclosure_incomplete", "Disclosure is incomplete.")
+                result.data["findings"] = findings
+                return result
+            if interactive and archive is not None:
+                _write_artifact(ctx.workspace, ARCHIVE, archive)
+            _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
+            if feedback.get("protocol") == "missing":
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
                     feedback.update(
                         analysis_status="not_completed",
@@ -1585,11 +1719,19 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 feedback.update(
                     analysis_status="not_completed", reason="empty_bibliography"
                 )
+            if findings:
+                feedback["disclosure_findings"] = {
+                    item["location"].partition("#")[2]: item
+                    | {"message": "Checklist item is open."}
+                    for item in findings
+                }
             _write_artifact(
                 ctx.workspace,
                 _EXPORT_RECEIPT,
                 _json_bytes({**feedback, "files": entries}),
             )
+            if draft_export:
+                feedback.pop("disclosure_findings", None)
         except (*_IO_ERRORS, ValueError):
             return _error(
                 "export_package_failed",
@@ -1602,7 +1744,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
         status="ok",
         summary=summary,
         data=feedback,
-        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
+        files=files,
     )
 
 
@@ -1614,19 +1756,19 @@ TOOLS: tuple[ToolSpec, ...] = (
     ),
     ToolSpec(
         "pe_results_write_manuscript", "results",
-        "Render section prose (Markdown/PDF/BibTeX) from saved aggregate results.",
+        "Saved aggregates into prose (Markdown/PDF/BibTeX).",
         WriteManuscriptParams, _write_manuscript, mutating=True,
     ),
     ToolSpec(
         "pe_literature_search",
         "literature",
-        "Search staged offline packet and built-in catalog for BibTeX keys and abstract snippets.",
+        "BibTeX keys/abstract snippets in staged offline packet and built-in catalog.",
         LiteratureSearchParams,
         _search_literature,
     ),
     ToolSpec(
         "pe_export_package", "export",
-        "Final deliverables + SHA-256/size inventory. Fill gaps in aggregate results: exposure/outcome summaries, interval metadata.",
+        "Final deliverables, SHA-256/sizes. Fill missing aggregate exposure/outcome summaries and interval metadata.",
         ExportPackageParams, _export, mutating=True,
     ),
 )

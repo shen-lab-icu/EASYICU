@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -70,6 +71,7 @@ const MAX_TEXT_CHARS = 12000;
 const MAX_CODEX_AUTH_BYTES = 256 * 1024;
 const CODEX_PROVIDER = "openai-codex";
 const CODEX_API = "openai-codex-responses";
+const CODEX_BASE_URL = "https://chatgpt.com/backend-api";
 const SESSION_DIR = resolve(
   process.env.EASYICU_PI_SESSION_DIR || join(process.cwd(), ".easyicu-pi-sessions"),
 );
@@ -202,6 +204,7 @@ const sessions = new Map();
 const planAuthority = Symbol.for("easyicu.pi.planDigest");
 const BUNDLED_PI_CLI = fileURLToPath(new URL("../node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js", import.meta.url));
 if (!process.env.EASYICU_PI_CLI && existsSync(BUNDLED_PI_CLI)) process.env.EASYICU_PI_CLI = BUNDLED_PI_CLI;
+globalThis.__easyicuRunReceiptPath = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runReceiptPath) return r.runReceiptPath; return ""; };
 globalThis.__easyicuRunPidsFile = (piSid) => { for (const r of sessions.values()) if (r.session?.sessionId === piSid && r.runPidsFile) return r.runPidsFile; return ""; };
 const activeRequestBySession = new Map();
 const sessionLifecycle = new HotSessionLifecycle({
@@ -214,6 +217,7 @@ const HOST_LANGUAGE_MARKER = "\n\n[EASYICU_INTERNAL_RESPONSE_LANGUAGE_V1]\n";
 const OWNER_CONTEXT_MARKER = "\n\n[EASYICU_CURRENT_TURN_OWNER_CONTEXT_V1]\n";
 const HOST_TRANSITION_MARKER = "\n\n[EASYICU_HOST_TRANSITION_V1]\n";
 let modelRuntimePromise;
+let accountRuntime;
 let temporaryModelDir;
 
 mkdirSync(SESSION_DIR, { recursive: true, mode: 0o700 });
@@ -484,7 +488,9 @@ function modelConfig() {
   const codexAuthFile = String(process.env.EASYICU_PI_CODEX_AUTH_FILE || "").trim();
   const accountBacked = Boolean(codexAuthFile);
   const apiKey = String(process.env.EASYICU_PI_API_KEY || "").trim();
-  const baseUrl = String(process.env.EASYICU_PI_BASE_URL || (accountBacked ? "https://chatgpt.com/backend-api" : "http://127.0.0.1:8317/v1")).trim();
+  const baseUrl = accountBacked
+    ? CODEX_BASE_URL
+    : String(process.env.EASYICU_PI_BASE_URL || "http://127.0.0.1:8317/v1").trim();
   const model = String(process.env.EASYICU_PI_MODEL || "").trim();
   const provider = accountBacked
     ? CODEX_PROVIDER
@@ -537,49 +543,126 @@ function modelConfig() {
   };
 }
 
-async function getModelRuntime() {
+function accountModelFailure(reason) {
+  return Object.assign(new Error("EasyICU could not load the selected account model."), {
+    code: "pi_session_model_unavailable",
+    details: { reason_code: reason },
+  });
+}
+
+function modelFamily(id) {
+  const [family, version = "", ...variant] = id.split("-");
+  return { family, version, variant: variant.join("-") };
+}
+
+function templateAffinity(id, candidate) {
+  const wanted = modelFamily(id);
+  const existing = modelFamily(candidate.id);
+  if (wanted.family !== existing.family) return 0;
+  return 1 + 4 * Number(wanted.version === existing.version)
+    + 2 * Number(wanted.variant === existing.variant);
+}
+
+async function registerAccountModels(config, models) {
+  const credentials = new CodexAuthFileCredentialStore(config.codexAuthFile);
+  const options = { credentials, refreshOnCreate: false };
+  const bundled = await ModelRuntime.create({ ...options, modelsPath: null });
+  const registryUrl = new URL(
+    "./providers/data/openai-codex.json", import.meta.resolve("@earendil-works/pi-ai"),
+  );
+  const registry = JSON.parse(readFileSync(registryUrl, "utf8"))[CODEX_API];
+  const templates = Object.entries(registry)
+    .filter(([, entry]) => (entry.type ?? "chat") === "chat")
+    .map(([key, entry]) => bundled.getModel(CODEX_PROVIDER, entry.id ?? key))
+    .filter(Boolean)
+    .sort((a, b) => b.id.localeCompare(a.id, "en", { numeric: true }));
+  const rows = models.map(id => {
+    const template = bundled.getModel(CODEX_PROVIDER, id) ?? templates.reduce(
+      (best, entry) => !best || templateAffinity(id, entry) > templateAffinity(id, best)
+        ? entry : best, undefined,
+    );
+    const { reasoning, input, contextWindow, maxTokens, cost, compat } = template;
+    return { id, name: id, reasoning, input, contextWindow, maxTokens, cost, compat };
+  });
+
+  temporaryModelDir ??= mkdtempSync(join(SESSION_DIR, ".account-models-"));
+  const modelsPath = join(temporaryModelDir, "models.json");
+  const pending = join(temporaryModelDir, `models.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(pending, JSON.stringify({
+      providers: { [CODEX_PROVIDER]: { baseUrl: config.baseUrl, api: CODEX_API, models: rows } },
+    }), { encoding: "utf8", mode: 0o600, flag: "wx" });
+    renameSync(pending, modelsPath);
+  } finally {
+    rmSync(pending, { force: true });
+  }
+  return ModelRuntime.create({ ...options, modelsPath });
+}
+
+async function getAccountModelRuntime(config, models, requested) {
+  if (!Array.isArray(models) || !models.length || !models.every(
+    id => typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id),
+  ) || new Set(models).size !== models.length) {
+    throw accountModelFailure("account_catalog_invalid");
+  }
+  if (!models.includes(requested)) throw accountModelFailure("model_not_in_account_catalog");
+  const ids = [...models].sort();
+  const key = JSON.stringify(ids);
+  if (accountRuntime?.key !== key) {
+    // Serialize snapshots so the SDK always reads the file for its own catalog.
+    const previous = accountRuntime?.ready.catch(() => {});
+    const ready = Promise.resolve(previous).then(() => registerAccountModels(config, ids));
+    accountRuntime = { key, ready };
+  }
+  const current = accountRuntime;
+  let runtime;
+  try {
+    runtime = await current.ready;
+  } catch {
+    if (accountRuntime === current) accountRuntime = undefined;
+    throw accountModelFailure("account_registry_load_failed");
+  }
+  const selected = runtime.getModel(CODEX_PROVIDER, requested);
+  if (!selected) throw accountModelFailure("account_model_lookup_failed");
+  return { runtime, selected, config };
+}
+
+async function getModelRuntime(models, requested) {
+  const config = modelConfig();
+  if (config.codexAuthFile) {
+    return getAccountModelRuntime(config, models, requested === undefined ? config.model : requested);
+  }
   if (modelRuntimePromise) return modelRuntimePromise;
   modelRuntimePromise = (async () => {
-    const config = modelConfig();
-    let runtime;
-    if (config.codexAuthFile) {
-      const credentials = new CodexAuthFileCredentialStore(config.codexAuthFile);
-      runtime = await ModelRuntime.create({
-        credentials,
-        modelsPath: null,
-        refreshOnCreate: false,
-      });
-    } else {
-      temporaryModelDir = mkdtempSync(join(tmpdir(), "easyicu-pi-model-"));
-      const modelsPath = join(temporaryModelDir, "models.json");
-      const openAICompatible = config.api === "openai-completions" || config.api === "openai-responses";
-      const payload = {
-        providers: {
-          [config.provider]: {
-            baseUrl: config.baseUrl,
-            api: config.api,
-            authHeader: openAICompatible,
-            ...(openAICompatible && config.provider === "easyicu-local"
-              ? { compat: { promptCacheKeyMode: "enabled" } } : {}),
-            models: [
-              {
-                id: config.model,
-                name: config.model,
-                reasoning: true,
-                input: ["text"],
-                contextWindow: config.contextWindow,
-                maxTokens: config.maxTokens,
-                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              },
-            ],
-          },
+    temporaryModelDir = mkdtempSync(join(tmpdir(), "easyicu-pi-model-"));
+    const modelsPath = join(temporaryModelDir, "models.json");
+    const openAICompatible = config.api === "openai-completions" || config.api === "openai-responses";
+    const payload = {
+      providers: {
+        [config.provider]: {
+          baseUrl: config.baseUrl,
+          api: config.api,
+          authHeader: openAICompatible,
+          ...(openAICompatible && config.provider === "easyicu-local"
+            ? { compat: { promptCacheKeyMode: "enabled" } } : {}),
+          models: [
+            {
+              id: config.model,
+              name: config.model,
+              reasoning: true,
+              input: ["text"],
+              contextWindow: config.contextWindow,
+              maxTokens: config.maxTokens,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            },
+          ],
         },
-      };
-      writeFileSync(modelsPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
-      const credentials = new InMemoryCredentialStore();
-      runtime = await ModelRuntime.create({ credentials, modelsPath });
-      await runtime.setRuntimeApiKey(config.provider, config.apiKey);
-    }
+      },
+    };
+    writeFileSync(modelsPath, JSON.stringify(payload), { encoding: "utf8", mode: 0o600 });
+    const credentials = new InMemoryCredentialStore();
+    const runtime = await ModelRuntime.create({ credentials, modelsPath });
+    await runtime.setRuntimeApiKey(config.provider, config.apiKey);
     const selected = runtime.getModel(config.provider, config.model);
     if (!selected) throw Object.assign(new Error("configured Pi model did not load"), { code: "pi_model_not_found" });
     return { runtime, selected, config };
@@ -616,7 +699,7 @@ const PLAN_LIFECYCLE_WORKFLOW_CODES = new Set([
 
 import { attachedSkillContext, ATTACHED_SKILL_MARKER, mentionedObjectContext, MENTION_MARKER } from "./attached-skills.mjs";
 
-function modelPrompt(message, language, ownerContext = [], turnIntent = "", ideaSource = undefined, attachedSkills = undefined, mentionedObjects = undefined, quickQuestion = "") {
+function modelPrompt(message, language, ownerContext = [], turnIntent = "", ideaSource = undefined, turnAttachments = "", quickQuestion = "") {
   const explicitChinese = /(?:请|用|改用|使用|以)\s*(?:中文|汉语)(?:回答|回复|说明|输出|翻译)/.test(message)
     || /\b(?:respond|reply|answer|write|translate)(?:\s+\w+){0,6}\s+(?:in|into)\s+(?:simplified\s+)?chinese\b/i.test(message);
   const explicitEnglish = /(?:请|用|改用|使用|以)\s*(?:英文|英语)(?:回答|回复|说明|输出|翻译)/.test(message)
@@ -673,7 +756,7 @@ function modelPrompt(message, language, ownerContext = [], turnIntent = "", idea
     : turnIntent === "clarify_research_entry"
     ? "\n\n[EASYICU_RESEARCH_ENTRY_V1]\nThe researcher bypassed the four explicit starting choices, and this first sentence is only a topic fragment: it does not state a relationship, comparison, effect, or prediction and therefore does not establish whether they want Idea Mining or implementation. Do not call any tool. In Chinese, reply with '我先确认一下你的目标', then ask exactly one question: '你是想先发掘或评估这个方向，还是已经决定研究它并准备往下做？' End with this exact clickable block: '**下一步：**' followed by exactly three hyphen-prefixed choices: '先发掘或评估可能方向', '按当前问题进入研究方案', and '我还不确定，先帮我判断'. Nothing else may follow."
     : "";
-  return `${message}${HOST_LANGUAGE_MARKER}${requirement}${currentContext}${sourceContext}${transition}${attachedSkillContext(attachedSkills)}${mentionedObjectContext(mentionedObjects)}`;
+  return `${message}${HOST_LANGUAGE_MARKER}${requirement}${currentContext}${sourceContext}${transition}${turnAttachments}`;
 }
 
 function appendPromptOrigin(record, origin) {
@@ -919,7 +1002,7 @@ function hostTool(sessionId, definition, engineEntry = null) {
       const contextToken = researchContext?.startTool(catalogEntry.host_mutating);
       let result;
       try {
-        result = await requestHostTool(sessionId, definition.name, params);
+        result = await requestHostTool(sessionId, _toolCallId, definition.name, params);
       } catch (error) {
         researchContext?.finishTool(contextToken);
         const code = boundedText(error?.code || "pi_host_tool_rejected", 160);
@@ -1228,7 +1311,7 @@ function customTools(sessionId, agentMode, extensionSnapshot) {
   ]), ALL_TOOL_NAMES);
 }
 
-async function requestHostTool(sessionId, name, args) {
+async function requestHostTool(sessionId, toolCallId, name, args) {
   const parentRequestId = activeRequestBySession.get(sessionId);
   if (!parentRequestId) {
     throw Object.assign(new Error("tool call has no active Pi prompt"), { code: "pi_tool_without_active_prompt" });
@@ -1240,7 +1323,7 @@ async function requestHostTool(sessionId, name, args) {
     parent_request_id: parentRequestId,
     session_id: sessionId,
     method: "tool.execute",
-    params: { name, arguments: args || {} },
+    params: { tool_call_id: toolCallId, name, arguments: args || {} },
   });
   return await new Promise((resolvePromise, rejectPromise) => {
     const timer = setTimeout(() => {
@@ -1267,7 +1350,7 @@ async function preloadOwnerReceipt(sessionId, name, args = {}) {
   const toolCallId = `preload-${name}-${randomUUID()}`;
   emitTurnEvent(sessionId, { type: "tool_start", tool_call_id: toolCallId, tool_name: name });
   try {
-    const result = await requestHostTool(sessionId, name, args);
+    const result = await requestHostTool(sessionId, toolCallId, name, args);
     const receipt = {
       status: boundedText(result?.status || "error", 40),
       code: boundedText(result?.code || "pi_tool_result", 160),
@@ -1405,7 +1488,7 @@ function sessionState(record, options = {}) {
 }
 
 async function createSession(params) {
-  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "preferences", "pi_engine"]), "pi_session_create_invalid");
+  assertExactKeys(params, new Set(["session_id", "session_file", "thinking_level", "agent_mode", "language", "extension_snapshot", "model", "account_models", "preferences", "pi_engine", "reservation"]), "pi_session_create_invalid");
   const externalId = boundedText(params.session_id, 160).trim();
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/.test(externalId)) {
     throw Object.assign(new Error("invalid external session id"), { code: "pi_session_id_invalid" });
@@ -1433,10 +1516,23 @@ async function createSession(params) {
       throw Object.assign(new Error("Copilot session extension activation cannot change"), { code: "pi_session_extension_scope_mismatch" });
     }
     sessionLifecycle.touch(externalId);
-    return sessionState(existing);
+    const state = sessionState(existing);
+    sessionLifecycle.pin(externalId, params.reservation);
+    return state;
   }
-  sessionLifecycle.admit({ incoming: 1 });
-  const modelRuntime = await getModelRuntime();
+  sessionLifecycle.reserveOpen(externalId, params.reservation);
+  try {
+    const [record, state] = await openSession(params, { externalId, agentMode, piEngine, language, extensionSnapshot, preferences });
+    sessions.set(externalId, record);
+    return state;
+  } finally {
+    sessionLifecycle.opening.delete(externalId);
+    if (!sessions.has(externalId)) sessionLifecycle.pins.delete(params.reservation);
+  }
+}
+
+async function openSession(params, { externalId, agentMode, piEngine, language, extensionSnapshot, preferences }) {
+  const modelRuntime = await getModelRuntime(params.account_models, params.model);
   const { runtime, config } = modelRuntime;
   const selected = conversationModel(modelRuntime, params.model);
   let manager;
@@ -1466,8 +1562,9 @@ async function createSession(params) {
       if (!tool) continue;
       tool.definition.executionMode = "sequential";
       const execute = tool.definition.execute;
+      const deliverablesAuthority = Symbol.for("easyicu.pi.requestedDeliverables");
       tool.definition.execute = (...args) => {
-        const { runReceiptPath, boundDatabases, frozenPlans } = sessions.get(externalId) ?? {};
+        const { runReceiptPath, boundDatabases, frozenPlans, requestedDeliverables } = sessions.get(externalId) ?? {};
         if (args[1]?.confirm_point === "data_source" && !boundDatabases?.split(",").some(db => db.trim()))
           throw new Error("No database is authorized for this turn.");
         const bindings = {
@@ -1481,13 +1578,24 @@ async function createSession(params) {
           else process.env[key] = value;
         };
         const previousPlan = globalThis[planAuthority];
+        const previousDeliverables = globalThis[deliverablesAuthority];
+        const keys = Array.isArray(requestedDeliverables?.include) && Array.isArray(requestedDeliverables.exclude)
+          ? [...requestedDeliverables.include, ...requestedDeliverables.exclude] : [];
+        const kinds = ["article_preview", "manuscript_pdf", "references"];
+        const valid = keys.length && Object.keys(requestedDeliverables).sort().join() === "exclude,include"
+          && new Set(keys).size === keys.length && keys.every(key => kinds.includes(key));
         try {
           globalThis[planAuthority] = [...(frozenPlans ?? [])].at(-1);
+          globalThis[deliverablesAuthority] = valid ? Object.freeze({
+            include: Object.freeze([...requestedDeliverables.include]),
+            exclude: Object.freeze([...requestedDeliverables.exclude]),
+          }) : undefined;
           for (const [key, value] of Object.entries(bindings)) setEnv(key, value);
           // The headless questionnaire accesses the environment synchronously.
           return execute(...args);
         } finally {
           globalThis[planAuthority] = previousPlan;
+          globalThis[deliverablesAuthority] = previousDeliverables;
           for (const [key, value] of previous) setEnv(key, value);
         }
       };
@@ -1505,7 +1613,14 @@ async function createSession(params) {
       noTools: "builtin",
       tools: piEngine ? [...piEngine.tools.map(tool => tool.name), ...extToolNames] : (agentMode === "workspace" ? ALL_TOOL_NAMES : RESEARCH_TOOL_NAMES),
       customTools: piEngine ? piEngineTools(externalId, piEngine.tools) : customTools(externalId, agentMode, extensionSnapshot),
+    }).catch(error => {
+      if (!config.codexAuthFile || String(error?.code ?? "").startsWith("pi_")) throw error;
+      throw accountModelFailure("account_model_start_failed");
     }));
+    if (config.codexAuthFile && session.model?.id !== selected.id) {
+      await session.dispose();
+      throw accountModelFailure("account_model_start_failed");
+    }
   } catch (error) {
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
     throw error;
@@ -1586,25 +1701,22 @@ async function createSession(params) {
           ? limitQuickAnswerToolStream(stream) : stream;
       },
     );
-    sessions.set(externalId, record);
-    sessionLifecycle.enforceHotLimit({ excludeSessionId: externalId });
-    return sessionState(record);
+    return [record, sessionState(record)];
   } catch (error) {
     try { unsubscribe?.(); } catch {}
     try { session.dispose(); } catch {}
-    sessions.delete(externalId);
     if (createdSessionFile) rmSync(createdSessionFile, { force: true });
     throw error;
   }
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
   if (intent && intent !== "confirm_formal_plan_generation" && intent !== "confirm_fresh_plan_generation" && intent !== "request_candidate_plan_revision" && intent !== "confirm_planner_checkpoint_resume" && intent !== "advance_after_data_source_confirmation" && intent !== HOST_STUDY_EXTRACTION_INTENT && intent !== "idea_discovery_entry" && intent !== "idea_mining_entry" && intent !== "idea_mining_candidate_selection" && intent !== "implement_scientific_question" && intent !== "data_first_entry" && intent !== "clarify_research_entry") {
-    throw Object.assign(new Error("unsupported message intent"), { code: "pi_message_intent_invalid" });
+    throw Object.assign(new Error("Invalid message intent."), { code: "pi_message_intent_invalid" });
   }
   // A completed host action replaces the preloaded context with its receipt.
   // The submission changed authority, so this turn only reports the receipt.
@@ -1627,6 +1739,7 @@ async function promptSession(requestId, params) {
   if (activeRequestBySession.has(sessionId)) {
     throw Object.assign(new Error("Copilot session already has an active prompt"), { code: "pi_session_busy" });
   }
+  const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
   sessionLifecycle.admit({ excludeSessionId: sessionId });
   sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
@@ -1640,8 +1753,10 @@ async function promptSession(requestId, params) {
       record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
       record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
       record.boundDatabases = boundedText(params.bound_db, 1024).trim();
+      record.requestedDeliverables = params.requested_deliverables;
       appendPromptOrigin(record, params.message_origin);
-      await record.session.prompt(modelPrompt(message, record.language));
+      await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnAttachments));
+      if (!intent) await repairDraftOnce(record, message, cancellationRevision);
       return sessionState(record);
     }
     if (hostExtraction || hostReplan) {
@@ -1662,7 +1777,7 @@ async function promptSession(requestId, params) {
       ? [hostOwnerReceipt(hostReceipt, hostReplan ? "easyicu_request_replan" : "easyicu_start_extraction")]
       : await currentTurnOwnerContext(sessionId);
     record.researchContext.beginTurn(ownerContext);
-    const prompt = modelPrompt(message, record.language, ownerContext, hostReplan ? HOST_EXPOSURE_REPLAN_INTENT : intent, params.idea_source, params.attached_skill_context, params.mentioned_objects, quickQuestion);
+    const prompt = modelPrompt(message, record.language, ownerContext, hostReplan ? HOST_EXPOSURE_REPLAN_INTENT : intent, params.idea_source, turnAttachments, quickQuestion);
     if (intent === "advance_after_data_source_confirmation" && params.message_origin !== "typed") {
       await record.session.sendCustomMessage({
         customType: "easyicu_host_transition",
@@ -1682,6 +1797,7 @@ async function promptSession(requestId, params) {
     record.runPidsFile = "";
     record.runReceiptPath = "";
     record.boundDatabases = "";
+    delete record.requestedDeliverables;
     delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
@@ -1718,15 +1834,13 @@ function regenerateTarget(record, userEntryId) {
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
   if (activeRequestBySession.has(sessionId) || record.session.isStreaming) {
     throw Object.assign(new Error("Copilot session already has an active prompt"), { code: "pi_session_busy" });
   }
-  sessionLifecycle.admit({ excludeSessionId: sessionId });
-  sessionLifecycle.touch(sessionId);
   const target = regenerateTarget(record, params.user_entry_id);
   const supplied = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1736,10 +1850,10 @@ async function regenerateSession(requestId, params) {
     && intent !== "user_edited_message"
     && intent !== "replace_plan_response_preserve_study"
   ) {
-    throw Object.assign(new Error("unsupported regenerate intent"), { code: "pi_regenerate_intent_invalid" });
+    throw Object.assign(new Error("Invalid regeneration intent."), { code: "pi_regenerate_intent_invalid" });
   }
   if (turnIntent && turnIntent !== "confirm_formal_plan_generation" && turnIntent !== "confirm_fresh_plan_generation" && turnIntent !== "confirm_planner_checkpoint_resume" && turnIntent !== "idea_discovery_entry" && turnIntent !== "idea_mining_entry" && turnIntent !== "idea_mining_candidate_selection" && turnIntent !== "implement_scientific_question" && turnIntent !== "data_first_entry" && turnIntent !== "clarify_research_entry") {
-    throw Object.assign(new Error("unsupported regenerate turn intent"), { code: "pi_message_intent_invalid" });
+    throw Object.assign(new Error("Invalid regeneration turn intent."), { code: "pi_message_intent_invalid" });
   }
   if (
     turnIntent
@@ -1757,6 +1871,9 @@ async function regenerateSession(requestId, params) {
   if (!supplied || (!editedTurn && supplied !== target.message)) {
     throw Object.assign(new Error("regenerate message does not match the active transcript"), { code: "pi_regenerate_message_mismatch" });
   }
+  const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
+  sessionLifecycle.admit({ excludeSessionId: sessionId });
+  sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
   record.providerTurnCommitted = false;
   record.draftRepairAttempted = false;
@@ -1774,6 +1891,7 @@ async function regenerateSession(requestId, params) {
     if (record.piEngine) record.runPidsFile = boundedText(params.run_pids_file, 1024).trim();
     if (record.piEngine) record.runReceiptPath = boundedText(params.run_receipt_path, 4096).trim();
     if (record.piEngine) record.boundDatabases = boundedText(params.bound_db, 1024).trim();
+    if (record.piEngine) record.requestedDeliverables = params.requested_deliverables;
     const navigation = await record.session.navigateTree(target.entryId, { summarize: false });
     if (navigation.cancelled) {
       throw Object.assign(new Error("regenerate branch navigation was cancelled"), { code: "pi_regenerate_cancelled" });
@@ -1787,10 +1905,9 @@ async function regenerateSession(requestId, params) {
       ownerContext,
       record.piEngine ? "" : turnIntent,
       record.piEngine ? undefined : params.idea_source,
-      record.piEngine ? undefined : params.attached_skill_context,
-      record.piEngine ? undefined : params.mentioned_objects,
+      turnAttachments,
     ));
-    if (!record.piEngine && !turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
+    if (!turnIntent) await repairDraftOnce(record, editedTurn ? supplied : target.message, cancellationRevision);
     return { ...sessionState(record), replaced_turn_index: target.turnIndex };
   } finally {
     record.researchContext.endTurn();
@@ -1798,6 +1915,7 @@ async function regenerateSession(requestId, params) {
     record.runPidsFile = "";
     record.runReceiptPath = "";
     record.boundDatabases = "";
+    delete record.requestedDeliverables;
     delete record.frozenPlans;
     record.budgetGuard.endMessage();
     activeRequestBySession.delete(sessionId);
@@ -1911,11 +2029,15 @@ async function handleRequest(request) {
       assertExactKeys(params, new Set(), "pi_runtime_memory_invalid");
       return { pid: process.pid, ...sessionLifecycle.status() };
     case "runtime.maintain": {
-      assertExactKeys(params, new Set(["exclude_session_id"]), "pi_runtime_maintain_invalid");
+      assertExactKeys(params, new Set(["exclude_session_id", "memory_pressure"]), "pi_runtime_maintain_invalid");
       const excludeSessionId = boundedText(params.exclude_session_id, 160).trim();
+      const memoryPressure = boundedText(params.memory_pressure, 32).trim();
+      if (memoryPressure && !["normal", "soft", "emergency"].includes(memoryPressure)) {
+        throw Object.assign(new Error("invalid memory_pressure signal"), { code: "pi_runtime_maintain_invalid" });
+      }
       sessionLifecycle.suspendIdle({ excludeSessionId });
       sessionLifecycle.enforceHotLimit({ excludeSessionId });
-      sessionLifecycle.relieveMemoryPressure({ excludeSessionId });
+      sessionLifecycle.relieveMemoryPressure({ excludeSessionId, pressure: memoryPressure });
       return { pid: process.pid, ...sessionLifecycle.status() };
     }
     case "session.create":
@@ -1942,7 +2064,7 @@ async function handleRequest(request) {
     case "session.regenerate":
       return await regenerateSession(requestId, params);
     case "session.state": {
-      assertExactKeys(params, new Set(["session_id", "transcript_cursor", "transcript_limit"]), "pi_session_state_invalid");
+      assertExactKeys(params, new Set(["session_id", "transcript_cursor", "transcript_limit", "reservation"]), "pi_session_state_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
       if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
       sessionLifecycle.touch(record.externalId);
@@ -1951,16 +2073,33 @@ async function handleRequest(request) {
       if (!Number.isInteger(transcriptLimit) || transcriptLimit < 1 || transcriptLimit > 200) {
         throw Object.assign(new Error("invalid transcript limit"), { code: "pi_transcript_limit_invalid" });
       }
-      return sessionState(record, {
+      const state = sessionState(record, {
         transcriptCursor: params.transcript_cursor,
         transcriptLimit,
       });
+      sessionLifecycle.pin(record.externalId, params.reservation);
+      return state;
     }
+    case "session.renew":
+      assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
+      return { renewed: sessionLifecycle.renew(params.reservation) };
+    case "session.release":
+      assertExactKeys(params, new Set(["reservation"]), "pi_session_reservation_invalid");
+      return { released: sessionLifecycle.pins.delete(params.reservation) };
     case "session.set_model": {
-      assertExactKeys(params, new Set(["session_id", "model"]), "pi_session_model_invalid");
+      assertExactKeys(params, new Set(["session_id", "model", "account_models"]), "pi_session_model_invalid");
       const record = sessions.get(boundedText(params.session_id, 160).trim());
       if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
-      await switchConversationModel(record, activeRequestBySession, await getModelRuntime(), params.model);
+      const runtime = await getModelRuntime(params.account_models, params.model ?? null);
+      try {
+        await switchConversationModel(record, activeRequestBySession, runtime, params.model);
+      } catch (error) {
+        if (!runtime.config.codexAuthFile || error?.code === "pi_session_busy") throw error;
+        throw accountModelFailure("account_model_switch_failed");
+      }
+      if (runtime.config.codexAuthFile && record.session.model?.id !== params.model) {
+        throw accountModelFailure("account_model_switch_failed");
+      }
       sessionLifecycle.touch(record.externalId);
       return sessionState(record);
     }
@@ -2043,6 +2182,7 @@ async function shutdown() {
   try { rmSync(temporaryModelDir, { recursive: true, force: true }); } catch {}
 }
 
+sessionLifecycle.startIdleSweep();
 const reader = createInterface({ input: process.stdin, crlfDelay: Infinity });
 reader.on("line", (line) => { void handleLine(line); });
 reader.on("close", () => { void shutdown().finally(() => process.exit(0)); });

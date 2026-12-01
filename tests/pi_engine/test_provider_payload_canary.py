@@ -30,6 +30,7 @@ import pytest
 import requests
 
 from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.readiness import READINESS_FILE
 from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.research_agent.canonical_json import canonical_sha256
 
@@ -82,6 +83,7 @@ def _synthetic_source(root, monkeypatch):
     registry.write_text(f"[{entry.model_dump_json()}]", encoding="utf-8")
     registry.chmod(0o600)
     monkeypatch.setenv("PI_ENGINE_SNAPSHOT_REGISTRY", str(registry))
+    monkeypatch.setenv("PI_ENGINE_BASELINE_ROOT", str(root / "baseline"))
     bound = entry.model_dump(include={"database", "path", "snapshot_id"})
     bound.update(format="parquet", binding="evaluator_snapshot")
     bound["registry_entry_sha256"] = canonical_sha256(entry.model_dump())
@@ -332,8 +334,9 @@ def _assert_tool_results(outputs, rounds):
             "protocol_nudged": True,
             "project_error_code": "project_sandbox_code",
         }, "unexpected package data"
-        paths = "receipts/deliverables.json deliverables/result_tables.json"
-        assert export["files"] == paths.split()
+        assert export["files"] == [
+            "receipts/deliverables.json", "deliverables/result_tables.json", READINESS_FILE
+        ]
 
 
 def _table(reply, table_id):
@@ -1088,7 +1091,22 @@ def test_relay_http_media(monkeypatch, extra, status):
     _assert_relay_http_media(monkeypatch, extra, status)
 
 
-def _assert_relay_http_media(monkeypatch, extra, status, limit=None):
+@pytest.mark.parametrize(
+    "output, error",
+    [
+        ('{"estimates":[NaN,Infinity,-Infinity],"summary":"Synthetic aggregates"}', None),
+        ('{"summary":"First","summary":"Second"}', "bridge_request_failed"),
+        (r'{"summary":"Synthetic aggregates","estimate":NaN,"nested":[{"\u0074ype":"im\u0061ge"}]}',
+         "binary_input_refused"),
+    ],
+    ids=["nonfinite_text", "duplicate_keys", "late_media"],
+)
+def test_relay_scans_embedded_tool_output(monkeypatch, output, error):
+    extra = json.dumps({"input": [{"type": "function_call_output", "output": output}]})
+    _assert_relay_http_media(monkeypatch, extra, 400 if error else 200, error=error)
+
+
+def _assert_relay_http_media(monkeypatch, extra, status, limit=None, *, error=None):
     monkeypatch.syspath_prepend(str(ROOT / "tools/pi_engine"))
     from gateway_pi import _PiGatewayHandler as Handler, urlsplit
     from provider_budget import ProviderBudget
@@ -1103,7 +1121,7 @@ def _assert_relay_http_media(monkeypatch, extra, status, limit=None):
             gateway.budget = ProviderBudget()
             gateway.config, gateway.lock = EngineConfig(subagents=False), nullcontext()
             gateway.relay = urlsplit(f"http://127.0.0.1:{provider.server_port}/v1")
-            gateway.model_requests, gateway.api_key, gateway.proxy_env = 0, None, {}
+            gateway.model_requests, gateway.api_key, gateway.proxy_env, gateway.scope_checked = 0, None, {}, True  # X162 gate: own tests
             url = f"http://127.0.0.1:{gateway.server_port}/v1/responses"
             start = perf_counter()
             reply = requests.post(url, json=body, timeout=5)
@@ -1112,6 +1130,8 @@ def _assert_relay_http_media(monkeypatch, extra, status, limit=None):
                 print(f"relay seconds={elapsed:.6f} limit={limit}")
                 assert elapsed <= limit
             assert reply.status_code == status
-            if status == 400 and extra in _TYPED_RELAY_CASES:
+            if error is not None:
+                assert reply.json() == {"error": error}
+            elif status == 400 and extra in _TYPED_RELAY_CASES:
                 assert reply.json() == {"error": "binary_input_refused"}
     assert list(map(json.loads, captured)) == ([body] if status == 200 else [])

@@ -3,6 +3,7 @@
 from easyicu.pi_engine import discovery_safeguards, registry, tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
+from tests.support.pi_plan_locks import with_plan_authority
 
 _SECS = "title abstract introduction methods results discussion limitations".split()
 _EST = "population_summary contrast measure intercurrent".split()
@@ -33,7 +34,7 @@ def test_catalog_exposes_required_nested_fields():
 
 
 def test_documented_first_call_shapes_dispatch(tmp_path, monkeypatch):
-    ctx = ToolContext("s", "r", tmp_path, {"database": "miiv"}, _CFG, tmp_path / "g")
+    ctx = with_plan_authority(ToolContext("s", "r", tmp_path, {"database": "miiv"}, _CFG, tmp_path / "g"))
     monkeypatch.setattr(discovery_safeguards, "_registered", lambda *_: True)
     d, mod = registry.dispatch, {"outcome": "o", "covariates": ["e", "c"]}
     args = {"table_path": "tables/t.parquet", "model": mod}
@@ -46,7 +47,9 @@ def test_documented_first_call_shapes_dispatch(tmp_path, monkeypatch):
     spec |= dict(endpoints=[ep | {"outcome": {"key": "o"}}])
     spec |= dict(sensitivity_variants=[{"id": "s1", "axis": "timing", "change": "a"}])
     assert d("pe_spec_freeze", spec, ctx)["status"] == "ok"
-    bad = d("pe_spec_freeze", spec | {"covariates": ["c"]}, ctx)
+    compact = spec | {"covariates": ["c"]}
+    assert d("pe_spec_freeze", compact, ctx)["status"] == "ok"
+    bad = d("pe_spec_freeze", spec | {"covariates": [None]}, ctx)
     assert bad["error_code"] == "pe_invalid_arguments"
     assert any("covariates[]" in m for m in bad["data"]["invalid_fields"])
     assert d("pe_results_record", {"question": "Q", "database": "m"}, ctx)["status"]

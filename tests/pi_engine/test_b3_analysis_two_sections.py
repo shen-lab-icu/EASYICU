@@ -10,12 +10,30 @@ from types import SimpleNamespace
 
 import pytest
 
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import parse_sandbox_streams
+from easyicu.pi_engine.registry import dispatch
+from tests.pi_engine.test_m1c_results import COMPLETE_MANUSCRIPT
 
 ENGINE = "# === SECTION 1: ENGINE-GENERATED — replay of governed pe_* calls ==="
 AGENT = "# === SECTION 2: AGENT-WRITTEN sandbox scripts (parsed, exit 0, run order) ==="
 TOOLS = Path(__file__).resolve().parents[2] / "tools/pi_engine"
 SANDBOX = "pe_sandbox_run_python"
+
+
+def certify_export(work, database="miiv"):
+    ctx = ToolContext(
+        "synthetic", "synthetic", work, {}, EngineConfig(engine="pi"), work / "guard.jsonl"
+    )
+    record = dispatch("pe_results_record", {"question": "Synthetic study", "database": database}, ctx)
+    assert record["status"] == "ok", record.get("error_code")
+    manuscript = work / "manuscript"
+    manuscript.mkdir(exist_ok=True)
+    (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT, encoding="utf-8")
+    (manuscript / "manuscript.pdf").write_bytes(b"%PDF synthetic\n")
+    (manuscript / "references.bib").write_text("@misc{synthetic, title={Synthetic study}}\n", encoding="utf-8")
+    exported = dispatch("pe_export_package", {}, ctx)
+    assert exported["status"] == "ok", exported.get("error_code")
 
 
 @pytest.fixture
@@ -27,6 +45,7 @@ def export(tmp_path, monkeypatch):
     work = tmp_path / "work"
     code = work / "code"
     code.mkdir(parents=True)
+    certify_export(work)
     replay = SimpleNamespace(
         call_log=[{"tool": "pe_data_sources", "arguments": {}, "order": 1}],
         source={"database": "miiv", "format": "csv.gz"},
@@ -76,6 +95,8 @@ def test_tool_only_export_has_two_sections(export):
 
 
 def test_mixed_export_uses_ordered_successful_sandbox_records(export):
+    existing = export.write()
+    stale = existing.read_bytes()
     last = export.sandbox("last", "print('last-success')\n", 5)
     invalid = export.sandbox("invalid", "def malformed(\n", 3, error="sandbox_failed")
     failed = export.sandbox(
@@ -86,11 +107,8 @@ def test_mixed_export_uses_ordered_successful_sandbox_records(export):
         "print('unrecorded-body')\n", encoding="utf-8"
     )
 
-    existing = export.work / "deliverables/analysis.py"
-    existing.parent.mkdir()
-    existing.write_text("# stale export\n", encoding="utf-8")
-
     source = export.write().read_text(encoding="utf-8")
+    assert existing.read_bytes() != stale
     agent = source.partition(AGENT + "\n")[2]
     assert agent, "the recorded scripts were not exported"
     assert agent.index(f"# --- {first} ---") < agent.index(f"# --- {last} ---")

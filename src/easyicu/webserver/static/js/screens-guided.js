@@ -1910,18 +1910,23 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
     return data && Array.isArray(data.drafts) ? data.drafts : [];
   }
   async function restoreGuidedProject(id) {
-    if (selectedGuidedDraft || !window.EU_API?.openGuidedProject) return null;
-    const row = localDraftRows().find(row => row?.id === id);
-    if (!row) return false;
+    if (selectedGuidedDraft) return null;
+    if (typeof id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/.test(id)) return false;
     const expectedGen = gen;
-    const result = await window.EU_API.openGuidedProject({
-      automatic_restore: true,
-      draft_id: id,
-      context: guidedBackendContext(),
-    }).catch(() => null);
+    let result, failure;
+    try {
+      result = await window.EU_API.openGuidedProject({ automatic_restore: true, draft_id: id, context: guidedBackendContext() });
+    } catch (error) { failure = error; }
     if (selectedGuidedDraft || expectedGen !== gen) return null;
-    if (!result?.ok || result.session?.draft_id !== id) return false;
-    selectedGuidedDraft = { ...row, project_dir: result.session.project_dir };
+    if ([403, 404].includes(failure?.status) || ['guided_project_restore_unavailable', 'guided_draft_not_found'].includes(result?.error)
+        || (result?.session && result.session.draft_id !== id)) return false;
+    if (result?.ok !== true || !result.session) {
+      guidedRestoreNeedsChoice = true;
+      if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', failure || new Error('guided_project_open_invalid'));
+      return null;
+    }
+    const row = localDraftRows().find(row => row?.id === id);
+    selectedGuidedDraft = { ...row, id, title: result.session.project_title || row?.title, project_dir: result.session.project_dir };
     gen++;
     busy = false;
     if (piProjectShellActive()) await bindProjectToPi(result, selectedGuidedDraft);
@@ -1942,37 +1947,28 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
   }
   function loadGuidedDrafts(force) {
     if (!window.EU_API || !window.EU_API.loadGuidedDrafts) return Promise.resolve(null);
-    if (!force && (guidedDrafts.loading || guidedDrafts.data || guidedDrafts.error)) {
-      return Promise.resolve(guidedDrafts.data);
-    }
+    if (!force && (guidedDrafts.loading || guidedDrafts.data || guidedDrafts.error)) return Promise.resolve(guidedDrafts.data);
     guidedDrafts = { loading: true, error: null, data: guidedDrafts.data || null };
     renderSessions();
     return window.EU_API.loadGuidedDrafts({ limit: 100 }).then(async data => {
+      if (!Array.isArray(data?.drafts)) throw new Error('guided_project_list_invalid');
       guidedDrafts = { loading: false, error: null, data: data };
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
-      if (selectedGuidedDraft || !Array.isArray(data?.drafts)) return;
+      if (selectedGuidedDraft) return;
       const continuity = window.EU_GUIDED_PROJECT_CONTINUITY;
       const piProjectOwner = window.EasyICU.guidedPi.require('project');
       const requestedId = piProjectOwner.requestedProjectId();
-      if (requestedId) {
-        guidedRestoreNeedsChoice = true;
-        const restored = await restoreGuidedProject(requestedId);
-        if (restored === true) guidedRestoreNeedsChoice = false;
-        if (restored !== false || selectedGuidedDraft || piProjectOwner.requestedProjectId() !== requestedId) return;
-        if (continuity?.remembered() === requestedId) continuity.forget(requestedId);
-        piProjectOwner.syncLocation('', '');
-        showGuidedRestoreRefusal();
-        return;
-      }
       if (requestedId === null) piProjectOwner.syncLocation('', '');
-      if (guidedRestoreNeedsChoice) return;
-      const rememberedId = continuity?.remembered();
-      if (rememberedId && await restoreGuidedProject(rememberedId) === false) {
-        continuity.forget(rememberedId);
+      const projectId = requestedId || (!guidedRestoreNeedsChoice && continuity?.remembered());
+      if (projectId && await restoreGuidedProject(projectId) === false) {
+        if (requestedId && piProjectOwner.requestedProjectId() !== requestedId) return;
+        if (continuity?.remembered() === projectId) continuity.forget(projectId);
+        if (requestedId) piProjectOwner.syncLocation('', '');
         showGuidedRestoreRefusal();
       }
     }).catch(err => {
+      if (STARTUP?.isActive()) STARTUP.fail('guided_startup_request_failed', err);
       guidedDrafts = { loading: false, error: err.message || String(err), data: null };
       renderSessions();
       if (guidedFolderDialogMode) renderGuidedFolderDialog();
@@ -3034,7 +3030,7 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       const result = await window.EU_API.createGuidedDraft(blankGuidedDraftPayload(hosted.DEFAULT_PROJECT_TITLE));
       if (!result || result.ok === false || !result.draft) return;
       selectedGuidedDraft = result.draft;
-      loadGuidedDrafts(true);
+      guidedDrafts.data.drafts.unshift(result.draft);
       const opened = await bindGuidedDraftMemory(selectedGuidedDraft, true);
       if (opened && opened.ok && piProjectShellActive()) await bindProjectToPi(opened, selectedGuidedDraft);
     } catch (_) {
@@ -3319,8 +3315,8 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       'This project could not be restored from the confirmed workspace. Choose a project to continue.',
       '无法在已确认的工作区中恢复此项目。请选择一个项目继续。',
     );
-    document.getElementById('gdFolderControls')?.insertAdjacentHTML('beforebegin',
-      `<div id="gdRestoreRefused" class="gd-empty-local warn" role="status"><div class="ss-m">${esc(message)}</div></div>`);
+    document.querySelector('#gdResearchProjectRail .gd-rail-top')?.insertAdjacentHTML('beforeend',
+      `<div id="gdRestoreRefused" class="gd-empty-local warn" role="status" data-gpi-restore-notice><div class="ss-m">${esc(message)}</div></div>`);
   }
   function renderSessions() {
     guidedProjectRenderer('renderProjectRail');

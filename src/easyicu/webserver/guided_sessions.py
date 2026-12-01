@@ -1065,13 +1065,37 @@ def create_guided_session(body: Dict[str, Any]) -> Dict[str, Any]:
 
 def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
     payload = body if isinstance(body, dict) else {}
-    restore_id = payload.get("draft_id")
+    lookup_id = payload.get("draft_id")
     automatic = "automatic_restore" in payload
     if automatic:
-        project_dir = _automatic_project_dir(restore_id) if payload["automatic_restore"] is True else None
+        project_dir = (
+            _automatic_project_dir(lookup_id) if payload["automatic_restore"] is True else None
+        )
         if project_dir is None:
             return dict(_RESTORE_UNAVAILABLE)
-    else:
+    elif "project_dir" not in payload and isinstance(lookup_id, str) and lookup_id:
+        try:
+            registry = json.loads(_CONFIG_PATH.read_bytes())
+        except FileNotFoundError:
+            registry = {}
+        except (OSError, ValueError, RecursionError):
+            return {"ok": False, "error": "invalid_guided_registry"}
+        rows = registry.get("drafts", []) if isinstance(registry, dict) else None
+        if not isinstance(rows, list) or any(
+            not isinstance(row, dict)
+            or not isinstance(row.get("id"), str)
+            or not row["id"].strip()
+            for row in rows
+        ):
+            return {"ok": False, "error": "invalid_guided_registry"}
+        matches = [row for row in rows if row["id"] == lookup_id]
+        if not matches:
+            return {"ok": False, "error": "guided_draft_not_found"}
+        draft = matches[0] if len(matches) == 1 else {}
+        if not draft or draft.get("surface_visibility", "product") != "product":
+            return {"ok": False, "error": "invalid_guided_registry"}
+        payload = {**payload, "project_dir": draft.get("project_dir")}
+    if not automatic:
         project_dir = _safe_project_dir(
             payload.get("project_dir"), allow_marked_external=True
         )
@@ -1104,15 +1128,17 @@ def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
             draft_id = _clean_text(draft.get("id"), draft_id, max_len=80)
     except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
         draft = None
-    if automatic and (not isinstance(draft, dict) or draft.get("id") != restore_id):
-        return dict(_RESTORE_UNAVAILABLE)
+    if automatic:
+        if not isinstance(draft, dict) or draft.get("id") != lookup_id:
+            return dict(_RESTORE_UNAVAILABLE)
+        draft_id = lookup_id
 
     with _LOCK:
         session = _read_project_session(project_dir) or _find_session_by_project_dir(
             project_dir
         )
         saved_draft_id = session and session.get("draft_id")
-        if automatic and saved_draft_id and saved_draft_id != restore_id:
+        if automatic and saved_draft_id and saved_draft_id != lookup_id:
             return dict(_RESTORE_UNAVAILABLE)
         now = _now()
         if session is None:

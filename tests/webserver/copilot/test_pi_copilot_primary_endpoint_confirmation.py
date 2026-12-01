@@ -20,6 +20,7 @@ from easyicu.webserver.app import app
 from easyicu.webserver.pi_copilot import tools as tool_module
 from easyicu.webserver.pi_copilot.contracts import (
     AuthorityBinding,
+    PiCopilotError,
     PiSessionRecord,
     ToolExecutionContext,
 )
@@ -173,7 +174,7 @@ class _OutcomeGateway(FakeGateway):
 
 
 @pytest.fixture
-def outcome_route(tmp_path, monkeypatch):
+def outcome_route(tmp_path, monkeypatch, research_engine):
     monkeypatch.setenv("EASYICU_HOME", str(tmp_path / "home"))
     monkeypatch.setattr(study_contexts, "_CONFIG_PATH", tmp_path / "studies.json")
     monkeypatch.setattr(settings, "load_settings", lambda: {"ai_enabled": True})
@@ -213,6 +214,30 @@ def outcome_route(tmp_path, monkeypatch):
         return study_contexts.get_context(study["id"])
 
     return send, gateway, service, study
+
+
+@pytest.mark.parametrize("research_engine", ["pi"], indirect=True)
+def test_pi_engine_refuses_legacy_outcome_confirmation(outcome_route, monkeypatch):
+    send, gateway, _, study = outcome_route
+    refusals = []
+
+    def request(method, params, **kwargs):
+        state = FakeGateway.request(gateway, method, params, **kwargs)
+        if method == "session.prompt":
+            with pytest.raises(PiCopilotError) as refused:
+                tool_module.execute_tool(
+                    "easyicu_update_study_context", {"outcome": _COMPOUND},
+                    kwargs["tool_context"],
+                )
+            refusals.append(refused.value.code)
+        return state
+
+    monkeypatch.setattr(gateway, "request", request)
+    saved = send(f"主要结局：{_COMPOUND}")
+    assert refusals == ["pi_engine_tool_required"]
+    assert saved["outcome"] == ""
+    assert saved["unconfirmed_outcome"] == _COMPOUND
+    assert saved["confirmations"] == study["confirmations"]
 
 
 @pytest.mark.parametrize("message", [f"主要结局：{_COMPOUND}", f"Primary outcome: {_COMPOUND}"])

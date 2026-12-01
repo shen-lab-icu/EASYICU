@@ -1,5 +1,6 @@
 import importlib
 import json
+from dataclasses import replace
 from textwrap import dedent
 
 import pytest
@@ -114,7 +115,6 @@ def test_mounts_only_declared_inputs_and_publishes_scoped_files(context):
 
         Path("results/summary.json").write_text("{}")
         Path("figures/chart.svg").write_text("<svg/>")
-        Path("code/helper.py").write_text("# synthetic")
         print('{"aggregates":{"alpha":{"n":20}}}')
     """
     output, status = _run(context, script)
@@ -123,7 +123,7 @@ def test_mounts_only_declared_inputs_and_publishes_scoped_files(context):
     files = output["files"]
     assert {path.split("/")[0] for path in files} == {"code", "figures", "results"}
     assert {path.rsplit("/", 1)[-1] for path in files} == {
-        "analysis.py", "helper.py", "chart.svg", "summary.json",
+        "analysis.py", "chart.svg", "summary.json",
     }
     assert all((context.workspace / path).is_file() for path in files)
     code_path = next(path for path in files if path.endswith("/analysis.py"))
@@ -150,6 +150,49 @@ def test_raw_mode_mounts_source_read_only(context):
     """)
     assert status == "passed"
     assert output["status"] == "ok"
+
+
+@pytest.mark.parametrize("mode", ["bound", "symlink", "overlap", "disallowed"])
+def test_raw_leak_probe_uses_product_source_and_validation(context, tmp_path, monkeypatch, mode):
+    from tools.pi_engine import sandbox_pi
+
+    work = tmp_path / "work"
+    context.workspace.rename(work)
+    (work / "tmp").mkdir()
+    staged = tmp_path / "data" / "staged.csv"
+    staged.parent.mkdir()
+    staged.write_text("synthetic\n")
+    raw = context.source["path"]
+    if mode == "symlink":
+        link = tmp_path / "link.csv"
+        link.symlink_to(raw)
+        raw = link
+    elif mode == "overlap":
+        raw = tmp_path
+    elif mode == "disallowed":
+        monkeypatch.setattr(_sandbox().hosted, "path_allowed", lambda *args, **kwargs: False)
+    context = replace(context, workspace=work, source={"path": raw}, config=EngineConfig(raw_tables_mode=True))
+    mounts = []
+
+    def capture(command):
+        target = str(work / "raw_tables" / raw.name)
+        i = command.index(target)
+        mounts.append(command[i - 2:i + 1])
+        return 0, b'{"aggregates":{"alpha":{"n":20}}}', b""
+
+    monkeypatch.setattr(_sandbox(), "_capture", capture)
+    monkeypatch.setattr(sandbox_pi, "leak_probe", lambda command, *a, **kw: capture(command)[0] == 0)
+    stage = {"raw_directory": staged.name}
+    result, status = _run(context, "pass")
+    if mode == "bound":
+        assert status == "passed" and result["status"] == "ok"
+        assert sandbox_pi.compute_leak_probe(tmp_path, stage, context.config, context.source)
+        assert mounts == [["--ro-bind", str(raw), str(work / "raw_tables" / raw.name)]] * 2
+    else:
+        assert result["error_code"] == "sandbox_unavailable"
+        with pytest.raises(ValueError, match={"symlink": "input_link", "overlap": "overlapping_input", "disallowed": "disallowed_input"}[mode]):
+            sandbox_pi.compute_leak_probe(tmp_path, stage, context.config, context.source)
+        assert not mounts
 
 
 def test_drops_rejected_run_artifacts(context):

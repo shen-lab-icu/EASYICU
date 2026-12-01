@@ -36,6 +36,7 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { writerGuidance } from "./writer_guidance.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
@@ -504,8 +505,10 @@ async function runSingleAgent(
 	};
 
 	try {
-		if (agent.systemPrompt.trim()) {
-			const tmp = await writePromptToTempFile(agent.name, agent.systemPrompt);
+		let guidance = agentName === "writer" ? writerGuidance(dispatchDefaults.sessionId) : undefined;
+		const writerPrompt = agent.systemPrompt + (guidance?.prompt ?? "");
+		if (writerPrompt.trim()) {
+			const tmp = await writePromptToTempFile(agent.name, writerPrompt);
 			tmpPromptDir = tmp.dir;
 			tmpPromptPath = tmp.filePath;
 			args.push("--append-system-prompt", tmpPromptPath);
@@ -558,6 +561,10 @@ async function runSingleAgent(
 				const message = eventMessage as Message;
 				currentResult.messages.push(message);
 				if (message.role === "assistant") {
+					if (guidance && ["stop", "length", "toolUse"].includes(message.stopReason)) {
+						guidance.acknowledge();
+						guidance = undefined;
+					}
 					currentResult.usage.turns++;
 					currentResult.usage.input += message.usage.input;
 					currentResult.usage.output += message.usage.output;

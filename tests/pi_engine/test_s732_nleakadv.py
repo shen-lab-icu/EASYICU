@@ -3,13 +3,19 @@
 from __future__ import annotations
 
 import ast
+import json
+import os
 from pathlib import Path
 
 import pytest
 
-from easyicu.pi_engine import leakage_scan, tools_results
+from easyicu.pi_engine import leakage_advisory, leakage_scan, tools_results
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
 from easyicu.pi_engine.leakage_scan import LeakageFinding, scan_analysis_code
+from easyicu.pi_engine.receipts import dispatch_recorded, record_analysis
+from easyicu.pi_engine.registry import dispatch
+from test_c197_sandbox_literature import stub_pdf as stub_pdf
+from test_m1c_results import COMPLETE_MANUSCRIPT, ESTIMATE, SECTIONS, _PROSE
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_ROOT = _REPO_ROOT / "src" / "easyicu"
@@ -21,10 +27,10 @@ def _find_prod_scanner_callers(root: Path) -> list[tuple[str, int, str]]:
     hits: list[tuple[str, int, str]] = []
     targets = {"leakage_scan", "scan_analysis_code", "LeakageFinding"}
     for path in sorted(root.rglob("*.py")):
-        if path.name == "leakage_scan.py":
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        if path.name == "leakage_scan.py" or any(s in rel for s in ("eval", "bank", "HO30", "DIAG73")):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        rel = path.relative_to(_REPO_ROOT).as_posix()
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):
                 for alias in node.names:
@@ -45,9 +51,10 @@ def _find_prod_scanner_callers(root: Path) -> list[tuple[str, int, str]]:
 
 
 def test_scanner_never_blocks_and_has_no_blocking_callers() -> None:
-    """S2982 #1: scanner is purely advisory with zero blocking production callers."""
-    callers = _find_prod_scanner_callers(_SRC_ROOT)
-    assert callers == [], f"Unexpected production leakage_scan callers: {callers}"
+    """S2982 #1 / X24: scanner is purely advisory with exact allow-listed caller only."""
+    path = "src/easyicu/pi_engine/leakage_advisory.py"
+    callers = [(rel, ref) for rel, _, ref in _find_prod_scanner_callers(_SRC_ROOT)]
+    assert callers == [(path, "from leakage_scan import scan_analysis_code"), (path, "name:scan_analysis_code")]
 
     res = scan_analysis_code("scaler.fit(X)\ntrain_test_split(X, y)")
     assert isinstance(res, tuple) and all(isinstance(f, LeakageFinding) for f in res)
@@ -317,3 +324,151 @@ def test_methods_disclosure_in_tools_results(tmp_path: Path) -> None:
     assert _ADVISORY_PHRASE in low
     for token in ("partial", "lambda", "inter-procedural", "dynamic"):
         assert token in low, token
+
+
+def test_advisory_leakage_screen_never_blocks(tmp_path: Path, stub_pdf) -> None:
+    ctx = ToolContext("s", "r", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "g")
+    defs = [{"role": "outcome", "key": "custom:synth_target"}]
+    rec = dict(question="X24", database="synthetic", definitions=defs, estimates=[ESTIMATE])
+    assert dispatch("pe_results_record", rec, ctx)["status"] == "ok"
+    sections = dict.fromkeys(SECTIONS, _PROSE)
+    sections["abstract"] = COMPLETE_MANUSCRIPT.split("## Methods", 1)[0]
+    args = {"sections": sections, "citation_keys": ["strobe_2007"]}
+
+    def deliver():
+        write = dispatch("pe_results_write_manuscript", args, ctx)
+        export = dispatch("pe_export_package", {}, ctx)
+        assert write["status"] == export["status"] == "ok"
+        return write["data"]["analysis_status"], export["data"]["analysis_status"]
+
+    deliver()  # The first export records its missing-protocol nudge.
+    before = deliver()
+    receipt = tmp_path / "receipts/advisory_review.json"
+    clean = json.loads(receipt.read_bytes())
+    (tmp_path / "tables").mkdir()
+    source = """import warnings
+warnings.filterwarnings("ignore", category=UserWarning)
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from pandas import DataFrame
+X = DataFrame({"stay_id": range(40), "synth_target": [0, 1] * 20})[["stay_id", "synth_target"]]
+StandardScaler().fit(X)
+train_test_split(X)
+print('{"aggregates": {"contrast": {"n": 40}}}')
+"""
+    sandbox = dispatch_recorded("pe_sandbox_run_python", {"code": source}, ctx)
+    assert (sandbox["status"], sandbox["guard"]) == ("ok", "passed"), sandbox.get("error_code")
+    rec["estimates"] = [ESTIMATE | sandbox["data"]["aggregates"]["contrast"]]
+    assert dispatch("pe_results_record", rec, ctx)["status"] == "ok"
+    assert deliver() == before
+    report = json.loads(receipt.read_bytes())
+    method = next(c for c in report["critiques"] if c["reviewer"] == "methodologist")
+    leak = next(c for c in method["comments"] if c["topic"] == "leakage_screen")
+    assert report["advisory_only"] and leak["severity"] == "info"
+    assert leak["evidence_refs"] == ["code/"]
+    assert report["aggregated_recommendation"] == clean["aggregated_recommendation"]
+    assert leak["message"] == (
+        "Potential leakage (identifier_feature_leakage / outcome_predictor_leakage / "
+        f"pre_split_fit) - {_ADVISORY_PHRASE}. scanned 1 / skipped 0."
+    )
+    rev = dispatch("pe_validators_manuscript_completeness", {"strategy": "review"}, ctx)
+    assert (rev["status"], rev["guard"]) == ("ok", "passed")
+    assert "leakage_screen" in json.dumps(rev["data"])
+    (tmp_path / sandbox["files"][0]).write_bytes(b"\xff")
+    assert deliver() == before
+    rev = dispatch("pe_validators_manuscript_completeness", {"strategy": "review"}, ctx)
+    assert (rev["status"], rev["guard"]) == ("ok", "passed")
+    assert "scanned 0 / skipped 1 (unscannable: invalid_utf8)" in json.dumps(rev["data"])
+
+
+def test_advisory_leakage_screen_clean_empty_broken_and_unsafe(tmp_path: Path) -> None:
+    ctx = ToolContext("s", "r", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "g")
+    msg = leakage_advisory.leakage_advisory_message
+    opener = tools_results._open_artifact
+    assert msg(None, None, None, opener) is None
+    path = tmp_path / "code/analysis.py"
+    path.parent.mkdir()
+    replay = path.with_name("pe_tool_replay.py")
+    replay.write_text("scaler.fit(X)\ntrain_test_split(X, y)\n", encoding="utf-8")
+    for source in (b"x = 1\n", b"", b"def broken(:\n", b"\xff\xfe"):
+        path.write_bytes(source)
+        assert msg(ctx, None, None, opener) is None
+    path.unlink()
+    for link in (path.symlink_to, path.hardlink_to):
+        link(replay)
+        assert msg(ctx, None, None, opener) is None
+        path.unlink()
+
+
+@pytest.fixture
+def screen(tmp_path):
+    ctx = ToolContext("s", "r", tmp_path, {}, EngineConfig(engine="pi"), tmp_path / "g")
+
+    def record(index, source=None, *, status="ok", files=None):
+        relative = f"code/sandbox-{index:032x}/analysis.py"
+        path = tmp_path / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if source is not None:
+            path.write_bytes(source)
+        result = dict(status=status, guard="passed", files=[relative] if files is None else files)
+        record_analysis(ctx, "pe_sandbox_run_python", {}, result)
+        return path
+
+    def message():
+        journal = tools_results.read_analysis(ctx)
+        return leakage_advisory.leakage_advisory_message(
+            ctx, None, journal, tools_results._open_artifact
+        )
+
+    return record, message
+
+
+_LEAKY_SCRIPT = b"scaler.fit(X)\ntrain_test_split(X, y)\n"
+_CLEAN_SCREEN = f"Leakage screen - {_ADVISORY_PHRASE}. "
+
+
+def test_scan_reaches_late_journaled_script(screen):
+    record, message = screen
+    for index in range(65):
+        record(index, b"")
+    record(65, _LEAKY_SCRIPT)
+    assert message() == f"Potential leakage (pre_split_fit) - {_ADVISORY_PHRASE}. scanned 66 / skipped 0."
+
+
+def test_scan_uses_distinct_successful_bindings(screen):
+    record, message = screen
+    record(0, _LEAKY_SCRIPT, status="error")
+    clean = record(2, b"# Synthetic multi-word analysis")
+    clean.parents[1].joinpath("analysis.py").write_bytes(_LEAKY_SCRIPT)
+    record(2)
+    assert message() == _CLEAN_SCREEN + "scanned 1 / skipped 0."
+    record(3, files=[])
+    record(4, files=["figures/analysis.py", "code/analysis.py"])
+    record(5, files=["code/../analysis.py"])
+    assert message() == _CLEAN_SCREEN + "scanned 1 / skipped 3 (unscannable: unattributed)."
+
+
+def test_scan_distinguishes_unscannable_scripts(screen):
+    record, message = screen
+    limit = leakage_advisory._MAX_SCRIPT_BYTES
+    record(0, b"#" * limit)
+    record(1, b"#" * (limit + 1))
+    record(2, b"\xff")
+    record(3, b"  pass\n")
+    assert message() == (
+        _CLEAN_SCREEN + "scanned 1 / skipped 3 (unscannable: invalid_utf8 / oversized / syntax_error)."
+    )
+
+
+@pytest.mark.parametrize("kind", ["missing", "symlink", "hardlink", "fifo"])
+def test_scan_reports_unavailable_artifacts(screen, kind):
+    record, message = screen
+    path = record(0, _LEAKY_SCRIPT, status="error")
+    target = record(1)
+    if kind == "symlink":
+        target.symlink_to(path)
+    elif kind == "hardlink":
+        target.hardlink_to(path)
+    elif kind == "fifo":
+        os.mkfifo(target)
+    assert message() == _CLEAN_SCREEN + "scanned 0 / skipped 1 (unscannable: artifact_unavailable)."

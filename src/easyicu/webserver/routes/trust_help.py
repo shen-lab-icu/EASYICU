@@ -51,8 +51,8 @@ def get_whats_new(last_seen_version: str | None = None) -> JSONResponse:
 
 
 @router.get("/api/help/update-check")
-def get_update_check() -> JSONResponse:
-    return JSONResponse(update_check.update_status(), headers=_PRIVATE)
+def get_update_check(refresh: bool = False) -> JSONResponse:
+    return JSONResponse(update_check.update_status(refresh=refresh), headers=_PRIVATE)
 
 
 @router.post("/api/help/update-check/snooze")

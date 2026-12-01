@@ -10,6 +10,7 @@ from easyicu.pi_engine import registry
 from easyicu.pi_engine import tools_methods
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.research_agent.canonical_json import canonical_json
+from tests.support.pi_plan_locks import with_plan_authority
 
 
 @pytest.fixture
@@ -19,14 +20,14 @@ def ctx(tmp_path, monkeypatch):
         "registered_variant_ids",
         lambda: {"feature_value", "response_flag", "adjustment_value"},
     )
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         "session",
         "run",
         tmp_path,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
         tmp_path / "guard.log",
-    )
+    ))
 
 
 def _legacy():
@@ -355,30 +356,30 @@ def test_frozen_requirements_feed_both_record_validators(ctx):
 @pytest.mark.parametrize(
     "case", "empty missing_typed missing_plan missing_record nonmapping deleted tampered malformed".split()
 )
-def test_partial_frozen_question_record(ctx, case):
+def test_partial_frozen_question_record(ctx, case, monkeypatch):
     spec = _legacy()
-    assert _freeze(ctx, spec)["status"] == "ok"
-    path = ctx.workspace / safeguards._spec_path(spec["idea_id"])
-    if case == "deleted":
-        path.unlink()
-    else:
-        payload = json.loads(path.read_bytes())
-        bundle = {"typed": [{}], "plan": {}, "record": {}}
-        if case == "empty":
-            bundle["typed"] = []
-        elif case.startswith("missing_"):
-            del bundle[case.removeprefix("missing_")]
-        payload["_question_record"] = [] if case == "nonmapping" else bundle
-        raw = canonical_json(payload).encode()
-        path.write_bytes(raw)
-        if case == "tampered":
-            result = registry.dispatch("pe_validators_typed_requirement", {"from_records": True}, ctx)
-            assert (result["status"], result["error_code"]) == ("error", "pe_tool_failed")
-            return
-        receipts = ctx.workspace / safeguards._BINDINGS
-        receipt = json.loads(receipts.read_bytes())
-        receipt["sha256"] = safeguards.sha256_bytes(raw)
-        receipts.write_text(canonical_json(receipt) + "\n")
+    if case in {"tampered", "deleted"}:
+        assert _freeze(ctx, spec)["status"] == "ok"
+        path = ctx.workspace / safeguards._spec_path(spec["idea_id"])
+        if case == "deleted":
+            path.unlink()
+        else:
+            path.write_bytes(path.read_bytes() + b" ")
+        result = registry.dispatch("pe_validators_typed_requirement", {"from_records": True}, ctx)
+        assert (result["status"], result["error_code"], result["guard"]) == (
+            "error", "plan_lock_mismatch", "blocked",
+        )
+        return
+
+    bundle = {"typed": [{}], "plan": {}, "record": {}}
+    if case == "empty":
+        bundle["typed"] = []
+    elif case.startswith("missing_"):
+        del bundle[case.removeprefix("missing_")]
+    monkeypatch.setattr(
+        safeguards, "_build_question_record", lambda *_: [] if case == "nonmapping" else bundle
+    )
+    assert _freeze(ctx, spec | {"requirements": []})["status"] == "ok"
     assert _requirement_findings(ctx, "typed_requirement") == ["validator_input_missing"]
 
 

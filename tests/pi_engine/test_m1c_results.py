@@ -7,10 +7,12 @@ import subprocess
 from base64 import b64decode
 from pathlib import Path
 
+import pymupdf
 import pytest
 from pydantic import ValidationError
 
 from easyicu.pi_engine.contracts import EngineConfig, ResultsDocument, ToolContext
+from easyicu.pi_engine.registry import dispatch
 
 
 RESULTS = "results/result_tables.json"
@@ -29,6 +31,10 @@ ESTIMATE = {
     "id": "contrast", "label": "Synthetic contrast", "measure": "mean_difference",
     "method": "sample mean difference", "estimate": 0.5, "ci_low": 0.2, "ci_high": 0.8, "n": 40,
 }
+_PROSE = "We checked the synthetic results against aggregate estimates. " * 3
+COMPLETE_MANUSCRIPT = "## Abstract\n\n" + "".join(
+    f"**{label}:** {_PROSE}\n\n" for label in ("Background", "Methods", "Results", "Conclusions")
+) + "".join(f"## {section}\n\n{_PROSE}\n\n" for section in ("Methods", "Results", "Discussion", "Conclusion"))
 
 
 @pytest.fixture
@@ -51,11 +57,16 @@ def record(ctx, **extra):
                 database="synthetic", **extra)
 
 
-def stub_deliverables(ctx):
+def stub_deliverables(ctx, *, attachment=False):
     for name in MANUSCRIPT:
         path = ctx.workspace / name
         path.parent.mkdir(exist_ok=True)
         path.write_bytes(b"% synthetic artifact\n")
+    with pymupdf.open() as doc:
+        doc.new_page()
+        if attachment:
+            doc.embfile_add("fixture.txt", b"synthetic")
+        doc.save(ctx.workspace / MANUSCRIPT[1])
 
 
 def test_record_updates_named_items_and_replaces_only_supplied_sections(ctx):
@@ -125,6 +136,7 @@ def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
 
     assert record(ctx).status == "ok"
     stub_deliverables(ctx)
+    original = {name: (ctx.workspace / name).read_bytes() for name in MANUSCRIPT}
 
     def fail_render(**kwargs):
         partial = kwargs["tex_path"].with_suffix(".pdf")
@@ -136,7 +148,7 @@ def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
     assert result.status == "error" and result.error_code == "pdf_render_failed"
     assert result.files == [] and "internal renderer detail" not in result.summary
     for name in MANUSCRIPT:
-        assert (ctx.workspace / name).read_bytes() == b"% synthetic artifact\n"
+        assert (ctx.workspace / name).read_bytes() == original[name]
 
 
 def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx):
@@ -146,6 +158,7 @@ def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx)
         definitions=[{"role": "exposure", "key": "custom:synthetic_marker"}],
     ).status == "ok"
     stub_deliverables(ctx)
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
     result = call(
         ctx, "pe_export_package",
         exposure_summaries={"marker": {"denominator": 40, "numerator": 23, "units": "observations"}},
@@ -153,14 +166,14 @@ def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx)
         interval_metadata={"contrast": {"level": 0.95, "method": "Wald"}},
     )
     assert result.status == "ok", result.summary
-    assert result.data == {
+    assert {k: v for k, v in result.data.items() if k != "disclosure_findings"} == {
         "analysis_status": "not_completed",
         "protocol": "missing",
         "reason": "protocol_missing",
         "protocol_nudged": True,
     }
     receipt = json.loads((ctx.workspace / RECEIPT).read_text())
-    assert receipt == {
+    assert {k: v for k, v in receipt.items() if k != "disclosure_findings"} == {
         "files": receipt["files"],
         "analysis_status": "not_completed",
         "protocol": "missing",
@@ -205,9 +218,10 @@ UNSUPPORTED = {"id": "contrast", "label": "Synthetic contrast", "measure": "risk
 def test_export_marks_a_package_without_supported_estimates_not_completed(ctx):
     assert record(ctx, estimates=[UNSUPPORTED]).status == "ok"
     stub_deliverables(ctx)
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
     result = call(ctx, "pe_export_package")
     assert result.status == "ok", result.summary
-    assert result.data == {
+    assert {k: v for k, v in result.data.items() if k != "disclosure_findings"} == {
         "analysis_status": "not_completed",
         "protocol": "missing",
         "reason": "protocol_missing",
@@ -215,6 +229,38 @@ def test_export_marks_a_package_without_supported_estimates_not_completed(ctx):
     }
     assert "not_completed" in result.summary
     assert json.loads((ctx.workspace / RECEIPT).read_text())["analysis_status"] == "not_completed"
+
+
+@pytest.mark.parametrize("suffix", ["png", "pdf"])
+def test_export_refuses_unsafe_figures(ctx, suffix):
+    assert record(ctx).status == "ok"
+    stub_deliverables(ctx, attachment=suffix == "pdf")
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
+    if suffix == "png":
+        path = ctx.workspace / "figures/summary.png"
+        path.parent.mkdir()
+        path.write_bytes(b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXJvV3NzeW50aGV0aWNkLJzxAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"))  # Private roWs chunk.
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_package_failed"
+    assert not (ctx.workspace / RECEIPT).exists()
+
+
+@pytest.mark.parametrize("content", ["PNG", "JPEG"])
+def test_export_refuses_declared_jpg(ctx, content):
+    from PIL import Image
+
+    relative = "figures/summary.jpg"
+    assert record(ctx, figures=[relative]).status == "ok"
+    stub_deliverables(ctx)
+    (ctx.workspace / MANUSCRIPT[0]).write_text(COMPLETE_MANUSCRIPT)
+    path = ctx.workspace / relative
+    path.parent.mkdir()
+    image = Image.new("RGB", (1, 1))
+    exif = image.getexif()
+    exif[270] = "n=3"
+    image.save(path, format=content, exif=exif)
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_package_failed"
+    assert not (ctx.workspace / RECEIPT).exists()
+    assert not (ctx.workspace / "deliverables/result_tables.json").exists()
 
 
 @pytest.mark.parametrize("estimates, completed", [([UNSUPPORTED], False), ([ESTIMATE], True)], ids=["unsupported", "supported"])

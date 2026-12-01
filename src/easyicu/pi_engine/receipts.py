@@ -3,12 +3,15 @@
 from __future__ import annotations
 import json
 from collections.abc import Collection, Mapping
+from contextlib import suppress
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock
 from typing import Any, get_args
 from easyicu.concept.export_metadata import AbsenceSemantics
-from easyicu.research_agent.canonical_json import sha256_file
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from pydantic import TypeAdapter
 
 from easyicu.research_agent.authority.filesystem import AnchoredDirectory
@@ -17,9 +20,13 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 from .builder_context import PopulationContextRecord, population_context_from_build
 from .builder_definitions import is_definition_record
 from .contracts import ENDPOINT_LABELS, ToolContext
+from .guard import _reject_constant, _unique_pairs
+from .review_checkpoint import _INVALID
 from .workspace import atomic_write, public_file
+from .writer_guidance import merge_writer_ack
 
 RECEIPT_FILE = "receipts/run_receipt.json"
+_PAUSE_FILE = "paused_receipts.json"
 _FINDING_FIELDS = tuple("severity code message fix_hint location finding_class".split())
 _ABSENCE_TYPES = get_args(AbsenceSemantics)
 _BUILDER_IDENTITY_FIELDS = (
@@ -35,8 +42,36 @@ def _utc_now() -> str:
 
 
 def read_receipt(run: Path) -> dict[str, Any] | None:
+    from .replication_artifacts import read_replication_progress
+
     path = public_file(run, RECEIPT_FILE)
-    return json.loads(path.read_bytes()) if path else None
+    if path is None:
+        return None
+    receipt = json.loads(path.read_bytes())
+    if not isinstance(receipt, dict):
+        return receipt
+    receipt.pop("database_progress", None)
+    if states := read_replication_progress(run):
+        terminal = receipt.get("status") in ("done", "failed", "cancelled", "refused")
+        receipt["database_progress"] = {
+            db: "failed" if terminal and state in {"queued", "running"} else state
+            for db, state in states.items()
+        }
+    return receipt
+
+
+def _checkpoint_json(root, path):
+    from .tools_results import _open_artifact
+
+    with _open_artifact(root, path) as handle:
+        return json.load(handle, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant)
+
+
+def _pause_digests(run, receipt):
+    journal = None
+    with suppress(FileNotFoundError):
+        journal = canonical_sha256(_checkpoint_json(run.workspace, _ANALYSIS_FILE))
+    return [run.run_id, run.session_id, canonical_sha256(receipt), journal]
 
 
 def private_flow(private_dir: Path, name: str) -> dict[str, Any]:
@@ -97,6 +132,8 @@ class RunReceipt:
         model: Mapping[str, str],
         allowed_tools: Collection[str],
         validator_tools: Collection[str] = (),
+        *,
+        reopen: bool = False,
     ) -> None:
         self.run, self.allowed_tools, self._validators = (
             run,
@@ -121,23 +158,59 @@ class RunReceipt:
             "status": "running",
             "tools_called": self._tools,
         }
-        self._write()
+        if run.review_mode == "interactive":
+            self._receipt["review_session"] = run.session_id
+        if reopen:
+            saved = self.read_paused()
+            self._receipt.update(saved)
+            self._tools = saved["tools_called"]
+            self._deliverables = {item["path"]: item for item in saved["deliverables"]}
+            self._findings["prior"] = saved["validator_findings"]
+        else:
+            self._write()
 
-    def _write(self) -> None:
+    def read_paused(self) -> dict[str, Any]:
+        with suppress(*_INVALID):
+            expected = _checkpoint_json(self.run.private_dir, _PAUSE_FILE)
+            saved = _checkpoint_json(self.run.workspace, RECEIPT_FILE)
+            if saved["status"] == "paused" and _pause_digests(self.run, saved) == expected:
+                return saved
+        raise ValueError("Paused PI receipts failed integrity verification.")
+
+    def _write(self, **updates) -> None:
         try:
             saved = read_receipt(self.run.workspace)
         except (OSError, ValueError):
             saved = None
+        body = self._receipt | updates
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
-            self._receipt["confirmations"] = saved["confirmations"]
-        self._receipt["deliverables"] = list(self._deliverables.values())
-        self._receipt["validator_findings"] = [
+            body["confirmations"] = saved["confirmations"]
+        if skills := body.get("publication_skills"):
+            merge_writer_ack(self._path, skills)
+        body["deliverables"] = list(self._deliverables.values())
+        body["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
         ]
-        atomic_write(self._path, json.dumps(self._receipt, indent=2) + "\n")
+        if updates and "paused" in (updates["status"], self._receipt["status"]):
+            with AnchoredDirectory.open(self.run.private_dir) as directory:
+                if updates["status"] == "paused":
+                    digests = _pause_digests(self.run, body)
+                    directory.replace_bytes(_PAUSE_FILE, json.dumps(digests).encode())
+                else:
+                    directory.unlink(_PAUSE_FILE, missing_ok=True)
+        atomic_write(self._path, json.dumps(body, indent=2) + "\n")
+        self._receipt = body
 
     def record_tool(self, name: str, result: Mapping[str, Any]) -> None:
+        data = result.get("data")
+        if name == "pe_spec_freeze" and result.get("status") == "ok" and isinstance(data, dict) and (digest := data.get("sha256")):
+            run = self.run
+            sources = sorted((k, v) for k, v in run.source.items() if k != "path")
+            plan = [run.run_id, sources, digest]
+            data["plan_digest"] = canonical_sha256(plan)
         with self._lock:
+            if self._receipt["status"] == "paused":
+                return
             guard = (
                 result.get("guard")
                 if result.get("guard") in ("passed", "redacted", "blocked")
@@ -150,8 +223,10 @@ class RunReceipt:
                 "guard_status": guard,
             }
             self._tools.append(call)
-            if not self._last_tool_failed:
-                if call["tool"] == "pe_data_build_table":
+            from .readiness import READINESS_FILE
+
+            if not self._last_tool_failed or READINESS_FILE in result.get("files", []):
+                if not self._last_tool_failed and call["tool"] == "pe_data_build_table":
                     data = result.get("data", {})
                     for key in _BUILDER_IDENTITY_FIELDS:
                         if key in data:
@@ -173,6 +248,8 @@ class RunReceipt:
                             call["population_context"] = population
                         _record_concept_definitions(self._receipt, data["definitions"])
                 for rel in result.get("files", []):
+                    if self._last_tool_failed and rel != READINESS_FILE:
+                        continue
                     path = public_file(self.run.workspace, rel)
                     if path and rel != RECEIPT_FILE:
                         self._deliverables[rel] = {
@@ -199,15 +276,23 @@ class RunReceipt:
                     ]
             self._write()
 
+    def record_scope_refusal(self, refusal: Mapping[str, Any]) -> None:
+        with self._lock:
+            self._receipt["scope_refusal"] = dict(refusal)
+            self._write()
+
     def finish(self, status: str) -> None:
         with self._lock:
-            self._receipt.update(
-                ended=_utc_now(),
+            if self._receipt["status"] == "cancelled":
+                return
+            if status == "done" and "scope_refusal" in self._receipt:
+                status = "refused"
+            self._write(
+                ended=None if status in {"paused", "running"} else _utc_now(),
                 status="failed"
                 if status == "done" and self._last_tool_failed
                 else status,
             )
-            self._write()
 
 
 # This journal contains typed native-call arguments and guarded estimates. Keep it
@@ -216,9 +301,12 @@ _ANALYSIS_FILE = "receipts/analysis_calls.json"
 _ANALYSIS_LOCK = Lock()
 
 
-def read_analysis(ctx: ToolContext) -> dict[str, Any]:
+def read_analysis(ctx: ToolContext, *, strict=False) -> dict[str, Any]:
     path = public_file(ctx.workspace, _ANALYSIS_FILE)
-    return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
+    if path:
+        hook = _unique_pairs if strict else None
+        return json.loads(path.read_bytes(), object_pairs_hook=hook)
+    return {"tables": {}, "analyses": []}
 
 
 def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
@@ -289,6 +377,10 @@ def record_analysis(
     discovery = result.get("data", {}).get("discovery", {})
     if figures and discovery.get("status") == "frozen":
         figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
+    selector = arguments["method"] if name == "pe_methods_ext" else None
+    is_ext = selector is not None
+    if is_ext and (selector == "list" or selector.startswith("describe:")):
+        return
     is_describe = name == "pe_methods_describe"
     advisory_method = not estimates and name in {
         "pe_methods_competing_risks",
@@ -301,24 +393,31 @@ def record_analysis(
         or is_sandbox
         or estimates
         or is_describe
+        or is_ext
         or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
         return
+    from .methods_ext import _survival_table_binding as survival
     from .registry import all_tools
 
     labels = endpoint_labels(arguments) if name.startswith("pe_methods_") else {}
+    binds_survival = selector in survival.SURVIVAL_BUILD_KEY_METHODS
 
     with _ANALYSIS_LOCK:
-        journal = read_analysis(ctx)
+        journal = read_analysis(ctx, strict=binds_survival)
         if advisory_method:
             journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
             if labels:
                 bindings = journal.setdefault("advisory_bindings", [])
                 bindings.append(dict(tool=name, **labels))
         elif is_sandbox:
-            journal["analyses"].append({"tool": name, **figure_fields})
+            # The sandbox result lists its submitted script before generated artifacts.
+            script = (result.get("files") or [None])[0]
+            journal["analyses"].append(
+                {"tool": name, "sandbox_script": script, **figure_fields}
+            )
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
             protocol = {}
@@ -333,6 +432,10 @@ def record_analysis(
             typed = spec.params.model_validate(arguments).model_dump(
                 mode="json", exclude_unset=is_table or name in {'pe_methods_psm', 'pe_methods_iptw'}
             )
+            model = typed.get("model", {})
+            if is_describe and model.get("strategy") == "table_one":
+                model.pop("strategy")
+                model.pop("ci_method")
             if is_describe and not typed["model"]["p_values_required"]:
                 typed["model"].pop("p_values_required")
                 for variable in typed["model"]["variables"]:
@@ -388,18 +491,34 @@ def record_analysis(
                         }
                     )
             else:
-                table = journal["tables"].get(typed["table_path"])
+                path = typed["params"].get("table_path") if is_ext else typed["table_path"]
+                if is_ext:
+                    if binds_survival:
+                        path = survival.resolve_build_table(ctx, path, journal=journal)
+                        if not path:
+                            raise ValueError("Missing canonical survival table")
+                    if isinstance(path, str):
+                        path = typed["params"]["table_path"] = Path(path).as_posix()
+                table = journal["tables"].get(path) if isinstance(path, str) else None
+                if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
+                    subgroups = [{"column": axis["column"]} for axis in axes]
+                    typed["model"]["subgroups"] = subgroups
+                    model = arguments["model"]
+                    if not isinstance(model, Mapping):
+                        model = typed["model"]
+                    arguments["model"] = dict(model, subgroups=subgroups)
                 journal["analyses"].append(
                     {
                         "tool": name,
                         "arguments": arguments,
                         "effective_arguments": typed,
-                **figure_fields,
+                        **figure_fields,
                         "database": ctx.source.get("database"),
+                        "source_binding": ctx.source.get("registry_entry_sha256"),
                         "table": table,
-                "builder_definition_count": len(journal.get("builder_definitions", ())),
-                **protocol,
-                "recorded_at": _utc_now(),
+                        "builder_definition_count": len(journal.get("builder_definitions", ())),
+                        **protocol,
+                        "recorded_at": _utc_now(),
                         **(labels),
                         **(
                             {
@@ -412,11 +531,10 @@ def record_analysis(
                             if is_describe
                             else {}
                         ),
-                        **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
-                           if is_describe else {}),
                         **{
                             key: result["data"][key]
                             for key in ("matching", "weighting", "balance_summary")
+                            + ("assessable_subset", "ci_method")
                             if key in result["data"]
                         },
                         **({"tte_methods": result["data"]["tte_methods"]} if "tte_methods" in result.get("data", {}) else {}),
@@ -436,14 +554,47 @@ _DISPATCH_LOCKS = tuple(Lock() for _ in range(64))
 def dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
+    from .review_checkpoint import transact
+
+    # Exported scripts hold this context for the lifetime of their replay.
+    if ctx.private_dir is None and ctx.session_id == ctx.run_id == "replay":
+        authority = vars(ctx).get("_replay_authority")
+        if authority is None and name == "pe_spec_freeze":
+            for candidate in (Path(gettempdir()), Path.home(), Path("/var/tmp")):
+                scratch = candidate.resolve()
+                if not scratch.is_relative_to(ctx.workspace.resolve()):
+                    with suppress(OSError):
+                        authority = TemporaryDirectory(prefix="easyicu-plan-lock-", dir=scratch)
+                        vars(ctx)["_replay_authority"] = authority
+                        break
+        if authority is not None:
+            ctx = replace(ctx, private_dir=Path(authority.name))
+    return transact(ctx, name, arguments)
+
+
+def dispatch_unpaused(
+    name: str, arguments: Mapping[str, Any], ctx: ToolContext
+) -> dict[str, Any]:
+    from .readiness import record_readiness
+
+    return record_readiness(name, ctx, lambda: _dispatch_recorded(name, arguments, ctx))
+
+
+def _dispatch_recorded(
+    name: str, arguments: Mapping[str, Any], ctx: ToolContext
+) -> dict[str, Any]:
     from .registry import dispatch
 
     if name == "pe_export_package":
         from .reproducible_project import finish_export
         with _DISPATCH_LOCKS[hash(ctx.workspace) % len(_DISPATCH_LOCKS)]:
-            return finish_export(ctx, arguments, dispatch(name, arguments, ctx))
+            result = dispatch(name, arguments, ctx)
+            if result.get("error_code") == "plan_lock_mismatch":
+                return result
+            return finish_export(ctx, arguments, result)
     if not (
         name in {"pe_data_build_table", "pe_sandbox_run_python"}
+        or name == "pe_results_write_manuscript"
         or name.startswith("pe_methods_")
     ):
         return dispatch(name, arguments, ctx)

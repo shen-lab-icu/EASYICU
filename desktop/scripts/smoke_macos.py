@@ -4,7 +4,10 @@
 The Windows shell has a headless ``--smoke-test`` mode; the macOS shell does
 not, so this script launches the bundled backend with the arguments and token
 header that ``lib.rs::start_backend`` uses. It checks readiness, rejection of
-a wrong token and frozen durable startup. Every path lives under
+a wrong token, frozen durable startup, that the research engine's tool catalog
+loads with no tool module disabled (v0.1.8 shipped without lifelines, so every
+research session failed), and that the update check reaches the release feed
+over TLS (v0.1.6/0.1.8 could not: no CA bundle). Every path lives under
 ``--profile-root``; no user data or clinical data is touched.
 """
 
@@ -74,6 +77,42 @@ def _status(port: int, token: str) -> int | None:
         connection.close()
 
 
+def _get_json(port: int, token: str, path: str, timeout: float = 30) -> object:
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
+    try:
+        connection.request("GET", path, headers={"X-EasyICU-Desktop-Token": token, "Accept": "application/json"})
+        response = connection.getresponse()
+        body = response.read()
+        return json.loads(body) if response.status == 200 else {"http_status": response.status}
+    except (OSError, ValueError) as exc:
+        return {"request_error": type(exc).__name__}
+    finally:
+        connection.close()
+
+
+def engine_catalog_failure(status: object) -> str | None:
+    """The research engine's tool catalog must load with every tool module present."""
+    runtime = status.get("runtime") if isinstance(status, dict) else None
+    catalog = runtime.get("engine_catalog") if isinstance(runtime, dict) else None
+    if not isinstance(catalog, dict):
+        return f"engine catalog status missing: {status!r}"[:300]
+    if catalog.get("loaded") is not True:
+        return f"engine catalog failed to load: {catalog.get('error')}"
+    if catalog.get("disabled_tool_modules"):
+        return f"engine tool modules disabled by a missing dependency: {catalog['disabled_tool_modules']}"
+    if not isinstance(catalog.get("tool_count"), int) or catalog["tool_count"] < 1:
+        return "engine catalog is empty"
+    return None
+
+
+def update_check_failure(answers: list) -> str | None:
+    """At least one of a few attempts must get an answer from the feed (TLS works)."""
+    for answer in answers:
+        if isinstance(answer, dict) and answer.get("status") in {"current", "update_available"}:
+            return None
+    return f"update check never reached the release feed: {answers!r}"[:300]
+
+
 def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
@@ -138,6 +177,16 @@ def main(argv: list[str] | None = None) -> int:
         process = subprocess.Popen(command, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
         try:
             launch_failure = _ready(process, port, token)
+            if launch_failure is None:
+                launch_failure = engine_catalog_failure(_get_json(port, token, "/api/copilot/pi/status"))
+            if launch_failure is None:
+                answers = []
+                for attempt in range(3):  # anonymous GitHub API: allow a rate-limit blip
+                    answers.append(_get_json(port, token, "/api/help/update-check"))
+                    if update_check_failure(answers[-1:]) is None:
+                        break
+                    time.sleep(20)
+                launch_failure = update_check_failure(answers)
             if launch_failure is None:
                 result_path.write_text(
                     json.dumps({"healthy": True, "unauthenticated_rejected": True}) + "\n",

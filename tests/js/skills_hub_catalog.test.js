@@ -17,7 +17,12 @@ global.EU_EXTENSIONS = { activation_sha256: 'a'.repeat(64), skills: Array.from({
 const pendingHubIntent = new Map();
 global.sessionStorage = { setItem: (key, value) => pendingHubIntent.set(key, value),
   getItem: key => pendingHubIntent.get(key) || null };
-global.location = { hash: '' };
+global.EU_SKILL_WORKFLOWS = {
+  render: () => '<p>Workflow library</p>', payload: () => ({}),
+  handle: () => false, load: async () => {},
+};
+global.location = { hash: '#skills' };
+global.history = { pushState(_state, _unused, address) { location.hash = address; } };
 require(path.resolve(process.argv[2]));
 const screen = global.SCREENS.skills;
 const handlers = {};
@@ -34,6 +39,14 @@ assert.match(html, /Mine <span>81<\/span>/);
 assert.equal((html.match(/class="eusk-card /g) || []).length, 81);
 assert.match(html, /data-sk-search type="search" aria-label="Search research skills"/);
 click({ skMode: 'methods' });
+assert.match(screen.render(), /data-sk-search type="search" aria-label="Search modules"/);
+assert.equal(location.hash, '#skills/catalog/methods');
+click({ skMode: 'workflows' });
+assert.equal(location.hash, '#skills/catalog/workflows');
+assert.match(screen.render(), /Workflow library/);
+location.hash = '#skills';
+assert.match(screen.render(), /data-sk-search type="search" aria-label="Search research skills"/);
+location.hash = '#skills/catalog/methods';
 assert.match(screen.render(), /data-sk-search type="search" aria-label="Search modules"/);
 click({ skMode: 'skills' });
 assert.match(html, /Import skill/);

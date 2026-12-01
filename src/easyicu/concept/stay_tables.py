@@ -39,6 +39,7 @@ from ..storage_binding import (
     source_key,
 )
 from ..storage_layout import StorageIntegrityError
+from .errors import ConceptExtractionUnavailable
 
 _CACHE = "stay_tables"
 
@@ -82,6 +83,20 @@ def selected_stay_ids(patient_ids, stay_column):
         return list(patient_ids)
     except TypeError as exc:
         raise ValueError(f"Expected one {stay_column} identifier list") from exc
+
+
+def mimic_scope_key(patient_ids, concept):
+    keys = tuple(patient_ids) if isinstance(patient_ids, Mapping) else ()
+    if not keys:
+        return "stay_id"
+    if len(keys) == 1 and keys[0] in ("stay_id", "subject_id", "hadm_id"):
+        return keys[0]
+    raise ConceptExtractionUnavailable(
+        concept_id=concept,
+        database="miiv",
+        stage="patient_id_mapping",
+        detail="Expected one selector keyed by stay_id, subject_id, or hadm_id",
+    )
 
 
 def _bound(data_source, table: str) -> tuple:

@@ -1,0 +1,676 @@
+{
+ "inputs": {
+  "cohort_flow": [
+   {
+    "step": "icu_stays",
+    "n": 16043
+   },
+   {
+    "step": "adult",
+    "n": 15402,
+    "excluded": 641
+   },
+   {
+    "step": "first_stay",
+    "n": 12476,
+    "excluded": 2926
+   },
+   {
+    "step": "los_24h",
+    "n": 10006,
+    "excluded": 2470
+   },
+   {
+    "step": "outcome_known",
+    "n": 10000,
+    "excluded": 6
+   }
+  ],
+  "estimates": [
+   {
+    "label": "28d_mortality",
+    "n": 10000,
+    "events": 1700
+   }
+  ],
+  "subgroups": [
+   {
+    "label": "b0:0",
+    "n": 5675,
+    "events": 1166
+   },
+   {
+    "label": "b0:1",
+    "n": 4325,
+    "events": 534
+   },
+   {
+    "label": "b1:0",
+    "n": 4187,
+    "events": 751
+   },
+   {
+    "label": "b1:1",
+    "n": 5813,
+    "events": 949
+   },
+   {
+    "label": "b2:0",
+    "n": 3248,
+    "events": 675
+   },
+   {
+    "label": "b2:1",
+    "n": 6752,
+    "events": 1025
+   },
+   {
+    "label": "b3:0",
+    "n": 3700,
+    "events": 740
+   },
+   {
+    "label": "b3:1",
+    "n": 6300,
+    "events": 960
+   },
+   {
+    "label": "b4:0",
+    "n": 1785,
+    "events": 389
+   },
+   {
+    "label": "b4:1",
+    "n": 8215,
+    "events": 1311
+   },
+   {
+    "label": "b5:0",
+    "n": 2422,
+    "events": 512
+   },
+   {
+    "label": "b5:1",
+    "n": 7578,
+    "events": 1188
+   },
+   {
+    "label": "b6:0",
+    "n": 4943,
+    "events": 1019
+   },
+   {
+    "label": "b6:1",
+    "n": 5057,
+    "events": 681
+   },
+   {
+    "label": "b7:0",
+    "n": 6463,
+    "events": 1091
+   },
+   {
+    "label": "b7:1",
+    "n": 3537,
+    "events": 609
+   },
+   {
+    "label": "b8:0",
+    "n": 1865,
+    "events": 420
+   },
+   {
+    "label": "b8:1",
+    "n": 8135,
+    "events": 1280
+   },
+   {
+    "label": "b9:0",
+    "n": 3387,
+    "events": 703
+   },
+   {
+    "label": "b9:1",
+    "n": 6613,
+    "events": 997
+   },
+   {
+    "label": "b10:0",
+    "n": 4678,
+    "events": 1066
+   },
+   {
+    "label": "b10:1",
+    "n": 5322,
+    "events": 634
+   },
+   {
+    "label": "b11:0",
+    "n": 2817,
+    "events": 577
+   },
+   {
+    "label": "b11:1",
+    "n": 7183,
+    "events": 1123
+   },
+   {
+    "label": "b12:0",
+    "n": 5613,
+    "events": 1144
+   },
+   {
+    "label": "b12:1",
+    "n": 4387,
+    "events": 556
+   },
+   {
+    "label": "b13:0",
+    "n": 3603,
+    "events": 617
+   },
+   {
+    "label": "b13:1",
+    "n": 6397,
+    "events": 1083
+   },
+   {
+    "label": "b14:0",
+    "n": 2170,
+    "events": 499
+   },
+   {
+    "label": "b14:1",
+    "n": 7830,
+    "events": 1201
+   },
+   {
+    "label": "b15:0",
+    "n": 6252,
+    "events": 809
+   },
+   {
+    "label": "b15:1",
+    "n": 3748,
+    "events": 891
+   },
+   {
+    "label": "b16:0",
+    "n": 2811,
+    "events": 444
+   },
+   {
+    "label": "b16:1",
+    "n": 7189,
+    "events": 1256
+   },
+   {
+    "label": "b17:0",
+    "n": 4069,
+    "events": 600
+   },
+   {
+    "label": "b17:1",
+    "n": 5931,
+    "events": 1100
+   },
+   {
+    "label": "b18:0",
+    "n": 4856,
+    "events": 1055
+   },
+   {
+    "label": "b18:1",
+    "n": 5144,
+    "events": 645
+   },
+   {
+    "label": "b19:0",
+    "n": 3638,
+    "events": 743
+   },
+   {
+    "label": "b19:1",
+    "n": 6362,
+    "events": 957
+   },
+   {
+    "label": "b20:0",
+    "n": 5476,
+    "events": 640
+   },
+   {
+    "label": "b20:1",
+    "n": 4524,
+    "events": 1060
+   },
+   {
+    "label": "b21:0",
+    "n": 3990,
+    "events": 711
+   },
+   {
+    "label": "b21:1",
+    "n": 6010,
+    "events": 989
+   },
+   {
+    "label": "b22:0",
+    "n": 3281,
+    "events": 597
+   },
+   {
+    "label": "b22:1",
+    "n": 6719,
+    "events": 1103
+   },
+   {
+    "label": "b23:0",
+    "n": 3450,
+    "events": 721
+   },
+   {
+    "label": "b23:1",
+    "n": 6550,
+    "events": 979
+   },
+   {
+    "label": "b24:0",
+    "n": 1619,
+    "events": 303
+   },
+   {
+    "label": "b24:1",
+    "n": 8381,
+    "events": 1397
+   },
+   {
+    "label": "b25:0",
+    "n": 2412,
+    "events": 437
+   },
+   {
+    "label": "b25:1",
+    "n": 7588,
+    "events": 1263
+   },
+   {
+    "label": "b26:0",
+    "n": 5051,
+    "events": 666
+   },
+   {
+    "label": "b26:1",
+    "n": 4949,
+    "events": 1034
+   },
+   {
+    "label": "b27:0",
+    "n": 6475,
+    "events": 866
+   },
+   {
+    "label": "b27:1",
+    "n": 3525,
+    "events": 834
+   },
+   {
+    "label": "b28:0",
+    "n": 2020,
+    "events": 252
+   },
+   {
+    "label": "b28:1",
+    "n": 7980,
+    "events": 1448
+   },
+   {
+    "label": "b29:0",
+    "n": 3167,
+    "events": 520
+   },
+   {
+    "label": "b29:1",
+    "n": 6833,
+    "events": 1180
+   }
+  ],
+  "tables": [],
+  "missing_reasons": {
+   "cohort_flow.outcome_known.excluded": {
+    "code": "privacy_suppressed"
+   }
+  },
+  "round_to": "harness default"
+ },
+ "expected": {
+  "min_width_small_cells_at_least": 5
+ },
+ "constraints": {
+  "relations": [
+   [
+    "cohort_flow.0.n",
+    "cohort_flow.1.n",
+    "cohort_flow.1.excluded"
+   ],
+   [
+    "cohort_flow.1.n",
+    "cohort_flow.2.n",
+    "cohort_flow.2.excluded"
+   ],
+   [
+    "cohort_flow.2.n",
+    "cohort_flow.3.n",
+    "cohort_flow.3.excluded"
+   ],
+   [
+    "cohort_flow.3.n",
+    "cohort_flow.4.n",
+    "cohort_flow.4.excluded"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.0.n",
+    "subgroups.1.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.0.events",
+    "subgroups.1.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.2.n",
+    "subgroups.3.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.2.events",
+    "subgroups.3.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.4.n",
+    "subgroups.5.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.4.events",
+    "subgroups.5.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.6.n",
+    "subgroups.7.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.6.events",
+    "subgroups.7.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.8.n",
+    "subgroups.9.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.8.events",
+    "subgroups.9.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.10.n",
+    "subgroups.11.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.10.events",
+    "subgroups.11.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.12.n",
+    "subgroups.13.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.12.events",
+    "subgroups.13.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.14.n",
+    "subgroups.15.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.14.events",
+    "subgroups.15.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.16.n",
+    "subgroups.17.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.16.events",
+    "subgroups.17.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.18.n",
+    "subgroups.19.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.18.events",
+    "subgroups.19.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.20.n",
+    "subgroups.21.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.20.events",
+    "subgroups.21.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.22.n",
+    "subgroups.23.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.22.events",
+    "subgroups.23.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.24.n",
+    "subgroups.25.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.24.events",
+    "subgroups.25.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.26.n",
+    "subgroups.27.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.26.events",
+    "subgroups.27.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.28.n",
+    "subgroups.29.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.28.events",
+    "subgroups.29.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.30.n",
+    "subgroups.31.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.30.events",
+    "subgroups.31.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.32.n",
+    "subgroups.33.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.32.events",
+    "subgroups.33.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.34.n",
+    "subgroups.35.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.34.events",
+    "subgroups.35.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.36.n",
+    "subgroups.37.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.36.events",
+    "subgroups.37.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.38.n",
+    "subgroups.39.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.38.events",
+    "subgroups.39.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.40.n",
+    "subgroups.41.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.40.events",
+    "subgroups.41.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.42.n",
+    "subgroups.43.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.42.events",
+    "subgroups.43.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.44.n",
+    "subgroups.45.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.44.events",
+    "subgroups.45.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.46.n",
+    "subgroups.47.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.46.events",
+    "subgroups.47.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.48.n",
+    "subgroups.49.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.48.events",
+    "subgroups.49.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.50.n",
+    "subgroups.51.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.50.events",
+    "subgroups.51.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.52.n",
+    "subgroups.53.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.52.events",
+    "subgroups.53.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.54.n",
+    "subgroups.55.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.54.events",
+    "subgroups.55.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.56.n",
+    "subgroups.57.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.56.events",
+    "subgroups.57.events"
+   ],
+   [
+    "cohort_flow.4.n",
+    "subgroups.58.n",
+    "subgroups.59.n"
+   ],
+   [
+    "estimates.0.events",
+    "subgroups.58.events",
+    "subgroups.59.events"
+   ]
+  ],
+  "targets": {
+   "cohort_flow.4.excluded": "positive"
+  }
+ }
+}

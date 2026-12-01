@@ -299,7 +299,7 @@ def test_registered_method_families_are_closed():
     assert isinstance(mapping, dict)
     registered = {
         tool.name for tool in all_tools(EngineConfig(engine="pi"))
-        if tool.name.startswith("pe_methods_")
+        if tool.name.startswith("pe_methods_") and tool.name != "pe_methods_ext"
     }
     for family, names in mapping.items():
         assert family in meta["sections"]

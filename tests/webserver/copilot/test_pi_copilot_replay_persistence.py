@@ -12,7 +12,8 @@ import pytest
 from easyicu.webserver import study_contexts
 from easyicu.webserver.data_package_review import DataPackageReviewSnapshotStore
 from easyicu.webserver.pi_copilot.contracts import AuthorityBinding, PiCopilotError, PiSessionRecord
-from easyicu.webserver.pi_copilot.projections import project_job, project_pi_replay_event
+from easyicu.webserver.pi_copilot import replay_store
+from easyicu.webserver.pi_copilot.projections import project_browser_pi_event, project_job, project_pi_replay_event
 from easyicu.webserver.pi_copilot.replay_store import PiConversationReplayStore
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 
@@ -94,6 +95,52 @@ def _review_snapshot(*, study_id: str, revision: int) -> dict[str, Any]:
         ).encode("utf-8")
     ).hexdigest()
     return payload
+
+
+def test_call_ordinals_survive_reopen_and_replay_retention(tmp_path, monkeypatch):
+    monkeypatch.setattr(replay_store, "MAX_TURNS", 2)
+    monkeypatch.setattr(replay_store, "MAX_EVENTS_PER_TURN", 2)
+    store = PiConversationReplayStore(tmp_path)
+    scope = {"session_id": "pi-demo", "project_id": "project-demo"}
+    handle = store.event_handle(scope["session_id"])
+    with pytest.raises(PiCopilotError, match="was not initialized"):
+        store.append_event(**scope, job_id="missing", event={"type": "tool_start", "tool_call_id": "missing-fixture"})
+    assert handle("call", "missing-fixture") is None
+    for index in range(3):
+        turn = {**scope, "job_id": f"message-{index}"}
+        store.start_turn(**turn, allowed_actions=[])
+        raw = f"host_study_extraction_fixture_{index}"
+        for event_type in ("tool_start", "tool_progress", "tool_end"):
+            event = {"type": event_type, "tool_call_id": raw}
+            store.append_event(**turn, event=event)
+            assert project_browser_pi_event(event, handle=handle)["tool_call_id"] == f"call-{index + 1}"
+        assert raw not in store._path(scope["session_id"]).read_text()
+
+    reopened = PiConversationReplayStore(tmp_path)
+    assert reopened.snapshot(**scope) == store.snapshot(**scope)
+    page = reopened.snapshot(**scope, limit=1)["turn_page"]
+    assert [event["tool_call_id"] for event in page["items"][0]["events"]] == ["call-3", "call-3"]
+    older = reopened.snapshot(**scope, limit=1, cursor=page["next_cursor"])["turns"][0]
+    assert [event["tool_call_id"] for event in older["events"]] == ["call-2", "call-2"]
+    after_restart = reopened.event_handle(scope["session_id"])
+    assert after_restart("call", raw) == "call-3"
+    assert after_restart("call", "host_study_extraction_fixture_0") is None
+    new = {"type": "tool_end", "tool_call_id": "fixture-next"}
+    reopened.append_event(**turn, event=new)
+    assert project_browser_pi_event(new, handle=after_restart)["tool_call_id"] == "call-4"
+
+
+def test_call_lookup_rejects_wrong_scope_and_corrupt_replay(tmp_path):
+    store = PiConversationReplayStore(tmp_path)
+    scope = {"session_id": "pi-demo", "project_id": "project-demo"}
+    store.start_turn(**scope, job_id="message-demo", allowed_actions=[])
+    with pytest.raises(PiCopilotError, match="belongs to another"):
+        store.event_handle(scope["session_id"], project_id="other-project")("call", "fixture")
+    path = store._path(scope["session_id"])
+    for invalid in (b"{", b"\xff"):
+        path.write_bytes(invalid)
+        with pytest.raises(PiCopilotError, match="invalid JSON"):
+            store.event_handle(**scope)("call", "fixture")
 
 
 def test_replay_store_pages_from_latest_without_dropping_earlier_turns(
@@ -510,11 +557,13 @@ def test_replay_store_itself_drops_text_deltas_and_private_event_fields(
 
     replay = store.snapshot(session_id="pi-demo", project_id="project-demo")
 
+    call = replay["turns"][0]["events"][0]["tool_call_id"]
+    assert call.startswith("call-") and call != "call-safe"
     assert replay["turns"][0]["events"] == [
         {
             "type": "tool_end",
             "at": "2026-08-13T00:00:01Z",
-            "tool_call_id": "call-safe",
+            "tool_call_id": call,
             "tool_name": "easyicu_inspect_plan",
             "status": "ok",
             "code": "easyicu_plan_projected",
@@ -634,6 +683,116 @@ def test_service_forwards_transcript_cursor_and_pages_replay(tmp_path: Path) -> 
         "message-001"
     ]
     assert public["conversation_replay"]["turn_page"]["next_cursor"] == "1"
+
+
+@pytest.mark.parametrize("include_replay", [True, False])
+def test_public_session_uses_replay_handles_in_transcript_and_page(tmp_path, include_replay):
+    gateway = _Gateway(tmp_path)
+    store = PiConversationReplayStore(tmp_path / "replay")
+    record = PiSessionRecord(session_id="pi-demo", project_id="project-demo")
+    scope = {"session_id": record.session_id, "project_id": str(record.project_id)}
+    turn = {**scope, "job_id": "message-demo"}
+    raw = "host_study_extraction_9b80fa4c2031"
+    store.start_turn(**turn, allowed_actions=[])
+    store.append_event(**turn, event={"type": "tool_end", "tool_call_id": raw})
+    call = {"type": "tool_call", "tool_call_id": raw}
+    receipt = {"type": "tool_result", "tool_call_id": raw, "status": "ok"}
+    rows = [
+        {"role": "assistant", "content": [call]},
+        {"role": "tool", "content": [
+            receipt, *[{**receipt, "tool_call_id": value} for value in ("unrecorded-fixture", " ", None, [])],
+        ]},
+    ]
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway,
+                               replay_store=PiConversationReplayStore(store.root))
+    public = service._public_session(record, include_replay=include_replay, gateway_state={
+        "transcript": rows, "transcript_page": {"items": rows, "total": 2},
+    })
+    transcript = public["transcript"]
+    assert public["transcript_page"] == {"items": transcript, "total": 2}
+    assert transcript[0]["content"] == [{**call, "tool_call_id": "call-1"}]
+    assert transcript[1]["content"] == [{**receipt, "tool_call_id": "call-1"}] + [
+        {"type": "tool_result", "status": "ok"},
+    ] * 4
+    assert raw not in json.dumps(public) and "unrecorded-fixture" not in json.dumps(public)
+    if include_replay:
+        assert public["conversation_replay"]["turns"][0]["events"][0]["tool_call_id"] == "call-1"
+
+
+@pytest.mark.parametrize("include_replay", [True, False])
+def test_public_session_allowlists_transcript_and_page(tmp_path, include_replay):
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=_Gateway(tmp_path))
+    record = PiSessionRecord(session_id="pi-demo", project_id="project-demo")
+    raw = "opaque_synthetic_call_fixture"
+    omitted = {"type": "text", "text": "[Content unavailable]"}
+    notice = {"role": "system-notice", "content": [omitted]}
+    prose = {"type": "text", "text": "The cohort mean was 2.5 mmol/L."}
+    entry = {"entry_id": "1a2b3c4d", "timestamp": "2026-01-01T00:00:00.000Z"}
+    terminal = {"stop_reason": "error", "error_code": "pi_model_provider_error"}
+    result = {
+        "type": "tool_result", "tool_name": "easyicu_update_study_context",
+        "status": "ok", "code": "study_context_updated", "is_error": False,
+        "receipt": {"study_family": "descriptive_epidemiology", "question_evidence": ["Cohort mean"]},
+    }
+    rows = [
+        {"role": "tool", "tool_call_id": raw, "content": []},
+        {"role": "assistant", "content": [{"type": "other", "tool_call_id": raw}]},
+        {"role": "unknown", "content": [{**prose, "text": raw}]},
+        {"role": "assistant", "content": {"tool_call_id": raw}},
+        {"role": "assistant", "content": raw},
+        {"role": "assistant", "tool_call_id": raw},
+        {"role": [raw], "content": []},
+        {"role": "", "content": []},
+        None,
+        {"role": "assistant", "content": [{"type": ["text"]}, {"type": "text", "text": [raw]}, raw, None]},
+        {"role": "user", **entry, "content": [{**prose, "tool_call_id": raw}]},
+        {"role": "assistant", **entry, **terminal, "content": [
+            {**prose, "tool_call_id": raw}, {"type": "thinking", "text": raw},
+            {"type": "tool_call", "tool_name": "easyicu_inspect_plan", "arguments": {"extra": raw}},
+        ]},
+        {"role": "tool", "content": [{
+            **result, "tool_call_id": raw, "debug": {"extra": raw},
+            "receipt": {**result["receipt"], "tool_call_id": raw},
+        }]},
+        {"role": "system-notice", "content": [{**prose, "extra": raw}]},
+    ]
+    public = service._public_session(record, include_replay=include_replay, gateway_state={
+        "transcript": rows, "transcript_page": {"items": rows, "total": len(rows)},
+    })
+    expected = [
+        {"role": "tool", "content": []},
+        {"role": "assistant", "content": [omitted]},
+        *([notice] * 7),
+        {"role": "assistant", "content": [omitted] * 4},
+        {"role": "user", **entry, "content": [prose]},
+        {"role": "assistant", **entry, **terminal, "content": [
+            prose, {"type": "thinking"}, {"type": "tool_call", "tool_name": "easyicu_inspect_plan"},
+        ]},
+        {"role": "tool", "content": [result]},
+        {"role": "system-notice", "content": [prose]},
+    ]
+    assert public["transcript"] == expected
+    assert public["transcript_page"] == {"items": expected, "total": len(rows)}
+    assert raw not in json.dumps(public)
+
+
+def test_public_transcript_entry_ids_follow_pi_session_manager_format(tmp_path):
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=_Gateway(tmp_path))
+    record = PiSessionRecord(session_id="pi-demo", project_id="project-demo")
+    valid = ("1a2b3c4d", "c73e3e47-b533-477d-ae45-3d74e2054f84")
+    malformed = (
+        "a" * 64, "opaque_synthetic_call_fixture", "", " ", "deadbee", "deadbeef\n",
+        "c73e3e47-b533-777d-ae45-3d74e2054f84", "c73e3e47-b533-477d-0e45-3d74e2054f84",
+        None, [], 12345678,
+    )
+    row = {"role": "assistant", "content": [{"type": "text", "text": "A synthetic reply."}]}
+    rows = [dict(row, entry_id=value) for value in (*valid, *malformed)]
+    public = service._public_session(record, gateway_state={
+        "transcript": rows, "transcript_page": {"items": rows, "total": len(rows)},
+    })
+    expected = [dict(row, entry_id=value) for value in valid] + [row] * len(malformed)
+    assert public["transcript"] == expected
+    assert public["transcript_page"] == {"items": expected, "total": len(rows)}
 
 
 def test_failed_job_display_overlay_is_project_bound_and_does_not_change_replay(

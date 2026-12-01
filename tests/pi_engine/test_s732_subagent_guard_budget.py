@@ -6,11 +6,14 @@ from io import BytesIO, StringIO
 import json
 import os
 from pathlib import Path
-import subprocess
 import sys
 from types import SimpleNamespace
 import pytest
 from tests.support.node import run_node
+from tests.support.pi_launch import (
+    private_pi_tmp_path as private_pi_tmp_path,
+    run_synthetic_pi,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TOOLS_PI_DIR = REPO_ROOT / "tools/pi_engine"
@@ -46,30 +49,38 @@ def test_149_subagent_refuses_spawn_without_guard_hook(tmp_path, kind):
 
 
 
-def test_150_stub_synthetic_budget_set_and_unset(tmp_path: Path, monkeypatch) -> None:
+def test_150_stub_synthetic_budget_set_and_unset(private_pi_tmp_path: Path, monkeypatch) -> None:
     env_unset = {k: v for k, v in os.environ.items() if k != "EASYICU_PI_TOKEN_BUDGET"}
-    run_unset, run_cap = tmp_path / "DE1", tmp_path / "run_cap"
-    r0 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_unset), "--stub", "--synthetic"], env=env_unset, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
+    run_unset, run_cap = private_pi_tmp_path / "DE1", private_pi_tmp_path / "run_cap"
+    r0 = run_synthetic_pi(run_unset, env=env_unset)
     assert r0.returncode == 0, r0.stderr
     m0, rec0 = json.loads((run_unset / "meter.json").read_text()), json.loads((run_unset / "work/receipts/run_receipt.json").read_text())
     assert m0["cap_hit"] is False and m0["cap_kind"] is None and m0["launch_error"] is None and "stop_reason" not in rec0
     # An unset budget must not be forwarded to the sandboxed runner.
     monkeypatch.delenv("EASYICU_PI_TOKEN_BUDGET", raising=False)
     command = sandbox_pi.agent_command(
-        tmp_path, tmp_path, tmp_path, tmp_path,
-        system_prompt_file=tmp_path / "system_prompt.md",
-        tool_catalog_file=tmp_path / "tool_catalog.json",
+        private_pi_tmp_path, private_pi_tmp_path, private_pi_tmp_path, private_pi_tmp_path,
+        system_prompt_file=private_pi_tmp_path / "system_prompt.md",
+        tool_catalog_file=private_pi_tmp_path / "tool_catalog.json",
     )
     assert "EASYICU_PI_TOKEN_BUDGET" not in command
-    r1 = subprocess.run([str(TOOLS_PI_DIR / "run_engine_pi.sh"), "DE1", str(run_cap), "--stub", "--synthetic"], env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"}, cwd=REPO_ROOT, capture_output=True, text=True, timeout=120)
+    r1 = run_synthetic_pi(run_cap, env={**env_unset, "EASYICU_PI_TOKEN_BUDGET": "100"})
     assert r1.returncode == 124, r1.stderr
     m1, rec1 = json.loads((run_cap / "meter.json").read_text()), json.loads((run_cap / "work/receipts/run_receipt.json").read_text())
-    assert m1["cap_hit"] is True and m1["cap_kind"] == "budget_exhausted" and m1["launch_error"] == "budget_exhausted" and rec1.get("stop_reason") == "budget_exhausted"
+    reason = "provider_budget_exhausted"
+    assert m1["cap_hit"] is True and m1["cap_kind"] == reason and m1["launch_error"] == reason and rec1.get("stop_reason") == reason
+    stop = rec1["provider_stop"]
+    notices = [json.loads(line)["stop"] for line in r1.stderr.splitlines() if line.startswith('{"stop":')]
+    assert notices == [stop]
+    assert (stop["reason_code"], stop["used"], stop["limit"]) == (reason, 0, 100)
+    assert set(stop["message"]) == {"zh", "en"}
+    assert stop["continuation"]["proposed_limit"] > 100
+    assert rec0["provider_budget"]["usage"]["output_tokens"] > 0
     assert m1["usage"]["total_tokens"] == 0 and rec1["tools_called"] == {}
 
 
 @pytest.mark.parametrize("malformed", [b'{"stop_', b"[]", b"\xff"])
-def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
+def test_completed_run_with_bad_receipt(private_pi_tmp_path, monkeypatch, malformed):
     monkeypatch.setenv("EASYICU_PI_TOKEN_BUDGET", "300000")
     monkeypatch.setattr(launch_pi.os, "sched_setaffinity", lambda *_: None)
     monkeypatch.setattr(gateway_pi, "build_rounds", lambda _: [("pe_export_package", {})])
@@ -80,7 +91,7 @@ def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
         return {"status": "ok", "data": {"analysis_status": "completed"}}
 
     monkeypatch.setattr(gateway_pi.PiGateway, "dispatch_tool", complete)
-    root = tmp_path / "DE1"
+    root = private_pi_tmp_path / "DE1"
     assert launch_pi.run_engine_pi("DE1", root, stub=True, synthetic=True) == 0
     assert "stop_reason" not in json.loads((root / "work/receipts/run_receipt.json").read_bytes())
     meter = json.loads((root / "meter.json").read_bytes())
@@ -99,7 +110,7 @@ def test_completed_run_with_bad_receipt(tmp_path, monkeypatch, malformed):
         (42000, "pc", True, [200, 200]),
         (30000, "n", False, [200]),
         (20000, "ps", False, [429, 429]),
-        (30000, "pcs/refund", True, [200, 429, 429]),
+        (30000, "pcs/refund", True, [200, 429, 200]),
         (30000, "pp/drop", False, [400, 429]),
         (30000, "pp/http", False, [503, 429]),
         (30000, "pp/truncated", False, [200, 429]),
@@ -120,6 +131,7 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
     settings.update(dict.fromkeys(("api_key", "proxy_env", "node_bin", "pi_modules")))
     config = gateway_pi.EngineConfig(subagents=True)
     with gateway_pi.PiGateway("", config=config, **settings) as gateway:
+        gateway.scope_checked = True  # X162: budget turns carry no user prompt
 
         def dispatch(role):
             tool = "pe_data_sources" if role in {"c", "n"} else "subagent"
@@ -141,7 +153,9 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
                 statuses[index] = status
                 if status == 429:
                     assert not gateway.lock.locked()
-                    assert "insufficient_quota" in json.loads(body)["error"]
+                    reply = json.loads(body)
+                    assert reply["error"]["type"] == "insufficient_quota"
+                    assert reply["stop"]["reason_code"] == "provider_budget_exhausted"
 
             handler._send = send
             handler.do_POST()
@@ -168,10 +182,10 @@ def test_provider_budget_dispatch(tmp_path, monkeypatch, cap, roles, overlap, ex
             dispatch(role)
         assert (statuses, gateway.model_requests) == (expected, len(delivered))
         limits = [json.loads(payload)["max_output_tokens"] for payload in delivered]
-        assert limits == [16384] * (len(expected) - expected.count(429))
+        assert limits == ([16384, 100] if outcome == "refund" else [16384] * (len(expected) - expected.count(429)))
         if outcome:
-            reserved = len(delivered[0]) + 4096 + 16384
-            charged = {"refund": 200, "exceeded": 50000}.get(outcome, reserved)
+            reserved = len(delivered[0]) + 4096 + 64 + 16384
+            charged = {"refund": 400, "exceeded": 50000}.get(outcome, reserved)
             assert gateway.budget.remaining == cap - charged
         overage = gateway.failure == "provider_usage_exceeded_reservation"
         assert overage is (outcome == "exceeded")

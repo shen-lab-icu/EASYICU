@@ -57,31 +57,32 @@
 }
 .dict-chip:hover { border-color: var(--hair-3); color: var(--ink); }
 .dict-chip.on { background: var(--ink); border-color: var(--ink); color: #fff; }
-.dict-chip .dch-n { font-family: var(--font-mono); font-size: 10px; opacity: .7; }
-.dict-chip.on .dch-n { opacity: .85; }
+.dict-chip .dch-n { font-family: var(--font-mono); font-size: 10px; color: var(--ink-3); }
+.dict-chip.on .dch-n { color: inherit; opacity: .9; }
 
-.dict-resultline { font-size: 13px; color: var(--ink-4); margin-bottom: 10px; }
+.dict-resultline { font-size: 13px; color: var(--ink-3); margin-bottom: 10px; }
 
 .dict-table {
   border: 1px solid var(--hair); border-radius: var(--r-3); overflow: hidden; background: var(--surface);
 }
 .dict-row {
-  display: grid; grid-template-columns: 120px 1.7fr 90px 214px 1fr;
+  display: grid; grid-template-columns: 120px minmax(0, 1.7fr) 90px 228px minmax(0, 1fr);
   gap: 14px; align-items: center; padding: 11px 16px;
   border-bottom: 1px solid var(--hair); font-size: 13.5px;
 }
+.dict-row > * { min-width: 0; }
 .dict-row:last-child { border-bottom: 0; }
 .dict-head {
   background: var(--surface-2); font-size: 12px; font-weight: 650;
-  text-transform: uppercase; letter-spacing: .04em; color: var(--ink-4); padding: 9px 16px;
+  text-transform: uppercase; letter-spacing: .04em; color: var(--ink-3); padding: 9px 16px;
   position: sticky; top: 0; z-index: 1;
 }
 .dict-row .dc-code { color: var(--accent-ink); font-size: 13px; overflow-wrap: anywhere; }
-.dict-head .dc-code { color: var(--ink-4); }
+.dict-head .dc-code { color: var(--ink-3); }
 .dict-row .dn-t { display: block; font-weight: 550; color: var(--ink); }
-.dict-row .dn-d { display: block; font-size: 12.5px; color: var(--ink-4); margin-top: 3px; line-height: 1.45; text-wrap: pretty; }
-.dict-row .dc-unit { color: var(--ink-3); font-size: 12.5px; }
-.dict-row .dc-cat { color: var(--ink-3); font-size: 12.5px; }
+.dict-row .dn-d { display: block; font-size: 12.5px; color: var(--ink-3); margin-top: 3px; line-height: 1.45; text-wrap: pretty; }
+.dict-row .dc-unit { color: var(--ink-3); font-size: 12.5px; overflow-wrap: anywhere; }
+.dict-row .dc-cat { color: var(--ink-3); font-size: 12.5px; overflow-wrap: break-word; }
 .dict-row:not(.dict-head):hover { background: var(--surface-2); }
 .dict-concept-row{width:100%;border-left:0;border-right:0;border-top:0;background:var(--surface);font-family:inherit;text-align:left;cursor:pointer}.dict-concept-row.selected{background:color-mix(in srgb,var(--accent-soft) 52%,var(--surface));box-shadow:inset 4px 0 var(--accent)}
 .dict-row .dn-fold { display: inline-flex; align-items: center; gap: 5px; margin-top: 5px; font-size: 12px; color: var(--accent-ink); }
@@ -91,7 +92,7 @@
 .dict-concept-row.is-variant .dc-name { padding-left: 14px; border-left: 2px solid var(--hair-2); }
 .dict-concept-row.is-variant .dn-t { font-weight: 500; }
 
-.cov-badge { display: inline-flex; align-items: center; gap: 7px; }
+.cov-badge { display: inline-flex; align-items: center; gap: 7px; max-width: 100%; min-width: 0; }
 .cov-badge .cov-dots { display: inline-flex; gap: 2px; }
 .cov-badge .cov-dots i { width: 5px; height: 12px; border-radius: 1.5px; background: var(--hair-3); }
 .cov-badge.hi .cov-dots i.on { background: var(--ok); }
@@ -99,8 +100,8 @@
 .cov-badge.lo .cov-dots i.on { background: var(--bad); }
 .cov-badge .cov-n { font-family: var(--font-mono); font-size: 10.5px; color: var(--ink-3); }
 .cov-badge.cov-declared { flex-wrap: wrap; gap: 4px 6px; }
-.cov-badge .cov-dbs { display: inline-flex; gap: 3px; }
-.cov-badge .cov-dbs i { padding: 2px 3px; border-radius: 3px; font: 600 10px/1.1 var(--font-mono); font-style: normal; color: var(--ink-4); background: var(--surface-2); opacity: .5; }
+.cov-badge .cov-dbs { display: flex; flex-wrap: wrap; gap: 3px; max-width: 100%; min-width: 0; }
+.cov-badge .cov-dbs i { padding: 2px 3px; border-radius: 3px; font: 600 10px/1.1 var(--font-mono); font-style: normal; color: var(--ink-3); background: var(--surface-2); white-space: nowrap; max-width: 100%; }
 .cov-badge .cov-dbs i.on { opacity: 1; color: var(--ok); background: var(--ok-soft); }
 .cov-badge .cov-dbs i.on.sub { color: var(--warn); background: var(--warn-soft); }
 .cov-badge .cov-dbs i.na { opacity: 1; color: var(--bad, #c0392b); background: transparent; text-decoration: line-through; }
@@ -131,11 +132,11 @@
   color: #81520a;
 }
 .cov-unsupported { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 100%; }
-.cov-unsupported .cov-why { font-size: 10.5px; line-height: 1.3; color: var(--ink-4); }
+.cov-unsupported .cov-why { font-size: 10.5px; line-height: 1.3; color: var(--ink-3); }
 
 .dict-empty {
   display: flex; flex-direction: column; align-items: center; gap: 10px;
-  padding: 48px 0; color: var(--ink-4); font-size: 13px;
+  padding: 48px 0; color: var(--ink-3); font-size: 13px;
   border: 1px dashed var(--hair-2); border-radius: var(--r-3);
 }
 
@@ -249,7 +250,7 @@
 @media (max-width: 1080px) {
   .audit-cols, .rc-cols { grid-template-columns: 1fr; }
   .audit-cards, .rc-kpis { grid-template-columns: repeat(2, 1fr); }
-  .dict-row { grid-template-columns: 90px 1.6fr 70px 200px; }
+  .dict-row { grid-template-columns: 90px minmax(0, 1.6fr) 70px 200px; }
   .dict-row .dc-cat, .dict-head .dc-cat { display: none; }
   .icd-inputs, .icd-cards { grid-template-columns: 1fr; }
 }

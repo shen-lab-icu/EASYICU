@@ -1,4 +1,5 @@
 import json
+import re
 
 import pandas as pd
 import pytest
@@ -9,8 +10,18 @@ from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded, read_recei
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.reporting.pdf_render import PDFRenderResult
 
+from test_m1c_results import COMPLETE_MANUSCRIPT, _PROSE
 
-def _write(tmp_path, monkeypatch, *, case="findings", receipt_text=None, gap=None):
+
+def _write(
+    tmp_path,
+    monkeypatch,
+    *,
+    case="findings",
+    receipt_text=None,
+    gap=None,
+    complete_sections=False,
+):
     def render(*, tex_path):
         pdf = tex_path.with_suffix(".pdf")
         pdf.write_bytes(b"%PDF-1.4\n")
@@ -47,6 +58,14 @@ def _write(tmp_path, monkeypatch, *, case="findings", receipt_text=None, gap=Non
         (receipts / "run_receipt.json").write_text(receipt_text)
     headings = "abstract introduction methods results discussion limitations".split()
     sections = dict.fromkeys(headings, "Synthetic comparison.")
+    if complete_sections:
+        # S2805/LB-13: the export assertion covers advisory review.
+        parts = re.split(r"^## ([^\n]+)\n", COMPLETE_MANUSCRIPT, flags=re.MULTILINE)
+        sections = dict.fromkeys(headings, _PROSE)
+        sections.update(
+            (heading.lower(), text.strip())
+            for heading, text in zip(parts[1::2], parts[2::2], strict=True)
+        )
     args = {"sections": {**sections, "title": "Synthetic review"}}
     describe = "pe_methods_describe"
     path = "tables/description.parquet"
@@ -72,6 +91,8 @@ def _write(tmp_path, monkeypatch, *, case="findings", receipt_text=None, gap=Non
         args["citation_keys"] = ["strobe_2007"]
         if gap == "clinician":
             args["sections"]["results"] = "Exposure directly caused adverse events."
+            if complete_sections:
+                args["sections"]["results"] += f"\n\n{_PROSE}"
             assert dispatch("pe_results_write_manuscript", args, ctx)["status"] == "ok"
             (tmp_path / "manuscript/manuscript.pdf").unlink()
             claim = dispatch(causal, {"study_design": "observational"}, ctx)
@@ -181,7 +202,9 @@ def test_recorded_review_preserves_sections(tmp_path, monkeypatch, corrupt_bib):
     ],
 )
 def test_recorded_review_strategy(tmp_path, monkeypatch, gap, topics):
-    ctx, report = _write(tmp_path, monkeypatch, case="clean", gap=gap)
+    ctx, report = _write(
+        tmp_path, monkeypatch, case="clean", gap=gap, complete_sections=True
+    )
     review = dispatch(_TOOL, {"strategy": "review"}, ctx)
     assert (review["status"], review["guard"]) == ("ok", "passed")
     assert review == dispatch(_TOOL, {"strategy": "review"}, ctx)

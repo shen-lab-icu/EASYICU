@@ -47,6 +47,18 @@ class ModelRecommendation:
         }
 
 
+def newest_models(models: Iterable[str]) -> list[str]:
+    """Sort catalog IDs by numeric version, preserving server order for ties."""
+    def version(model: str) -> tuple[int, ...]:
+        match = re.search(r"(?:^|[^0-9.])([0-9]+(?:\.[0-9]+)*)", model)
+        if match is None:
+            return ()
+        parts = tuple(int(part) for part in match[1].split("."))
+        return parts + (0,) * (128 - len(parts))
+
+    return sorted(models, key=version, reverse=True)
+
+
 def _ranked_models(models: Iterable[str], tier: ModelTier) -> list[tuple[tuple[int, ...], bool, str, str]]:
     pattern = re.compile(
         rf"{re.escape(tier.family)}-(?P<version>[0-9]{{1,6}}(?:\.[0-9]{{1,6}}){{0,3}})"

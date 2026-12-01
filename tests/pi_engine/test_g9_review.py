@@ -10,6 +10,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import catalog, dispatch
 from easyicu.research_agent.literature import CitationRecord
 from test_g4bb2_builder_audits import attach_context
+from tests.support.pi_plan_locks import freeze_protocol, with_plan_authority
 
 TABLE = "tables/synthetic.parquet"
 JOURNAL = "receipts/analysis_calls.json"
@@ -25,14 +26,14 @@ def write(ctx, path, data):
 
 @pytest.fixture
 def ctx(tmp_path):
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         "session",
         "run",
         tmp_path,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
         tmp_path / "guard.jsonl",
-    )
+    ))
 
 
 def codes(ctx, name, **args):
@@ -42,24 +43,11 @@ def codes(ctx, name, **args):
 
 
 def freeze(ctx, protocol):
-    payload = json.dumps(protocol)
-    write(ctx, "results/specs/study.json", payload)
-    write(
-        ctx,
-        "receipts/discovery.jsonl",
-        json.dumps(
-            {
-                "event": "freeze",
-                "idea_id": "study",
-                "sha256": hashlib.sha256(payload.encode()).hexdigest(),
-            }
-        )
-        + "\n",
-    )
+    return freeze_protocol(ctx, protocol, synthetic_keys={"signal", "endpoint", "score"})
 
 
 @pytest.fixture
-def records(ctx):
+def record_inputs(ctx):
     rules = {
         "icu_stays": "first",
         "age_min_years": 21,
@@ -91,7 +79,6 @@ def records(ctx):
         "method": {"tool": "pe_methods_cox", "arguments": arguments},
         "sensitivity_variants": variants,
     }
-    freeze(ctx, protocol)
     build = {
         "path": TABLE,
         "definitions": [
@@ -107,6 +94,31 @@ def records(ctx):
     journal = {"tables": {TABLE: {}}, "builder_definitions": [build], "analyses": []}
     write(ctx, JOURNAL, journal)
     return protocol, journal
+
+
+@pytest.fixture
+def records(ctx, record_inputs):
+    protocol, _ = record_inputs
+    freeze(ctx, protocol)
+    return record_inputs
+
+
+def test_record_validator_refuses_a_forged_freeze_without_anchor(ctx, record_inputs):
+    protocol, _ = record_inputs
+    payload = json.dumps(protocol)
+    write(ctx, "results/specs/study.json", payload)
+    receipt = {
+        "event": "freeze",
+        "idea_id": "study",
+        "sha256": hashlib.sha256(payload.encode()).hexdigest(),
+    }
+    write(ctx, "receipts/discovery.jsonl", json.dumps(receipt) + "\n")
+
+    result = dispatch("pe_validators_robustness_independence", {"from_records": True}, ctx)
+
+    assert (result["status"], result["error_code"], result["guard"]) == (
+        "error", "plan_lock_mismatch", "blocked",
+    )
 
 
 def results(ctx, **kwargs):
@@ -250,8 +262,8 @@ def test_record_calibration_uses_native_metrics(ctx):
     assert codes(ctx, "calibration_direction", from_records=True) == ["calibration_direction_mismatch"]
 
 
-def test_record_independence_checks_declared_outcome(ctx, records):
-    protocol, _ = records
+def test_record_independence_checks_declared_outcome(ctx, record_inputs):
+    protocol, _ = record_inputs
     protocol["sensitivity_variants"][0]["change"] = "endpoint"
     freeze(ctx, protocol)
     assert set(codes(ctx, "robustness_independence", from_records=True)) == {

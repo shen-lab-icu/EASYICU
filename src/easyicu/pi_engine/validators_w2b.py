@@ -80,6 +80,7 @@ from easyicu.research_agent.planning.robustness_independence import (
     panel_row_duplicates_primary,
     robustness_spec_is_independent,
 )
+from easyicu.research_agent.planning import dependence_authority
 from easyicu.research_agent.planning.target_trial_compile import compile_target_trial
 from easyicu.research_agent.planning.target_trial_spec import TargetTrialSpec
 from easyicu.research_agent.reporting import (
@@ -115,16 +116,18 @@ from easyicu.research_agent.trajectory.contract import trajectory_script_finding
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from . import hospital_followup as _hf
 from .builder_context import to_research_context
 from .receipts import (
-    private_flow,
     read_analysis,
     read_builder_definitions,
     read_population_context,
 )
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
-from .discovery_safeguards import _db
+from .discovery_safeguards import _db, _error
+from .restricted_clearance import column_clearance
 from .guard import _identifier, safe_file_part
+from . import target_trial_binding as _trial_bind
 from .validator_rules import read_rule
 from .validators import (
     _BIB,
@@ -520,6 +523,8 @@ def _source_status(summary, ctx) -> ToolResult:
             summary["minimum_time"]
         )
     signature(reconcile).bind(None, **columns, **options)
+    if (denied := column_clearance(ctx, path.as_posix(), columns.values())) is not None:
+        return denied
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     result = None
     try:
@@ -530,7 +535,10 @@ def _source_status(summary, ctx) -> ToolResult:
                 if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                     raise ValueError("Expected a private regular table file.")
                 with os.fdopen(fd, "rb", closefd=False) as handle:
-                    projected = ParquetFile(handle).read(columns=list(columns.values()))
+                    parquet = ParquetFile(handle)
+                    if _hf.META in (meta := parquet.schema_arrow.metadata or {}):
+                        _hf.reopen(meta[_hf.META], ctx.source)
+                    projected = parquet.read(columns=list(columns.values()))
             finally:
                 os.close(fd)
         frame = projected.to_pandas(ignore_metadata=True)
@@ -560,6 +568,8 @@ def _events(params: _Summary, ctx: ToolContext) -> ToolResult:
     if params.summary.keys() & {"strategy", "table_path"}:
         try:
             return _source_status(params.summary, ctx)
+        except _hf.Refused as exc:
+            return ToolResult(status="error", error_code=str(exc), summary=str(exc))
         except (*_SOURCE_AUDIT_ERRORS, TypeError, AuthorityFilesystemError):
             return ToolResult(
                 status="error",
@@ -801,10 +811,10 @@ def _trajectory(
             )
 
 
-def _trial(params: _Trial, _ctx: ToolContext) -> ToolResult:
+def _trial(params: _Trial, _ctx: ToolContext, *, eligibility=None) -> ToolResult:
     population = compile_population(
         params.population,
-        params.context,
+        eligibility or params.context,
         time_zero_hours=params.trial.time_zero.hours_after_icu_admission,
     )
     trial = compile_target_trial(params.trial, params.context, population=population)
@@ -1480,9 +1490,9 @@ def _dictionary(params: _Dictionary, _ctx: ToolContext) -> ToolResult:
 
 
 _MISSING_PRODUCERS = {
+    "target_trial": "typed population/context record (G4b)",
     "physiologic_zeros": "R3 aggregate audit (G4b)",
     "replication_claims": "replay_deviation.json (B3 replay)",
-    "target_trial": "typed population/context record (G4b)",
     "sensitivity_counts": "sensitivity producer model/call matching (G5)",
     "robustness_independence": "sensitivity producer model/call matching (G5)",
     "calibration_direction": "typed estimate-direction record (G5)",
@@ -1596,6 +1606,20 @@ def _record_context(build, question, protocol):
         "variables": variables,
     }
 
+
+def review_recorded_trial(ctx, spec=None):
+    from .discovery_safeguards import latest_protocol
+    try:
+        spec = spec or latest_protocol(ctx)
+        if spec is None or spec.target_trial is None:
+            return _feedback([_missing(_MISSING_PRODUCERS["target_trial"])])
+        context, criteria, eligibility = _trial_bind.recorded_inputs(spec, ctx)
+        args = _Trial(trial=spec.target_trial, population=PopulationSpec(criteria=criteria), context=context)
+        first = spec.population.index_stay == "first"
+        with dependence_authority.host_independent_units_scope(lambda _: first or None):
+            return _trial(args, ctx, eligibility=_parse_context(eligibility))
+    except _trial_bind.TRIAL_RECORD_ERRORS:
+        return _error("pe_invalid_arguments", "Invalid recorded target trial.")
 
 
 def _record_inputs(name, ctx, notes):
@@ -1768,16 +1792,19 @@ def _record_inputs(name, ctx, notes):
             if variant.axis == "outcome_definition" and variant.change in columns
         ]
         parsed = _parse_context(context)
-        recorded = _tagged_rows(ctx, protocol, parsed, build, variants)
+        recorded = _tagged_rows(ctx, protocol, parsed, build, variants, notes)
         counts = name == "sensitivity_counts"
         rows = {r["spec_id"]: r for r in recorded if counts or r["converged"]}
         variants = [v for v in variants if v.spec_id not in rows]
         if len(rows) + len(variants) < len(protocol.sensitivity_variants):
             notes.append(_missing(producer))
         if name == "sensitivity_counts":
-            return {"panel": {"rows": list(rows.values())}}
+            verified = [
+                row for row in rows.values() if row["independent_variant"] is not None
+            ]
+            return {"panel": {"rows": verified}}
         code = "robustness_variant_repeats_primary"
-        for _ in (r for r in rows.values() if not r["independent_variant"]):
+        for _ in (r for r in rows.values() if r["independent_variant"] is False):
             notes.append(_finding(code, "Variant repeats primary.", "Vary it.", _PLAN))
         return {
             "context": context,
@@ -1794,7 +1821,30 @@ def _cohort_repeats(base, raw):
     return rules(base) == rules(type(base).model_validate(raw))
 
 
-def _tagged_rows(ctx, protocol, context, build, variants):
+def _complete_case_repeat(ctx, protocol, build) -> bool | None:
+    from .tools_results import _open_artifact
+
+    if ctx.private_dir is None:
+        return None
+    filename = f"cohort_flow_{Path(build['path']).stem}.json"
+    try:
+        with _open_artifact(ctx.private_dir, filename) as handle:
+            flow = json.load(handle, object_pairs_hook=_unique_fields)
+    except (OSError, ValueError, RecursionError, AuthorityFilesystemError):
+        return None
+    if not isinstance(flow, dict) or not isinstance(flow.get("non_missing"), dict):
+        return None
+    n = flow.get("n_rows")
+    columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
+    counts = [flow["non_missing"].get(column.key) for column in columns if column]
+    if type(n) is int and n > 0 and all(
+        type(count) is int and 0 <= count <= n for count in counts
+    ):
+        return all(count == n for count in counts)
+    return None
+
+
+def _tagged_rows(ctx, protocol, context, build, variants, notes):
     journal = read_analysis(ctx)
     tagged, paths, primary = {}, {}, {}
     frozen = protocol.method.arguments.get("model") or {}
@@ -1830,14 +1880,17 @@ def _tagged_rows(ctx, protocol, context, build, variants):
                     tagged.setdefault(item.variant_id, row)
                 else:
                     primary.setdefault((item.measure, item.endpoint_id), row)
-    columns = (protocol.exposure, protocol.outcome, *protocol.covariates)
-    exact = {}
-    axes = {v.axis for v in protocol.sensitivity_variants}
-    if ctx.private_dir and "missingness" in axes:
-        with suppress(OSError, ValueError):
-            exact = private_flow(ctx.private_dir, Path(build["path"]).stem)
-    n, non_missing = exact.get("n_rows"), exact.get("non_missing", {})
-    counts = [non_missing.get(c.key) for c in columns if c]
+    missingness_repeat = None
+    if any(
+        variant.axis == "missingness"
+        and tagged.get(variant.id, {}).get("estimate") is not None
+        for variant in protocol.sensitivity_variants
+    ):
+        missingness_repeat = _complete_case_repeat(ctx, protocol, build)
+        if missingness_repeat is None:
+            notes.append(
+                _missing("exact cohort-flow counts for missingness independence")
+            )
     tables = journal["tables"]
     base_landmark = tables.get(base_path, {}).get("landmark_hours")
     for variant in protocol.sensitivity_variants:
@@ -1854,11 +1907,12 @@ def _tagged_rows(ctx, protocol, context, build, variants):
         elif axis == "cohort" and path in tables:
             if tables[path].get("landmark_hours") == base_landmark:
                 repeats |= _cohort_repeats(protocol.population, bounds)
-        if axis == "missingness" and type(n) is int:
-            repeats |= all(type(count) is int and count == n for count in counts)
         if axis == "outcome_definition":
             repeats |= variant.change == context.target_outcome
-        yield dict(row, spec_id=tag, axis=axis, independent_variant=not repeats)
+        independent = not repeats
+        if axis == "missingness" and independent:
+            independent = None if missingness_repeat is None else not missingness_repeat
+        yield dict(row, spec_id=tag, axis=axis, independent_variant=independent)
     if untagged := [v for v in variants if v.spec_id not in tagged]:
         yield from _recorded_variant_rows(ctx, protocol, context, untagged, primary)
 
@@ -1944,6 +1998,8 @@ def _recorded_variant_rows(ctx, protocol, context, variants, base):
 
 
 def _run_recorded(name, legacy, run, params, ctx):
+    if params.from_records and name == "target_trial":
+        return review_recorded_trial(ctx)
     replay_status = None
     args = params.model_dump(exclude_unset=True, exclude={"from_records"})
     notes = []

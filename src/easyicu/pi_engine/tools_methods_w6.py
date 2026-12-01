@@ -17,6 +17,7 @@ from easyicu.research_agent.methods.gray_test import gray_test
 from easyicu.research_agent.methods.multiple_testing import build_multiple_testing_report
 from easyicu.research_agent.methods.prediction_validation import evaluate_binary_predictions
 
+from . import methods_fairness as _fair
 from .contracts import ToolResult
 from .guard import _CifGrid
 from .tools_w6_common import (
@@ -245,8 +246,10 @@ class Optimism(BootstrapSpec):
 
 
 class Prediction(Spec):
-    validation: PredictionValidationSpec
+    validation: Annotated[PredictionValidationSpec, _fair.VALIDATION]
     optimism: Optimism | None = None
+    subgroups: Annotated[tuple[_fair.Axis, ...] | None, _fair.SUBGROUPS] = None
+    recalibration: Literal["intercept_only", "logistic"] | None = None
 
     @model_validator(mode="after")
     def distinct_splits(self):
@@ -257,6 +260,8 @@ class Prediction(Spec):
             roles = {s.outcome_column, s.probability_column, s.split_column, s.unit_id_column, s.subject_id_column}
             if roles.intersection(self.optimism.covariates) or len(set(self.optimism.covariates)) != len(self.optimism.covariates):
                 raise ValueError("optimism covariates must be distinct from all evaluation columns")
+        if self.subgroups is not None:
+            _fair.check_prediction(self.subgroups, self.validation)
         return self
 
 
@@ -265,6 +270,8 @@ def _prediction(params, ctx):
     options = params.model
     s = options.validation
     covariates = options.optimism.covariates if options.optimism else []
+    if options.subgroups:
+        covariates = [*covariates, *(a.column for a in options.subgroups)]
     rows = read(params, ctx, list(dict.fromkeys([s.outcome_column, s.probability_column, s.split_column, *covariates])),
                 private=(s.unit_id_column, s.subject_id_column))
     result = evaluate_binary_predictions(rows, s)
@@ -308,6 +315,8 @@ def _prediction(params, ctx):
             "metrics": diagnostic["metrics"], **rounded(ctx, successful_n=diagnostic["successful_replicates"],
                                                         failed_n=diagnostic["failed_replicates"]),
         }
+    if options.subgroups or options.recalibration:
+        _fair.extend_prediction(data, rows, options, ctx)
     return "Evaluated discrimination and calibration in the declared split.", data
 
 
@@ -387,13 +396,13 @@ def _gformula(params, ctx):
 
 
 TOOLS = (
-    tool("competing_risks", "Compute CIF curves, Gray's test and optional Fine-Gray.", TableParams[Competing], _competing),
-    tool("rmst", "Compute grouped restricted mean survival at tau and its difference.", TableParams[RestrictedMean], _rmst),
-    tool("multiple_testing", "Apply BH and Bonferroni to declared aggregate hypothesis families.", Multiplicity, _multiplicity),
-    tool("delong_auc", "Compute a DeLong AUROC interval and optional paired test.", TableParams[Delong], _delong),
-    tool("decision_curve", "Compute clinical net benefit at declared thresholds.", TableParams[DecisionCurve], _decision_curve),
-    tool("prediction_validation", "Evaluate a binary risk model and optional development bootstrap optimism.",
+    tool("competing_risks", "CIF curves, Gray's test, optional Fine-Gray.", TableParams[Competing], _competing),
+    tool("rmst", "Grouped restricted mean survival and difference at tau.", TableParams[RestrictedMean], _rmst),
+    tool("multiple_testing", "BH/Bonferroni for declared aggregate hypothesis families.", Multiplicity, _multiplicity),
+    tool("delong_auc", "DeLong AUROC interval. Optional paired test.", TableParams[Delong], _delong),
+    tool("decision_curve", "Clinical net benefit at declared thresholds.", TableParams[DecisionCurve], _decision_curve),
+    tool("prediction_validation", "Binary risk validation, optional development bootstrap optimism, subgroups and internal recalibration.",
          TableParams[Prediction], _prediction),
-    tool("doubly_robust", "Estimate AIPTW with positivity diagnostics.", TableParams[Treatment], _aiptw),
-    tool("gformula", "Standardize a point treatment contrast using the parametric g-formula.", TableParams[GFormula], _gformula),
+    tool("doubly_robust", "AIPTW with positivity diagnostics.", TableParams[Treatment], _aiptw),
+    tool("gformula", "Standardize point-treatment contrast via parametric g-formula.", TableParams[GFormula], _gformula),
 )
