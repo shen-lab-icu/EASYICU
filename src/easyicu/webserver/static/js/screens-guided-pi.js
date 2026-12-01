@@ -75,18 +75,17 @@
     }
   }
   function connectionConfigured() {
+    if (state.providerStatusRequest?.pending) return false;
     if (state.researchProvider !== 'codex') return apiResearchReady();
     return !!(
-      state.runtime && state.runtime.status !== 'unavailable'
+      !state.codexSigningOut && state.runtime && state.runtime.status !== 'unavailable'
       && state.codexAuth?.authentication_verified === true
       && state.researchModel
     );
   }
   function connectionReady() {
-    return state.researchProvider === 'codex'
-      ? connectionConfigured() && shellReady()
-        && state.codexVerification?.auth === state.codexAuth && state.codexVerification.model === state.researchModel
-      : apiResearchReady();
+    return connectionConfigured() && (state.researchProvider !== 'codex' || (shellReady()
+      && state.codexVerification?.auth === state.codexAuth && state.codexVerification.model === state.researchModel));
   }
   function projectId() { return String((state.project && state.project.id) || '').trim(); }
   async function recordHostAction(actionCode, actionKey, childJobId) {
@@ -603,7 +602,8 @@
     const previousLog = preserveScroll && state.host.querySelector('[data-gpi-log]');
     const previousTop = previousLog ? previousLog.scrollTop : null;
     if (!state.demoMode) RUN_FILES.sync();
-    const restoring = !state.session && (state.loading || state.projectLoading || state.projectDiscoveryLoading);
+    const restoring = state.providerStatusRequest?.pending || state.projectDiscoveryLoading
+      || (!state.session && (state.loading || state.projectLoading));
     const providerRequired = !restoring && state.shell !== 'legacy' && !state.demoMode && FIRST_RUN?.required();
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
@@ -697,29 +697,46 @@
     });
   }
 
+  window.addEventListener('easyicu:codex-signout', event => {
+    state.codexSigningOut = event.detail === true;
+    state.codexAuth = state.codexVerification = null;
+    stopCodexPoll();
+    render();
+  });
+
   async function loadStatus() {
+    const request = state.providerStatusRequest = { pending: true };
     state.loading = true; state.error = ''; render();
     if (isStaticPreview()) {
       state.runtime = { status: 'unavailable', blockers: ['static_preview_no_backend'] };
+      request.pending = false;
       state.showSetup = true; state.loading = false; state.projectLoading = false; render(); return;
     }
     try {
       const payload = await api().loadPiCopilotStatus();
+      if (state.providerStatusRequest !== request) return;
       state.runtime = payload && payload.runtime;
       restoreConfiguredResearchProvider();
       await loadCodexResearchStatus(false);
+      if (state.providerStatusRequest !== request) return;
+      request.pending = false;
       if (projectId()) {
         try { await prepareProject(); }
-        catch (error) { state.error = errorText(error); }
+        catch (error) { if (state.providerStatusRequest === request) state.error = errorText(error); }
       }
     } catch (error) {
-      state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
-      state.error = errorText(error);
+      if (state.providerStatusRequest === request) {
+        state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
+        state.error = errorText(error);
+      }
     } finally {
-      if (state.host) await FIRST_RUN?.open(state.host);
-      state.loading = false;
-      state.projectLoading = false;
-      render();
+      if (state.providerStatusRequest === request) {
+        request.pending = false;
+        if (state.host) FIRST_RUN?.open(state.host);
+        state.loading = false;
+        state.projectLoading = false;
+        render();
+      }
     }
   }
 
@@ -1361,6 +1378,7 @@
     const expectedSessionId = state.session.session_id;
     const expectedProjectId = projectId();
     const selectionRevision = state.sessionSelectionRevision;
+    const verification = state.researchProvider === 'codex' ? state.codexVerification : state.runtime;
     const isCurrent = () => state.session && state.session.session_id === expectedSessionId
       && projectId() === expectedProjectId && state.sessionSelectionRevision === selectionRevision;
     let ideaSource = null;
@@ -1372,7 +1390,8 @@
       if (!isCurrent()) return;
       state.error = errorText(error); render(); return;
     }
-    if (!isCurrent() || state.busy || state.childJobId) return;
+    if (!isCurrent() || state.busy || state.childJobId || !connectionReady() || FIRST_RUN?.required()
+      || verification !== (state.researchProvider === 'codex' ? state.codexVerification : state.runtime)) return;
     state.editingMessageId = '';
     const grants = Array.isArray(grantsOverride) ? grantsOverride : turnGrants();
     const submittedAt = Date.now();
