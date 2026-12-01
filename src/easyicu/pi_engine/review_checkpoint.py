@@ -127,7 +127,19 @@ def _scope(ctx):
 def offer(ctx, kind, tool, args, binding, display, files=None, *, membership=None):
     state, approved = active.get()
     call = [tool, args, canonical_sha256(binding)]
-    context = approved["context"] if approved else _scope(ctx)
+    if approved and kind == "cohort":
+        try:
+            context = _scope(ctx)
+            if ctx.source.get("binding") == "evaluator_snapshot":
+                from .tools_data import _profile, bind_snapshot
+
+                entry = bind_snapshot(ctx.source["snapshot_id"], _profile(ctx).schema_database)
+                if canonical_sha256(entry.model_dump()) != ctx.source["registry_entry_sha256"]:
+                    return cohort_membership.refusal()
+        except _INVALID:
+            return cohort_membership.refusal()
+    else:
+        context = approved["context"] if approved else _scope(ctx)
     if kind == "cohort":
         if membership is None:
             return cohort_membership.refusal()
