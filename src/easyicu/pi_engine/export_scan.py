@@ -68,6 +68,26 @@ def _json_table(data):
             labels = {name.rsplit("_", 1)[-1] for name in headers}
             has_label = bool(labels & (guard._LABELS | {"measure"}))
             named_rows = has_label and any(map(guard._is_count, headers))
+            if named_rows:
+                count_columns = {
+                    key for key in data if guard._is_count(guard._normalize(key))
+                }
+                if count_columns:
+                    # A row mixes labels and counts. A column has one cell type.
+                    # Suppression markers are count-shaped; _json_lines checks values.
+                    text_cells = {
+                        key: {
+                            isinstance(cell, str) and not re.fullmatch(r"<[0-9]+", cell)
+                            for cell in vector.values()
+                            if cell is not None
+                        }
+                        for key, vector in data.items()
+                    }
+                    named_rows = not (
+                        {True} in text_cells.values()
+                        and all(len(kinds) <= 1 for kinds in text_cells.values())
+                        and all(True not in text_cells[key] for key in count_columns)
+                    )
             numeric_index = all(map(str.isdecimal, data))
             shared_index = len(keys) < sum(map(len, records))
             if not named_rows and (

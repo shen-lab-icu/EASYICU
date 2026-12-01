@@ -283,6 +283,26 @@ def _text_columns(count):
             None,
             id="count-like-text-index",
         ),
+        pytest.param(
+            {
+                "summary": {
+                    "Risk group": {"Group": "A", "N": "B"},
+                    "N": {"Group": 20, "N": 30},
+                }
+            },
+            None,
+            id="field-like-column-index",
+        ),
+        pytest.param(
+            {
+                "summary": {
+                    "Risk group": {"Group": "A", "N": "B"},
+                    "N": {"Group": 9, "N": 30},
+                }
+            },
+            "small_cell",
+            id="field-like-column-index-small-cell",
+        ),
     ],
 )
 def test_export_json_text_indexes(tmp_path, body, refusal):
