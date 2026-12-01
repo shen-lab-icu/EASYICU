@@ -31,15 +31,11 @@ const RESULTS = {
 const REPLICATION_PATH = 'results/replication/abcdefghijklmnop.json';
 const BROKEN_REPLICATION_PATH = 'results/replication/ponmlkjihgfedcba.json';
 const REPLICATION = {
-  schema_version: 'easyicu.pi_engine.replication/1',
-  primary_database: 'miiv',
-  primary_cohort_flow: [
+  miiv: [
     { step: 'Eligible stays', n: 40, excluded: 7 },
     { step: 'Complete follow-up', n: null, excluded: null },
   ],
-  databases: {
-    eicu: { cohort_flow: [{ step: 'Eligible stays', n: 9, excluded: 60 }, null] },
-  },
+  eicu: [{ step: 'Eligible stays', n: 9, excluded: 60 }, null],
 };
 const server = {
   configs: {
@@ -64,8 +60,6 @@ const server = {
   },
   files: {
     'run-2/results/result_tables.json': JSON.stringify(RESULTS),
-    ['run-2/' + REPLICATION_PATH]: JSON.stringify(REPLICATION),
-    ['run-2/' + BROKEN_REPLICATION_PATH]: '{',
     'run-2/manuscript/manuscript.md': '# Early vasopressin\n\nWe studied **60** stays.',
   },
 };
@@ -149,6 +143,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     model: { provider: 'stub-provider', id: 'new-model' },
     engine_config: { min_cell: 20 },
     database_progress: { miiv: 'done', eicu: 'failed' },
+    replication: { reports: [REPLICATION, { databases: 'xy' }], incomplete: true },
     deliverables: [
       { path: 'results/result_tables.json', sha256: 'a', bytes: 2048 },
       { path: 'manuscript/manuscript.md', sha256: 'b', bytes: 900 },
@@ -173,7 +168,8 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(html, /<caption>eicu<\/caption>.*?<td>Eligible stays<\/td><td>Suppressed<\/td><td>60<\/td>/s);
   assert.doesNotMatch(html, /<td>[79]<\/td>/);
   assert.match(html, /Some deliverables could not be read/);
-  assert.ok(calls.some(call => call.url.endsWith('/files/' + REPLICATION_PATH)));
+  assert.doesNotMatch(html, /Cohort flow unavailable/);
+  assert.ok(!calls.some(call => call.url.includes('/files/results/replication/')));
   assert.ok(!html.includes('data-gpi-engine-cancel'), 'an ended run offers no Cancel');
   assert.match(html, /href="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/manuscript\/manuscript\.pdf"/);
   assert.match(html, /<p class="gpi-md-heading">Early vasopressin<\/p><p>We studied <strong>60<\/strong> stays\.<\/p>/, 'manuscript markdown is previewed through the markdown owner');

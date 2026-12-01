@@ -5,14 +5,21 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
 
 from easyicu.pi_engine import receipts, registry, tools_data, tools_methods, tools_replication
 from easyicu.pi_engine.builder_definitions import definition_record
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.webserver import demo_source_storage as storage
+from easyicu.webserver.pi_copilot.service import PiCopilotService
+from easyicu.webserver.routes import pi_copilot
 
 RUN = "pe_replicate_across_dbs"
 CHECK = "pe_validators_replication"
@@ -151,6 +158,13 @@ def test_suppression_and_guarded_artifact(run):
 
 def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch):
     ctx, _ = run
+    service = PiCopilotService(store_path=ctx.workspace / "copilot.json")
+    service.workspace_root = ctx.workspace / "workspace"
+    service.project_store.bind("project", "study")
+    service.project_store.bind("other", "other-study")
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    workspace = EngineWorkspace(service.workspace_root, "project", "study")
+    ctx = workspace.create_run(ctx.session_id, ctx.run_id, ctx.source, ctx.config)
     writer = receipts.RunReceipt(ctx, {"provider": "stub", "id": "stub-model"}, {RUN})
     specs = tools_data.TOOLS
     build = next(tool.run for tool in specs if tool.name == TABLE)
@@ -225,14 +239,74 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
         "source_a": "done", "source_b": "failed", "source_c": "failed",
     }
 
+    writer.finish("done")
+    prefix = "/api/copilot/pi/engine-runs"
+    receipt_url = f"{prefix}/run/receipt"
+    scoped = f"{receipt_url}?project_id=project"
+    relative = answer["files"][0]
+    path = ctx.workspace / relative
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        responses = {url: client.get(url).json() for url in (
+            "/api/copilot/pi/engine-config?project_id=project", f"{prefix}?project_id=project", scoped,
+        )}
+        projection = responses[scoped]["replication"]
+        assert projection == {"reports": [{
+            db: [{k: cell[k] for k in ("step", "n", "excluded")} for cell in flow]
+            for db, flow in (("source_a", left), ("source_b", right))
+        }], "incomplete": False}
+        assert client.get(f"{prefix}/run/files/{relative}").status_code == 404
+        assert client.get(f"{receipt_url}?project_id=other").status_code == 404
+        assert "replication" not in client.get(receipt_url).json()
+        if node := shutil.which("node"):
+            subprocess.run(
+                [node, "-e", r"""
+const assert = require('node:assert/strict');
+const responses = JSON.parse(require('node:fs').readFileSync(0, 'utf8'));
+global.window = { fetch: async url => {
+  assert.ok(Object.hasOwn(responses, url), url);
+  return { ok: true, json: async () => responses[url] };
+} };
+for (const name of ['screens-guided-pi-modules', 'html-escape', 'screens-guided-pi-engine'])
+  require('./src/easyicu/webserver/static/js/' + name + '.js');
+const engine = window.EasyICU.guidedPi.require('piEngine');
+(async () => {
+  engine.render({ projectId: 'project' });
+  await engine.load('project');
+  engine.state.open.add('deliverables:run');
+  await engine.loadDeliverables('run');
+  const html = engine.render({ projectId: 'project' });
+  assert.match(html, /Research run · Complete/);
+  assert.match(html, /<td>source_b<\/td><td>Did not complete<\/td>/);
+  assert.match(html, /<caption>source_a<\/caption>.*<caption>source_b<\/caption>/s);
+  assert.doesNotMatch(html, /could not be read/);
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"""],
+                cwd=Path(__file__).resolve().parents[2], input=json.dumps(responses), text=True, check=True,
+            )
+        for index, excluded in ((1, 4), (2, 30), (3, 10)):
+            artifact["primary_cohort_flow"][index]["excluded"] = excluded
+        path.write_text(json.dumps(artifact))
+        assert client.get(scoped).json()["replication"] == {"reports": [], "incomplete": True}
+        writer.record_tool(RUN, answer)
+        flow = client.get(scoped).json()["replication"]["reports"][0]["source_a"]
+        assert [flow[i]["excluded"] for i in (1, 3)] == ["<10", "suppressed"]
+        bad_flows = ({"primary_cohort_flow": [{"step": "Eligible", "n": n}]} for n in (40.0, True, "2026-01-01"))
+        for change in ({"databases": "xy"}, {"databases": None}, *bad_flows):
+            path.write_text(json.dumps(artifact | change))
+            writer.record_tool(RUN, answer)
+            assert client.get(scoped).json()["replication"] == {"reports": [], "incomplete": True}
+
 
 def test_progress_ignores_invalid_or_untrusted_sidecar(run):
     ctx, _ = run
     receipts.RunReceipt(ctx, {}, {RUN})
     path = ctx.workspace / "receipts/replication_progress.json"
+    full = '{"source_b":"done"}'.ljust(4096)
+    path.write_text(full)
+    assert receipts.read_receipt(ctx.workspace)["database_progress"] == {"source_b": "done"}
     for body in (
         "", "null", '{"source_b":', '{"source_b":"done","source_b":"failed"}',
-        '{"source_b":"unexpected"}', '{"unregistered":"done"}',
+        '{"source_b":"unexpected"}', '{"unregistered":"done"}', full + "x",
     ):
         path.write_text(body)
         assert "database_progress" not in receipts.read_receipt(ctx.workspace)

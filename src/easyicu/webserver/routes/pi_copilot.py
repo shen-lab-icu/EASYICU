@@ -28,6 +28,7 @@ from easyicu.databases.profiles import iter_database_profiles
 from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
 from easyicu.pi_engine.config import available_skills
 from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.replication_artifacts import replication_run_card
 from easyicu.pi_engine.run_trust import attach_run_trust
 from easyicu.webserver.pi_copilot import get_pi_copilot_service
 from easyicu.webserver.ideas import mining as idea_mining
@@ -742,10 +743,12 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
 
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
-def get_pi_engine_receipt(run_id: ShortText) -> dict:
-    return _call_pi_engine(
-        lambda: attach_run_trust(*get_pi_copilot_service().engine_run_resource(run_id))
-    )
+def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None) -> dict:
+    resource = get_pi_copilot_service().engine_run_resource
+    run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
+    if project_id:
+        receipt["replication"] = replication_run_card(run, receipt)
+    return attach_run_trust(run, receipt)
 
 
 @router.api_route("/api/copilot/pi/engine-runs/{run_id}/review", methods=["GET", "POST"])

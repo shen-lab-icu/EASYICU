@@ -17,7 +17,6 @@
   const TOOL_GROUPS = ['data', 'concepts', 'methods', 'results', 'validators', 'numeric_audit', 'literature', 'export', 'sandbox'];
   const CONFIG_KEYS = ['engine', 'disabled_tool_groups', 'disabled_tools', 'disabled_skills', 'raw_tables_mode', 'min_cell', 'round_to'];
   const READABLE_ROOTS = new Set(['results', 'figures', 'manuscript', 'receipts']);
-  const REPLICATION_FILE = /^results\/replication\/[a-p]{16}\.json$/;
   const STATUS = {
     running: ['Running', '运行中'], done: ['Complete', '已完成'],
     failed: ['Did not complete', '未完成'], cancelled: ['Cancelled', '已取消'],
@@ -55,7 +54,7 @@
     saveConfig: (projectId, config) => request(`${BASE}/engine-config${query(projectId)}`,
       { method: 'PUT', body: JSON.stringify(onlyConfig(config)) }).then(response => response.json()),
     loadRuns: projectId => getJSON(`${BASE}/engine-runs${query(projectId)}`),
-    loadReceipt: runId => getJSON(`${BASE}/engine-runs/${encodeURIComponent(runId)}/receipt`),
+    loadReceipt: (runId, projectId) => getJSON(`${BASE}/engine-runs/${encodeURIComponent(runId)}/receipt${query(projectId)}`),
     loadFile(runId, relpath, asText) {
       if (!readable(relpath)) return Promise.reject(new Error('file_not_readable'));
       return request(fileUrl(runId, relpath)).then(response => asText ? response.text() : response.json());
@@ -91,7 +90,7 @@
       const cached = run && state.receipts.get(run.run_id);
       // A receipt read while the run was running is re-read once it ends.
       if (run && (running(run) || !cached || cached.status !== run.status)) {
-        const receipt = await transport.loadReceipt(run.run_id);
+        const receipt = await transport.loadReceipt(run.run_id, projectId);
         if (ticket !== state.project) return;
         if (cached?.status !== receipt?.status) state.files.delete(run.run_id);
         state.receipts.set(run.run_id, receipt);
@@ -122,7 +121,7 @@
     const receipt = state.receipts.get(runId);
     if (!receipt || state.files.has(runId)) return;
     const paths = new Set(rows(receipt.deliverables).map(item => item && item.path).filter(readable));
-    const entry = { results: null, manuscript: '', replication: [], error: '' };
+    const entry = { results: null, manuscript: '', error: '' };
     state.files.set(runId, entry);
     const reads = [];
     if (paths.has('results/result_tables.json')) {
@@ -131,11 +130,6 @@
     if (paths.has('manuscript/manuscript.md')) {
       reads.push(transport.loadFile(runId, 'manuscript/manuscript.md', true).then(value => { entry.manuscript = String(value || ''); }));
     }
-    reads.push(Promise.all([...paths].filter(path => REPLICATION_FILE.test(path))
-      .map(path => transport.loadFile(runId, path).catch(() => {
-        entry.error = tr('Some deliverables could not be read.', '部分交付文件未能读取。');
-        return null;
-      }))).then(reports => { entry.replication = reports; }));
     const settled = await Promise.allSettled(reads);
     if (settled.some(result => result.status === 'rejected')) {
       entry.error = tr('Some deliverables could not be read.', '部分交付文件未能读取。');
@@ -196,11 +190,10 @@
   }
 
   function replicationHtml(reports, minCell) {
-    return reports.filter(report => report?.schema_version === 'easyicu.pi_engine.replication/1')
+    return rows(reports).filter(report => report && typeof report === 'object'
+      && !Array.isArray(report) && Object.values(report).every(Array.isArray))
       .map(report => {
-        const flows = [[report.primary_database, report.primary_cohort_flow], ...Object.entries(report.databases || {})
-          .map(([database, result]) => [database, result?.cohort_flow])];
-        const panels = flows.filter(([database]) => typeof database === 'string' && database)
+        const panels = Object.entries(report).filter(([database]) => database)
           .map(([database, flow]) => `<li>${flowHtml(flow, database, minCell)
             || `<p>${esc(database)} · ${tr('Cohort flow unavailable', '队列流程不可用')}</p>`}</li>`).join('');
         return `<section class="gpi-engine-results"><h4>${tr('Cohort flow per database', '各数据库队列流程')}</h4><ol type="A">${panels}</ol></section>`;
@@ -246,10 +239,12 @@
     const figures = items.filter(item => /^figures\/.+\.(png|svg|jpe?g)$/i.test(item.path)).map(item => `<figure><img src="${esc(fileUrl(run.run_id, item.path))}" alt="${esc(item.path.split('/').pop())}" loading="lazy"><figcaption>${esc(item.path.split('/').pop())}</figcaption></figure>`).join('');
     const size = bytes => Number.isInteger(bytes) && bytes >= 0 ? (bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 102.4) / 10} KB`) : '';
     const list = items.map(item => `<tr class="gpi-run-file"><td><a href="${esc(fileUrl(run.run_id, item.path))}" target="_blank" rel="noopener">${esc(item.path)}</a></td><td class="gpi-run-file-size">${esc(size(item.bytes))}</td></tr>`).join('');
-    const body = isOpen ? `${files && files.error ? `<p class="gpi-run-files-error" role="alert">${esc(files.error)}</p>` : ''}
+    const error = files?.error || (receipt?.replication?.incomplete && tr('Some deliverables could not be read.', '部分交付文件未能读取。'));
+    const body = isOpen ? `${error ? `<p class="gpi-run-files-error" role="alert">${esc(error)}</p>` : ''}
       ${pdf ? `<div class="gpi-run-files-actions">${pdf}</div>` : ''}${manuscript}
-      ${files ? resultsHtml(files.results, minCell) + replicationHtml(files.replication, minCell)
+      ${files ? resultsHtml(files.results, minCell)
         : `<p role="status">${tr('Reading deliverables…', '正在读取交付文件…')}</p>`}
+      ${replicationHtml(receipt?.replication?.reports, minCell)}
       ${figures ? `<section class="gpi-engine-figures"><h4>${tr('Figures', '图')}</h4>${figures}</section>` : ''}
       ${findingsHtml(findings)}
       ${list ? `<details class="gpi-run-extra"><summary>${tr('All files', '全部文件')}</summary><table class="gpi-run-file-list"><tbody>${list}</tbody></table></details>` : ''}` : '';
@@ -286,6 +281,7 @@
     if (!projectId) return '';
     if (projectId !== state.project) {
       state.project = projectId; state.runs = []; state.checkedAt = 0; state.error = '';
+      state.receipts.clear(); state.files.clear();
       try { window.sessionStorage.setItem(PROJECT_KEY, projectId); } catch (_) { /* storage unavailable */ }
     }
     const config = configFor(projectId);

@@ -1696,8 +1696,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             reverse=True,
         )
 
-    def engine_run_resource(self, run_id: str) -> tuple[Path, dict[str, Any]]:
-        runs = list(run_directories(self.workspace_root, run_id=run_id))
+    def engine_run_resource(self, run_id: str, project_id: str | None = None) -> tuple[Path, dict[str, Any]]:
+        if project_id is not None:
+            project_id = self._assert_project_initialized(project_id)
+        runs = list(run_directories(self.workspace_root, project_id, run_id))
         if len(runs) == 1 and (receipt := read_receipt(runs[0])):
             return runs[0], receipt
         raise PiCopilotError(
