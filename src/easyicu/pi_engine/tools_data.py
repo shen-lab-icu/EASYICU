@@ -2009,6 +2009,10 @@ def local_source_view(ctx: ToolContext, stack: ExitStack) -> Path:
     """Use only bytes captured from the checked descriptors in this call."""
     view = Path(stack.enter_context(TemporaryDirectory(dir=Path(ctx.private_dir))))
     local_source_binding(ctx, view=view)
+    info = (view / CONVERSION_MANIFEST).stat()
+    key = (str(view / CONVERSION_MANIFEST), info.st_size, info.st_mtime_ns)
+    stack.callback(storage_layout._CONVERSION_INDEX.pop, key, None)
+    stack.callback(storage_layout._DERIVED_FROM.pop, key, None)
     return view
 
 

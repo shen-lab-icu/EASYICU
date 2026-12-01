@@ -412,13 +412,15 @@ def test_local_build_uses_verified_bytes_after_file_swap(env, monkeypatch):
     assert pc_tools.execute_tool("pe_data_build_table", BUILD, ctx)["status"] == "ok"
     (view,) = views
     assert not view.exists()
+    cached = tools_data.storage_layout._CONVERSION_INDEX | tools_data.storage_layout._DERIVED_FROM
+    assert all(key[0] != str(view / DataConverter.CONVERSION_MANIFEST_FILE) for key in cached)
 
 
 @pytest.mark.parametrize("case", ["foreign_export", "republished", "unchanged"])
 def test_grouped_followup_binds_captured_export(env, monkeypatch, case):
     root, src, svc = env
-
-    def prepare(source, offset):
+    _source(other := root / "second_export")
+    for source, offset in ((src, 0), (other, 1)):
         admissions = source / "admissions.parquet"
         frame = pd.read_parquet(admissions)
         frame.assign(
@@ -428,9 +430,6 @@ def test_grouped_followup_binds_captured_export(env, monkeypatch, case):
         ).to_parquet(admissions)
         _manifest(source)
 
-    prepare(src, 0)
-    _source(other := root / "second_export")
-    prepare(other, 1)
     manifest = src / DataConverter.CONVERSION_MANIFEST_FILE
     grant = dict(EXPORT_ROOT=src, EXPORT_MANIFEST=manifest.name, DATABASE="MIMIC-IV",
                  EXPORT_MANIFEST_SHA256=sha256(manifest.read_bytes()).hexdigest(),
