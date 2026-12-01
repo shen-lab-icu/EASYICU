@@ -109,7 +109,7 @@ def test_provider_settings_api_rejects_untyped_declarations(field):
     from easyicu.webserver.routes.pi_copilot import PiProviderConfigRequest
 
     with pytest.raises(ValidationError) as error:
-        PiProviderConfigRequest(api_key="synthetic", **{field: "automatic"})
+        PiProviderConfigRequest(api_key="synthetic", base_url="https://provider.invalid/v1", **{field: "automatic"})
     assert error.value.errors()[0]["loc"] == (field,)
 
 
@@ -739,7 +739,10 @@ def test_first_run_provider_http_responses_and_probe_keep_the_key_private(tmp_pa
     client = TestClient(app)
     url = "/api/copilot/pi/provider-config"
     secret = "test-private-key"
-    fields = {"api_key": secret, "model": "gpt5.6 luna", "enable_ai": True}
+    fields = {
+        "api_key": secret, "base_url": "http://127.0.0.1:8317/v1",
+        "model": "gpt5.6 luna", "enable_ai": True,
+    }
 
     for invalid in ({**fields, "extra": True}, {**fields, "enable_ai": False}):
         response = client.post(url, json=invalid)

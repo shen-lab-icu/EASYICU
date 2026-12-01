@@ -2211,7 +2211,10 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     assert "continuity?.remembered()" in guided and "await restoreGuidedProject(rememberedId)" in guided
 
 
-@pytest.mark.parametrize("case", ["ordinary_restore", "foreign_url_shows_project_list"])
+@pytest.mark.parametrize("case", [
+    "ordinary_restore", "foreign_url_shows_project_list", "refused_local_remembered",
+    "refused_hosted_remembered", "refused_hosted_landing", "refused_url_notice",
+])
 def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) -> None:
     node = shutil.which("node")
     if not node:
@@ -2223,19 +2226,30 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
       const key = 'easyicu_guided_active_project:v1';
       const noop = () => {};
       const owner = { init: noop, restoreSlot: noop };
-      async function startup(query, pointer, checked, opened, hosted = false, refresh = false) {
-        const drafts = [{ id: 'foreign' }, { id: 'inside' }];
-        if (hosted && query) drafts[1].updated_at = '2026-11-30';
+      async function startup(query, pointer, checked, opened, hosted = false, refresh = false, options = {}) {
+        const drafts = [{ id: 'foreign' }, { id: 'inside', project_dir: '/synthetic/workspace/nested/project' }];
+        if (hosted && (query || options.newer)) drafts[1].updated_at = '2026-11-30';
         const storage = new Map(pointer ? [[key, pointer]] : []);
         const requests = [], binds = [];
         const listeners = new Map();
-        const picker = { open: false, dataset: { projectId: '' } };
-        const rail = { querySelector: () => picker };
+        let picker, markup, notice, select;
+        let collapsed = !!options.collapsed;
+        const main = { classList: { contains: () => collapsed, remove: () => { collapsed = false; } } };
+        const rail = {
+          querySelector: selector => selector === '.gd-project-picker' ? picker : null,
+          get innerHTML() { return markup; },
+          set innerHTML(html) {
+            markup = html;
+            const match = html.match(/<details[^>]*data-project-id="([^"]*)"([^>]*)>/);
+            picker = { open: /\bopen\b/.test(match[2]), dataset: { projectId: match[1] } };
+          },
+        };
+        const controls = { insertAdjacentHTML: (_, html) => { notice = { html, remove: () => { notice = null; } }; } };
         let finish;
         const ready = new Promise(resolve => { finish = resolve; });
         const location = { href: 'https://example.invalid/?ui=idea' + query + '#guided' };
         const context = vm.createContext({
-          URL, location, t: value => value, icon: noop,
+          URL, location, t: (en, zh) => options.zh ? zh : en, icon: noop,
           history: { replaceState: (_, __, url) => { location.href = new URL(url, location.href).href; } },
           localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
           EU_HTML: { esc: String }, EU_GUIDED_CONTRACTS: { fmtRunTime: () => '' }, EU_GUIDED_IDEA: owner, EU_GUIDED_REVIEW: owner,
@@ -2243,8 +2257,9 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           EU_AGENT_STUDY_CONTEXT: { createRunChannel: () => ({}) },
           document: {
             addEventListener: (key, fn) => listeners.set(key, fn),
-            getElementById: id => id === 'gdSessions' ? rail : null,
-            querySelector: selector => selector === '#gdSessions .gd-project-picker' ? picker : null,
+            getElementById: id => ({ gdSessions: rail, gdFolderControls: controls, gdRestoreRefused: notice })[id] || null,
+            querySelector: selector => ({ '.gd-main': main, '#gdSessions .gd-project-picker': picker })[selector] || null,
+            querySelectorAll: () => [],
           },
           setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
           EU_API: {
@@ -2264,7 +2279,9 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           binds.push(id);
           project.syncLocation(id, project.requestedSessionId(id));
         } });
-        context.SCREENS.guided.afterRender({ querySelector: () => ({ addEventListener: noop }) });
+        context.SCREENS.guided.afterRender({ querySelector: () => ({
+          addEventListener: (event, fn) => { if (event === 'click') select = fn; },
+        }) });
         assert.deepEqual(binds, []);
         await ready;
         if (refresh) {
@@ -2277,10 +2294,19 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
         assert.deepEqual(requests.map(body => body.draft_id), checked);
         assert.ok(requests.every(body => body.automatic_restore === true && !('project_dir' in body)));
         assert.deepEqual([...new Set(binds)], opened ? [opened] : []);
-        assert.deepEqual([...storage.values()], opened ? [opened] : pointer === 'inside' ? [pointer] : []);
-        if (process.argv[2] === 'foreign_url_shows_project_list') {
+        assert.equal(storage.get(key), opened || (pointer === 'inside' ? pointer : undefined));
+        if (process.argv[2] === 'foreign_url_shows_project_list' || options.collapsed) {
           assert.match(rail.innerHTML, /data-project-id="inside"/);
           assert.equal(picker.open, true);
+          assert.equal(collapsed, false);
+        }
+        if (options.notice) {
+          assert.match(notice?.html || '', options.zh ? /无法在已确认的工作区中恢复此项目/ : /could not be restored from the confirmed workspace/);
+          const row = { dataset: { localdraft: '1' } };
+          select({ target: { closest: selector => selector === '[data-localdraft]' ? row : null } });
+          assert.equal(notice, null);
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(binds.at(-1), 'inside');
         }
       }
       (async () => {
@@ -2289,6 +2315,16 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           await startup('&pi_project=foreign&pi_session=last', null, ['foreign'], null, true);
           await startup('&pi_project=foreign%2Fpath', 'inside', [], null);
           return;
+        }
+        switch (process.argv[2]) {
+          case 'refused_local_remembered':
+            return startup('', 'foreign', ['foreign'], null, false, true, { collapsed: true, notice: true, zh: true });
+          case 'refused_hosted_remembered':
+            return startup('', 'foreign', ['foreign'], null, true, true, { collapsed: true, newer: true, notice: true });
+          case 'refused_hosted_landing':
+            return startup('', null, ['foreign'], null, true, true, { collapsed: true, notice: true });
+          case 'refused_url_notice':
+            return startup('&pi_project=foreign&pi_session=last', 'inside', ['foreign'], null, false, true, { notice: true });
         }
         await startup('&pi_project=foreign&pi_session=last', 'foreign', ['foreign'], null);
         await startup('&pi_project=inside&pi_session=last', null, ['inside'], 'inside');
@@ -2403,6 +2439,7 @@ def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:
     assert '<form class="gpi-provider-section"' not in pi_owner
     assert "guidedPi.declare('provider'" in provider_owner
     assert "CLIProxyAPI / Local proxy" in provider_owner
+    assert "provider: 'easyicu-local', base_url: 'http://127.0.0.1:8317/v1'" in provider_owner
     # Models are never preset: the service lists them after connecting.
     assert "gpt-5.6-luna" not in provider_owner
     assert "gpt5.6 luna" not in provider_owner
