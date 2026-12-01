@@ -519,6 +519,65 @@ def test_matching_incomplete_receipts_are_unavailable(native, missing):
     _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
 
 
+@pytest.mark.parametrize("conflict", ["stay-level", "duplicate", "basis", "bounds"])
+def test_modeled_windows_require_consistent_evidence(native, conflict):
+    ctx, run = native
+    doc, journal = run(overlap=True), read_analysis(ctx)
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "outcome_before_exposure")
+    [build] = journal["builder_definitions"]
+    rows = build["definitions"]
+    lact = next(row for row in rows if row["key"] == "lact")
+    if conflict == "stay-level":
+        lact["window"] = "stay-level"
+    elif conflict == "basis":
+        lact["window"]["basis"] = "hours_from_hospital_admission"
+    else:
+        other = dict(lact, window=dict(lact["window"], start_hours=-2, end_hours=-1))
+        if conflict == "duplicate":
+            rows.append(other)
+        else:
+            lact.update(other)
+    (ctx.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "@comment{supplement,\n  note = {PMID: 810314},\n}\n",
+        '@preamble{"PMID: 810314"}\n',
+        "note = {PMID: 810314},\n",
+    ],
+)
+def test_bibtex_identifiers_outside_citation_fields_refuse(native, artifacts, extra):
+    ctx, run = native
+    doc = run()
+    bundle = LiteratureBundle(
+        research_question="Synthetic study",
+        citations=[
+            CitationRecord(
+                key="synthetic", title="Synthetic", year="2016", pmid="26903338"
+            )
+        ],
+        screening_decisions=[
+            dict(
+                citation_key="synthetic",
+                source="pubmed",
+                disposition="include",
+                evidence_role="definition",
+                rationale="seed",
+            )
+        ],
+    )
+    staged = {**artifacts, _BIB: render_bibtex(bundle).encode()}
+    assert b"PMID:" in staged[_BIB]
+    assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, staged), bytes)
+    staged[_BIB] += extra.encode()
+    _checked(
+        review_manuscript(ctx, doc, _MARKDOWN, staged), ctx, "aggregate_disclosure"
+    )
+
+
 def test_absence_and_pin_require_the_modeled_concept(native):
     ctx, run = native
     doc = run()
@@ -599,18 +658,19 @@ def test_dx2d_definition_versions_and_pinned_definitions(native):
     doc, j = run(), read_analysis(ctx)
     call, build = j["analyses"][0], j["builder_definitions"][0]
     lact = next(r for r in build["definitions"] if r["key"] == "lact")
+    pin = {"kdigo_aki": "reference_and_source_native_v2"}
     call["table"]["concepts"].append(
-        {"key": "other_concept", "definition_versions": {"kdigo_aki": "2012"}}
+        {"key": "other_concept", "definition_versions": pin}
     )
-    lact["definition_id"] = "lact@1"
+    lact["definition_id"] = "kdigo_aki@1"
     lact["rule_elements"]["code_list"] = _cl(
         "concept_dict_unregistered", "engine_default"
     )
-    doc.definitions = _d("exposure", "lact", note="Executed lact@1.")
+    doc.definitions = _d("exposure", "lact", note="Executed kdigo_aki@1.")
     assert list(bound_findings(doc, ctx, j)) == []
 
     lcol = next(c for c in call["table"]["concepts"] if c["key"] == "lact")
-    lcol["definition_versions"] = {"lact": "2"}
+    lcol["definition_versions"] = pin
     assert list(bound_findings(doc, ctx, j)) == ["evidence_unavailable"]
     lcol.pop("definition_versions")
 

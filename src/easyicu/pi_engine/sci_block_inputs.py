@@ -25,14 +25,13 @@ _BIB_ID = re.compile(
     rf"(?:(?:www\.ncbi\.nlm\.nih\.gov/pubmed|pubmed\.ncbi\.nlm\.nih\.gov)/\d{{5,10}}"
     rf"|(?:dx\.)?doi\.org/{_DOI})/?)(?![\w/?=&])"
 )
-_BIB_ENTRY = re.compile(r"@[a-z]+\s*\{\s*[^,\s{}]+\s*,", re.I)
 _BIB_FIELD = re.compile(r"(doi|url|note)\s*=\s*\{(.*)\},?", re.I)
-_BIB_BRACE = re.compile(r"\\.|[{}]")
 _PDF_LINES = re.compile(r"(?m)^ *\[\d+\] +\S.*(?:\n {3,}(?!\[\d+\])\S.*)*|^.*")
 
 
 def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
-    depth, bibliography = 0, False
+    bibliography, starts = False, set()
+    bib_ok = kind == "bibtex" and _parse_bibtex(text, starts=starts)[0]
     valid, entries = _parse_bibtex(bib.decode()) if kind == "pdf" else (False, [])
     tails = []
     for _, _, f in entries if valid else ():
@@ -43,14 +42,12 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
         if parts[1] and _BIB_ID.fullmatch(ident):
             body = ". ".join(filter(None, (*parts, ident.replace(" ", "")))) + "."
             tails.append(" ".join(re.sub(r"\\([&%$#_{}])", r"\1", body).split()))
-    for line in _PDF_LINES.findall(text) if tails else text.splitlines():
+    for match in _PDF_LINES.finditer(text):
+        line = match[0]
         stripped = line.strip()
         if kind == "bibtex":
-            field = _BIB_FIELD.fullmatch(stripped) if depth == 1 else None
-            if depth or _BIB_ENTRY.fullmatch(stripped):
-                braces = _BIB_BRACE.findall(line)
-                depth += braces.count("{") - braces.count("}")
-            if field:
+            field = _BIB_FIELD.fullmatch(stripped) if bib_ok else None
+            if field and match.end() - len(line.lstrip()) in starts:
                 name, value = field.groups()
                 tagged = f"doi:{value}" if name.lower() == "doi" else value
                 pieces = tagged.split("; ") if name.lower() == "note" else [tagged]
