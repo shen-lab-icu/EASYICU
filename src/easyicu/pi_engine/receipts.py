@@ -502,6 +502,9 @@ def record_analysis(
                 if path not in result["files"]:
                     raise ValueError("Missing native table artifact")
                 journal["tables"][path] = typed
+                if typed.get("include_patient_key"):
+                    stamps = journal.setdefault("grouped_ctime", {})
+                    stamps[path] = (ctx.workspace / path).lstat().st_ctime_ns
                 data = result.get("data", {})
                 if definitions := data.get("definitions"):
                     _record_concept_definitions(journal, definitions)
@@ -560,6 +563,9 @@ def record_analysis(
                             raise ValueError("Missing canonical survival table")
                     if isinstance(path, str):
                         path = typed["params"]["table_path"] = Path(path).as_posix()
+                if selector == "landmark_categorical_association":
+                    policy = result["data"]["repeated_stay_policy"]
+                    typed["params"]["repeated_stay_policy"] = policy
                 table = journal["tables"].get(path) if isinstance(path, str) else None
                 if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
                     subgroups = [{"column": axis["column"]} for axis in axes]
