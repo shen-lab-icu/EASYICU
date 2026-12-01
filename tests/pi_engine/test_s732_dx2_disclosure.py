@@ -3,13 +3,14 @@ from types import SimpleNamespace
 from test_c197_sandbox_literature import stub_pdf
 
 import pytest
-from test_m1c_results import COMPLETE_MANUSCRIPT, _PROSE, ctx, record, stub_deliverables
+from test_m1c_results import ctx, record, stub_deliverables
 
 from easyicu.concept.definition_identity import resolve_definition_id
 from easyicu.pi_engine import builder_definitions as defs
 from easyicu.pi_engine import guard
 from easyicu.pi_engine import tools_results as results
 from easyicu.pi_engine.registry import _guard_result, dispatch
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, _PROSE
 
 
 def test_dictionary_disclosure_quotes_metadata():

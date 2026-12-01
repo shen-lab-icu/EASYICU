@@ -15,7 +15,8 @@ from easyicu.pi_engine.leakage_scan import LeakageFinding, scan_analysis_code
 from easyicu.pi_engine.receipts import dispatch_recorded, record_analysis
 from easyicu.pi_engine.registry import dispatch
 from test_c197_sandbox_literature import stub_pdf as stub_pdf
-from test_m1c_results import COMPLETE_MANUSCRIPT, ESTIMATE, SECTIONS, _PROSE
+from test_m1c_results import ESTIMATE, SECTIONS
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, _PROSE
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _SRC_ROOT = _REPO_ROOT / "src" / "easyicu"
