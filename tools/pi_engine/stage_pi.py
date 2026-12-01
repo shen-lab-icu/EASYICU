@@ -72,6 +72,27 @@ def stage_pi_run(qid: str, seed: int, root: Path, *, arm: str = "pi") -> dict:
     return meta
 
 
+SYNTHETIC_QUESTIONS = {"DE1": "Synthetic check: compare ICU mortality by first-day SOFA."}
+STAGE_FILES = ("SKILL.md", "result_contract.md", "skill_b/EASYICU_SKILL.md")
+STAGE_FILES += ("skill_b/easyicu_datalayer.py", "skill_b/sitecustomize.py")
+
+
+def synthetic_harness(scratch: Path) -> Path:
+    """Stage-time harness copy with a synthetic question bank; the evaluation bank is never opened."""
+    source, harness = s2432_harness_dir(), scratch / "harness"
+    (harness / "skill_b").mkdir(parents=True)
+    for name in STAGE_FILES:
+        shutil.copyfile(source / name, harness / name)
+    protocol = "**B instruction text**\n> Synthetic offline staging run.\n"
+    (scratch / "BASELINE_ARMS_S2432.md").write_text(protocol, encoding="utf-8")
+    delivery = {"zh": "（合成数据）", "en": "(synthetic data)"}
+    join = "\n\n".join
+    items = [dict(id=k, db="miiv", bank_question=q, question=join((q, *delivery.values()))) for k, q in SYNTHETIC_QUESTIONS.items()]
+    bank = json.dumps({"items": items, "shared_delivery": delivery})
+    (harness / "questions_baseline_demo.json").write_text(bank, encoding="utf-8")
+    return harness
+
+
 def stage_synthetic_run(qid: str, seed: int, root: Path, *, arm: str = "pi", scratch_parent: Path | None = None) -> dict:
     s2432_stage, base_dir = import_s2432("stage"), scratch_parent or root.parent
     base_dir.mkdir(parents=True, exist_ok=True)
@@ -86,7 +107,8 @@ def stage_synthetic_run(qid: str, seed: int, root: Path, *, arm: str = "pi", scr
         (packet / "background.md").write_text("# Synthetic offline literature background\n", encoding="utf-8")
         digest = s2432_stage.sha256(archive)
         sources = {"miiv": (source, stem, "synthetic", digest), "eicu": (source, stem, "synthetic", digest)}
-        with patch.object(s2432_stage, "PROJECT", scratch), patch.object(s2432_stage, "SOURCES", sources), patch.dict(os.environ, {"S2432_LITERATURE_PACKET": str(packet)}):
+        harness = synthetic_harness(scratch)
+        with patch.object(s2432_stage, "HERE", harness), patch.object(s2432_stage, "PROJECT", scratch), patch.object(s2432_stage, "SOURCES", sources), patch.dict(os.environ, {"S2432_LITERATURE_PACKET": str(packet)}):
             return stage_pi_run(qid, seed, root, arm=arm)
 
 

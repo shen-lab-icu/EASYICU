@@ -3,6 +3,7 @@
 import io
 import json
 from pathlib import Path
+import sys
 import pytest
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import guard_output
@@ -13,7 +14,8 @@ from easyicu.webserver.pi_copilot import service as copilot
 from easyicu.webserver.pi_copilot.projections import reject_sensitive_message
 from tests.webserver.copilot.test_pi_followup_queue import wait_until
 from tests.webserver.copilot.test_registered_source_offer import PROJECT, SESSION, host  # noqa: F401
-from tools.pi_engine import gateway_pi
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/pi_engine"))
+import gateway_pi  # noqa: E402
 
 ICU_PROMPTS = [
     "Does early norepinephrine reduce 28-day mortality in ICU sepsis patients in MIMIC-IV?",

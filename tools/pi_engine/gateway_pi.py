@@ -678,15 +678,16 @@ class _PiGatewayHandler(BaseHTTPRequestHandler):
             self._send(400, "application/json", b'{"error":"unexpected_tool_surface"}')
             return
         users = [m for m in msgs if "content" in m and m.get("role") in (None, "user")]
-        if users and not gw.model_requests:
-            prompt = _joined_text(users[-1], {"content", "text"})
-            if refusal := scope_refusal(prompt):
+        if not getattr(gw, "scope_checked", False):  # first delivery needs a user prompt
+            prompt = _joined_text(users[-1], {"content", "text"}) if users else ""
+            if refusal := scope_refusal(prompt, followup=len(users) > 1):
                 gw.failure, gw.scope_refusal = "scope_refused", refusal
                 event = dict(refusal, type="scope.refused", timestamp=gw.utc_now())
                 gw.audit(gw.event_sink, event)
                 body = json.dumps(dict(refusal, error="scope_refused")).encode()
                 self._send(400, "application/json", body)
                 return
+            gw.scope_checked = True
         output = request.get("max_output_tokens")
         if output is None:
             output = 16_384
