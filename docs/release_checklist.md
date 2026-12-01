@@ -121,6 +121,8 @@ evidence, the release remains blocked or its scope and claims must be reduced.
 
 ## macOS one-line installer
 
+Follow the [desktop release process](RELEASE_PROCESS.md) for the current installer. The manual steps below apply to historical version-pinned scripts.
+
 - [ ] Set the single `EASYICU_VERSION=` assignment in `scripts/install_macos.sh`
       to the release version without the leading `v`.
 - [ ] Attach that script as `install_macos.sh` alongside the Apple Silicon DMG
