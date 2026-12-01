@@ -114,6 +114,8 @@ async function exercise(browser, lang) {
   await submit.click();
   await page.locator('.gpi-connect-dialog .gpi-error').waitFor();
   assert.equal(requests, 0);
+  assert.equal(await input.inputValue(), '');
+  await input.fill(key);
   await submit.click();
   const created = page.waitForResponse(response => response.url() === api('guided/drafts'));
   await page.locator('[data-gpi-connect-continue]').click();

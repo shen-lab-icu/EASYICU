@@ -451,8 +451,8 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     index = _read("index.html")
 
     assert (
-        "const restoring = !state.session && (state.loading || state.projectLoading || "
-        "state.projectDiscoveryLoading)"
+        "const restoring = state.providerStatusRequest?.pending || state.projectDiscoveryLoading\n"
+        "      || (!state.session && (state.loading || state.projectLoading))"
     ) in shell
     assert "restoring\n      ? restoringPanel()" in shell
     assert "正在读取当前项目的对话" in shell
@@ -4025,9 +4025,7 @@ def test_model_connection_uses_the_home_instead_of_the_project_recovery_layout()
     assert "main.classList.toggle('gpi-setup-focus', setupFocused)" in owner
     assert "!providerRequired && state.projectIssue" in owner
     assert "providerRequired || !projectId() ? projectRequiredPanel()" in owner
-    assert "Enter research workspace" in provider
-    assert "进入研究工作区" in provider
-    assert "data-gpi-connection-page" in provider
+    assert "data-gpi-connection-page" not in provider
     assert "Choose a connection" in provider
     assert "Advanced settings" in provider
     assert "Open EasyICU from the local service to configure this connection" in provider

@@ -10,6 +10,105 @@ MIMIC = "mimic_iv_demo_v2_2"
 EICU = "eicu_demo_v2_0_1"
 
 
+def check_connection_regressions(page, context, base, state, runtime):
+    project, task = "synthetic-home-project", "synthetic-home-task"
+    copilot = base + "/api/copilot/pi/"
+    codex = copilot + "research-provider/codex/"
+    held_status, probes, message_posts, opened = [], [], [], []
+    hold_status, refuse_probe = False, True
+    session = {"session_id": task, "title": "Synthetic task", "language": "en",
+               "project_id": project, "agent_mode": "research", "transcript": []}
+    draft = {"id": project, "title": "Synthetic project"}
+
+    def status(route):
+        if hold_status:
+            held_status.append(route)
+        else:
+            route.fulfill(json={"runtime": runtime()})
+
+    def verify(route):
+        probes.append(True)
+        route.fulfill(status=400 if refuse_probe else 200, json={"ok": not refuse_probe and state["account"]})
+
+    def open_task(route):
+        opened.append(True)
+        route.fulfill(json={"session": session})
+
+    def send(route):
+        message_posts.append(True)
+        route.fulfill(status=409, json={"detail": "synthetic_stop"})
+
+    def reply(url, payload):
+        context.route(url, lambda route: route.fulfill(json=payload))
+
+    context.route(copilot + "status", status)
+    context.route(codex + "verify", verify)
+    context.route(copilot + "sessions/" + task + "**", open_task)
+    context.route(copilot + "sessions/" + task + "/message", send)
+    reply(codex + "models", {"models": [{"id": "synthetic-codex"}]})
+    reply(base + "/api/guided/drafts/list**", {"drafts": [draft]})
+    reply(base + "/api/guided/project/open", {"ok": True, "session": {"draft_id": project, "project_title": draft["title"]}})
+    reply(copilot + "projects/initialize", {"status": "ready"})
+    reply(copilot + "projects/" + project + "/workflow", {"workflow": {}})
+    reply(copilot + "sessions?**", {"sessions": [session]})
+    provider = page.locator("[data-gpi-home-provider]")
+    verify_button = provider.locator("[data-first-run=model]")
+    composer = page.locator("[data-gpi-first-question], [data-gpi-input]:not([disabled])")
+    target = base + f"/?pi_project={project}&pi_session={task}#guided"
+
+    state.update(api=False, account=True)
+    page.goto(base + "/?fixture=verification#guided")
+    verify_button.click()
+    expect(provider.locator(".gpi-error")).to_be_visible()
+    page.reload()
+    expect(provider).to_be_visible(timeout=5000)
+    expect(composer).to_have_count(0)
+    assert len(probes) == 1 and not message_posts
+
+    state["account"] = False
+    page.goto(target)
+    expect(provider).to_be_visible()
+    page.locator("[data-gpi-research-provider=api]").click()
+    page.locator("[name=api_key]").fill(TEST_KEY)
+    page.locator("[data-gpi-provider-form] [type=submit]").click()
+    verify_button.click()
+    expect(page.locator("[data-gpi-input]")).to_be_enabled(timeout=5000)
+    assert len(opened) == 1 and page.url == target and not message_posts
+
+    page.locator("[data-gpi-home-settings]").click()
+    expect(page.locator("[data-settings-model-status]")).to_contain_text("deepseek-chat")
+    hold_status = True
+    with page.expect_request(copilot + "status"):
+        page.locator(".euh-rail [data-nav=guided]").click()
+    assert page.evaluate("EasyICU.guidedPi.require('shell').requireModel()") is False
+    expect(composer).to_have_count(0)
+    assert held_status
+    hold_status = False
+    for route in held_status:
+        route.fulfill(json={"runtime": runtime()})
+    held_status.clear()
+
+    state.update(api=False, account=True)
+    refuse_probe = False
+    page.reload()
+    verify_button.click()
+    expect(page.locator("[data-gpi-input]")).to_be_enabled()
+    page.locator("[data-gpi-home-settings]").click()
+    page.locator("[data-settings-model-logout]").click()
+    expect(page.locator("[data-settings-model-logout]")).to_be_hidden()
+    hold_status = True
+    with page.expect_request(copilot + "status"):
+        page.locator(".euh-rail [data-nav=guided]").click()
+    expect(composer).to_have_count(0)
+    assert held_status
+    hold_status = False
+    for route in held_status:
+        route.fulfill(json={"runtime": runtime()})
+    expect(provider).to_be_visible()
+    assert not state["account"] and not message_posts
+    print("PASS refused Codex reload, inline task restoration, pending status and Settings sign-out")
+
+
 def exercise(browser, base, language, out, token=""):
     context = browser.new_context(viewport={"width": 1280, "height": 920})
     context.add_init_script(f"if (!localStorage.getItem('easyicu_lang')) localStorage.setItem('easyicu_lang', '{language}')")
@@ -65,6 +164,10 @@ def exercise(browser, base, language, out, token=""):
         assert sent["api_key"] == TEST_KEY
         assert (sent["provider"], sent["base_url"], sent["model"]) == (
             "deepseek", "https://api.deepseek.com/v1", "deepseek-chat")
+        if not state.get("refused_key"):
+            state["refused_key"] = True
+            r.fulfill(status=400, json={"detail": {"error": "pi_provider_auth_failed"}})
+            return
         state["api"] = True
         r.fulfill(json={"runtime": runtime()})
 
@@ -86,8 +189,10 @@ def exercise(browser, base, language, out, token=""):
 
     def poll(r):
         state["polls"] += 1
-        if state["polls"] == 1:
-            r.fulfill(json={"status": "running", "events": [{"phase": "download"}]})
+        if state.get("demo_phase") == "failed":
+            r.fulfill(json={"status": "failed"})
+        elif state["polls"] == 1 or state.get("demo_phase"):
+            r.fulfill(json={"status": "running", "events": [{"phase": state.get("demo_phase", "download")}]})
         else:
             state["registered"].append(state["jobs"][-1])
             r.fulfill(json={"status": "done", "result": {"registered_source": {"ok": True}}})
@@ -167,6 +272,24 @@ def exercise(browser, base, language, out, token=""):
     expect(visible.nth(0).locator(".gpi-starter-badge")).to_have_text("技能" if language == "zh" else "Skill")
     expect(page.locator("[data-gpi-starter-browse]")).to_be_visible()
     assert not state["jobs"]
+    if language == "en":
+        state["demo_phase"] = "download"
+        demo = data.locator("[data-official-demo-widget]")
+        demo.locator("summary").click()
+        demo.locator(f'[data-official-demo="{MIMIC}"]').click()
+        expect(demo.get_by_role("status")).to_contain_text("Downloading")
+        toggle = page.locator(".gpi-global-nav [data-lang-toggle]")
+        toggle.click()
+        expect(demo.get_by_role("status")).to_contain_text("正在下载")
+        state["demo_phase"] = "register"
+        expect(demo.get_by_role("status")).to_contain_text("正在登记")
+        state["demo_phase"] = "failed"
+        expect(demo.get_by_role("status")).to_contain_text("数据设置未完成")
+        expect(demo.locator("[data-official-demo]:enabled")).to_have_count(2)
+        toggle.click()
+        expect(demo.locator("summary")).to_have_text("Download demo data")
+        del state["demo_phase"]
+        state["jobs"].clear()
     data.locator("[data-official-demo-widget] summary").click()
     data.locator(f'[data-official-demo="{MIMIC}"]').click()
     expect(data.locator("[data-official-demo-widget] [role=status]")).to_contain_text(
@@ -210,6 +333,11 @@ def exercise(browser, base, language, out, token=""):
         "ollama", "lmstudio", "cliproxyapi"]
     key = form.locator("[name=api_key]")
     expect(key).to_have_attribute("type", "password")
+    key.fill(TEST_KEY)
+    form.locator('[type="submit"]').click()
+    expect(provider.locator(".gpi-error")).to_be_visible()
+    expect(key).to_have_value("")
+    expect(form.locator("[name=model]")).to_have_value("deepseek-chat")
     key.fill(TEST_KEY)
     form.locator('[type="submit"]').click()
     expect(key).to_have_value("")
@@ -356,6 +484,8 @@ def exercise(browser, base, language, out, token=""):
     expect(page.locator(".guide-step").nth(1)).to_contain_text("下载官方演示数据" if language == "zh" else "Download official demo data")
     assert not failures, failures
     assert checked_responses and all(checked_responses)
+    if language == "en":
+        check_connection_regressions(page, context, base, state, runtime)
     context.close()
     print(f"PASS {language} {'desktop-token' if token else 'web'} home, data-tab language toggle, cards, "
           "inaccessible child skipped, read-only source Save and writable destination checks, "
