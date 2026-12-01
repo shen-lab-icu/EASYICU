@@ -682,10 +682,12 @@ def test_bound_project_source_requires_explicit_confirmation(
     )["sessions"][0]
     assert listed_session["title"].startswith("Help me refine the research question")
     assert listed_session["title"].endswith("…")
+    # The host turn reservation is released once the reply is delivered.
     assert [call[0] for call in gateway.calls] == [
         "session.create",
         "session.state",
         "session.prompt",
+        "session.release",
     ]
     context = gateway.tool_contexts[-1]
     assert context.session.data_source_authorization.status == "pending"
