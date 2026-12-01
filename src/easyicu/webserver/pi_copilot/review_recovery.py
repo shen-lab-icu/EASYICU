@@ -104,6 +104,8 @@ def resume(service, run_id, project_id, decision):
         params["run_pids_file"] = str(pids_file(run))
         params["run_receipt_path"] = str(run / RECEIPT_FILE)
         params["bound_db"] = writer.run.source.get("database", "")
+        if writer.method_pin:
+            params["method_pin"] = writer.method_pin
         params["result"] = released[0]
         gateway.request("session.review", params, tool_context=context)
         status = "cancelled" if decision["action"] == "cancel" else "done"

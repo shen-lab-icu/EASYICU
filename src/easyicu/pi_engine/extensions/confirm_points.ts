@@ -21,9 +21,10 @@ const QuestionSchema = Type.Object({ id: Type.String(), prompt: Type.String(), o
 const QuestionnaireParams = Type.Object({ confirm_point: Type.Optional(StringEnum(CONFIRM_POINTS)), questions: Type.Array(QuestionSchema), payload: Type.Optional(Type.Object({})) });
 
 type QuestionnaireInput = Static<typeof QuestionnaireParams> & { questions: Array<{ id: string; prompt: string; options: Array<{ value: string; label: string; description?: string }>; recommended?: string }>; payload?: Record<string, unknown> };
+type MethodPin = { attachments: unknown[]; methods: string[] };
 type ConfirmPayload =
 	| { databases: string[] }
-	| { eligibility_scope: string | null; eligibility_options: string[]; summary?: DesignSummary; open_choices?: Record<string, { value: string | null; options: string[] }> }
+	| { eligibility_scope: string | null; eligibility_options: string[]; summary?: DesignSummary; method_pin?: { attachments: unknown[]; method_tool: string }; open_choices?: Record<string, { value: string | null; options: string[] }> }
 	| { deliverables: string[]; plan_digest: string };
 
 interface ConfirmationRecord {
@@ -65,7 +66,7 @@ function requestFits(): ((o: string[]) => boolean) | undefined {
 const errRes = (point: ConfirmPoint | "custom", error: string) => ({ content: [{ type: "text" as const, text: `Invalid questionnaire (${point}): ${error}. Expected: data_source={databases:string[]}, study_design={eligibility_scope:string,eligibility_options?:string[],summary?:{time_zero|grace_period|eligibility:string<=200,treatment_strategies|confounders|limitations:string[]<=12}} with optional definition_scope|sensitivity_pair|phenotyping_scope questions answered from their options, export={deliverables?:string[],plan_digest:string}.` }], details: { point, error, cancelled: true, answers: [] }, isError: true });
 
 function buildTypedPayload(
-	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers?: Array<{ id: string; value: string }>,
+	point: ConfirmPoint | "custom", params: QuestionnaireInput, answers?: Array<{ id: string; value: string }>, pin?: MethodPin,
 ): { payload?: ConfirmPayload; error?: string } {
 	const p = params?.payload;
   if (params?.confirm_point !== undefined && !CONFIRM_POINTS.includes(params.confirm_point)) {
@@ -105,7 +106,15 @@ function buildTypedPayload(
     if (answers && (!scope || !eligibility_options.length)) {
       return { error: "eligibility scope and options are required" };
     }
-    return { payload: { eligibility_scope: scope, eligibility_options, ...(summary ? { summary } : {}), ...(oq.length ? { open_choices } : {}) } };
+    const methodQuestions = params.questions.filter(({ id }) => id === "method_tool");
+    const selected = answers?.find(({ id }) => id === "method_tool")?.value;
+    if (pin && (methodQuestions.length !== 1 || methodQuestions[0].options.some(o => !pin.methods.includes(o.value)) ||
+        new Set(methodQuestions[0].options.map(o => o.value)).size !== methodQuestions[0].options.length ||
+        (answers && !methodQuestions[0].options.some(o => o.value === selected)))) {
+      return { error: "confirm a method_tool from the attached method pin" };
+    }
+    const method_pin = pin && selected ? { attachments: pin.attachments, method_tool: selected } : undefined;
+    return { payload: { eligibility_scope: scope, eligibility_options, ...(method_pin ? { method_pin } : {}), ...(summary ? { summary } : {}), ...(oq.length ? { open_choices } : {}) } };
 	}
   return keys.length ? { error: "unexpected questionnaire payload" } : {};
 }
@@ -151,7 +160,8 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 
 		async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
 			const point: ConfirmPoint | "custom" = params?.confirm_point ?? "custom";
-			const pre = buildTypedPayload(point, params as QuestionnaireInput); if (pre.error) return errRes(point, pre.error);
+			const pin = Reflect.get(globalThis, Symbol.for("easyicu.pi.methodPin")) as MethodPin | undefined;
+			const pre = buildTypedPayload(point, params as QuestionnaireInput, undefined, pin); if (pre.error) return errRes(point, pre.error);
 			const intro = summaryText(pre.payload && "summary" in pre.payload ? pre.payload.summary : undefined); // X216: shown once, at the first prompt
 			if (params.confirm_point && !seenPoints.has(params.confirm_point) && seenPoints.size >= 3) {
 				return {
@@ -185,7 +195,7 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 				answers.push({ id: q.id, value: opt.value, label: opt.label });
 			}
 
-			const { payload, error } = buildTypedPayload(point, params as QuestionnaireInput, answers); if (error) return errRes(point, error);
+			const { payload, error } = buildTypedPayload(point, params as QuestionnaireInput, answers, pin); if (error) return errRes(point, error);
 			if (params.confirm_point) seenPoints.add(params.confirm_point);
 			const record: ConfirmationRecord = {
 				point,

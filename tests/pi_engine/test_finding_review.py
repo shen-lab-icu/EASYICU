@@ -3,7 +3,8 @@
 import json
 
 import pytest
-from test_review_checkpoint import ARGS, BUILD, context, pause
+from test_review_checkpoint import ARGS, BUILD, pause
+from test_review_checkpoint import context as context
 from test_w2b_validators import _code, _context
 
 from easyicu.pi_engine.receipts import dispatch_recorded

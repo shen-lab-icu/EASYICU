@@ -293,8 +293,11 @@ def valid_provider_context(folder, digest):
 def pending(folder, *, after=float("-inf")):
     try:
         if (item := load(folder)["pending"]) and item["expires"] > after:
+            display = item["display"]
+            if item["kind"] == "cohort" and item["call"][0] == "pe_spec_freeze":
+                display = dict(display, method_tool=item["call"][1]["method"]["tool"])
             return dict(
-                item["display"],
+                display,
                 digest=canonical_sha256(item),
                 kind=item["kind"],
                 tool=item["call"][0],
