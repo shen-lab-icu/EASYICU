@@ -451,6 +451,7 @@ const quoteState = { session: { session_id: 'session_a' }, host: { querySelector
 let rendered = 0;
 const quoteEvents = modules.require('events').create({ state: quoteState, STUDY_WORKSPACE: workspace,
   projectId: () => 'project_current', render() { rendered++; } });
+quoteEvents.restoreComposer();
 assert.equal(quoteEvents.referenceResource(pdf, 'project_other'), false);
 assert.equal(rendered, 0);
 assert.equal(quoteEvents.referenceResource(pdf, 'project_current'), true);

@@ -25,6 +25,7 @@
     } = options;
     const slash = window.EasyICU.guidedPi.optional('slashMenu')?.create({ state, projectId, render });
     const drafts = new Map();
+    const paintedComposers = new WeakMap();
     const draftKey = (project, session) => JSON.stringify([project ?? '', session ?? '']);
     const composerKey = () => draftKey(projectId?.(), state.session?.session_id);
     let renderedComposer;
@@ -100,7 +101,7 @@
       if (projectId() !== expectedProjectId || !state.session || state.busy || state.childJobId) return false;
       if (!STUDY_WORKSPACE.setReference(descriptor, projectId(), state.session.session_id)) return false;
       const input = state.host && state.host.querySelector('[data-gpi-input]');
-      if (input) state.draft = input.value;
+      if (input) writeComposer(input, input.value);
       STUDY_WORKSPACE.closeMaterials(state.host, false);
       const preview = window.EasyICU.guidedPi.optional('preview');
       if (preview) preview.close();
@@ -689,8 +690,8 @@
         if (prefill) {
           // A′: a request the researcher reviews and sends; nothing is sent here.
           const input = state.host.querySelector('[data-gpi-input]');
-          state.draft = String(prefill.dataset.gpiComposerPrefill || '');
-          if (input) { input.value = state.draft; input.focus(); }
+          writeComposer(input, String(prefill.dataset.gpiComposerPrefill || ''));
+          input?.focus();
           return;
         }
         const ideaFreeze = event.target.closest('[data-gpi-idea-freeze]');
@@ -702,8 +703,7 @@
             `Freeze this direction as this project's research question, then continue: ${question}`,
             `把这个方向冻结为本项目的研究问题，然后继续：${question}`,
           );
-          state.draft = text;
-          if (input) input.value = text;
+          if (!writeComposer(input, text)) return;
           // No drafted direction (the reply listed them as prose): the
           // researcher completes the sentence with their choice and sends it.
           if (!question) { input?.focus(); return; }
@@ -780,23 +780,26 @@
           STARTERS.filter(state.host, event.target.value); return;
         }
         if (event.target.matches('[data-gpi-input]')) {
+          const painted = paintedComposers.get(event.target);
+          if (!painted) return;
           // A manual edit in this conversation supersedes its pending suggestion.
-          STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
-          state.draft = event.target.value;
-          if (state.composerErrorSessionId && String(state.draft || '').trim()) {
+          STUDY_WORKSPACE?.takeHubQuestion?.(painted.project, painted.session);
+          saveDraft(painted.key, event.target.value);
+          if (painted.key !== composerKey()) return;
+          if (state.composerErrorSessionId && event.target.value.trim()) {
             state.composerErrorSessionId = '';
             const hint = state.host.querySelector('[data-gpi-composer-error]');
             if (hint) hint.remove();
             event.target.removeAttribute('aria-invalid');
             event.target.removeAttribute('aria-describedby');
           }
-          if (!String(state.draft || '').trim()) state.followUpDraft = null;
+          if (!event.target.value.trim()) state.followUpDraft = null;
           // "@" opens the project-resource drawer. Inline /query belongs to
           // screens-guided-pi-slash-menu.js and stays until a Skill is attached.
           const trigger = composerPickerTrigger(event.target.value);
           if (trigger && state.session && !state.busy && !state.childJobId && !event.isComposing) {
             event.target.value = event.target.value.slice(0, -1);
-            state.draft = event.target.value;
+            saveDraft(painted.key, event.target.value);
             openMentionDrawer();
             render(true);
             return;
@@ -881,17 +884,24 @@
     }
 
     function saveDraft(key, text) {
+      const followUp = state.followUpDraft;
       if (typeof text !== 'string' || !text) drafts.delete(key);
-      else drafts.set(key, { text, transient: Boolean(state.followUpDraft) });
+      else drafts.set(key, { text, transient: Boolean(followUp && key === draftKey(followUp.projectId, followUp.sessionId)) });
+    }
+
+    function writeComposer(input, text) {
+      const key = input ? paintedComposers.get(input)?.key : composerKey();
+      if (!key) return false;
+      saveDraft(key, text);
+      if (input) input.value = text;
+      return key === composerKey();
     }
 
     function discardDraft(key) {
       drafts.delete(key);
-      if (key === composerKey()) {
-        state.followUpDraft = null;
-        const input = state.host?.querySelector?.('[data-gpi-input]');
-        if (input) input.value = '';
-      }
+      if (key === composerKey()) state.followUpDraft = null;
+      const input = state.host?.querySelector?.('[data-gpi-input]');
+      if (paintedComposers.get(input)?.key === key) input.value = '';
     }
 
     function captureComposer() {
@@ -908,21 +918,22 @@
       const composer = state.host?.querySelector('[data-gpi-input]');
       if (!sessionId || !composer) return;
       if (state.draft.startsWith('\n') && composer.value === state.draft.slice(1)) composer.value = state.draft;
-      const project = projectId(), revision = state.sessionSelectionRevision;
+      const project = projectId(), key = draftKey(project, sessionId), revision = state.sessionSelectionRevision;
+      paintedComposers.set(composer, { key, project, session: state.session });
       const restore = () => {
         if (project !== projectId() || revision !== state.sessionSelectionRevision
           || sessionId !== state.session?.session_id) return;
         const input = state.host?.querySelector('[data-gpi-input]');
+        if (paintedComposers.get(input)?.key !== key) return;
         const skills = state.session.draft_attached_skills;
-        const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, true);
-        if (!question) { if (startup && input && !state.draft) saveDraft(draftKey(project, sessionId), input.value); return; }
-        saveDraft(draftKey(project, sessionId), question);
+        const question = STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, true);
+        if (!question) return;
+        saveDraft(key, question);
         state.focusComposerUntil = Date.now() + 3000;
         input.value = question;
         if (skills !== state.session.draft_attached_skills) render(true);
       };
-      // Startup can clear the selected draft after painting the composer.
-      if (state.startupPromise) void state.startupPromise.then(restore, restore);
+      if (startup) void startup.then(restore, restore);
       else restore();
     }
 

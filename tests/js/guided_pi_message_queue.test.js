@@ -22,7 +22,7 @@ assert.ok(html.includes('Queued for the next reply'));
   await second;
   assert.equal(state.queueSubmitting, true);
   state.draft = 'next thought';
-  resolve({ status: 'queued', queue: { items: [] } });
+  resolve({ status: 'queued', queue_item_id: 'q1', queue: { items: [{ id: 'q1', status: 'queued' }] } });
   await first;
   assert.equal(state.draft, 'next thought', 'typing during submission is preserved');
   assert.equal(state.queueSubmitting, false);

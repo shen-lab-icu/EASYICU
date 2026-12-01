@@ -22,7 +22,8 @@ function section(start, end) {
 function harness(language = 'zh') {
   const callbacks = {}, opened = [], sent = [], queued = [];
   let progression = 0, collectionLookups = 0, created = 0, creationPause;
-  const input = { value: '', focus() {}, scrollIntoView() {}, setSelectionRange() {} };
+  const input = { value: '', focus() {}, scrollIntoView() {}, setSelectionRange() {}, removeAttribute() {},
+    matches: selector => selector === '[data-gpi-input]' };
   const state = {
     session: { session_id: 'session-a', language }, sessionSelectionRevision: 0,
     project: { id: 'project-a' }, messages: [], draft: '', pendingEntryIntent: '',
@@ -80,7 +81,7 @@ function harness(language = 'zh') {
     collection() { collectionLookups++; return [{ kind: 'research_report', run_id: 'run-new', artifact: 'technical_report.json', sha256: 'b'.repeat(64) }]; },
     followUps: () => [language === 'zh' ? '查看合成分组结果' : 'Review the synthetic group results'],
   };
-  modules.require('events').create({
+  const events = modules.require('events').create({
     state, RESOURCE_OWNER: resources, RUN_OUTCOME: outcome,
     RUN_FILES: { handleClick: () => false }, MESSAGE_ACTIONS: { handleClick: () => false },
     STARTERS: { actionFromEvent: () => null }, COHORT_ELIGIBILITY: { actionFromEvent: () => null },
@@ -92,14 +93,16 @@ function harness(language = 'zh') {
       created++; state.session = { session_id: 'session-new', language };
       if (creationPause) await creationPause;
     },
-  }).wire();
+  });
+  events.restoreComposer();
+  events.wire();
   const click = (selector, dataset) => callbacks.click({
     preventDefault() {}, stopPropagation() {},
     target: { closest: query => query === selector ? { dataset, closest: () => null } : null },
   });
   const type = text => {
     input.value = text;
-    callbacks.input({ target: { value: text, matches: selector => selector === '[data-gpi-input]', removeAttribute() {} } });
+    callbacks.input({ target: input });
   };
   const resourceClick = descriptor => {
     const markup = resources.button(descriptor);

@@ -66,7 +66,9 @@
         const payload = await api().sendPiCopilotMessage(sessionId, {
           project_id: project, message: text, message_origin: 'typed', queue_if_busy: true,
         });
-        if (!(payload?.status === 'queued' ? payload.queue : payload?.job_id)) return;
+        const acceptedId = payload?.status === 'queued' ? payload.queue_item_id : payload?.job_id;
+        if (typeof acceptedId !== 'string' || !acceptedId.trim()) return;
+        if (payload.status === 'queued' && !Array.isArray(payload.queue?.items)) return;
         clearDraft?.();
         if (!current()) return;
         if (!clearDraft && String(state.draft || '').trim() === text) state.draft = '';

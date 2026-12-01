@@ -1770,15 +1770,18 @@
       } catch (_) {}
       if (helpDemo) { openDemo(); return; }
       openHostedConversation();
-      const hubIntent = STUDY_WORKSPACE.hasHubIntent(), previousSessionId = state.session && state.session.session_id;
-      if (hubIntent && projectId() && state.session && !state.creating) await createSession();
-      if (hubIntent && previousSessionId && state.session && state.session.session_id === previousSessionId) return;
-      if (hubIntent && state.session && (!previousSessionId || state.session.session_id !== previousSessionId)) state.draft = '';
+      const project = projectId(), previousSessionId = state.session?.session_id;
+      if (!STUDY_WORKSPACE.hasHubIntent() || !project || !previousSessionId || state.creating) return;
+      const creation = createSession(), revision = state.sessionSelectionRevision;
+      await creation;
+      if (projectId() !== project || state.sessionSelectionRevision !== revision
+          || !state.session || state.session.session_id === previousSessionId) return;
       try {
         const suggestion = window.sessionStorage.getItem('easyicu.skillHub.question');
-        if (suggestion && state.session && (!previousSessionId || state.session.session_id !== previousSessionId)) {
-          state.draft = suggestion;
+        if (suggestion) {
           window.sessionStorage.removeItem('easyicu.skillHub.question');
+          if (state.draft) return;
+          state.draft = suggestion;
           // Attaching the chosen workflow repaints the composer once more; keep
           // the cursor at the end of the request through those first paints.
           state.focusComposerUntil = Date.now() + 3000;
