@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict
 
 from easyicu.pi_engine.contracts import ToolResult, ToolSpec
 from easyicu.webserver import jobs, study_contexts
+from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from easyicu.webserver.pi_copilot.gateway import PiGatewayClient
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 
@@ -79,7 +80,7 @@ function questionnaireResponse(body, prompt) {
   if (followup) writeFileSync(new URL("./env-restored", import.meta.url), "ok");
   const untracked = prompt.includes("ambient_") || prompt.includes("hosted");
   const id = untracked ? "deliverables" : "databases";
-  const value = untracked ? "figure" : prompt.includes("authorized") ? "miiv_demo" : "eicu";
+  const value = untracked ? "figure" : prompt.includes("authorized") ? "eicu_demo" : "eicu";
   const args = {confirm_point: untracked ? "export" : "data_source",
     questions: [{id, prompt: "Choose an option.", recommended: value, options: [{value, label: value}]}]};
   if (hostedDigest) args.payload = {plan_digest: hostedDigest};
@@ -220,18 +221,18 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
 ):
     from easyicu.pi_engine import config, guard, registry, workspace
 
+    from tests.support.native_demo_export import _native_demo
+
     service = offline_sidecar
     project = "synthetic-project"
-    demo = tmp_path / "demo"
-    demo.mkdir()
+    demo, _ = _native_demo(tmp_path / "demo")
     bound = study_contexts.upsert_context({
         "title": "Synthetic routing smoke", "question": "How common is the measured event?",
-        "data_source": {"path": str(demo), "database": "miiv_demo", "label": "MIMIC-IV Demo"},
+        "data_source": {"path": str(demo), "database": "eicu_demo", "label": "eICU Demo"},
     })
     monkeypatch.setattr(service, "_resolve_project_context", lambda **_: bound)
     service.project_store.bind(project, bound["id"])
     monkeypatch.setattr(service, "_latest_run_id", lambda *_, **__: None)
-    monkeypatch.setattr("easyicu.webserver.pi_copilot.tools.require_copilot_data_clearance", lambda _: None)
 
     skill_dir = tmp_path / "skills"
     skill_dir.mkdir()
@@ -274,7 +275,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     service.authorize_data_source(session_id, project_id=project, action="reuse_project_source")
 
     run_id = _send_and_wait(service, session_id, project, "Run the synthetic study using the confirmed demo.")
-    assert calls == [(True, "miiv_demo", str(demo))]
+    assert calls == [(True, "eicu_demo", str(demo))]
     receipt_path = receipts_dir / run_id / "receipts/run_receipt.json"
     receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
     assert [(row["tool"], row["guard_status"]) for row in receipt["tools_called"]] == [
@@ -285,7 +286,7 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
 
     turn_id = _send_and_wait(service, session_id, project, "Synthetic questionnaire authorized")
     confirmations = json.loads((receipts_dir / turn_id / "receipts/run_receipt.json").read_bytes())
-    assert [entry["payload"] for entry in confirmations["confirmations"]] == [{"databases": ["miiv_demo"]}]
+    assert [entry["payload"] for entry in confirmations["confirmations"]] == [{"databases": ["eicu_demo"]}]
 
     service.set_engine_config(project, selection.model_copy(update={"disabled_tools": ("pe_data_measure", "subagent")}))
     _send_and_wait(service, session_id, project, "Continue the study without the measure tool.")
@@ -311,23 +312,36 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert cancelled["status"] == "cancelled"
 
 
-@pytest.mark.parametrize("case", ["prompt", "regenerate", "unbound", "mismatch", "ambient_receipt", "ambient_workspace"])
+@pytest.mark.parametrize("case", ["prompt", "regenerate", "missing_roots", "unbound", "mismatch", "ambient_receipt", "ambient_workspace"])
 def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
     gateway = offline_sidecar.gateway
-    extension = _APP.parents[2] / "pi_engine/extensions/confirm_points.ts"
-    gateway.request("session.create", {"session_id": "synth", "pi_engine": {"tools": [], "skills": [], "extensions": [str(extension)]}})
+    ext_dir = _APP.parents[2] / "pi_engine/extensions"
+    exts = [str(ext_dir / "guard_hook.ts"), str(ext_dir / "confirm_points.ts")]
+    gateway.request("session.create", {"session_id": "synth", "pi_engine": {"tools": [], "skills": [], "extensions": exts}})
     receipt = tmp_path / "run_receipt.json"
-    params = {"session_id": "synth", "message": f"Synthetic questionnaire {case}"}
+    params = {"session_id": "synth", "message": f"Synthetic questionnaire {case}",
+              "run_id": "synthetic-run", "run_workspace": str(tmp_path),
+              "guard_log_path": str(tmp_path / "guard.jsonl"), "guard_data_root": ""}
     if not case.startswith("ambient_"):
         params["run_receipt_path"] = str(receipt)
-    if case in {"prompt", "regenerate", "mismatch"}:
+    if case in {"prompt", "regenerate", "missing_roots", "mismatch"}:
         params["bound_db"] = "miiv_demo" if case == "mismatch" else "eicu"
     fixture_dir = tmp_path / "node_app/src"
     restored = fixture_dir / "env-restored"
-    if case == "regenerate":
+    if case in {"regenerate", "missing_roots"}:
         first = tmp_path / "original.json"
         state = gateway.request("session.prompt", {**params, "run_receipt_path": str(first)})
         params["user_entry_id"] = next(row["entry_id"] for row in state["transcript"] if row["role"] == "user")
+        if case == "missing_roots":
+            incomplete = {k: v for k, v in params.items() if k not in {"guard_data_root", "user_entry_id"}}
+            for method in ("prompt", "regenerate"):
+                if method == "regenerate":
+                    incomplete["user_entry_id"] = params["user_entry_id"]
+                with pytest.raises(PiCopilotError) as exc:
+                    gateway.request(f"session.{method}", incomplete)
+                assert exc.value.code == f"pi_{method}_invalid"
+            assert gateway.request("session.state", {"session_id": "synth"})["transcript"] == state["transcript"]
+            assert not receipt.exists()
         restored.unlink()
         gateway.request("session.regenerate", params)
         assert len(json.loads(first.read_bytes())["confirmations"]) == 1
@@ -336,7 +350,7 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
     assert restored.is_file()
     assert not (fixture_dir / "ambient.json").exists()
     assert not (fixture_dir / "receipts/run_receipt.json").exists()
-    if case in {"prompt", "regenerate"}:
+    if case in {"prompt", "regenerate", "missing_roots"}:
         (confirmation,) = json.loads(receipt.read_bytes())["confirmations"]
         assert (confirmation["auto_accepted"], confirmation["payload"]) == (True, {"databases": ["eicu"]})
     else:

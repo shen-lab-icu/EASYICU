@@ -25,6 +25,7 @@ from easyicu.extensions import (
 from easyicu.pi_engine import (
     cancel as pi_engine_cancel,
     config as pi_engine_config,
+    hosted_guard as _hg,
     registry as pi_engine_registry,
     review_checkpoint as review,
     tools_data,
@@ -1815,6 +1816,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         confirm_points = ext.parent.parent / "confirm_points.ts"
         if "questionnaire" not in config.disabled_tools and confirm_points.is_file():
             exts.append(str(confirm_points))
+        exts.insert(0, str(ext.parent.parent / "guard_hook.ts"))
         return {
             "pi_engine": {
                 "tools": pi_engine_registry.catalog(config),
@@ -3909,6 +3911,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         engine_receipt.run.workspace / RECEIPT_FILE
                     )
                     params["bound_db"] = engine_receipt.run.source.get("database", "")
+                    extra = hosted.data_roots() if hosted.is_hosted() else ()
+                    params.update(_hg.run_guard_params(engine_receipt.run, extra))
 
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
