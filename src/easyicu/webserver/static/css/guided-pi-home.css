@@ -92,7 +92,10 @@
   .gpi-home-layout .gpi-global-nav .gpi-global-brand>svg{padding:0;background:transparent}
   .gpi-home-layout .gpi-global-nav .gpi-global-spacer{flex:1}
   .gd-main.gpi-workspace.gpi-home-layout .gd-rail-foot{display:none}
-  .gd-main.gpi-workspace.gpi-home-layout .gd-rail-top{min-height:104px;padding:12px 14px}
+  .gd-main.gpi-workspace.gpi-home-layout .gd-rail-top{min-height:104px;padding:12px 14px;gap:7px}
+  .gd-main.gpi-workspace.gpi-home-layout .gd-rail-heading .gd-rail-list{flex:1 1 auto;min-width:0;padding:0}
+  .gd-main.gpi-workspace.gpi-home-layout .gd-project-picker>summary{padding:4px 26px 4px 8px;margin-left:-8px}
+  .gpi-home-layout .gd-project-picker>summary span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .gd-main.threecol.gpi-workspace.gpi-home-layout.gd-project-rail-collapsed{grid-template-columns:64px minmax(0,1fr)}
   .gd-main.gpi-workspace.gpi-home-layout.gd-project-rail-collapsed>.gd-rail{display:flex;width:64px;min-width:64px}
   .gpi-home-layout.gd-project-rail-collapsed>.gd-rail>:not(.gpi-global-nav),.gpi-home-layout.gd-project-rail-collapsed>.gd-rail-restore{display:none}
