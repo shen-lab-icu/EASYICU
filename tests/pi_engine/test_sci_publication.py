@@ -345,8 +345,9 @@ def _d(role, key, **kw):
     return [Definition(role=role, key=key, **kw)]
 
 
+@pytest.mark.parametrize("venue", ["ICM", "Synthetic Preprint"])
 def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
-    native, artifacts, tmp_path
+    native, artifacts, tmp_path, venue
 ):
     ctx, run = native
     doc = run()
@@ -363,8 +364,8 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
     c2 = CitationRecord(
         key="vincent1996",
         title="SOFA",
-        authors=["Vincent JL"],
-        venue="ICM",
+        authors=["Vincent JL", "Synthetic Research Group"],
+        venue=venue,
         year="1996",
         pmid="8844239",
     )
@@ -396,6 +397,8 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
         ("bibtex", bib.replace("pubmed.ncbi.nlm.nih.gov", "example.com")),
         ("bibtex", bib.replace("PMID: 26903338", "PMID: 26903338; subject_id: 74123")),
         ("bibtex", bib.replace("PMID: 8844239", "Unrelated note prose PMID: 8844239")),
+        ("bibtex", bib.replace("PMID: 8844239", "Supplemental prose; PMID: 8844239")),
+        ("bibtex", bib.replace("PMID: 8844239", "PMID: 8844239; Prose; PMID: 741234")),
     )
     for kind, text in bad:
         assert list(text_findings(text, ctx, kind=kind)) == ["aggregate_disclosure"]
@@ -411,6 +414,12 @@ def test_bibtex_and_pdf_citations_exempt_only_citation_fields(
         ),
         (
             r"\begin{thebibliography}{99}\bibitem{unrelated} Supplementary prose PMID: 8844239.\end{thebibliography}",
+            bib.encode(),
+        ),
+        (
+            render_thebibliography_block(bundle).replace(
+                "Vincent JL", "Supplemental prose"
+            ),
             bib.encode(),
         ),
     ):
@@ -452,7 +461,20 @@ def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
 
 @pytest.mark.parametrize(
     "missing",
-    ["model", "covariates", "generation", "digest", "definition", "count", "tool"],
+    [
+        "model",
+        "covariates",
+        "generation",
+        "digest",
+        "definition",
+        "count",
+        "tool",
+        "basis",
+        "invalid_basis",
+        "invalid_bounds",
+        "population",
+        "invalid_digest",
+    ],
 )
 def test_matching_incomplete_receipts_are_unavailable(native, missing):
     ctx, run = native
@@ -467,6 +489,20 @@ def test_matching_incomplete_receipts_are_unavailable(native, missing):
         build["population_context"].pop("generation")
     elif missing == "digest":
         build["concept_dict_fingerprint"].pop("concept_dict_sha")
+    elif missing == "invalid_digest":
+        build["concept_dict_fingerprint"]["concept_dict_sha"] = "not-a-digest"
+    elif missing == "population":
+        build["population_context"] = {
+            "generation": build["population_context"]["generation"]
+        }
+    elif missing in {"basis", "invalid_basis", "invalid_bounds"}:
+        window = next(d["window"] for d in build["definitions"] if d["key"] == "lact")
+        if missing == "basis":
+            window.pop("basis")
+        elif missing == "invalid_basis":
+            window["basis"] = "unrecognized"
+        else:
+            window["end_hours"] = window["start_hours"] - 1
     elif missing == "count":
         call["estimates"][0].pop("n")
     elif missing == "tool":
@@ -481,6 +517,34 @@ def test_matching_incomplete_receipts_are_unavailable(native, missing):
     path = ctx.workspace / "receipts/analysis_calls.json"
     path.write_text(json.dumps(journal))
     _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "evidence_unavailable")
+
+
+def test_absence_and_pin_require_the_modeled_concept(native):
+    ctx, run = native
+    doc = run()
+    journal = read_analysis(ctx)
+    [build] = journal["builder_definitions"]
+    lact = next(d for d in build["definitions"] if d["key"] == "lact")
+    claim = doc.definitions[0]
+    claim.absence_coded_negative = True
+    path = ctx.workspace / "receipts/analysis_calls.json"
+    path.write_text(json.dumps(journal))
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "definition_mismatch")
+
+    lact["absence_semantics"] = "missing_is_unknown"
+    other = dict(
+        lact,
+        key="other_lactate",
+        source_concept="other_lactate",
+        absence_semantics="explicit_negative",
+        definition_id="other_lactate@v1",
+        rule_elements={"code_list": _cl({"definition_id": "other_lactate@v1"})},
+    )
+    build["definitions"].append(other)
+    path.write_text(json.dumps(journal))
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "definition_mismatch")
+    claim.variant, claim.note = "other_lactate", "Executed other_lactate@v1."
+    _checked(review_manuscript(ctx, doc, _MARKDOWN), ctx, "definition_mismatch")
 
 
 def test_aggregate_small_cells_undeclared_profile_and_flow_monotonicity(native):

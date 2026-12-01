@@ -3,8 +3,10 @@
 import re
 from collections.abc import Iterator
 
+from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint
 from easyicu.research_agent.mcp_policy import is_identifier_column
 
+from .builder_context import population_context_from_build
 from .builder_definitions import _public_version as _pub, is_definition_record
 from .contracts import ResultsDocument, ToolContext
 from .discovery_safeguards import latest_protocol
@@ -15,6 +17,8 @@ from .validators_w2 import _count_range, _measure
 _PIN = re.compile(
     r"(?<![\w@:-])([\w:-]+)@([0-9a-fA-F]{40}|v?\d+(?:\.\d+)*|[A-Za-z][\w-]*(?:\.\d+)*)(?![\w@:-]|\.\w)"
 )
+_WINDOW_BASES = ("hours_from_icu_admission", "hours_from_hospital_admission")
+_NEGATIVE = ("explicit_negative", "positive_only_event")
 _FIXED = {"pe_methods_" + m for m in ("cox", "logistic", "linear", "psm", "iptw")}
 
 
@@ -23,6 +27,15 @@ def _records(rows: object, key: str) -> bool:
         isinstance(row, dict) and isinstance(row.get(key), str) and row[key].strip()
         for row in rows
     )
+
+
+def _valid_window(window):
+    if not isinstance(window, dict) or window.get("basis") not in _WINDOW_BASES:
+        return window == "stay-level"
+    start, end = window.get("start_hours"), window.get("end_hours", False)
+    bounds = (start,) if end is None else (start, end)
+    finite = all(type(x) in (int, float) and abs(x) < float("inf") for x in bounds)
+    return finite and (end is None or start < end)
 
 
 def bound_findings(
@@ -109,27 +122,36 @@ def bound_findings(
             yield "evidence_unavailable"
             continue
         build = next((b for b in reversed(builds[:ordinal]) if b["path"] == path), None)
+        fingerprint = (build or {}).get("concept_dict_fingerprint")
+        identity = compute_concept_dict_fingerprint().to_dict()
         if (
             not build
             or build.get("source_binding", "") != source
             or not build["definitions"]
             or not _records([build.get("population_context")], "generation")
-            or not _records([build.get("concept_dict_fingerprint")], "concept_dict_sha")
+            or not (population := population_context_from_build(build))
+            or _resolve_db(population["database"]) != _resolve_db(doc.database)
+            or not isinstance(fingerprint, dict)
+            or fingerprint != dict(identity, computed_at=fingerprint.get("computed_at"))
         ):
             yield "evidence_unavailable"
             continue
         definitions = {r["key"]: r for r in build["definitions"]}
         if (terms | {target}) - {None, *definitions} or not all(
             is_definition_record({"population_rules": {}, **r})
+            and (r["key"] not in terms | {target} or _valid_window(r["window"]))
             for r in definitions.values()
         ):
             yield "evidence_unavailable"
-            continue
+            return
+        scopes = dict(exposure=terms, outcome={target}, covariate=set(covs))
         for index, (definition, tokens) in enumerate(pins):
-            executed = definitions.get(definition.variant) or definitions.get(
-                definition.key
-            )
-            if not executed:
+            window = definitions.get(definition.variant, {}).get("window")
+            key = definition.key
+            if isinstance(window, dict) and window.get("concept_key") == key:
+                key = definition.variant
+            executed = definitions.get(key)
+            if not executed or key not in scopes.get(definition.role, definitions):
                 if definition.absence_coded_negative:
                     yield "evidence_unavailable"
                 continue
@@ -167,7 +189,7 @@ def bound_findings(
                     yield "definition_mismatch"
             if (
                 definition.absence_coded_negative
-                and executed.get("absence_semantics") == "missing_is_unknown"
+                and executed.get("absence_semantics") not in _NEGATIVE
             ):
                 yield "definition_mismatch"
         if call["tool"] in _FIXED:
@@ -177,14 +199,10 @@ def bound_findings(
                 if (
                     isinstance(exposure, dict)
                     and isinstance(outcome, dict)
-                    and exposure.get("basis")
                     and exposure["basis"] == outcome.get("basis")
                 ):
                     end, start = exposure.get("end_hours"), outcome.get("start_hours")
-                    values = (start,) if end is None else (start, end)
-                    if any(type(x) not in (int, float) for x in values):
-                        yield "evidence_unavailable"
-                    elif end is None or end > start:
+                    if end is None or end > start:
                         yield "outcome_before_exposure"
     if any(tokens and index not in checked for index, (_, tokens) in enumerate(pins)):
         yield "evidence_unavailable"

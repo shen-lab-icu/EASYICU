@@ -2,6 +2,7 @@
 
 import re
 from collections.abc import Iterator
+from itertools import dropwhile
 
 from . import guard, validators
 from .contracts import ResultsDocument, ToolContext
@@ -36,12 +37,12 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
     tails = []
     for _, _, f in entries if valid else ():
         ident = "doi:" + f["doi"] if "doi" in f else f.get("note", "").split("; ")[0]
-        parts = [f.get(k, "").strip("{}") for k in ("title", "journal", "year")]
-        if parts[0] and _BIB_ID.fullmatch(ident):
-            tails.append(
-                " " + ". ".join(filter(None, [*parts, ident.replace(" ", "")]))
-            )
-    suffixes = tuple(tails)
+        authors = f.get("author", "").strip("{}").replace("} and {", "; ")
+        venue = f.get("journal") or f.get("howpublished") or f.get("booktitle")
+        parts = (authors, f.get("title", "").strip("{}"), venue, f.get("year"))
+        if parts[1] and _BIB_ID.fullmatch(ident):
+            body = ". ".join(filter(None, (*parts, ident.replace(" ", "")))) + "."
+            tails.append(" ".join(re.sub(r"\\([&%$#_{}])", r"\1", body).split()))
     for line in _PDF_LINES.findall(text) if tails else text.splitlines():
         stripped = line.strip()
         if kind == "bibtex":
@@ -53,10 +54,10 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
                 name, value = field.groups()
                 tagged = f"doi:{value}" if name.lower() == "doi" else value
                 pieces = tagged.split("; ") if name.lower() == "note" else [tagged]
-                line = "; ".join(p for p in pieces if not _BIB_ID.fullmatch(p))
+                line = "; ".join(dropwhile(_BIB_ID.fullmatch, pieces))
         elif kind == "pdf" and stripped:
             if bibliography and re.match(r"^\[\d+\] ", stripped):
-                if " ".join(stripped.split()).rstrip(".").endswith(suffixes):
+                if " ".join(stripped.split()[1:]) in tails:
                     line = re.sub(_BIB_ID.pattern + r"\.?\s*\Z", "", line)
             else:
                 bibliography = stripped.casefold() in (
