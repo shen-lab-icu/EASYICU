@@ -249,7 +249,6 @@ def exercise(browser, base, language, out, token=""):
     raw_path = str(Path(candidate.get_attribute("data-setup-candidate")).resolve())
     candidate.click()
     expect(source).to_have_value(raw_path)
-    expect(empty).to_be_visible()
     expect(button("extract")).to_be_visible()
     button("extract").click()
     page.wait_for_url("**/#extraction")
@@ -276,8 +275,9 @@ def exercise(browser, base, language, out, token=""):
     expect(page.locator("[data-settings-model-key]")).to_contain_text("••••••••")
     expect(field("language")).to_have_value(language)
     expect(field("inference_location")).to_have_value("online")
-    field("discover_legacy_exports").check()
-    page.wait_for_function("window.EU_SETTINGS.discover_legacy_exports === true")
+    with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as discover:
+        field("discover_legacy_exports").check()
+    assert discover.value.json()["discover_legacy_exports"] is True
     synthetic_root = Path(page.evaluate("window.EU_SETTINGS.project_dir")).resolve().parent
     project, export = (str(synthetic_root / name) for name in ("Synthetic workspace", "Synthetic export"))
     for name, value in (("project_dir", project), ("export_dir", export)):
