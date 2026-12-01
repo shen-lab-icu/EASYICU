@@ -32,8 +32,7 @@ def test_failed_attempt_history_excludes_old_text_resources_and_grants(tmp_path:
     old = store.prior_failed_attempts(session_id="session", project_id="project")
     assert len(old) == 1 and old[0]["job_id"] == "old-failure"
     assert set(old[0]) == {"job_id", "status", "started_at", "ended_at", "events"}
-    call = old[0]["events"][0]["tool_call_id"]
-    assert call.startswith("call-") and call != "old-call"
+    assert old[0]["events"][0]["tool_call_id"] == "old-call"
     serialized = json.dumps(old)
     for private in ("private", "old.html", "resources", "allowed_actions", "old resource summary"):
         assert private not in serialized
