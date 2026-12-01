@@ -120,8 +120,10 @@
     };
   }
   function uiLanguage() { return window.EU_LANG === 'zh' ? 'zh' : 'en'; }
-  function sessionLanguage(session) { return session && session.language === 'zh' ? 'zh' : 'en'; }
-  function sessionMatchesUiLanguage(session) { return sessionLanguage(session) === uiLanguage(); }
+  function sessionMatchesUiLanguage(session) {
+    return (session?.language === 'zh' ? 'zh' : 'en') === uiLanguage()
+      || (session?.session_id === state.session?.session_id && SESSION_NAVIGATION.hasConfirmedSource());
+  }
   function displaySessionTitle(value, fallback) { return window.EU_PRODUCT_LABELS?.copilotTitle?.(value, fallback) ?? String(value ?? fallback ?? '').slice(0, 200); }
   function navigationSessionTitle(row) {
     if (row && row.automatic_title) {
@@ -660,7 +662,7 @@
       visible: state.shell !== 'legacy', title: navigationSessionTitle, status: STUDY_WORKSPACE.sessionStatusLabel,
       time: STUDY_WORKSPACE.compactSessionTime, open: id => (TASKS ? TASKS.openSession(id) : openSession(id)), create: () => (TASKS ? TASKS.startEntry() : startEntry()), search: openSearch, openAll: TASKS ? TASKS.show : undefined,
       resources: RUN_OUTCOME.collection(state.latestRun, state.workflow), openResource: EVENTS.openResource,
-      materialsInteractive: !emptySessionFocused, rename: renameSession, remove: removeSession,
+      materialsInteractive: !emptySessionFocused, rename: SESSION_NAVIGATION.renameSession, remove: SESSION_NAVIGATION.removeSession,
       mark: id => { const attention = MODULES.optional('attention'); return attention ? attention.conversationMarkHtml(projectId(), id) : ''; } });
     const attention = MODULES.optional('attention');
     if (attention) void attention.seen();
@@ -729,8 +731,6 @@
     openSession, uiLanguage, closeSource, closeChildSource, setShell,
   });
   async function createSession() { return SESSION_NAVIGATION.createSession(); }
-  async function renameSession(row) { return SESSION_NAVIGATION.renameSession(row); }
-  async function removeSession(row) { return SESSION_NAVIGATION.removeSession(row); }
 
   // Search across projects; a hit in this project opens through openSession.
   function openSearch() {
@@ -1022,7 +1022,6 @@
   }
 
   async function loadProjectSessions(refreshWorkflow) { return SESSION_NAVIGATION.loadProjectSessions(refreshWorkflow); }
-  async function reloadSessionsForLanguage() { return SESSION_NAVIGATION.reloadSessionsForLanguage(); }
   function handleLanguageChange() { return SESSION_NAVIGATION.handleLanguageChange(); }
 
   function reconcileDurableWrapupActivity() {
@@ -1303,7 +1302,7 @@
         state.regenerating = false;
         state.regeneration = null;
         if (state.pendingLanguageReload) {
-          await reloadSessionsForLanguage();
+          await SESSION_NAVIGATION.reloadSessionsForLanguage();
           return;
         }
         if (state.pendingAuthorityRebind && state.session && sessionIsStale()) {
@@ -1745,9 +1744,12 @@
   }
 
   function mount(host) {
-    if (!host) return Promise.resolve();
-    if (state.host === host) return state.startupPromise || Promise.resolve();
-    closeSource(); closeChildSource(); state.host = host; state.conv = host.closest('.gd-conv'); state.shell = 'pi';
+    if (!host || state.host === host) return state.startupPromise || Promise.resolve();
+    // The app replaces the DOM before it dispatches the language event.
+    const preserveSession = state.host && state.mountedLanguage !== uiLanguage() && SESSION_NAVIGATION.hasConfirmedSource();
+    state.mountedLanguage = uiLanguage();
+    if (!preserveSession) { closeSource(); closeChildSource(); }
+    state.host = host; state.conv = host.closest('.gd-conv'); state.shell = 'pi';
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
     FIRST_RUN?.bind(host);
@@ -1757,10 +1759,9 @@
       projectId, selectedId: () => (state.session && state.session.session_id) || '', openSession: id => openSession(id),
       onChange: () => render(),
     });
-    const capabilitiesReady = api().loadCapabilities
-      ? Promise.resolve(api().loadCapabilities()).catch(() => null)
-      : Promise.resolve(null);
+    if (preserveSession) { render(); return state.startupPromise || Promise.resolve(); }
     // Capabilities first: the status read needs to know a hosted instance.
+    const capabilitiesReady = Promise.resolve(api().loadCapabilities ? api().loadCapabilities() : null).catch(() => null);
     state.startupPromise = capabilitiesReady.then(() => loadStatus()).then(async () => {
       // Get Started's workflow demo asks once for the read-only replay (screens-help.js).
       let helpDemo = false;
