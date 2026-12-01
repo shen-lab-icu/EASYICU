@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 from contextlib import suppress
+from datetime import datetime
+from hashlib import sha256
 from html import escape as html_escape
 import logging
 import json
 from mimetypes import guess_type
+from os import fstat
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from urllib.parse import quote
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -29,10 +32,14 @@ from pydantic import (
 from easyicu.databases.profiles import iter_database_profiles
 from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
 from easyicu.pi_engine.config import available_skills, validate_privacy
-from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.pi_engine.contracts import EngineConfig, GuardStatus
+from easyicu.pi_engine.guard import _safe_files
+from easyicu.pi_engine.receipts import RECEIPT_FILE
+from easyicu.pi_engine.registry import all_tools
 from easyicu.pi_engine.replication_artifacts import replication_run_card
 from easyicu.pi_engine.review_checkpoint import permits
 from easyicu.pi_engine.run_trust import attach_run_trust
+from easyicu.pi_engine.tools_results import _open_artifact
 from easyicu.pi_engine.workspace import public_file
 from easyicu.webserver.pi_copilot import get_pi_copilot_service
 from easyicu.webserver.ideas import mining as idea_mining
@@ -746,51 +753,123 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
     )
 
 
+# JavaScript's Number.MAX_SAFE_INTEGER is also the receipt policy limit.
+_RECEIPT_MIN_CELL_MAX = 2**53 - 1
+_RUN_STATUS = ("running", "paused", "done", "failed", "cancelled", "refused")
+_GUARD_STATUS = get_args(GuardStatus)
+_PROVIDER_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}"
+_MODEL_ID = r"[A-Za-z0-9][A-Za-z0-9_.:/@+-]{0,255}"
+_ADVISORY_CATALOGUE = """\
+Recount eligible flow.|flow_mismatch flow_arithmetic_mismatch flow_missing flow_count_unavailable analysis_n_unavailable analysis_n_mismatch
+Verify value, unit and precision.|number_unbound quantity_kind_mismatch ci_claim_mismatch metric_claim_mismatch number_role_mismatch
+Verify the registered definitions and disclosures.|definition_disclosure_missing unregistered_definition unregistered_variant event_absence_disclosure_missing unknown_absence_coded_negative absence_receipt_unreadable disclosure_profile_undeclared recorded_definition_mismatch concept_dictionary_drift
+Remove identifiers and publish guarded aggregates.|small_cell_statistics identifier_in_results row_values_in_results identifier_in_manuscript row_values_in_manuscript figure_privacy_issue
+Provide the corresponding readable artifact.|results_unreadable manuscript_missing manuscript_unreadable analysis_receipts_unreadable analysis_script_unreadable validator_input_missing requested_deliverable_missing
+Verify time zero, eligibility and measurement windows.|invalid_time_window time_anchor_mismatch invalid_timing_records definition_window_unavailable post_time_zero_exposure post_time_zero_eligibility outcome_based_eligibility prediction_risk_set_precedes_entry event_time_before_origin_reported
+Check the adjustment set and rule out outcome leakage.|adjustment_inputs_unavailable composite_exposure_unverified outcome_feature_leakage outcome_concept_leakage mediator_adjustment collider_adjustment exposure_component_adjustment feature_window_unavailable outcome_window_leakage post_prediction_time_feature adjusted_balance_unavailable post_adjustment_imbalance positivity_violation
+Reconcile reported statistics with their denominators and scale.|invalid_proportion negative_result_count events_exceed_n invalid_confidence_interval estimate_outside_interval nonpositive_ratio invalid_percentage observed_rate_count_mismatch invalid_p_value invalid_auroc invalid_brier_score invalid_calibration_slope low_events_per_variable table_one_contract table_one_flow_n_mismatch table_one_group_n_mismatch table_one_n_unavailable table_one_analysis_n_mismatch confidence_interval_method_mislabeled scale_coherence_mismatch
+Check analysis inputs and model assumptions.|effect_measure_unspecified requested_effect_measure_missing competing_risks_disclosure_missing cox_ph_check_missing viability_inputs_unavailable cohort_too_small minority_outcome_too_small predictor_coverage_unavailable too_few_observed_predictors variation_unavailable primary_contrast_no_variation exposure_group_spec_unavailable exposure_group_rules_overlap exposure_group_gap exposure_group_unreachable
+Check the source binding and prediction evaluation design.|results_source_mismatch outcome_definition_mismatch prediction_receipt_unreadable prediction_split_unavailable prediction_metric_out_of_bounds prediction_table_inconsistent prediction_subject_overlap prediction_split_unit calibration_direction_mismatch target_trial_binding_incomplete
+Reconcile replication and sensitivity results with the primary analysis.|robustness_variants_undeclared robustness_primary_unavailable robustness_variant_unavailable robustness_tier_mismatch robustness_null_inclusion_mismatch robustness_variant_repeats_primary sensitivity_count_mismatch replication_disclosure_issue
+Check missingness, event times and variable coding.|lossy_numeric_coercion scalar_cast_before_reduction variable_aggregation_mismatch variable_method_mismatch registered_physiologic_exact_zero event_timing_indeterminate observation_semantics_receipt_missing event_partition_incomplete event_partition_not_closed event_receipt_contradictory conditional_time_partition_incomplete conditional_time_denominator_not_closed conditional_time_eligible_count_not_closed event_absent_with_time event_time_before_origin temporal_validity_blocked nominal_group_used_as_linear_term nominal_group_read_as_ordered single_imputation_forward_backward_fill single_imputation_interpolation single_imputation_fillna_method single_imputation_aggregate_fill single_imputation_bare_estimator
+Review trajectory construction and stability tables.|degenerate_cluster_partition trajectory_future_imputation trajectory_zero_imputation cluster_stability_missing cluster_stability_resamples_invalid cluster_stability_provenance_invalid cluster_stability_replay_mismatch outcome_by_cluster_schema_missing outcome_by_cluster_replay_mismatch
+Review manuscript claims and reporting requirements.|observational_causal_overclaim reader_display_label_issue manuscript_section_incomplete unknown_literature_citation incomplete_literature_reference reporting_checklist_item_open reporting_checklist_item_unavailable
+Check the figure against its source and review the SVG.|figure_upstream_unavailable figure_source_mismatch figure_claim_boundary_incomplete figure_svg_unreadable figure_svg_layout_issue figure_svg_value_missing
+Reconcile the deliverables with the requested analysis.|question_requirements_unreadable question_requirement_unanswered typed_requirement_not_covered typed_requirement_unknown typed_requirement_capability_gap excluded_deliverable_present
+"""
+_FINDING_HINTS = {}
+for _row in _ADVISORY_CATALOGUE.splitlines():
+    _hint, _codes = _row.split("|")
+    _FINDING_HINTS.update(dict.fromkeys(_codes.split(), _hint))
+
+
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
 def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None) -> dict:
-    resource = get_pi_copilot_service().engine_run_resource
+    service = get_pi_copilot_service()
+    resource = service.engine_run_resource
     receipt = None
     with suppress(OSError, ValueError, RecursionError):
         run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
     if not isinstance(receipt, dict):
         raise HTTPException(404, detail={"error": "pi_run_not_found"})
 
-    def text(value):
-        return isinstance(value, str) and not re.search(r"[\ud800-\udfff]", value)
+    def matches(value, pattern):
+        return isinstance(value, str) and re.fullmatch(pattern, value)
 
-    def fields(record, *keys):
-        return {key: record[key] for key in keys if key in record and text(record[key])}
+    def timestamp(value):
+        if isinstance(value, str) and value.endswith("+00:00"):
+            with suppress(ValueError):
+                if datetime.fromisoformat(value).isoformat() == value:
+                    return value
 
     def records(value):
         items = value if isinstance(value, list) else ()
         return (row for row in items if isinstance(row, dict))
 
-    public = fields(receipt, "job_id", "started", "status", "model")
-    public["run_id"] = run.name
-    public["ended"] = receipt["ended"] if text(receipt.get("ended")) else None
+    public = dict(run_id=run.name, job_id=run.name, status="unknown")
+    if (status := receipt.get("status")) in _RUN_STATUS:
+        public["status"] = status
+    if started := timestamp(receipt.get("started")):
+        public["started"] = started
+    public["ended"] = timestamp(receipt.get("ended"))
     if isinstance(model := receipt.get("model"), dict):
-        public["model"] = fields(model, "provider", "id", "model")
+        public["model"] = {}
+        for key, pattern in (("provider", _PROVIDER_ID), ("id", _MODEL_ID)):
+            if matches(model.get(key), pattern):
+                public["model"][key] = model[key]
     if "database_progress" in receipt:
         public["database_progress"] = receipt["database_progress"]
-    calls = records(receipt.get("tools_called"))
-    public["tools_called"] = [fields(row, "tool", "ts", "guard_status") for row in calls]
-    public["deliverables"] = []
+    names = {spec.name for spec in all_tools(EngineConfig())} | {"unknown_tool"}
+    public["tools_called"] = []
+    for row in records(receipt.get("tools_called")):
+        guard, name = row.get("guard_status"), row.get("tool")
+        call = dict(guard_status=guard if guard in _GUARD_STATUS else "unknown")
+        if isinstance(name, str) and name in names:
+            call["tool"] = name
+        if stamp := timestamp(row.get("ts")):
+            call["ts"] = stamp
+        public["tools_called"].append(call)
+    files = {}
     folder = run.parent / ".private" / run.name
     for item in records(receipt.get("deliverables")):
         path, digest = item.get("path"), item.get("sha256")
-        with suppress(OSError, ValueError, RuntimeError):
-            if text(path) and public_file(run, path):
-                approved = isinstance(digest, str) and permits(folder, path, digest)
-                state = "approved" if approved else "unreviewed"
-                public["deliverables"].append(dict(path=path, review_state=state))
+        with suppress(OSError, ValueError, RuntimeError, KeyError, TypeError):
+            if not _safe_files([path]) or path == RECEIPT_FILE:
+                continue
+            if path in files or not matches(digest, r"[a-f0-9]{64}"):
+                continue
+            if not (file := public_file(run, path)):
+                continue
+            with _open_artifact(run, path) as handle:
+                size = fstat(handle.fileno()).st_size
+            entry = files[path] = dict(path=path, bytes=size, available=False)
+            entry["review_state"] = "unreviewed"
+            served, body = service.engine_run_file(run.name, path)
+            if served == file and sha256(body).hexdigest() == digest:
+                entry.update(bytes=len(body), available=True)
+                if permits(folder, path, digest):
+                    entry["review_state"] = "approved"
+    public["deliverables"] = list(files.values())
+    public["validator_findings"] = []
+    for row in records(receipt.get("validator_findings")):
+        code, severity = row.get("code"), row.get("severity")
+        if severity not in ("error", "warning") or not isinstance(code, str):
+            continue
+        if hint := _FINDING_HINTS.get(code):
+            finding = dict(code=code, severity=severity, fix_hint=hint)
+            if isinstance(location := row.get("location"), str):
+                if (path := location.partition("#")[0]) in files:
+                    finding["location"] = path
+            public["validator_findings"].append(finding)
     public["replication"] = {"reports": [], "incomplete": True}
     config = receipt.get("engine_config")
     if isinstance(config, dict) and {"min_cell", "round_to"} <= config.keys():
         with suppress(ValueError, RecursionError):
             settings = EngineConfig.model_validate_json(json.dumps(config))
             validate_privacy(settings.model_copy(update={"engine": "pi"}))
-            public.update(engine=settings.engine, min_cell=settings.min_cell)
-            if project_id is not None:
+            min_cell = settings.min_cell if settings.min_cell <= _RECEIPT_MIN_CELL_MAX else 10
+            public.update(engine=settings.engine, min_cell=min_cell)
+            if project_id is not None and min_cell == settings.min_cell:
                 card = replication_run_card(run, receipt)
                 json.dumps(card, ensure_ascii=False, allow_nan=False).encode()
                 public["replication"] = card

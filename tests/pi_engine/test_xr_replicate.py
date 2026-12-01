@@ -312,10 +312,10 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             base_receipt = stored | ({"replication": projection} if url == scoped else {})
             expected = attach_run_trust(ctx.workspace, base_receipt)
             config = expected.pop("engine_config")
-            del expected["validator_findings"]
             expected.update(engine=config["engine"], min_cell=config["min_cell"],
                             replication=projection if url == scoped else empty,
-                            deliverables=[{"path": item["path"], "review_state": "unreviewed"} for item in valid_items])
+                            deliverables=[dict(path=item["path"], bytes=item["bytes"],
+                                               review_state="unreviewed", available=False) for item in valid_items])
             assert response.json() == expected
             changes = sorted(key for key in expected.keys() | base_receipt.keys()
                              if key != "trust" and expected.get(key) != base_receipt.get(key))
@@ -347,7 +347,6 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
                     del expected["engine"], expected["min_cell"]
                     expected["replication"] = empty
                 if "deliverables" in metadata:
-                    expected["deliverables"] = expected["deliverables"][:1] + expected["deliverables"]
                     if url == scoped:
                         expected["replication"] = projection | {"incomplete": True}
                 assert response.json() == expected

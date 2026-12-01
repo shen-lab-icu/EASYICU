@@ -29,13 +29,13 @@ const RESULTS = {
   limitations: ['Demo data only'],
 };
 const REPLICATION_PATH = 'results/replication/abcdefghijklmnop.json';
-const BROKEN_REPLICATION_PATH = 'results/replication/ponmlkjihgfedcba.json';
+const ZIP_PATH = 'results/reproducible_project.zip';
 const REPLICATION = {
   miiv: [
-    { step: 'Eligible stays', n: 40, excluded: 7 },
+    { step: 'Eligible stays', n: 40, excluded: '<10' },
     { step: 'Complete follow-up', n: null, excluded: null },
   ],
-  eicu: [{ step: 'Eligible stays', n: 9, excluded: 60 }, null],
+  eicu: [{ step: 'Eligible stays', n: '<10', excluded: 60 }],
 };
 const server = {
   configs: {
@@ -44,17 +44,18 @@ const server = {
   },
   skills: ['cohort-design', 'idea-mining', 'survival'],
   runs: { piProject: [
-    { run_id: 'run-1', started: '2026-11-25T08:00:00Z', ended: '2026-11-25T08:20:00Z', status: 'done', engine: 'pi' },
-    { run_id: 'run-2', started: '2026-11-25T09:00:00Z', ended: null, status: 'running', engine: 'pi' },
+    { run_id: 'run-1', started: '2026-11-25T08:00:00+00:00', ended: '2026-11-25T08:20:00+00:00', status: 'done', engine: 'pi' },
+    { run_id: 'run-2', started: '2026-11-25T09:00:00+00:00', ended: null, status: 'running', engine: 'pi' },
   ] },
   receipts: {
     'run-2': {
-      run_id: 'run-2', job_id: 'job-42', model: 'stub-model', started: '2026-11-25T09:00:00Z', ended: null, status: 'running',
-      engine_config: {}, deliverables: [], validator_findings: [],
+      run_id: 'run-2', job_id: 'run-2', model: { id: 'stub-model' }, started: '2026-11-25T09:00:00+00:00', ended: null, status: 'running',
+      engine: 'pi', min_cell: 10, deliverables: [], validator_findings: [],
+      replication: { reports: [], incomplete: true },
       tools_called: [
-        { tool: 'pe_data_cohort', ts: '2026-11-25T09:00:05Z', guard_status: 'passed' },
-        { tool: 'pe_methods_cox', ts: '2026-11-25T09:01:00Z', guard_status: 'redacted' },
-        { tool: 'pe_sandbox_run_python', ts: '2026-11-25T09:02:00Z', guard_status: 'blocked' },
+        { tool: 'pe_data_build_table', ts: '2026-11-25T09:00:05+00:00', guard_status: 'passed' },
+        { tool: 'pe_methods_cox', ts: '2026-11-25T09:01:00+00:00', guard_status: 'redacted' },
+        { tool: 'pe_sandbox_run_python', ts: '2026-11-25T09:02:00+00:00', guard_status: 'blocked' },
       ],
     },
   },
@@ -116,11 +117,11 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(html, /3 tool calls · 1 passed · 1 redacted · 1 blocked/);
   assert.match(html, /<code>pe_methods_cox<\/code><span class="gpi-engine-chip is-redacted">redacted<\/span>/);
   assert.match(html, /<code>pe_sandbox_run_python<\/code><span class="gpi-engine-chip is-blocked">blocked<\/span>/);
-  assert.match(html, /data-gpi-engine-cancel="job-42"/);
+  assert.match(html, /data-gpi-engine-cancel="run-2"/);
   assert.ok(!html.includes('gpi-engine-files'), 'deliverables wait until the run ends');
 
-  server.receipts['run-2'].model = { provider: 'stub-provider', model: 'new-model' };
-  server.receipts['run-2'].database_progress = { miiv: 'done', eicu: 'running', hirid: 'queued', aumc: 'unexpected' };
+  server.receipts['run-2'].model = { provider: 'stub-provider', id: 'new-model' };
+  server.receipts['run-2'].database_progress = { miiv: 'done', eicu: 'running', hirid: 'queued', aumc: 'failed' };
   await engine.refresh('piProject');
   html = engine.render({ projectId: 'piProject' });
   assert.match(html, /<small>stub-provider · new-model<\/small>/);
@@ -131,31 +132,28 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(html, /<td>hirid<\/td><td>Queued<\/td>/);
 
   // 3. Cancel posts to the existing jobs API with the receipt's job id.
-  const button = { disabled: false, dataset: { gpiEngineCancel: 'job-42', gpiEngineRun: 'run-2' } };
+  const button = { disabled: false, dataset: { gpiEngineCancel: 'run-2', gpiEngineRun: 'run-2' } };
   assert.equal(listeners.click({ target: { closest: selector => selector === '[data-gpi-engine-cancel]' ? button : null } }), true);
   await flush();
-  assert.deepEqual(cancelled, [['job-42', 'user_requested']]);
-  assert.match(engine.render({ projectId: 'piProject' }), /data-gpi-engine-cancel="job-42" data-gpi-engine-run="run-2" disabled>Stopping…/);
+  assert.deepEqual(cancelled, [['run-2', 'user_requested']]);
+  assert.match(engine.render({ projectId: 'piProject' }), /data-gpi-engine-cancel="run-2" data-gpi-engine-run="run-2" disabled>Stopping…/);
 
   // 4. The run ends: deliverables render from the fixture receipt and results.
-  server.runs.piProject[1] = { ...server.runs.piProject[1], status: 'done', ended: '2026-11-25T09:30:00Z' };
-  server.receipts['run-2'] = { ...server.receipts['run-2'], status: 'done', ended: '2026-11-25T09:30:00Z',
+  server.runs.piProject[1] = { ...server.runs.piProject[1], status: 'done', ended: '2026-11-25T09:30:00+00:00' };
+  server.receipts['run-2'] = { ...server.receipts['run-2'], status: 'done', ended: '2026-11-25T09:30:00+00:00',
     model: { provider: 'stub-provider', id: 'new-model' },
     min_cell: 20,
     database_progress: { miiv: 'done', eicu: 'failed' },
-    replication: { reports: [REPLICATION, { databases: 'xy' }], incomplete: true },
+    replication: { reports: [REPLICATION], incomplete: true },
     deliverables: [
-      { path: 'results/result_tables.json', sha256: 'a', bytes: 2048 },
-      { path: 'manuscript/manuscript.md', sha256: 'b', bytes: 900 },
-      { path: 'manuscript/manuscript.pdf', sha256: 'c', bytes: 40960 },
-      { path: 'figures/km_curve.png', sha256: 'd', bytes: 30000 },
-      { path: REPLICATION_PATH, sha256: 'replication', bytes: 100 },
-      { path: BROKEN_REPLICATION_PATH, sha256: 'broken', bytes: 1 },
-      { path: 'tables/analysis.parquet', sha256: 'e', bytes: 1 },
-      { path: 'code/analysis.py', sha256: 'f', bytes: 1 },
-      { path: 'results/../tables/analysis.parquet', sha256: 'g', bytes: 1 },
+      { path: 'results/result_tables.json', bytes: 2048, review_state: 'approved', available: true },
+      { path: 'manuscript/manuscript.md', bytes: 900, review_state: 'approved', available: true },
+      { path: 'manuscript/manuscript.pdf', bytes: 40960, review_state: 'approved', available: true },
+      { path: 'figures/km_curve.png', bytes: 30000, review_state: 'approved', available: true },
+      { path: REPLICATION_PATH, bytes: 100, review_state: 'unreviewed', available: false },
+      { path: ZIP_PATH, bytes: 81, review_state: 'unreviewed', available: false },
     ],
-    validator_findings: [{ severity: 'warning', code: 'flow_mismatch', message: 'Flow <b>n</b> differs', fix_hint: 'Recount step 2', location: 'results/result_tables.json#cohort_flow' }] };
+    validator_findings: [{ severity: 'warning', code: 'flow_mismatch', fix_hint: 'Recount eligible flow.', location: 'results/result_tables.json' }] };
   await engine.refresh('piProject');
   listeners.toggle({ target: { open: true, dataset: { gpiEngineOpen: 'deliverables:run-2' } } });
   await flush();
@@ -181,7 +179,12 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(html, /<caption>Baseline<\/caption>/);
   assert.match(html, /<img src="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/figures\/km_curve\.png"/);
   assert.match(html, /Validator findings \(advisory\)/);
-  assert.match(html, /Fix: Recount step 2/);
+  assert.match(html, /6 files · 1 validator findings/);
+  assert.match(html, /<strong>warning<\/strong> <code>flow_mismatch<\/code> <small>results\/result_tables\.json<\/small>/);
+  assert.match(html, /Fix: Recount eligible flow\./);
+  assert.match(html, /<td>results\/reproducible_project\.zip<\/td><td>Unreviewed<\/td><td class="gpi-run-file-size">81 B<\/td>/);
+  assert.match(html, /<td>Approved<\/td><td class="gpi-run-file-size">2 KB<\/td>/);
+  assert.doesNotMatch(html, /href="[^"]*reproducible_project\.zip/);
   assert.ok(!html.includes('<script>') && !html.includes('<b>n</b>'), 'run text is escaped');
   for (const hidden of ['tables/', 'code/', 'analysis.parquet', 'analysis.py']) {
     assert.ok(!html.includes(hidden), `the UI never lists ${hidden}`);
@@ -198,8 +201,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   const uncoercible = { valueOf: null, toString: null };
   results.cohort_flow = [{ step: 'Below policy', n: 9 }, { step: 'At policy', n: 10 }, { step: 'Below result minimum', n: 20 }];
   receipt.replication.reports = [{ miiv: results.cohort_flow }];
-  for (const value of ['1', uncoercible, undefined]) {
-    receipt.engine_config = { min_cell: value };
+  for (const value of ['1', uncoercible, undefined, Number.MAX_SAFE_INTEGER + 1]) {
     receipt.min_cell = value;
     results.min_cell = 30;
     html = engine.render({ projectId: 'piProject' });
@@ -209,6 +211,22 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   receipt.min_cell = 20;
   results.min_cell = uncoercible;
   assert.doesNotMatch(engine.render({ projectId: 'piProject' }), /<td>At policy<\/td><td>10<\/td>/);
+
+  receipt.min_cell = results.min_cell = Number.MAX_SAFE_INTEGER + 1;
+  assert.match(engine.render({ projectId: 'piProject' }), /Cohort flow<\/caption>.*?<td>At policy<\/td><td>10<\/td>/s);
+  receipt.min_cell = Number.MAX_SAFE_INTEGER;
+  assert.doesNotMatch(engine.render({ projectId: 'piProject' }), /<td>At policy<\/td><td>10<\/td>/);
+  for (const value of ['constructor', '__proto__']) {
+    receipt.status = receipt.tools_called[0].guard_status = value;
+    html = engine.render({ projectId: 'piProject' });
+    assert.match(html, /Research run · Status unknown/);
+    assert.match(html, /class="gpi-engine-chip">unknown<\/span>/);
+  }
+  receipt.deliverables = [];
+  delete receipt.validator_findings[0].location;
+  html = engine.render({ projectId: 'piProject' });
+  assert.match(html, /0 files · 1 validator findings/);
+  assert.match(html, /Fix: Recount eligible flow\./);
 
   // 5. Settings toggles round-trip through GET/PUT engine-config.
   assert.equal(engine.currentProject(), 'piProject');

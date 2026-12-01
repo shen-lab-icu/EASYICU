@@ -20,6 +20,7 @@
   const STATUS = {
     running: ['Running', '运行中'], done: ['Complete', '已完成'],
     failed: ['Did not complete', '未完成'], cancelled: ['Cancelled', '已取消'],
+    paused: ['Paused', '已暂停'], refused: ['Refused', '已拒绝'],
   };
   const DATABASE_STATUS = {
     queued: ['Queued', '排队中'], running: STATUS.running, done: STATUS.done, failed: STATUS.failed,
@@ -120,7 +121,7 @@
   async function loadDeliverables(runId) {
     const receipt = state.receipts.get(runId);
     if (!receipt || state.files.has(runId)) return;
-    const paths = new Set(rows(receipt.deliverables).map(item => item && item.path).filter(readable));
+    const paths = new Set(rows(receipt.deliverables).filter(item => item?.available === true && readable(item.path)).map(item => item.path));
     const entry = { results: null, manuscript: '', error: '' };
     state.files.set(runId, entry);
     const reads = [];
@@ -145,18 +146,19 @@
     return minutes ? tr(`${minutes} min ${seconds % 60} s`, `${minutes} 分 ${seconds % 60} 秒`) : tr(`${seconds} s`, `${seconds} 秒`);
   }
   const numeric = value => value != null && value !== '' && Number.isFinite(Number(value));
+  // The receipt route uses the same inclusive Number.MAX_SAFE_INTEGER limit.
   const minimum = value => Number.isSafeInteger(value) && value >= 10 ? value : 10;
   const number = (value, digits) => numeric(value) ? Number(value).toFixed(digits) : '';
   const pValue = value => !numeric(value) ? '' : Number(value) < 0.001 ? '<0.001' : Number(value).toFixed(3);
   const tableText = value => esc(value && typeof value === 'object' ? JSON.stringify(value) : value);
   const table = (headers, body, caption) => body.length ? `<table class="gpi-engine-table">${caption ? `<caption>${esc(caption)}</caption>` : ''}<thead><tr>${headers.map(head => `<th scope="col">${esc(head)}</th>`).join('')}</tr></thead><tbody>${body.map(cells => `<tr>${cells.map(cell => `<td>${tableText(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table>` : '';
-  const chip = status => GUARD[status]
+  const chip = status => typeof status === 'string' && Object.hasOwn(GUARD, status)
     ? `<span class="gpi-engine-chip is-${status}">${esc(tr(...GUARD[status]))}</span>`
-    : `<span class="gpi-engine-chip">${esc(status || tr('unknown', '未知'))}</span>`;
+    : `<span class="gpi-engine-chip">${tr('unknown', '未知')}</span>`;
 
   function progressHtml(run, receipt) {
     const status = (receipt && receipt.status) || run.status;
-    const label = STATUS[status] ? tr(...STATUS[status]) : String(status || tr('Status unknown', '状态未知'));
+    const label = typeof status === 'string' && Object.hasOwn(STATUS, status) ? tr(...STATUS[status]) : tr('Status unknown', '状态未知');
     const tools = rows(receipt && receipt.tools_called);
     const counts = Object.keys(GUARD).map(key => [key, tools.filter(row => row.guard_status === key).length]);
     const jobId = receipt && receipt.job_id;
@@ -166,7 +168,7 @@
     const list = tools.map(row => `<li><code>${esc(row.tool)}</code>${chip(row.guard_status)}<time>${esc(String(row.ts || '').replace('T', ' ').slice(0, 19))}</time></li>`).join('');
     const key = 'tools:' + run.run_id;
     const model = receipt?.model;
-    const modelLabel = typeof model === 'string' ? model : [model?.provider, model?.model || model?.id]
+    const modelLabel = [model?.provider, model?.id]
       .filter(part => typeof part === 'string' && part.trim()).join(' · ');
     const databases = Object.entries(receipt?.database_progress || {})
       .filter(([, status]) => typeof status === 'string' && Object.hasOwn(DATABASE_STATUS, status))
@@ -219,7 +221,7 @@
   function findingsHtml(findings) {
     if (!findings.length) return '';
     return `<section class="gpi-engine-findings"><h4>${tr('Validator findings (advisory)', '校验发现（仅供参考）')}</h4><ul>${findings.map(row => `<li class="is-${esc(String(row.severity || 'info').toLowerCase())}">
-      <strong>${esc(row.severity || 'info')}</strong> <code>${esc(row.code || '')}</code> ${esc(row.message || '')}${row.location ? ` <small>${esc(row.location)}</small>` : ''}
+      <strong>${esc(row.severity || 'info')}</strong> <code>${esc(row.code || '')}</code>${row.location ? ` <small>${esc(row.location)}</small>` : ''}
       ${row.fix_hint ? `<p>${tr('Fix', '修正')}: ${esc(row.fix_hint)}</p>` : ''}</li>`).join('')}</ul></section>`;
   }
 
@@ -231,15 +233,21 @@
     const isOpen = state.open.has(key);
     const files = state.files.get(run.run_id);
     const minCell = minimum(receipt?.min_cell);
-    const paths = new Set(items.map(item => item.path));
+    const available = items.filter(item => item.available === true);
+    const paths = new Set(available.map(item => item.path));
     const pdf = paths.has('manuscript/manuscript.pdf')
       ? `<a class="btn sm" href="${esc(fileUrl(run.run_id, 'manuscript/manuscript.pdf'))}" target="_blank" rel="noopener">${tr('Open manuscript PDF', '打开稿件 PDF')}</a>` : '';
     const markdown = modules.optional('markdown');
     const manuscript = files && files.manuscript
       ? `<details class="gpi-engine-manuscript"><summary>${tr('Manuscript preview', '稿件预览')}</summary><div class="gpi-engine-md">${markdown ? markdown.render(files.manuscript) : `<pre>${esc(files.manuscript)}</pre>`}</div></details>` : '';
-    const figures = items.filter(item => /^figures\/.+\.(png|svg|jpe?g)$/i.test(item.path)).map(item => `<figure><img src="${esc(fileUrl(run.run_id, item.path))}" alt="${esc(item.path.split('/').pop())}" loading="lazy"><figcaption>${esc(item.path.split('/').pop())}</figcaption></figure>`).join('');
+    const figures = available.filter(item => /^figures\/.+\.(png|svg|jpe?g)$/i.test(item.path)).map(item => `<figure><img src="${esc(fileUrl(run.run_id, item.path))}" alt="${esc(item.path.split('/').pop())}" loading="lazy"><figcaption>${esc(item.path.split('/').pop())}</figcaption></figure>`).join('');
     const size = bytes => Number.isInteger(bytes) && bytes >= 0 ? (bytes < 1024 ? `${bytes} B` : `${Math.round(bytes / 102.4) / 10} KB`) : '';
-    const list = items.map(item => `<tr class="gpi-run-file"><td><a href="${esc(fileUrl(run.run_id, item.path))}" target="_blank" rel="noopener">${esc(item.path)}</a></td><td class="gpi-run-file-size">${esc(size(item.bytes))}</td></tr>`).join('');
+    const list = items.map(item => {
+      const name = esc(item.path);
+      const link = item.available === true ? `<a href="${esc(fileUrl(run.run_id, item.path))}" target="_blank" rel="noopener">${name}</a>` : name;
+      const review = item.review_state === 'approved' ? tr('Approved', '已批准') : tr('Unreviewed', '未审核');
+      return `<tr class="gpi-run-file"><td>${link}</td><td>${review}</td><td class="gpi-run-file-size">${esc(size(item.bytes))}</td></tr>`;
+    }).join('');
     const error = files?.error || (receipt?.replication?.incomplete && tr('Some deliverables could not be read.', '部分交付文件未能读取。'));
     const body = isOpen ? `${error ? `<p class="gpi-run-files-error" role="alert">${esc(error)}</p>` : ''}
       ${pdf ? `<div class="gpi-run-files-actions">${pdf}</div>` : ''}${manuscript}
