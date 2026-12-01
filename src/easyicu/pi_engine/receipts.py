@@ -48,6 +48,8 @@ def read_receipt(run: Path) -> dict[str, Any] | None:
     if path is None:
         return None
     receipt = json.loads(path.read_bytes())
+    if isinstance(receipt, dict):
+        receipt.pop("database_progress", None)
     if isinstance(receipt, dict) and (states := read_replication_progress(run)):
         terminal = receipt.get("status") in ("done", "failed", "cancelled", "refused")
         receipt["database_progress"] = {

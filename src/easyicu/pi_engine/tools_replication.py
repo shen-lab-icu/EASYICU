@@ -106,7 +106,7 @@ def _database(value: str) -> str:
     try:
         return get_database_profile(value).key
     except (KeyError, ValueError):
-        return value.casefold()
+        return value.strip().casefold()
 
 
 def bind_demo_source(database: str, *, archive_sha256: str | None = None) -> dict[str, str] | None:
@@ -328,13 +328,15 @@ def _replay_targets(database, targets, ctx, call, selected, primary):
     rows = {}
     with _workspace_lock(ctx.workspace):
         write_replication_progress(ctx.workspace, states)
-        for db in targets:
+        for index, db in enumerate(targets):
             states[db] = "running"
             write_replication_progress(ctx.workspace, states)
             try:
                 row = _replicate(db, ctx, call, selected, primary)
             except Exception:
-                row = _DatabaseResult(status="not_estimable", reason="replication_failed")
+                states.update(dict.fromkeys(targets[index:], "failed"))
+                write_replication_progress(ctx.workspace, states)
+                raise
             rows[db] = row
             states[db] = "done" if row.status == "replicated_estimate" else "failed"
             write_replication_progress(ctx.workspace, states)

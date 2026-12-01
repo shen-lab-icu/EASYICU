@@ -93,6 +93,7 @@
       if (run && (running(run) || !cached || cached.status !== run.status)) {
         const receipt = await transport.loadReceipt(run.run_id);
         if (ticket !== state.project) return;
+        if (cached?.status !== receipt?.status) state.files.delete(run.run_id);
         state.receipts.set(run.run_id, receipt);
         if (state.open.has('deliverables:' + run.run_id) && !running(run)) await loadDeliverables(run.run_id);
       }

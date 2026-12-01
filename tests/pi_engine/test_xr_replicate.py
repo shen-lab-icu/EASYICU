@@ -155,7 +155,12 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
     specs = tools_data.TOOLS
     build = next(tool.run for tool in specs if tool.name == TABLE)
     flows = {
-        db: {"source_icu_stays": {"n": n}, "age": {"n": n - 4, "excluded": 4}}
+        db: {
+            "source_icu_stays": {"n": n},
+            "age": {"n": n - 4, "excluded": 4},
+            "eligible": {"n": n - 34, "excluded": 30},
+            "analysis": {"n": n - 44, "excluded": 10},
+        }
         for db, n in (("source_a", 80), ("source_b", 90))
     }
 
@@ -197,17 +202,29 @@ def test_database_flows_and_live_progress_are_bound_and_guarded(run, monkeypatch
     for flow in (left, right):
         assert flow[1]["step"] == "age"
         assert flow[1]["excluded"] is None
+        assert flow[2]["excluded"] == 30
+        assert flow[3]["excluded"] is None
 
     seen.clear()
     invalid = registry.dispatch(RUN, {"databases": ["unknown"]}, ctx)
     assert invalid["error_code"] == "unknown_database"
     assert receipts.read_receipt(ctx.workspace)["database_progress"] == receipt["database_progress"]
-    replicate(ctx, databases=["source_b", "source_f", "source_b"])
+    replicate(ctx, databases=["SOURCE_B ", "source_f", "source_b"])
     assert seen == [
         {"source_a": "done", "source_b": "running", "source_f": "queued"},
         {"source_a": "done", "source_b": "done", "source_f": "running"},
     ]
     assert receipts.read_receipt(ctx.workspace)["database_progress"]["source_f"] == "failed"
+
+    def abort(*_):
+        raise OSError("Synthetic execution error.")
+
+    monkeypatch.setattr(tools_replication, "_replicate", abort)
+    failed = registry.dispatch(RUN, {"databases": ["source_b", "source_c"]}, ctx)
+    assert failed["error_code"] == "pe_tool_failed" and not failed["files"]
+    assert receipts.read_receipt(ctx.workspace)["database_progress"] == {
+        "source_a": "done", "source_b": "failed", "source_c": "failed",
+    }
 
 
 def test_progress_ignores_invalid_or_untrusted_sidecar(run):
