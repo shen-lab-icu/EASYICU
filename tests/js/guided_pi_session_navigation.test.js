@@ -289,6 +289,8 @@ test('a new conversation carries the Skill Hub question alongside its method dur
     STUDY_WORKSPACE: workspace });
   await h.nav.createSession();
   events.restoreComposer();
+  assert.equal(pending.get('easyicu.skillHub.question'), question);
+  h.state.session = { ...h.state.session };
   h.state.startupPromise = null;
   startup.resolve();
   await startup.promise;
@@ -296,6 +298,9 @@ test('a new conversation carries the Skill Hub question alongside its method dur
   assert.equal(input.value, question);
   assert.equal(h.state.draft, question);
   assert.equal(pending.has('easyicu.skillHub.question'), false);
+  input.value = 'Updated draft';
+  events.restoreComposer();
+  assert.equal(input.value, 'Updated draft');
 });
 
 test('new conversation reuses the currently empty draft without creating or opening another', async () => {

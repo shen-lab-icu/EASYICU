@@ -222,7 +222,6 @@
           hubAttachment = { context, source: 'builtin', id: String(methodIntent.id) };
           const question = window.sessionStorage.getItem('easyicu.skillHub.question');
           hubQuestion = question?.trim() ? { context, question } : null;
-          window.sessionStorage.removeItem('easyicu.skillHub.question');
           window.sessionStorage.removeItem('easyicu.skillHub.method');
         } else if (methodIntent && session && methodIntent.id && (methodIntent.capability_id || methodIntent.method_family)) {
           method = { context: contextKey(projectId, session.session_id),
@@ -247,6 +246,11 @@
       if (!hubQuestion || !session || hubQuestion.context !== contextKey(projectId, session.session_id)) return '';
       const { question } = hubQuestion;
       hubQuestion = null;
+      try {
+        if (window.sessionStorage.getItem('easyicu.skillHub.question') === question) {
+          window.sessionStorage.removeItem('easyicu.skillHub.question');
+        }
+      } catch (_) { /* The staged question remains usable without browser storage. */ }
       return question;
     }
     function hasHubIntent() {
