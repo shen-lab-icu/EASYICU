@@ -514,7 +514,9 @@
       }, renderSegment);
       const outcome = showProjectResults ? RUN_OUTCOME.render(state.latestRun, state.workflow) : '';
       // engine=pi runs (owner: screens-guided-pi-engine.js); empty for engine=legacy.
-      const engineRun = workspace || lightweight ? '' : (MODULES.optional('piEngine')?.render({ projectId: projectId() }) || '');
+      const engineRun = workspace || lightweight ? '' : (MODULES.optional('piEngine')?.render({
+        projectId: projectId(), jobId: state.busy ? state.jobId : '',
+      }) || '');
       const emptyResearch = !workspace && !lightweight && !messages && !outcome && !continuation && !dataConsentRequired;
       const resultsView = Boolean(outcome) && !dataConsentRequired;
       // Workflow completion may arrive before the separate run-file catalog.
