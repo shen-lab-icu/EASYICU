@@ -1,6 +1,7 @@
 """Agent bwrap mount plan and leak self-test for engine=pi."""
 from __future__ import annotations
 from collections.abc import Mapping
+from functools import partial
 import importlib
 import json
 import os
@@ -10,8 +11,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 from easyicu.pi_engine import sandbox as pi_sandbox
 from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.webserver import hosted
 
 TOOLS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TOOLS_DIR.parents[1]
@@ -30,7 +33,13 @@ def import_s2432(name: str):
     for p in (str(h), str(h.parent)):
         if p not in sys.path:
             sys.path.insert(0, p)
-    return importlib.import_module(name)
+    module = importlib.import_module(name)
+    if name == "collect":
+        # The legacy collector reads artifacts by name. Pi requires a completed bridge first.
+        from deliverables_bridge import collect_certified_deliverables
+
+        return SimpleNamespace(collect_run=partial(collect_certified_deliverables, collector=module.collect_run))
+    return module
 
 
 def pi_node_modules() -> Path:
@@ -117,9 +126,17 @@ def leak_probe(bwrap_prefix: list[str], patterns: list[str], *, python_bin: str 
 def compute_leak_probe(
     run: Path, stage: dict, config: EngineConfig, source: Mapping[str, str]
 ) -> bool:
+    """Probe the mount plan for the source also bound to the compute tool."""
     work = (run / "work").resolve()
     tables = pi_sandbox._input(work / "tables", directory=True)
-    raw = pi_sandbox._input((run / "data" / stage["raw_directory"]).resolve()) if config.raw_tables_mode else None
+    raw = None
+    if config.raw_tables_mode:
+        raw_path = Path(source["path"]).absolute()
+        if work.is_relative_to(raw_path):
+            raise ValueError("overlapping_input")
+        if not hosted.path_allowed(raw_path, instance_owned=True):
+            raise ValueError("disallowed_input")
+        raw = pi_sandbox._input(raw_path)
     with tempfile.TemporaryDirectory(dir=str(work / "tmp"), prefix=".probe-") as tmp:
         stage_dir = Path(tmp)
         for name in ("code", "results", "figures", "code/.state"):

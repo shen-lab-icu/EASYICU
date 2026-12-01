@@ -21,11 +21,12 @@ def private_pi_tmp_path(tmp_path: Path) -> Iterator[Path]:
     if private_root(tmp_path.resolve()):
         yield tmp_path
         return
-    parent = Path(
-        os.environ.get("EASYICU_PI_TEST_PRIVATE_ROOT") or Path.home()
-    ).resolve()
-    if not private_root(parent):
-        pytest.fail("EASYICU_PI_TEST_PRIVATE_ROOT must resolve to a private path")
+    configured = os.environ.get("EASYICU_PI_TEST_PRIVATE_ROOT")
+    if not configured:
+        pytest.fail("Set EASYICU_PI_TEST_PRIVATE_ROOT to a unit-owned scratch directory")
+    parent = Path(configured).resolve()
+    if not parent.is_dir() or not private_root(parent):
+        pytest.fail("EASYICU_PI_TEST_PRIVATE_ROOT must resolve to a private directory")
     with TemporaryDirectory(prefix="easyicu-pytest-pi-", dir=parent) as scratch:
         yield Path(scratch)
 

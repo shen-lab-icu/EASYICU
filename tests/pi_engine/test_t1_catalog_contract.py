@@ -53,6 +53,8 @@ def test_published_catalog_contract():
     published = catalog(EngineConfig(engine="pi"))
     for tool in published:
         Draft202012Validator.check_schema(tool["parameters"])
+    replication, = (tool for tool in published if tool["name"] == "pe_replicate_across_dbs")
+    assert "in other bound DBs" in replication["description"]
     expected = json.loads(_SNAPSHOT.read_text(encoding="utf-8"))
     assert len(published) == len(expected)
     assert _catalog_contract(published) == expected
