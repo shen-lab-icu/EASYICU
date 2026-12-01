@@ -192,7 +192,8 @@ def causal_identification_findings(document, ctx):
                     continue
                 disclosed = re.search(_ASSUMPTION, sentence)
                 negated = re.match(
-                    r"\s+(?:that\s+)?neither\b.*\bnor\b", sentence[disclosure.end() :]
+                    r"(?:\s+that\b)?(?:\s*,[^,]+,)?\s*neither\b.*\bnor\b",
+                    sentence[disclosure.end() :],
                 )
                 if disclosed and not negated and not re.search(_OMISSION, sentence):
                     return

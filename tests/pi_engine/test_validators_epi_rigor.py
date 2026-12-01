@@ -356,7 +356,10 @@ def test_explicit_assumption_disclosures_are_recognized(run, text):
             True,
             id="prior-in-hospital-trial",
         ),
-        ("A prior in-hospital trial used IPTW. The present study assumed positivity.", False),
+        (
+            "A prior in-hospital trial used IPTW. The present study assumed positivity.",
+            False,
+        ),
         (
             "A previous double-blind pragmatic trial used IPTW. The study assumed positivity.",
             True,
@@ -376,6 +379,15 @@ def test_explicit_assumption_disclosures_are_recognized(run, text):
             id="neither-nor",
         ),
         ("We assumed that neither positivity nor exchangeability held.", True),
+        pytest.param(
+            "We therefore assumed that, under this model, neither positivity nor exchangeability held.",
+            True,
+            id="introduced-neither-nor",
+        ),
+        (
+            "We therefore assumed that, under this model, positivity and exchangeability held.",
+            False,
+        ),
         ("We assumed positivity and discussed neither bias nor variance.", False),
     ],
 )
