@@ -14,28 +14,33 @@ from easyicu.pi_engine.contracts import (
 )
 from easyicu.pi_engine.receipts import read_analysis, record_analysis
 from easyicu.pi_engine.registry import catalog, dispatch
+from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT
 from tests.support.pi_plan_locks import with_plan_authority
 
 METHOD = "pe_methods_logistic"
 MODEL = {"outcome": "response", "covariates": ["intervention"]}
 ARGS = {"table_path": "tables/synthetic.parquet", "model": MODEL}
-from test_m1c_results import COMPLETE_MANUSCRIPT
 
 
 @pytest.fixture
 def ctx(tmp_path):
+    workspace = tmp_path / "work"
+    private = tmp_path / "private"
+    workspace.mkdir()
+    private.mkdir(mode=0o700)
     for directory in ("manuscript", "receipts", "results"):
-        (tmp_path / directory).mkdir()
+        (workspace / directory).mkdir()
     for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (tmp_path / "manuscript" / name).write_text("% Synthetic artifact\n" if name.endswith(".bib") else "Synthetic artifact")
-    (tmp_path / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+        (workspace / "manuscript" / name).write_text("% Synthetic artifact\n" if name.endswith(".bib") else "Synthetic artifact")
+    (workspace / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
     return with_plan_authority(ToolContext(
         "session",
         "run",
-        tmp_path,
+        workspace,
         {"database": "miiv"},
         EngineConfig(engine="pi"),
-        tmp_path / "guard",
+        workspace / "guard",
+        private_dir=private,
     ))
 
 
@@ -50,7 +55,7 @@ def estimate(name="main", **kwargs):
     }
 
 
-def freeze(ctx, *ids):
+def freeze(ctx, *ids, outcome="response"):
     protocol = {}
     if ids:
         protocol["endpoints"] = [
@@ -58,7 +63,7 @@ def freeze(ctx, *ids):
                 "id": name,
                 "priority": "primary",
                 "kind": "effect",
-                "outcome": {"key": "response"},
+                "outcome": {"key": outcome},
                 "exposure": "intervention",
                 "measure": "OR",
             }
@@ -72,17 +77,17 @@ def freeze(ctx, *ids):
                 "discovery_db": "miiv",
                 "population": {},
                 "exposure": {"key": "intervention"},
-                "outcome": {"key": "response"},
+                "outcome": {"key": outcome},
                 "covariates": [],
                 "method": {
                     "tool": METHOD,
-                    "arguments": {**ARGS, "table_path": "tables/synthetic.parquet"},
+                    "arguments": {**ARGS, "model": {**MODEL, "outcome": outcome}},
                 },
                 **protocol,
             },
             ctx,
         )
-    assert result["status"] == "ok"
+    assert result["status"] == "ok", result.get("error_code")
     return result
 
 
@@ -150,6 +155,38 @@ def test_substitution_does_not_cover_endpoint(ctx, role, measure):
     feedback = export(ctx)
     assert feedback["analysis_status"] == "not_completed"
     assert feedback["endpoints"]["substituted"] == ["main"]
+
+
+@pytest.mark.parametrize(
+    ("analysed_outcome", "status", "coverage"),
+    [
+        pytest.param("icu_response_90d", "not_completed", "substituted", id="wrong-horizon"),
+        pytest.param(
+            "hospital_wide_response_28d", "not_completed", "substituted", id="wrong-setting"
+        ),
+        pytest.param("icu_response_28d", "completed", "delivered", id="exact-match"),
+    ],
+)
+def test_endpoint_coverage_binds_outcome_horizon_and_setting(
+    ctx, analysed_outcome, status, coverage
+):
+    freeze(ctx, "main", outcome="icu_response_28d")
+    row = estimate(endpoint_id="main")
+    analysis(ctx, row, model={**MODEL, "outcome": analysed_outcome})
+    result = dispatch(
+        "pe_results_record",
+        {"question": "Synthetic question", "database": "miiv", "estimates": [row]},
+        ctx,
+    )
+    assert result["status"] == "ok"
+    assert result["guard"] == "passed"
+    assert export(ctx) == {
+        "analysis_status": status,
+        "endpoints": {
+            state: ["main"] if state == coverage else []
+            for state in ("delivered", "suppressed", "not_estimable", "open", "substituted")
+        },
+    }
 
 
 def test_all_not_estimable_is_distinct(ctx):

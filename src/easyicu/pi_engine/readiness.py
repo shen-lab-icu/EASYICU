@@ -12,6 +12,7 @@ from easyicu.runtime.platform_compat import secure_directory_tree
 
 from . import tools_results as tools
 from .contracts import ToolContext
+from .discovery_export import REFUSALS as _DISCOVERY_REFUSALS
 from .guard import _unique_pairs
 from .review_checkpoint import plan_authority_available
 
@@ -128,10 +129,10 @@ def _observed(name: str, result: dict, ctx: ToolContext) -> str:
         return "pending"
     if code in {"scientific_review_blocked", "scientific_review_unavailable"}:
         return "refused"
-    if guard == "blocked" or code in (
-        "disclosure_incomplete",
-        "pdf_render_failed",
-        "manuscript_render_failed",
+    if (
+        guard == "blocked"
+        or name == _EXPORT and code in _DISCOVERY_REFUSALS
+        or code in ("disclosure_incomplete", "pdf_render_failed", "manuscript_render_failed")
     ):
         return "blocked"
     if result.get("status") != "ok" or not isinstance(data, dict):
@@ -168,7 +169,7 @@ def _observed(name: str, result: dict, ctx: ToolContext) -> str:
         and bool(delivered)
         and all(isinstance(label, str) and label.strip() for label in delivered)
     )
-    if name == _EXPORT and (guard != "passed" or "reason" in data):
+    if name == _EXPORT and (guard != "passed" or "reason" in data or data.get("discovery")):
         return "pending"
     return "passed" if complete else "pending"
 
@@ -217,7 +218,14 @@ def record_readiness(
         result = dispatch()
         if gate:
             observed = _observed(name, result, ctx)
-            if observed != "pending" or gates[gate] not in {"blocked", "refused"}:
+            if (
+                observed != "pending"
+                or gates[gate] not in {"blocked", "refused"}
+                or name == _EXPORT
+                and result.get("status") == "ok"
+                and result.get("guard") == "passed"
+                and result["data"].get("discovery")
+            ):
                 gates[gate] = observed
             try:
                 _save(ctx.workspace, gates)

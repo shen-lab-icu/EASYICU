@@ -1598,6 +1598,7 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from . import discovery_export
     from . import review_checkpoint as review
     from .discovery_safeguards import assert_plan_lock_byte_identity
     files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
@@ -1612,8 +1613,18 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             return _error(*ref)
         try:
             document = _read_results(ctx)
+            discovery, refusal = discovery_export.assess(ctx, document)
+            if refusal:
+                return _error(refusal, "Discovery package evidence could not be verified.")
+            if discovery is None:
+                figures = tuple(map(str, _workspace_figures(ctx, document.figures)))
+            elif discovery:
+                figures = tuple(
+                    sorted(path for package in discovery.values() for path in package["figures"])
+                )
+            else:
+                figures = tuple(map(str, map(_figure_path, document.figures)))
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
-            figures = map(str, _workspace_figures(ctx, document.figures))
             entries = [_file_entry(_EXPORT_RESULTS, aggregate)]
             replication = [
                 path.relative_to(ctx.workspace).as_posix()
@@ -1658,11 +1669,15 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 approved = {entry["path"]: entry["sha256"] for entry in available}
                 display = cohort["display"] | {"outputs": sorted({*approved, *files})}
                 binding = [cohort, approved, journal, hashlib.sha256(archive).hexdigest() if archive else None]
+                if discovery:
+                    binding.append(discovery)
                 if gate := review.offer(ctx, "export", "pe_export_package", args, binding, display, approved):
                     return gate
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
             feedback = _analysis_status(document, ctx)
+            if discovery:
+                feedback["discovery"] = discovery
             if feedback.get("protocol") == "missing":
                 with suppress(OSError, ValueError, AttributeError):
                     with _open_artifact(ctx.workspace, _EXPORT_RECEIPT) as handle:

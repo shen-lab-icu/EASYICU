@@ -30,6 +30,8 @@ from easyicu.runtime.platform_compat import SecureDirectory, secure_directory_tr
 
 from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
+from . import discovery_adjustment as adjustment
+from . import discovery_handoff as handoff
 from . import review_checkpoint as review
 from .errors import mask
 from .guard import guard_output, safe_file_part, _unsafe_text, _unique_pairs
@@ -37,9 +39,9 @@ from .review_checkpoint import PlanLockIntegrityError
 from .tools_data import _run_build_table
 from .receipts import _utc_now
 from .restricted_clearance import _MORTALITY_COLUMNS, method_clearance, refusal
-from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
+from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours, LANDMARK_HOURS_METADATA
 from .tools_data import _output_names
-from .tools_results import _open_artifact, _workspace_lock, _write_artifact
+from .tools_results import _IO_ERRORS, _open_artifact, _workspace_lock, _write_artifact
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
 
@@ -140,7 +142,7 @@ class Spec(Idea):
     population: Population
     exposure: ConceptColumn | None = None
     outcome: ConceptColumn
-    covariates: list[ConceptColumn] = Field(max_length=40)
+    covariates: list[adjustment.AdjustmentColumn] = Field(max_length=40)
     method: Method
     target_trial: TargetTrialSpec | None = None
     negative_control: NegativeControl | None = None
@@ -150,6 +152,7 @@ class Spec(Idea):
         None, description="Each request needs id (r1-r6), kind, verbatim quote, coverage (plan), concepts?, clauses?.",
     )
     _question_record: dict[str, JsonValue] | None = PrivateAttr(default=None)
+    _handoff_binding: dict[str, str] | None = PrivateAttr(default=None)
     estimand: Estimand | None = None
     index_time: IndexTime | None = None
     endpoints: list[Endpoint] | None = None
@@ -534,6 +537,9 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             return _spec_error(*_registration_errors(spec, table))
         if not bound or exposure != exposure_key:
             return _spec_error("method.arguments.model: bind exposure and outcome")
+        if terms := adjustment.roster(spec):
+            if reason := adjustment.check(spec, terms, model, _table_design(table)["columns"]):
+                return _adjustment_refusal(reason)
         payload = spec._frozen_payload()
         if spec.requirements is not None:
             field = "requirements"
@@ -542,7 +548,6 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             payload["_question_record"] = _build_question_record(
                 spec, payload, inputs | described if variables is not None else inputs
             )
-        canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError) as exc:
         reason = (
             mask(str(exc))
@@ -550,9 +555,15 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             else "invalid or unsupported value"
         )
         return _spec_error(f"{field}: {reason}")
-    content = canonical.encode()
-    digest = sha256_bytes(content)
     with _workspace_lock(ctx.workspace):
+        if spec.idea_id.startswith(handoff.PREFIX):
+            binding = payload["_handoff_binding"] = {}
+            if denied := handoff.validate_freeze(ctx, spec, binding=binding):
+                return denied
+            if ctx.review_mode == "interactive" and review.active.get() is None:
+                return review._result(review.REQUIRED)
+        content = canonical_json(payload).encode()
+        digest = sha256_bytes(content)
         index = assert_plan_lock_byte_identity(ctx, retry=(spec.idea_id, digest))
         if spec.idea_id in index and index[spec.idea_id] != digest:
             return _error("spec_already_frozen", "This idea already has a different frozen spec.")
@@ -616,8 +627,10 @@ def _registered_spec(ctx, idea, receipts):
         raise PlanLockIntegrityError("The frozen spec no longer matches its receipt.")
     payload = json.loads(content)
     record = payload.pop("_question_record", None)
+    binding = payload.pop("_handoff_binding", None)
     spec = Spec.model_validate(payload)
     spec._question_record = record
+    spec._handoff_binding = binding
     return spec, digest, frozen
 
 
@@ -653,7 +666,7 @@ def _database(ctx):
 def _table_design(table: BuildTableParams, registered: frozenset[str] | None = None):
     columns = [*table.concepts, *table.outcome_columns()]
     return {"population": table.population.model_dump(mode="json"),
-            "columns": {name: column.model_dump(mode="json", exclude={"key"})
+            "columns": {name: column.model_dump(mode="json", exclude={"key", "adjustment"})
                         for column, name in zip(columns, _output_names(columns), strict=True)
             if registered is None or column.key in registered}}
 
@@ -685,6 +698,43 @@ def _outcome_read(outcome: ConceptColumn, columns: Mapping) -> bool:
             if bool not in map(type, bounds) and bounds == expected:
                 return True
     return False
+
+
+def _adjustment_refusal(reason):
+    return _error(f"adjustment_{reason}", "The frozen adjustment design could not be verified.")
+
+
+def _adjustment_reason(ctx, spec, args, receipts):
+    path = args.get("table_path")
+    terms = adjustment.roster(spec) if spec else {}
+    if not terms:
+        for row in receipts:
+            if row["event"] != "freeze" or row.get("path") != _table_key(path):
+                continue
+            candidate, _, _ = _registered_spec(ctx, row["idea_id"], receipts)
+            if candidate.method.arguments["table_path"] == path and adjustment.roster(candidate):
+                return "protocol_mismatch"
+        return None
+    if path != spec.method.arguments["table_path"] or _database(ctx) != spec.discovery_db:
+        return "protocol_mismatch"
+    build = next((row for row in reversed(receipts)
+                  if row["event"] == "build" and row["path"] == _table_key(path)), {})
+    if not build.get("completed") or build.get("database") != spec.discovery_db:
+        return "metadata_missing"
+    from pyarrow.parquet import ParquetFile
+
+    try:
+        with _open_artifact(ctx.workspace, path) as table:
+            metadata = ParquetFile(table).schema_arrow.metadata or {}
+        raw_hours = metadata.get(LANDMARK_HOURS_METADATA)
+        origin = float(raw_hours) if raw_hours is not None else 0
+    except (*_IO_ERRORS, ValueError):
+        return "metadata_missing"
+    if raw_hours is not None and not origin > 0:
+        return "risk_set_mismatch"
+    return adjustment.check(
+        spec, terms, args.get("model"), (build.get("design") or {}).get("columns"), origin=origin
+    )
 
 
 def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
@@ -847,6 +897,7 @@ def observe(name, args: Mapping, ctx, dispatch):
             return public | {"guard": guard}
         bound = "idea_id" in args or "spec_hash" in args
         idea = args.pop("idea_id", None)
+        labelled_handoff = isinstance(idea, str) and idea.startswith(handoff.PREFIX)
         claimed_hash = args.pop("spec_hash", None)
         try:
             Idea(idea_id=idea)
@@ -863,6 +914,18 @@ def observe(name, args: Mapping, ctx, dispatch):
             idea = candidates[0] if len(candidates) == 1 else None
         started = _utc_now()
         spec, digest, frozen = _registered_spec(ctx, idea, receipts) if idea else (None, None, None)
+        binding = spec and spec._handoff_binding
+        if labelled_handoff and (
+            not binding or binding.get("scope") != handoff._scope(ctx)
+            or claimed_hash not in (None, digest)
+        ):
+            denied = handoff._refuse("unfrozen")
+            public, verdict = guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": verdict}
+        if reason := _adjustment_reason(ctx, spec, args, receipts):
+            denied = _adjustment_refusal(reason)
+            public, guard = guard_output(denied.model_dump(mode="json"), ctx)
+            return public | {"guard": guard}
         status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)
         if spec and spec.question and spec.outcome.key in _MORTALITY_COLUMNS:
             roles = set("outcome event event_time death_hours duration receipt table_path".split())
@@ -879,6 +942,10 @@ def observe(name, args: Mapping, ctx, dispatch):
             exposure = spec.exposure.key
         project = _projection(ctx, exposure, {"discovery": audit}) if bound else None
         result = dispatch(name, args, ctx, project=project)
+        if spec and spec._handoff_binding and status == "frozen" and result["status"] == "ok":
+            from .discovery_export import record_figures
+
+            record_figures(ctx, spec, digest, name, result)
         if result["status"] == "ok":
             primary, estimate_ref = _primary(result["data"], exposure, ctx)
         else:
@@ -1006,6 +1073,8 @@ def _confirm(params: Idea, ctx: ToolContext) -> ToolResult:
 def _register(params: Idea, ctx: ToolContext) -> ToolResult:
     _spec_path(params.idea_id)
     with _workspace_lock(ctx.workspace):
+        if params.idea_id.startswith(handoff.PREFIX):
+            return handoff.accept(ctx, params.idea_id)
         if not any(row["event"] == "idea" and row["idea_id"] == params.idea_id
                    for row in _events(ctx, _BINDINGS)):
             _append(ctx, _BINDINGS, {"event": "idea", "idea_id": params.idea_id, "timestamp": _utc_now()})
