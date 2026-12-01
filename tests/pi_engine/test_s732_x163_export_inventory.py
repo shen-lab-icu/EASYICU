@@ -37,6 +37,12 @@ BIB_LEAK = f"@article{{a, pmid = {{26903338}}, note = {{MRN {MRN} admitted {DATE
         (RECEIPT, {"extra": {"started_at": NOW}}),
         (RECEIPT, {"tools_called": {"ts": NOW}}),
         (REP, {"rows": REP_ROWS}),
+        (REP, {"observations": [[88.0, 65.2], [92.1, 70.4]]}),
+        (REP, [{"hr": 88, "map": 65}, {"hr": 92, "map": 70}]),
+        (REP, {"nested": {"hr": [88, 92], "map": [65, 70]}}),
+        (REP, {"nested": {"group": ["A", "B"], "n": [5, 30]}}),
+        (REP, {"nested": {"group": ["A"], "n": [20, 30]}}),
+        (RECEIPT, {"tools_called": [{"hr": 88, "map": 65}, {"hr": 92, "map": 70}]}),
         (REP, {"columns": ["group", "n"], "rows": [["A", 5], ["B", 30]]}),
         (REP, {"primary": {"deaths": 3}}),
         (REP, {"events_treated": 4}),
@@ -70,22 +76,44 @@ def test_valid_citations_and_receipt_metadata(tmp_path):
     (tmp_path / MD).write_text(m1.COMPLETE_MANUSCRIPT + "\nSee PMID: 26903338.\n")
     (tmp_path / BIB).write_text("@article{a, note={PMID: 26903338}}\n")
     (tmp_path / "receipts").mkdir(exist_ok=True)
-    receipt = {"started_at": NOW, "tools_called": [{"tool": "pe_export", "ts": NOW}]}
+    receipt = {
+        "started_at": NOW,
+        "tools_called": [{"tool": "pe_export", "ts": NOW}],
+        "deliverables": [{"path": MD, "bytes": 120}],
+        "validator_findings": [{"severity": "warning", "code": "open_item"}],
+    }
     (tmp_path / RECEIPT).write_text(json.dumps(receipt))
     result, files = _export(ctx)
     assert result["status"] == "ok" and {MD, BIB, RECEIPT} <= files.keys()
 
 
-@pytest.mark.xfail(strict=True, reason="P2 follow-up for typed JPEG refusal")
-def test_jpeg_has_actionable_refusal(tmp_path):
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"nested": [{"group": "A", "n": 20}, {"group": "B", "n": 30}]},
+        {"nested": {"group": ["A", "B"], "n": [20, 30]}},
+    ],
+)
+def test_valid_aggregate_json_orientations(tmp_path, body):
+    ctx = _setup(tmp_path)
+    artifact = tmp_path / REP
+    artifact.parent.mkdir(parents=True)
+    artifact.write_text(json.dumps(body))
+    result, files = _export(ctx)
+    assert result["status"] == "ok" and REP in files
+
+
+@pytest.mark.parametrize("suffix", ["jpg", "JPEG"])
+def test_jpeg_has_actionable_refusal(tmp_path, suffix):
     ctx = _setup(tmp_path)
     (tmp_path / "figures").mkdir()
-    figure = "figures/summary.jpg"
-    Image.new("RGB", (2, 2)).save(tmp_path / figure)
+    figure = f"figures/summary.{suffix}"
+    Image.new("RGB", (2, 2)).save(tmp_path / figure, "JPEG")
     assert m1.record(ctx, figures=[figure]).status == "ok"
     result, files = _export(ctx)
     assert result["error_code"] == "export_jpeg_unsupported" and not files
-    assert "PNG" in result["summary"]
+    assert all(fmt in result["summary"] for fmt in ("PNG", "SVG", "PDF"))
+    assert not (tmp_path / "deliverables/result_tables.json").exists()
 
 
 @pytest.mark.xfail(

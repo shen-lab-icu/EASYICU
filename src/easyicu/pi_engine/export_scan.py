@@ -22,6 +22,11 @@ _BIB_ID = re.compile(
     r"\b(?i:note)\s*=\s*\{" + _PMID
 )
 _RUN_TIMES = {"started", "ended", "started_at", "finished_at", "ended_at"}
+_RECEIPT_LISTS = {
+    "tools_called": "tool ts guard_status definitions path population_context absence_semantics analysis_unit n_rows n_patients patient_identity_available".split(),
+    "deliverables": ("path", "sha256", "bytes"),
+    "validator_findings": "severity code message fix_hint location finding_class".split(),
+}
 
 
 def _mask_citations(text, ext):
@@ -38,9 +43,14 @@ def _mask_citations(text, ext):
 
 def _json_lines(data, floor, times):
     if isinstance(data, dict):
+        if "columns" not in data and all(isinstance(v, list) for v in data.values()):
+            if any(not isinstance(v, str) for col in data.values() for v in col):
+                data = dict(columns=[*data], rows=[*zip(*data.values(), strict=True)])
         if data.get("rows") and sandbox._scan_text(json.dumps(data), ".json", floor):
             raise ValueError("row_like")
         for key, item in data.items():
+            if key == "rows" and "columns" in data and isinstance(item, list):
+                continue  # The strict scan used the column names.
             if key in times and (item is None or guard._DC_RE.fullmatch(str(item))):
                 continue
             name = guard._normalize(key)
@@ -48,11 +58,16 @@ def _json_lines(data, floor, times):
             if count and guard._count(item, floor, 1) != item:
                 raise ValueError("small_cell")
             yield f"{'timestamp' if name in _RUN_TIMES else name}="
-            calls = key == "tools_called" and times is _RUN_TIMES and type(item) is list
-            yield from _json_lines(item, floor, ("ts",) if calls else ())
+            fields = _RECEIPT_LISTS.get(key, ()) if times is _RUN_TIMES else ()
+            yield from _json_lines(item, floor, fields if type(item) is list else ())
     elif isinstance(data, list):
+        shaped = any(isinstance(item, (dict, list)) for item in data)
+        metadata = all(isinstance(r, dict) and r.keys() <= times for r in data)
+        metadata |= all(map(guard.is_definition_record, data))
+        if shaped and not metadata and guard._project(data, floor, 1) != data:
+            raise ValueError("row_like")
         for item in data:
-            yield from _json_lines(item, floor, times if isinstance(item, dict) else ())
+            yield from _json_lines(item, floor, ("ts",) if "ts" in times else ())
     else:
         yield from str(data).splitlines()
 
