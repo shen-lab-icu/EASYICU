@@ -267,6 +267,37 @@ test('a language change waits for the active turn before replacing its session',
   assert.deepEqual(h.calls.list, [{ limit: 100, project: 'project-a' }]);
 });
 
+test('a new conversation carries the Skill Hub question alongside its method during startup', async () => {
+  const input = { value: '' };
+  const startup = deferred();
+  const h = harness({ startupPromise: startup.promise, host: { querySelector: () => input } });
+  const question = 'Use this method to plan my synthetic study';
+  const pending = new Map([
+    ['easyicu.skillHub.method', JSON.stringify({ kind: 'method', id: 'survival' })],
+    ['easyicu.skillHub.question', question],
+  ]);
+  h.context.window.sessionStorage = { getItem: key => pending.get(key), removeItem: key => pending.delete(key) };
+  h.modules.declare('skillAttach', { ensure: async (_project, session, source, id) => {
+    session.draft_attached_skills = [{ source, id }];
+  } });
+  for (const owner of ['study-workspace', 'events']) {
+    vm.runInContext(fs.readFileSync(path.join(JS, `screens-guided-pi-${owner}.js`), 'utf8'), h.context);
+  }
+  const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String });
+  Object.assign(h.context.STUDY_WORKSPACE, workspace);
+  const events = h.modules.require('events').create({ state: h.state, projectId: h.context.projectId,
+    STUDY_WORKSPACE: workspace });
+  await h.nav.createSession();
+  events.restoreComposer();
+  h.state.startupPromise = null;
+  startup.resolve();
+  await startup.promise;
+  assert.deepEqual(plain(h.state.session.draft_attached_skills), [{ source: 'builtin', id: 'survival' }]);
+  assert.equal(input.value, question);
+  assert.equal(h.state.draft, question);
+  assert.equal(pending.has('easyicu.skillHub.question'), false);
+});
+
 test('new conversation reuses the currently empty draft without creating or opening another', async () => {
   const h = harness();
   await h.nav.startEntry();

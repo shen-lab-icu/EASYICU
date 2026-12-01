@@ -10,6 +10,7 @@
     let builder = null;
     let method = null;
     let hubAttachment = null;
+    let hubQuestion = null;
     // Skills attached as typed identities (sk2); without the owner, the older prose path stays.
     const attachOwner = () => window.EasyICU.guidedPi.optional('skillAttach');
     // Databases, variables and project files mentioned with "@" (mt1).
@@ -217,8 +218,11 @@
         }
         const methodIntent = JSON.parse(window.sessionStorage.getItem('easyicu.skillHub.method') || 'null');
         if (methodIntent && session && attachOwner() && methodIntent.kind === 'method' && methodIntent.id) {
-          // Keep the editable request; the Skill travels separately as a typed attachment.
-          hubAttachment = { context: contextKey(projectId, session.session_id), source: 'builtin', id: String(methodIntent.id) };
+          const context = contextKey(projectId, session.session_id);
+          hubAttachment = { context, source: 'builtin', id: String(methodIntent.id) };
+          const question = window.sessionStorage.getItem('easyicu.skillHub.question');
+          hubQuestion = question?.trim() ? { context, question } : null;
+          window.sessionStorage.removeItem('easyicu.skillHub.question');
           window.sessionStorage.removeItem('easyicu.skillHub.method');
         } else if (methodIntent && session && methodIntent.id && (methodIntent.capability_id || methodIntent.method_family)) {
           method = { context: contextKey(projectId, session.session_id),
@@ -238,6 +242,12 @@
       if (!pending || !session || pending.context !== contextKey(projectId, session.session_id)) return null;
       hubAttachment = null;
       return { source: pending.source, id: pending.id };
+    }
+    function takeHubQuestion(projectId, session) {
+      if (!hubQuestion || !session || hubQuestion.context !== contextKey(projectId, session.session_id)) return '';
+      const { question } = hubQuestion;
+      hubQuestion = null;
+      return question;
     }
     function hasHubIntent() {
       try { return Boolean(window.sessionStorage.getItem('easyicu.skillHub.use')
@@ -599,7 +609,7 @@
     function consume(projectId, sessionId) { if (current(projectId, sessionId)) reference = null; }
     function removeReference() { reference = null; }
     return { sessionStatusLabel, compactSessionTime, railKey: row => Object.keys(RAIL_STATES).find(key => RAIL_STATES[key] === railState(row)) || 'idle', capture, syncNavigation, messageView, openMaterials, renderMaterials, filterMaterials, setMaterialCategory, mentionKind, hasMaterials, restoreMaterials, selectedMaterial, closeMaterials,
-      openSkills, renderSkillPicker, filterSkills, setSkillCatalog, setSkillCategory, selectCatalog, selectSkill, selectFrozenSkill, selectMethodTemplate, applyHubIntent, takeHubAttachment, hasHubIntent, closeSkills, renderSkillReference, decorateSkillMessage, consumeSkill, removeSkill, removeBuilder, removeMethod, renderAccessMode,
+      openSkills, renderSkillPicker, filterSkills, setSkillCatalog, setSkillCategory, selectCatalog, selectSkill, selectFrozenSkill, selectMethodTemplate, applyHubIntent, takeHubAttachment, takeHubQuestion, hasHubIntent, closeSkills, renderSkillReference, decorateSkillMessage, consumeSkill, removeSkill, removeBuilder, removeMethod, renderAccessMode,
       hasReference: (projectId, sessionId) => Boolean(current(projectId, sessionId)), canReference, setReference, renderReference, decorateMessage, consume, removeReference,
       isEmptyConversation };
   }

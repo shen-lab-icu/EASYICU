@@ -24,6 +24,7 @@
       ACCESS, turnGrants, authorizeCandidatePlan,
     } = options;
     const slash = window.EasyICU.guidedPi.optional('slashMenu')?.create({ state, projectId, render });
+    let composerEdits = 0;
 
     // Outside presses, Escape, and opening another menu are handled for every
     // floating menu by popover-menus.js; this only closes a menu when an
@@ -736,6 +737,7 @@
           STARTERS.filter(state.host, event.target.value); return;
         }
         if (event.target.matches('[data-gpi-input]')) {
+          composerEdits++;
           state.draft = event.target.value;
           if (state.composerErrorSessionId && String(state.draft || '').trim()) {
             state.composerErrorSessionId = '';
@@ -834,8 +836,29 @@
       });
     }
 
+    function restoreComposer() {
+      slash?.restore();
+      if (state.creating || !state.host?.querySelector('[data-gpi-input]')) return;
+      const project = projectId(), session = state.session, revision = state.sessionSelectionRevision;
+      const question = STUDY_WORKSPACE.takeHubQuestion?.(project, session);
+      if (!question) return;
+      const edits = composerEdits;
+      const restore = () => {
+        if (project !== projectId() || revision !== state.sessionSelectionRevision
+          || session !== state.session || composerEdits !== edits) return;
+        state.draft = question;
+        state.focusComposerUntil = Date.now() + 3000;
+        const input = state.host?.querySelector('[data-gpi-input]');
+        if (input) input.value = question;
+      };
+      // Startup can still clear the previous conversation's draft after
+      // session creation paints its composer.
+      if (state.startupPromise) void state.startupPromise.then(restore, restore);
+      else restore();
+    }
+
     return Object.freeze({ dismissHeaderOverflow, wire, openResource, openResourceButton, referenceResource, revealPendingReview,
-      captureComposer: () => slash?.capture(), restoreComposer: () => slash?.restore() });
+      captureComposer: () => slash?.capture(), restoreComposer });
   }
 
   window.EasyICU.guidedPi.declare('events', { create });
