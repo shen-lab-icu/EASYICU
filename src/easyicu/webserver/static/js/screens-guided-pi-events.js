@@ -24,6 +24,9 @@
       ACCESS, turnGrants, authorizeCandidatePlan,
     } = options;
     const slash = window.EasyICU.guidedPi.optional('slashMenu')?.create({ state, projectId, render });
+    const hubDrafts = new Map();
+    const composerKey = () => JSON.stringify([projectId(), state.session?.session_id]);
+    let activeComposer;
 
     // Outside presses, Escape, and opening another menu are handled for every
     // floating menu by popover-menus.js; this only closes a menu when an
@@ -743,6 +746,7 @@
           // A manual edit in this conversation supersedes its pending suggestion.
           STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
           state.draft = event.target.value;
+          if (hubDrafts.has(activeComposer)) hubDrafts.set(activeComposer, state.draft);
           if (state.composerErrorSessionId && String(state.draft || '').trim()) {
             state.composerErrorSessionId = '';
             const hint = state.host.querySelector('[data-gpi-composer-error]');
@@ -840,6 +844,16 @@
       });
     }
 
+    function captureComposer() {
+      slash?.capture();
+      const next = composerKey();
+      if (next === activeComposer && hubDrafts.has(next)) hubDrafts.set(next, state.draft);
+      if (next === activeComposer) return;
+      if (state.draft === hubDrafts.get(activeComposer)) state.draft = '';
+      state.draft = hubDrafts.get(next) ?? state.draft;
+      activeComposer = next;
+    }
+
     function restoreComposer() {
       slash?.restore();
       const sessionId = state.session?.session_id;
@@ -849,11 +863,14 @@
         if (project !== projectId() || revision !== state.sessionSelectionRevision
           || sessionId !== state.session?.session_id) return;
         const input = state.host?.querySelector('[data-gpi-input]');
-        const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, state.creating);
+        const skills = state.session.draft_attached_skills;
+        const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, true);
         if (!question) return;
+        hubDrafts.set(composerKey(), question);
         state.draft = question;
         state.focusComposerUntil = Date.now() + 3000;
         input.value = question;
+        if (skills !== state.session.draft_attached_skills) render(true);
       };
       // Startup can still clear the previous conversation's draft after
       // session creation paints its composer.
@@ -862,7 +879,7 @@
     }
 
     return Object.freeze({ dismissHeaderOverflow, wire, openResource, openResourceButton, referenceResource, revealPendingReview,
-      captureComposer: () => slash?.capture(), restoreComposer });
+      captureComposer, restoreComposer });
   }
 
   window.EasyICU.guidedPi.declare('events', { create });

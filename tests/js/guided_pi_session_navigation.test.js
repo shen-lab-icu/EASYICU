@@ -277,9 +277,10 @@ test('a new conversation carries the Skill Hub question alongside its method dur
     ['easyicu.skillHub.question', question],
   ]);
   h.context.window.sessionStorage = { getItem: key => pending.get(key), removeItem: key => pending.delete(key) };
-  h.modules.declare('skillAttach', { ensure: async (_project, session, source, id) => {
-    session.draft_attached_skills = [{ source, id }];
-  } });
+  h.modules.declare('skillAttach', {
+    attached: (session, source, id) => session.draft_attached_skills?.some(row => row.source === source && row.id === id),
+    ensure: async (_project, session, source, id) => { session.draft_attached_skills = [{ source, id }]; },
+  });
   for (const owner of ['study-workspace', 'events']) {
     vm.runInContext(fs.readFileSync(path.join(JS, `screens-guided-pi-${owner}.js`), 'utf8'), h.context);
   }
@@ -303,14 +304,24 @@ test('a new conversation carries the Skill Hub question alongside its method dur
   assert.equal(input.value, 'Updated draft');
 });
 
-test('switching conversations during a Skill Hub attachment keeps its question in the new conversation', async () => {
+async function startHubAttachment() {
   const h = harness({ host: null });
   const input = { value: '' }, storage = new Map(), save = deferred();
   const key = 'easyicu.skillHub.question', writes = [], skill = { source: 'builtin', id: 'synthetic', version: 'v1' };
+  const saving = deferred();
+  let savedSkills;
+  h.api.loadPiCopilotSession = async (id, project) => ({ session: row(id, id === 'created-a' && project === 'project-a'
+    ? { draft_attached_skills: savedSkills } : {}) });
   Object.assign(h.context.window, { t: h.context.tr, EU_HTML: { esc: String }, sessionStorage: {
     getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
   }, EU_API: { loadPiSessionSkills: async () => ({ items: [skill] }),
-    setPiDraftSkills: (id, body) => { writes.push([id, plain(body)]); return save.promise; } } });
+    setPiDraftSkills: async (id, body) => {
+      writes.push([id, plain(body)]);
+      saving.resolve();
+      const payload = await save.promise;
+      savedSkills = plain(payload.attached_skills);
+      return payload;
+    } } });
   Object.assign(h.context, { location: {}, FIRST_RUN: null, document: { addEventListener() {} },
     wire() {}, dismissHeaderOverflow() {}, loadStatus: async () => {}, openHostedConversation() {}, createSession: h.nav.createSession });
   for (const file of ['guided-pi-study-workspace', 'guided-pi-events', 'guided-pi-skill-attach', 'skills-workflows']) {
@@ -318,23 +329,62 @@ test('switching conversations during a Skill Hub attachment keeps its question i
   }
   const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String });
   Object.assign(h.context.STUDY_WORKSPACE, workspace);
-  const events = h.modules.require('events').create({ state: h.state, projectId: h.context.projectId, STUDY_WORKSPACE: workspace });
-  h.context.render = () => { input.value = h.state.draft; events.restoreComposer(); };
+  const events = h.modules.require('events').create({ state: h.state, projectId: h.context.projectId,
+    STUDY_WORKSPACE: workspace, render: () => h.context.render() });
+  h.context.render = () => {
+    events.captureComposer();
+    input.value = h.state.draft;
+    input.chips = workspace.renderSkillReference(h.state.project.id, h.state.session);
+    events.restoreComposer();
+  };
   vm.runInContext(section('  function mount(', '  // A hosted clinician'), h.context);
   h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
   const question = storage.get(key), startup = h.context.mount({ closest: () => null, querySelector: () => input });
-  await flush();
+  await saving.promise;
   assert.deepEqual(writes, [['created-a', { project_id: 'project-a', attached_skills: [skill] }]]);
-  const created = h.state.session;
+  return { ...h, input, question, startup, save, skill, workspace };
+}
+
+test('switching conversations during a Skill Hub attachment keeps its question in the new conversation', async () => {
+  const h = await startHubAttachment();
+  const { input, question, startup, save, skill, workspace } = h;
   await h.context.openSession('other-a');
   save.resolve({ attached_skills: [skill] });
   await startup;
   assert.equal(h.state.session.session_id, 'other-a');
   assert.equal(input.value, '');
-  h.api.loadPiCopilotSession = async () => ({ session: { ...created } });
   await h.context.openSession('created-a');
   assert.equal(input.value, question);
   assert.match(workspace.renderSkillReference('project-a', h.state.session), /data-gpi-attached-remove="builtin:synthetic"/);
+});
+
+test('a restored Hub question never reaches the next conversation composer', async () => {
+  const h = await startHubAttachment();
+  await h.context.openSession('other-a');
+  h.save.resolve({ attached_skills: [h.skill] });
+  await h.startup;
+  await h.context.openSession('created-a');
+  assert.equal(h.input.value, h.question);
+  await h.context.openSession('other-a');
+  assert.equal(h.input.value, '', 'another conversation must open with an empty composer');
+  assert.equal(h.state.draft, '');
+  await h.context.openSession('created-a');
+  assert.equal(h.input.value, h.question);
+  h.switchProject();
+  await h.context.openSession('created-a');
+  assert.equal(h.input.value, '');
+});
+
+test('returning before a Hub save completes restores the matching composer on save', async () => {
+  const h = await startHubAttachment();
+  await h.context.openSession('other-a');
+  await h.context.openSession('created-a');
+  assert.equal(h.input.value, '');
+  assert.equal(h.state.session.draft_attached_skills, undefined);
+  h.save.resolve({ attached_skills: [h.skill] });
+  await h.startup;
+  assert.equal(h.input.value, h.question, 'the question must appear without reopening again');
+  assert.match(h.input.chips, /data-gpi-attached-remove="builtin:synthetic"/);
 });
 
 test('new conversation reuses the currently empty draft without creating or opening another', async () => {
