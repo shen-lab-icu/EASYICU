@@ -284,8 +284,9 @@ def exercise(browser, base, language, out, token=""):
         page.locator(f'[data-storage-change="{name}"]').click()
         browse_once(name)
         field(name).fill(value)
-        page.locator(f'[data-storage-form="{name}"] button[type=submit]').click()
-        page.wait_for_function("([key, value]) => window.EU_SETTINGS[key] === value", arg=[name, value])
+        with page.expect_response(lambda r: r.url.endswith("/api/settings") and r.request.method == "POST") as update:
+            page.locator(f'[data-storage-form="{name}"] button[type=submit]').click()
+        assert update.value.json()[name] == value
     page.locator('[data-storage-change="data_dir"]').click()
     expect(field("data_dir")).to_have_value(demo_cache)
     page.locator("[data-storage-cancel]").click()

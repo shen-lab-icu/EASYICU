@@ -212,7 +212,7 @@
     state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
     isStaticPreview,
   });
-  const HOME = MODULES.optional('home')?.create({ state, tr, esc, iconHtml });
+  const HOME = MODULES.optional('home')?.create({ state, tr, esc, iconHtml, ask: () => CONNECT.ask('manual') });
   const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
     wizard: FIRST_RUN, body: connectionBody });
   const RUN_OUTCOME = MODULES.require('runOutcome').create({

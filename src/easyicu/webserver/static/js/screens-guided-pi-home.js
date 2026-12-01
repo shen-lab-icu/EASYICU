@@ -9,7 +9,7 @@
     window.SCREENS.skills?.selectTab(tab);
   }
 
-  function create({ state, tr, esc, iconHtml }) {
+  function create({ state, tr, esc, iconHtml, ask }) {
     const sources = modules.require('firstRun');
     let dataTab = 'demo', data, language, sourcePath = '', demoPath = '', offset = 0, query = '';
     const hasData = () => Boolean(window.EU_WORKSPACE_REGISTRY?.sources?.some?.(row => row?.ok === true));
@@ -153,8 +153,7 @@
           showData('demo', true);
         }
         const gallery = event.target.closest('.gpi-home-gallery');
-        if (!gallery) return;
-        if (event.target.closest('[data-gpi-starter-shuffle]')) {
+        if (gallery && event.target.closest('[data-gpi-starter-shuffle]')) {
           offset = (offset + 3) % gallery.querySelectorAll('[data-gpi-starter-example]').length;
           filter(gallery);
         }
@@ -162,6 +161,7 @@
         const input = host.querySelector('[data-gpi-first-question]');
         if (card && input) {
           state.firstQuestionDraft = input.value = card.dataset.gpiStarterCompose;
+          if (modules.optional('hosted')?.active() && !ask()) return;
           input.focus();
         }
       });
