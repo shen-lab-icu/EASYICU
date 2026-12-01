@@ -112,6 +112,7 @@ class Ordered(Adjusted, Landmark):
 
 class LandmarkCategorical(Adjusted, Landmark):
     estimator: Literal["logistic"] = "logistic"
+    repeated_stay_policy: Literal["independent", "patient_cluster"] = "independent"
 
     @model_validator(mode="after")
     def _categorical(self) -> Self:
@@ -183,14 +184,20 @@ def _read_build(ctx, params):
     info = table.lstat()
     if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise tm._MethodError("Select the regular built table.")
-    if (landmark is None or 1 <= landmark <= 72) and not read_population_context(
-        ctx, path
-    ):
-        raise tm._MethodError("The table no longer matches its recorded build.")
+    cluster = (
+        isinstance(params, LandmarkCategorical)
+        and params.repeated_stay_policy == "patient_cluster"
+    )
+    if cluster and not build.include_patient_key:
+        raise tm._MethodError("Rebuild with verified patient grouping for this policy.")
+    if cluster or landmark is None or 1 <= landmark <= 72:
+        if not read_population_context(ctx, path):
+            raise tm._MethodError("The table no longer matches its recorded build.")
     risk = tm._RiskSetSpec(
         risk_set="landmark" if landmark else "admission", landmark_hours=landmark
     )
-    frame = tm._read(params, ctx, params.columns, risk_set=risk)
+    private = ("patient_key",) if cluster else ()
+    frame = tm._read(params, ctx, params.columns, private=private, risk_set=risk)
     current = table.lstat()
     if (info.st_ino, info.st_mtime_ns, 1) != (
         current.st_ino,
@@ -198,7 +205,8 @@ def _read_build(ctx, params):
         current.st_nlink,
     ):
         raise tm._MethodError("The recorded table changed during the read.")
-    return frame
+    groups = dx8b._patient_units(tm, frame.pop("patient_key")) if cluster else None
+    return frame, groups
 
 
 def _numeric(series):
@@ -217,7 +225,7 @@ def _term(series, term):
     return coded.str.removeprefix("group_").astype(float)
 
 
-def _design(ctx, params, frame):
+def _design(ctx, params, frame, groups=None):
     y = _numeric(frame[params.outcome])
     if params.estimator != "linear":
         tm._binary(y.dropna())
@@ -238,10 +246,11 @@ def _design(ctx, params, frame):
         levels = term.levels
         if levels is not None or values.nunique() == 2:
             expected = len(levels) if levels is not None else 2
+            strata = [values] if events is None else [values, y]
             cells = (
-                values.value_counts()
-                if events is None
-                else values.groupby([values, y]).size()
+                values.groupby(strata).size()
+                if groups is None
+                else groups.loc[y.index].groupby(strata).nunique()
             )
             if (
                 len(cells) != expected * (1 if events is None else 2)
@@ -271,11 +280,17 @@ def _design(ctx, params, frame):
     )
 
 
-def _fit(y, design, estimator):
+def _fit(y, design, estimator, groups=None):
     if estimator != "linear" and min(y.sum(), len(y) - y.sum()) <= design.shape[1]:
         raise tm._MethodError("The requested design needs more outcome support.")
     fitted = tm.fit_estimator(
-        cohort=None, X=design, y=y, kind=estimator, term=design.columns[0]
+        cohort=None,
+        X=design,
+        y=y,
+        kind=estimator,
+        term=design.columns[0],
+        variance_estimator="model_based" if groups is None else "cluster_robust",
+        cluster_groups=None if groups is None else groups.loc[y.index],
     )
     tm._check_fit(fitted, len(y))
     return fitted
@@ -293,11 +308,41 @@ def _estimate(term, label, measure, method, counts, *, p_value=None):
     )
 
 
-def _contrasts(ctx, params, y, design, exposure, names, counts):
+def _absolute_risks(ctx, params, frame, groups):
+    outcome = _numeric(frame[params.outcome]).dropna()
+    exposure = _term(frame[params.exposure.column], params.exposure).loc[outcome.index]
+    levels = len(params.exposure.levels)
+    estimates = []
+    for index in range(1, levels + 2):
+        unknown = index > levels
+        subset = outcome[exposure.isna() if unknown else exposure.eq(index)]
+        n, events = len(subset), tm._binary(subset)
+        supported = tm._supported(n, ctx, events)
+        if supported and groups is not None:
+            cells = groups.loc[subset.index].groupby(subset).nunique()
+            supported = cells.min() >= tm._minimum(ctx)
+        estimates.append(
+            tm.Estimate(
+                id=f"absolute_risk_{index}",
+                label="Unknown exposure" if unknown else f"Level {index} absolute risk",
+                measure="proportion",
+                method="binomial_wilson",
+                n=tm._count(n, ctx) if supported else None,
+                events=tm._count(events, ctx) if supported else None,
+                supported=bool(supported),
+                unsupported_reason=None if supported else "small_cell",
+                **(tm._prevalence_ci(events, n, "wilson") if supported else {}),
+            )
+        )
+    return estimates
+
+
+def _contrasts(ctx, params, y, design, exposure, names, counts, *, groups, risks):
     measure = {"linear": "coefficient", "logistic": "OR", "glm_poisson": "RR"}[
         params.estimator
     ]
-    fit = _fit(y, design, params.estimator)
+    fit = _fit(y, design, params.estimator, groups)
+    method = params.estimator if groups is None else "logistic_patient_cluster"
     estimates = []
     levels = params.exposure.levels
     primary = "Unit increment"
@@ -314,7 +359,7 @@ def _contrasts(ctx, params, y, design, exposure, names, counts):
             label = f"Level {level[0]} versus level {reference}" if levels else primary
         else:
             label = f"Adjustment {role}" + (f" level {level[0]}" if level else "")
-        estimates.append(_estimate(term, label, measure, params.estimator, counts))
+        estimates.append(_estimate(term, label, measure, method, counts))
     if isinstance(params, Ordered):
         trend_design = design.drop(columns=names).assign(trend=exposure - 1)
         trend = _fit(y, trend_design, "logistic")
@@ -325,13 +370,19 @@ def _contrasts(ctx, params, y, design, exposure, names, counts):
                 term, "Per ordered level", "OR", "logistic", counts, p_value=p_value
             )
         )
+    summary = "Adjusted association computed on complete cases."
+    policy = {}
+    if isinstance(params, LandmarkCategorical):
+        summary += " Absolute risks use landmark stays with observed outcomes."
+        policy["repeated_stay_policy"] = params.repeated_stay_policy
     return tm._result(
-        "Adjusted association computed on complete cases.",
-        estimates,
+        summary,
+        [*estimates, *risks],
         files=[tm._effect_plot(ctx, "association", estimates)],
         primary_contrast=primary,
         claim_ceiling="analysis_only",
         variance_estimator=fit.variance_estimator,
+        **policy,
     )
 
 
@@ -401,12 +452,17 @@ def _spline(ctx, params, y, design, exposure, counts):
 
 
 def _analyze(params, ctx):
-    frame = _read_build(ctx, params)
-    args = _design(ctx, params, frame)
+    frame, groups = _read_build(ctx, params)
+    args = _design(ctx, params, frame, groups)
     if isinstance(params, Spline):
         y, design, exposure, _, counts = args
         return _spline(ctx, params, y, design, exposure, counts)
-    return _contrasts(ctx, params, *args)
+    risks = (
+        _absolute_risks(ctx, params, frame, groups)
+        if isinstance(params, LandmarkCategorical)
+        else ()
+    )
+    return _contrasts(ctx, params, *args, groups=groups, risks=risks)
 
 
 def _run(model, ctx, params):
