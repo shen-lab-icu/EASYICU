@@ -48,6 +48,21 @@ def _record(ctx, columns, rows, **options):
         (_COLUMNS, [_ROWS[2], *_ROWS[:2]]),
         (_COLUMNS, [*_ROWS[:2], ["Combined", 70.0, 25.0]]),
         ([*_COLUMNS, "Row-role"], [[*row, " "] for row in _ROWS]),
+        pytest.param(
+            _COLUMNS,
+            [["First", "30", "12"], ["Second", "40", "13"], ["Third", "70", "25"]],
+            id="integer_count_strings",
+        ),
+        (_COLUMNS, [*_ROWS[:2], ["exposure_level", " 7e1 ", "25.0"]]),
+        (
+            [*_COLUMNS, "Row Role"],
+            [[*row, "exposure_level"] for row in _ROWS[:2]] + [[*_ROWS[2], "notes"]],
+        ),
+        (
+            ["Group", "N", "Sample Size"],
+            [["First", 30, 31], ["Second", 40, 41], ["Third", 70, 72]],
+        ),
+        (_COLUMNS, [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]]),
     ],
 )
 def test_unlabelled_total_is_refused_before_recording(ctx, columns, rows):
@@ -61,6 +76,29 @@ def test_unlabelled_total_is_refused_before_recording(ctx, columns, rows):
     ("columns", "rows"),
     [
         (_COLUMNS, [*_ROWS[:2], ["Grand total", 70, 25]]),
+        pytest.param(
+            ["Sample Size", "Event Count", "Group"],
+            [[30, 12, "First"], [40, 13, "Second"], [70, 25, "Grand Total"]],
+            id="reordered_group_label",
+        ),
+        (
+            ["Sample Size", "Event Count", "Group-Label"],
+            [[30, 12, "First"], [40, 13, "Second"], [70, 25, "Grand Total"]],
+        ),
+        pytest.param(
+            [*_COLUMNS, "Row Role"],
+            [
+                ["First", 30, 12, "exposure_level"],
+                ["Second", 40, 13, "exposure_level"],
+                ["Third", 70, 25, "exposure_level"],
+            ],
+            id="declared_partitions",
+        ),
+        pytest.param(
+            ["Group", "N", "Sample Size"],
+            [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]],
+            id="synonymous_counts",
+        ),
         (
             [*_COLUMNS, "Row-role"],
             [[*row, "level"] for row in _ROWS[:2]] + [[*_ROWS[2], "Overall"]],
@@ -73,6 +111,11 @@ def test_unlabelled_total_is_refused_before_recording(ctx, columns, rows):
         (_COLUMNS, [*_ROWS[:2], ["Combined", 70, None]]),
         (_COLUMNS, [*_ROWS[:2], ["Combined", 70, True]]),
         (_COLUMNS, [*_ROWS[:2], ["Combined", 70]]),
+        (_COLUMNS, [*_ROWS[:2], ["Combined", 70, "25.00000000000000000001"]]),
+        (
+            _COLUMNS,
+            [["First", 30, "1e30"], ["Second", 40, "1e30"], ["Combined", 70, "2e30"]],
+        ),
         (_COLUMNS, []),
     ],
 )

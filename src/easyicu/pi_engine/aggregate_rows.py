@@ -1,18 +1,27 @@
 """Detect ambiguous total rows in typed aggregate results before recording."""
 
 from collections import Counter
+from decimal import Decimal, InvalidOperation
 
 from .contracts import ResultTable
-from .guard import _is_count, _normalize
+from .guard import _DENOMINATORS, _is_count, _normalize
 
 _LABEL_COLUMNS = (
     "estimate_type group_type partition_status record_role record_type result_role "
     "role row_role row_type status summary_type variable_class"
 ).split()
 _TOTAL_LABELS = {"all", "all_groups", "grand_total", "overall", "total"}
+_GROUP_COLUMNS = {"group", "group_label", "label"}
+_ROLE_LABELS = _TOTAL_LABELS | {"exposure_level", "level"}
 
 
 def _is_whole_count(value: object) -> bool:
+    if isinstance(value, str) and len(value) <= 64 and "_" not in value:
+        try:
+            number = Decimal(value)
+            return 0 <= number <= 2**63 - 1 and number == number.to_integral_value()
+        except InvalidOperation:
+            return False
     return (type(value) is int and value >= 0) or (
         type(value) is float and value >= 0 and value.is_integer()
     )
@@ -24,23 +33,34 @@ def has_unlabelled_total(table: ResultTable) -> bool:
     names = [_normalize(column) for column in table.columns]
     occurrences = Counter(names)
     candidates: Counter[int] = Counter()
+    size_counts: set[tuple[int, ...]] = set()
     for index, name in enumerate(names):
         if occurrences[name] != 1 or not _is_count(name):
             continue
         values = [row[index] if index < len(row) else None for row in table.rows]
         if not all(map(_is_whole_count, values)):
             continue
-        counts = [int(value) for value in values]
+        counts = tuple(
+            int(Decimal(v)) if isinstance(v, str) else int(v) for v in values
+        )
+        if name in _DENOMINATORS - {"stays", "patients"}:
+            if counts in size_counts:
+                continue
+            size_counts.add(counts)
         if sum(value > 0 for value in counts) >= 3:
             total = sum(counts)
             candidates.update(i for i, value in enumerate(counts) if 2 * value == total)
 
-    labels = {0} | {i for i, name in enumerate(names) if name in _LABEL_COLUMNS}
+    labels = {
+        i: _ROLE_LABELS if name in _LABEL_COLUMNS else _TOTAL_LABELS
+        for i, name in enumerate(names)
+        if i == 0 or name in _LABEL_COLUMNS or name in _GROUP_COLUMNS
+    }
     for position, agreements in candidates.items():
         row = table.rows[position]
         if agreements >= 2 and not any(
-            isinstance(row[i], str) and _normalize(row[i]) in _TOTAL_LABELS
-            for i in labels
+            isinstance(row[i], str) and _normalize(row[i]) in allowed
+            for i, allowed in labels.items()
             if i < len(row)
         ):
             return True
