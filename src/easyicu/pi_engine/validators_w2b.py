@@ -124,6 +124,7 @@ from .receipts import (
 )
 from .contracts import ResultTable, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import _db
+from .restricted_clearance import column_clearance
 from .guard import _identifier, safe_file_part
 from .validator_rules import read_rule
 from .validators import (
@@ -520,7 +521,6 @@ def _source_status(summary, ctx) -> ToolResult:
             summary["minimum_time"]
         )
     signature(reconcile).bind(None, **columns, **options)
-    from .restricted_clearance import column_clearance
     if (denied := column_clearance(ctx, path.as_posix(), columns.values())) is not None:
         return denied
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
