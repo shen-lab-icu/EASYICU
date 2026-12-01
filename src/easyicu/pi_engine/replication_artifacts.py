@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import re
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, TypeAdapter, model_validator
+
+from .contracts import FlowStep
+from .guard import _unique_pairs
 
 _DIRECTORY = "results/replication"
+_PROGRESS = "receipts/replication_progress.json"
+DatabaseState = Literal["queued", "running", "done", "failed"]
+_PROGRESS_SCHEMA = TypeAdapter(dict[str, DatabaseState])
 _ARTIFACT_NAME = re.compile(r"[a-p]{16}\.json\Z")
 _SCHEMA = "easyicu.pi_engine.replication/1"
 _RATIOS = {"or", "hr", "rr", "irr", "odds_ratio", "hazard_ratio", "risk_ratio", "rate_ratio",
@@ -56,6 +63,7 @@ class _DatabaseResult(BaseModel):
     direction: Literal[-1, 0, 1] | None = None
     direction_agreement: bool | None = None
     ci_overlap: bool | None = None
+    cohort_flow: list[FlowStep] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def supported_effect(self) -> _DatabaseResult:
@@ -98,6 +106,28 @@ class ReplicationReport(BaseModel):
     databases: dict[str, _DatabaseResult]
     pooled: _Pooled
     concordance: _Concordance
+    primary_cohort_flow: list[FlowStep] = Field(default_factory=list)
+
+
+def write_replication_progress(workspace: Path, states: dict[str, DatabaseState]) -> None:
+    from .tools_results import _write_artifact
+
+    _write_artifact(workspace, _PROGRESS, _PROGRESS_SCHEMA.dump_json(states))
+
+
+def read_replication_progress(workspace: Path) -> dict[str, DatabaseState]:
+    from .tools_data import get_packaged_registry
+    from .tools_results import _open_artifact
+
+    try:
+        with _open_artifact(workspace, _PROGRESS) as handle:
+            states = _PROGRESS_SCHEMA.validate_python(
+                json.loads(handle.read(4096), object_pairs_hook=_unique_pairs)
+            )
+    except (OSError, ValueError):
+        return {}
+    registered = {entry.name for entry in get_packaged_registry()}
+    return states if states.keys() <= registered else {}
 
 
 def replication_artifacts(workspace: Path) -> list[Path]:

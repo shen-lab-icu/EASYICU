@@ -19,11 +19,21 @@ from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.methods.sensitivity import compute_meta_analysis
 from easyicu.webserver import demo_source_storage as storage
 
-from .contracts import ToolContext, ToolResult, ToolSpec
+from .contracts import FlowStep, ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import latest_protocol
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
-from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
+from .replication_artifacts import (
+    DatabaseState,
+    ReplicationReport,
+    _Concordance,
+    _DatabaseResult,
+    _DIRECTORY,
+    _Effect,
+    _Pooled,
+    _RATIOS,
+    write_replication_progress,
+)
 from .workspace import atomic_write
 
 _CRITICAL = NormalDist().inv_cdf(.975)
@@ -130,6 +140,39 @@ def _coverage(ctx: ToolContext, keys: list[str]) -> dict[str, Literal["absent", 
     return gaps
 
 
+def _cohort_flow(build: dict, ctx: ToolContext) -> list[FlowStep]:
+    flow = build.get("cohort_flow")
+    if not isinstance(flow, dict):
+        return []
+    minimum = ctx.config.min_cell
+
+    def count(value):
+        if type(value) is int:
+            return value if value >= minimum else f"<{minimum}"
+        return f"<{minimum}" if isinstance(value, str) else None
+
+    rows = [
+        {"step": step, "n": count(cells.get("n")), "excluded": count(cells.get("excluded"))}
+        for step, cells in flow.items()
+        if isinstance(cells, dict)
+    ]
+    public, verdict = guard_output({"status": "ok", "data": {"cohort_flow": rows}}, ctx)
+    if verdict == "blocked":
+        return []
+    return [
+        FlowStep(step=row["step"], n=row["n"] if type(row["n"]) is int else None,
+                 excluded=row["excluded"] if type(row["excluded"]) is int else None)
+        for row in public["data"]["cohort_flow"]
+    ]
+
+
+def _pinned_build(ctx: ToolContext, call: dict) -> dict:
+    cutoff = call.get("builder_definition_count")
+    path = call["arguments"]["table_path"]
+    matches = [b for b in read_builder_definitions(ctx)[:cutoff] if b.get("path") == path]
+    return matches[-1] if matches and (cutoff is not None or len(matches) == 1) else {}
+
+
 def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, primary: _Effect) -> _DatabaseResult:
     from .registry import dispatch
     from .restricted_clearance import _replay_authority, outcome_clearance
@@ -180,14 +223,13 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
             if key in keys and meta.get("non_missing") in {None, f"<{ctx.config.min_cell}"}:
                 gaps[key] = "missing_is_unknown"
         n = built["data"].get("n_rows")
+        p = built["data"].get("path")
+        flow = _cohort_flow(built["data"], ctx) if p == call["arguments"]["table_path"] else []
         if type(n) is not int or n < 10:
-            return _DatabaseResult(status="not_estimable", reason="small_cell", concept_gaps=gaps)
-        if built["data"].get("path") != call["arguments"]["table_path"]:
+            return _DatabaseResult(status="not_estimable", reason="small_cell", concept_gaps=gaps, cohort_flow=flow)
+        if p != call["arguments"]["table_path"]:
             return _DatabaseResult(status="not_estimable", reason="table_receipt_mismatch", concept_gaps=gaps)
-        p = built["data"]["path"]
-        cutoff = call.get("builder_definition_count")
-        base = [b for b in read_builder_definitions(ctx)[:cutoff] if b.get("path") == p]
-        pinned = base[-1] if base and (cutoff is not None or len(base) == 1) else None
+        pinned = _pinned_build(ctx, call)
         left = definition_digests(pinned, cross_db=True)
         diffs = diff_definitions(left, built["data"], cross_db=True) if left else {}
         spec = latest_protocol(ctx, p, call)
@@ -195,6 +237,7 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         if (spec or bound) and (spec is None or not left):
             return _DatabaseResult(
                 status="not_estimable", reason="primary_definitions_unavailable", concept_gaps=gaps,
+                cohort_flow=flow,
             )
         if spec:
             records = {r["key"]: r for r in built["data"].get("definitions", ())}
@@ -221,6 +264,7 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
                             reason="frozen_aggregation_mismatch" if r == "aggregation_mismatch" else "frozen_definition_mismatch",
                             concept_gaps=gaps,
                             definition_differences=diffs,
+                            cohort_flow=flow,
                         )
         fitted = dispatch(call["tool"], call["arguments"], target)
 
@@ -228,20 +272,21 @@ def _replicate(database: str, ctx: ToolContext, call: dict, selected: dict, prim
         reason = "guard_blocked" if fitted["guard"] == "blocked" else "method_failed"
         if fitted.get("error_code") == "method_small_cell":
             reason = "small_cell"
-        return _DatabaseResult(status="not_estimable", reason=reason, concept_gaps=gaps)
+        return _DatabaseResult(status="not_estimable", reason=reason, concept_gaps=gaps, cohort_flow=flow)
     coordinate = selected["id"].partition("_")[2]
     match = next((item for item in fitted["data"].get("estimates", [])
                   if item["id"].partition("_")[2] == coordinate and item.get("label") == selected["label"]), {})
     effect = _effect(match)
     if effect is None or effect.measure != primary.measure:
         reason = "small_cell" if match.get("unsupported_reason") == "small_cell" else "estimate_unavailable"
-        return _DatabaseResult(status="not_estimable", reason=reason, concept_gaps=gaps)
+        return _DatabaseResult(status="not_estimable", reason=reason, concept_gaps=gaps, cohort_flow=flow)
     return _DatabaseResult(
         status="replicated_estimate", **effect.model_dump(), concept_gaps=gaps,
         definition_differences=diffs,
         direction=effect.direction,
         direction_agreement=effect.direction == primary.direction if primary.direction is not None else None,
         ci_overlap=effect.ci_low <= primary.ci_high and primary.ci_low <= effect.ci_high,
+        cohort_flow=flow,
     )
 
 
@@ -275,6 +320,27 @@ def _concordance(rows: list[_DatabaseResult]) -> _Concordance:
     return _Concordance(verdict=verdict, direction_agreement=direction, ci_overlap=overlap)
 
 
+def _replay_targets(database, targets, ctx, call, selected, primary):
+    from .tools_results import _workspace_lock
+
+    states: dict[str, DatabaseState] = {database: "done"}
+    states.update(dict.fromkeys(targets, "queued"))
+    rows = {}
+    with _workspace_lock(ctx.workspace):
+        write_replication_progress(ctx.workspace, states)
+        for db in targets:
+            states[db] = "running"
+            write_replication_progress(ctx.workspace, states)
+            try:
+                row = _replicate(db, ctx, call, selected, primary)
+            except Exception:
+                row = _DatabaseResult(status="not_estimable", reason="replication_failed")
+            rows[db] = row
+            states[db] = "done" if row.status == "replicated_estimate" else "failed"
+            write_replication_progress(ctx.workspace, states)
+    return rows
+
+
 def _run(params: _Params, ctx: ToolContext) -> ToolResult:
     from .registry import dispatch
 
@@ -293,11 +359,12 @@ def _run(params: _Params, ctx: ToolContext) -> ToolResult:
     if requested - available - {database}:
         return ToolResult(status="error", error_code="unknown_database",
                           summary="Select databases from the registered source roster.")
-    rows = {db: _replicate(db, ctx, call, selected, primary) for db in sorted(requested - {database})}
+    rows = _replay_targets(database, sorted(requested - {database}), ctx, call, selected, primary)
     estimates = [row for row in rows.values() if row.status == "replicated_estimate"]
     effects = [primary, *(_Effect.model_validate(row.model_dump(include=set(_Effect.model_fields))) for row in estimates)]
     report = ReplicationReport(primary_database=database, primary_term=selected["label"], method=selected["method"],
-                               primary=primary, databases=rows, pooled=_pool(effects), concordance=_concordance(estimates))
+                               primary=primary, databases=rows, pooled=_pool(effects), concordance=_concordance(estimates),
+                               primary_cohort_flow=_cohort_flow(_pinned_build(ctx, call), ctx))
     coordinate = uuid4().hex[:16].translate(str.maketrans("0123456789", "ghijklmnop"))
     relative = f"{_DIRECTORY}/{coordinate}.json"
     path = ctx.workspace / relative

@@ -611,7 +611,7 @@ def _sources(params: EmptyParams, ctx: ToolContext) -> ToolResult:
                         "label": bound_source_info(ctx.source)[1],
                         **{
                             k: ctx.source[k]
-                            for k in ("binding", "release", "source_id")
+                            for k in ("binding", "source_id")
                             if ctx.source.get(k)
                         },
                     }

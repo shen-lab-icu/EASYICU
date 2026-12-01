@@ -17,10 +17,12 @@
   const TOOL_GROUPS = ['data', 'concepts', 'methods', 'results', 'validators', 'numeric_audit', 'literature', 'export', 'sandbox'];
   const CONFIG_KEYS = ['engine', 'disabled_tool_groups', 'disabled_tools', 'disabled_skills', 'raw_tables_mode', 'min_cell', 'round_to'];
   const READABLE_ROOTS = new Set(['results', 'figures', 'manuscript', 'receipts']);
+  const REPLICATION_FILE = /^results\/replication\/[a-p]{16}\.json$/;
   const STATUS = {
     running: ['Running', '运行中'], done: ['Complete', '已完成'],
     failed: ['Did not complete', '未完成'], cancelled: ['Cancelled', '已取消'],
   };
+  const DATABASE_STATUS = { ...STATUS, queued: ['Queued', '排队中'] };
   const GUARD = { passed: ['passed', '通过'], redacted: ['redacted', '已脱敏'], blocked: ['blocked', '已拦截'] };
   const POLL_MS = 3000;
   const REFRESH_MS = 5000;
@@ -117,7 +119,7 @@
     const receipt = state.receipts.get(runId);
     if (!receipt || state.files.has(runId)) return;
     const paths = new Set(rows(receipt.deliverables).map(item => item && item.path).filter(readable));
-    const entry = { results: null, manuscript: '', error: '' };
+    const entry = { results: null, manuscript: '', replication: [], error: '' };
     state.files.set(runId, entry);
     const reads = [];
     if (paths.has('results/result_tables.json')) {
@@ -126,6 +128,11 @@
     if (paths.has('manuscript/manuscript.md')) {
       reads.push(transport.loadFile(runId, 'manuscript/manuscript.md', true).then(value => { entry.manuscript = String(value || ''); }));
     }
+    reads.push(Promise.all([...paths].filter(path => REPLICATION_FILE.test(path))
+      .map(path => transport.loadFile(runId, path).catch(() => {
+        entry.error = tr('Some deliverables could not be read.', '部分交付文件未能读取。');
+        return null;
+      }))).then(reports => { entry.replication = reports; }));
     const settled = await Promise.allSettled(reads);
     if (settled.some(result => result.status === 'rejected')) {
       entry.error = tr('Some deliverables could not be read.', '部分交付文件未能读取。');
@@ -160,20 +167,46 @@
       ? `<button class="btn danger sm" type="button" data-gpi-engine-cancel="${esc(jobId)}" data-gpi-engine-run="${esc(run.run_id)}" ${cancelling ? 'disabled' : ''}>${cancelling ? tr('Stopping…', '正在停止…') : tr('Cancel', '取消')}</button>` : '';
     const list = tools.map(row => `<li><code>${esc(row.tool)}</code>${chip(row.guard_status)}<time>${esc(String(row.ts || '').replace('T', ' ').slice(0, 19))}</time></li>`).join('');
     const key = 'tools:' + run.run_id;
+    const model = receipt?.model;
+    const modelLabel = typeof model === 'string' ? model : [model?.provider, model?.model || model?.id]
+      .filter(part => typeof part === 'string' && part.trim()).join(' · ');
+    const databases = Object.entries(receipt?.database_progress || {})
+      .filter(([, status]) => typeof status === 'string' && status !== 'cancelled' && Object.hasOwn(DATABASE_STATUS, status))
+      .map(([database, status]) => [database, tr(...DATABASE_STATUS[status])]);
     return `<div class="gpi-engine-progress" role="status" aria-live="polite">
       <div class="gpi-engine-head"><strong>${tr('Research run', '研究运行')} · ${esc(label)}</strong>
         <time>${esc(durationText((receipt && receipt.started) || run.started, (receipt && receipt.ended) || run.ended))}</time>
-        ${receipt && receipt.model ? `<small>${esc(receipt.model)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}
+        ${modelLabel ? `<small>${esc(modelLabel)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}
+      ${table([tr('Database', '数据库'), tr('Status', '状态')], databases, tr('Database progress', '各数据库进度'))}
       <details class="gpi-engine-tools" data-gpi-engine-open="${esc(key)}" ${state.open.has(key) ? 'open' : ''}>
         <summary>${tr(`${tools.length} tool calls`, `${tools.length} 次工具调用`)} · ${counts.map(([name, count]) => `${count} ${esc(tr(...GUARD[name]))}`).join(' · ')}</summary>
         ${list ? `<ol>${list}</ol>` : `<p>${tr('No tool calls yet.', '尚无工具调用。')}</p>`}
       </details></div>`;
   }
 
-  function resultsHtml(doc) {
+  function flowHtml(flow, caption, minCell) {
+    const count = value => Number.isSafeInteger(value) && value >= minCell
+      ? value : value == null ? '' : tr('Suppressed', '已隐藏');
+    return table([tr('Step', '步骤'), 'n', tr('Excluded', '排除'), tr('Reason', '原因')],
+      rows(flow).filter(step => typeof step?.step === 'string')
+        .map(step => [step.step, count(step.n), count(step.excluded), step.reason || '']), caption);
+  }
+
+  function replicationHtml(reports, minCell) {
+    return reports.filter(report => report?.schema_version === 'easyicu.pi_engine.replication/1')
+      .map(report => {
+        const flows = [[report.primary_database, report.primary_cohort_flow], ...Object.entries(report.databases || {})
+          .map(([database, result]) => [database, result?.cohort_flow])];
+        const panels = flows.filter(([database]) => typeof database === 'string' && database)
+          .map(([database, flow]) => `<li>${flowHtml(flow, database, minCell)
+            || `<p>${esc(database)} · ${tr('Cohort flow unavailable', '队列流程不可用')}</p>`}</li>`).join('');
+        return `<section class="gpi-engine-results"><h4>${tr('Cohort flow per database', '各数据库队列流程')}</h4><ol type="A">${panels}</ol></section>`;
+      }).join('');
+  }
+
+  function resultsHtml(doc, minCell) {
     if (!doc || typeof doc !== 'object') return '';
-    const flow = table([tr('Step', '步骤'), 'n', tr('Excluded', '排除'), tr('Reason', '原因')],
-      rows(doc.cohort_flow).map(step => [step.step, step.n, step.excluded ?? '', step.reason || '']), tr('Cohort flow', '队列流程'));
+    const flow = flowHtml(doc.cohort_flow, tr('Cohort flow', '队列流程'), Math.max(minCell, doc.min_cell || 0));
     const definitions = table([tr('Role', '角色'), tr('Definition', '定义'), tr('Variant', '变体'), tr('Note', '说明')],
       rows(doc.definitions).map(row => [row.role, row.key, row.variant || '', row.note || '']), tr('Definitions', '定义'));
     const estimates = table([tr('Estimate', '估计'), tr('Measure', '指标'), tr('Value (95% CI)', '值（95% CI）'), 'p', 'n', tr('Events', '事件'), tr('Method', '方法')],
@@ -200,6 +233,7 @@
     if (!items.length && !findings.length) return '';
     const isOpen = state.open.has(key);
     const files = state.files.get(run.run_id);
+    const minCell = Math.max(10, receipt?.engine_config?.min_cell || 0);
     const paths = new Set(items.map(item => item.path));
     const pdf = paths.has('manuscript/manuscript.pdf')
       ? `<a class="btn sm" href="${esc(fileUrl(run.run_id, 'manuscript/manuscript.pdf'))}" target="_blank" rel="noopener">${tr('Open manuscript PDF', '打开稿件 PDF')}</a>` : '';
@@ -211,7 +245,8 @@
     const list = items.map(item => `<tr class="gpi-run-file"><td><a href="${esc(fileUrl(run.run_id, item.path))}" target="_blank" rel="noopener">${esc(item.path)}</a></td><td class="gpi-run-file-size">${esc(size(item.bytes))}</td></tr>`).join('');
     const body = isOpen ? `${files && files.error ? `<p class="gpi-run-files-error" role="alert">${esc(files.error)}</p>` : ''}
       ${pdf ? `<div class="gpi-run-files-actions">${pdf}</div>` : ''}${manuscript}
-      ${files ? resultsHtml(files.results) : `<p role="status">${tr('Reading deliverables…', '正在读取交付文件…')}</p>`}
+      ${files ? resultsHtml(files.results, minCell) + replicationHtml(files.replication, minCell)
+        : `<p role="status">${tr('Reading deliverables…', '正在读取交付文件…')}</p>`}
       ${figures ? `<section class="gpi-engine-figures"><h4>${tr('Figures', '图')}</h4>${figures}</section>` : ''}
       ${findingsHtml(findings)}
       ${list ? `<details class="gpi-run-extra"><summary>${tr('All files', '全部文件')}</summary><table class="gpi-run-file-list"><tbody>${list}</tbody></table></details>` : ''}` : '';
