@@ -118,6 +118,7 @@
         card.dataset.gpiHomeSource = own ? 'folder' : 'demo';
         card.dataset.gpiHomeDatabase = window.EU_DATABASE_NAMES.key(database);
         if (own) category.textContent = category.textContent.slice(0, -(ownDatabase.length + 3));
+        category.title = category.textContent;
         const description = card.querySelector('small');
         const outputs = card.querySelector('.gpi-starter-gets');
         outputs.querySelector('b').remove();

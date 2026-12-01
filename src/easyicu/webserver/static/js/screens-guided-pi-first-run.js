@@ -40,7 +40,7 @@
   }
 
   let dataBusy = false, dataNotice = '';
-  const demoChoices = (attribute, disabled) => `<details ${disabled ? 'open' : ''}><summary class="btn">${t('demo')}</summary>
+  const demoChoices = (attribute, disabled) => `<details ${disabled ? 'open' : ''}><summary class="btn" title="${esc(t('demo'))}">${window.t('Download demo data', '下载演示数据')}</summary>
     ${DEMOS.map(([id, label]) => `<button type="button" class="btn" ${attribute}="${id}" ${disabled ? 'disabled' : ''}>${label}</button>`).join('')}</details>`;
 
   function bindDemoData(root, repaint, folder, currentRoot = () => root) {
