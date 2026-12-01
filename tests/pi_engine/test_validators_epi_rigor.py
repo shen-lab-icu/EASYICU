@@ -11,6 +11,7 @@ from easyicu.pi_engine.workspace import EngineWorkspace
 MISSING = "complete_case_high_missingness"
 TIMING = "post_treatment_adjustment"
 CAUSAL = "causal_identification_disclosure_missing"
+RATE_COLUMNS = ["variable", "missing_pct", "n"]
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def run(tmp_path):
             database="demo",
             cohort_flow=[],
             definitions=[dict(key="baseline_score", role="covariate")],
-            estimates=[dict(id="fit", label="Signal", method="logistic", measure="OR")],
+            estimates=[_term("baseline_score", "model_demo")],
         )
         results.write_text(
             json.dumps(base | document) if corrupt is None else corrupt,
@@ -43,7 +44,14 @@ def run(tmp_path):
     return validate
 
 
-def _table(columns, rows):
+def _term(label, model, **options):
+    term = dict(id=f"{model}_logistic_1", model_id=model, label=label)
+    return term | dict(method="logistic", measure="OR") | options
+
+
+def _table(columns, rows, *, model="model_demo"):
+    if model is not None:
+        columns, rows = [*columns, "Model ID"], [[*row, model] for row in rows]
     return [
         dict(id="missingness", title="Missingness audit", columns=columns, rows=rows)
     ]
@@ -55,8 +63,8 @@ def _only(findings, code):
 
 def test_complete_case_threshold_rounding_and_scope(run):
     tables = _table(
-        ["Covariate", "Missing Percent"],
-        [["Baseline-score", "25.6%"], ["descriptive_only", 85]],
+        ["Covariate", "Missing Percent", "n"],
+        [["Baseline-score", "25.6%", 80], ["descriptive_only", 85, 80]],
     )
     findings = _only(run("validity", tables=tables), MISSING)
     assert len(findings) == 1
@@ -80,15 +88,9 @@ def test_complete_case_threshold_rounding_and_scope(run):
     ],
 )
 def test_complete_case_requires_reported_complete_case_fit(run, method, supported):
-    tables = _table(["variable", "missing-pct"], [["baseline_score", 30]])
+    tables = _table(["variable", "missing-pct", "n"], [["baseline_score", 30, 80]])
     estimates = [
-        dict(
-            id="fit",
-            label="Complete-case results",
-            method=method,
-            measure="OR",
-            supported=supported,
-        )
+        _term("baseline_score", "model_demo", method=method, supported=supported)
     ]
     assert not _only(run("validity", estimates=estimates, tables=tables), MISSING)
 
@@ -112,13 +114,18 @@ def test_categorical_table_one_deduplicates_and_weights_group_counts(run):
 @pytest.mark.parametrize(
     "columns, rows",
     [
-        (["variable", "missing_pct"], [["baseline_score", True]]),
-        (["variable", "missing_pct"], [["baseline_score", ""]]),
-        (["variable", "missing_pct"], [["baseline_score", 101]]),
-        (["variable", "missing_pct"], [["baseline_score"]]),
-        (["variable", "missing_pct"], [[40, "baseline_score"]]),
-        (["variable", "missing_pct", "missing pct"], [["baseline_score", 40, 50]]),
-        (["variable", "missing_pct"], [["baseline_score", 30], ["baseline_score", 20]]),
+        (RATE_COLUMNS, [["baseline_score", True, 80]]),
+        (RATE_COLUMNS, [["baseline_score", "", 80]]),
+        (RATE_COLUMNS, [["baseline_score", 101, 80]]),
+        (RATE_COLUMNS, [["baseline_score", 80]]),
+        (RATE_COLUMNS, [[40, "baseline_score", 80]]),
+        ([*RATE_COLUMNS, "missing pct"], [["baseline_score", 40, 80, 50]]),
+        (RATE_COLUMNS, [["baseline_score", 30, 80], ["baseline_score", 40, 80]]),
+        (RATE_COLUMNS, [["baseline_score", 50, 6]]),
+        (RATE_COLUMNS, [["baseline_score", 50, 10]]),
+        (RATE_COLUMNS, [["baseline_score", 50, True]]),
+        (["variable", "missing_pct"], [["baseline_score", 50]]),
+        (["variable", "missing_pct", "total n"], [["baseline_score", 95, 100]]),
         (["variable", "n", "missing_n"], [["baseline_score", 10, None]]),
         (["variable", "n", "missing_n"], [["baseline_score", 0, 0]]),
         (["variable", "n", "missing_n"], [["baseline_score", 0, 4]]),
@@ -133,7 +140,7 @@ def test_built_in_regression_term_and_label_privacy(run):
     estimates = [
         dict(id="linear_1", label="subject_id", method="linear", measure="coefficient"),
     ]
-    tables = _table(["variable", "missing_pct"], [["subject_id", 45]])
+    tables = _table(RATE_COLUMNS, [["subject_id", 45, 80]], model="linear_1")
     findings = _only(
         run("validity", estimates=estimates, tables=tables, definitions=[]), MISSING
     )
@@ -163,7 +170,7 @@ def _adjustment(run, exposure, term):
     )
 
 
-@pytest.mark.parametrize("term", [_window(1, 5), _window(-4, -2)])
+@pytest.mark.parametrize("term", [_window(1, 5), _window(-4, -2), _window(-8, -6)])
 def test_post_treatment_warns_after_time_zero_or_earlier_exposure(run, term):
     findings = _only(_adjustment(run, _window(-10, -5), term), TIMING)
     assert len(findings) == 1
@@ -173,7 +180,7 @@ def test_post_treatment_warns_after_time_zero_or_earlier_exposure(run, term):
 
 @pytest.mark.parametrize(
     "term",
-    [_window(-5, -5), _window(-6, 1), _window(2, 1), _window(3, 5, "other"), None],
+    [_window(-10, -10), _window(-11, 1), _window(2, 1), _window(3, 5, "other"), None],
 )
 def test_post_treatment_requires_a_valid_comparable_start(run, term):
     assert not _only(_adjustment(run, _window(-10, -5), term), TIMING)
@@ -226,8 +233,11 @@ def test_causal_families_warn_when_methods_omit_disclosure(run, method):
         "We analyzed culture positivity and assay consistency.",
         "We did not discuss conditional exchangeability.",
         "We report the estimate.\n\n~~~text\nWe assumed exchangeability.\n~~~",
-        "We report the estimate.\n\n## References\n\nConditional exchangeability.",
+        "We report the estimate.\n\n## References\n\nWe assumed conditional exchangeability.",
         "We report the estimate.\n\n<!-- We assumed conditional exchangeability. -->",
+        "Prior studies reported common support.\n\n## Methods\n\nWe applied IPTW.",
+        "Other studies asserted that identification requires positivity.",
+        "Our analysis does not assume positivity or exchangeability.",
     ],
 )
 def test_benign_or_non_prose_terms_do_not_count_as_disclosure(run, text):
@@ -260,3 +270,53 @@ def test_disclosure_and_descriptive_methods_avoid_causal_warning(run):
 )
 def test_corrupt_results_stay_typed(run, tool, args, corrupt):
     assert _only(run(tool, args=args, corrupt=corrupt), "results_unreadable")
+
+
+def test_missingness_matches_the_fitted_term_and_its_model(run):
+    estimates = [
+        _term("signal", "model_demo"),
+        _term("baseline_score", "imputed", method="logistic with multiple imputation"),
+    ]
+    tables = _table(RATE_COLUMNS, [["baseline_score", 35, 80]])
+    tables += _table(RATE_COLUMNS, [["signal", 35, 80]], model="imputed")
+    tables += _table(RATE_COLUMNS, [["signal", 35, 80]], model=None)
+    assert not _only(run("validity", estimates=estimates, tables=tables), MISSING)
+    tables += _table(RATE_COLUMNS, [["signal", 35, 80]])
+    assert _only(run("validity", estimates=estimates, tables=tables), MISSING)
+
+
+def test_missingness_requires_all_groups_or_explicit_overall(run):
+    columns = ["variable", "group", "n", "missing_n"]
+    rows = [["baseline_score", "group_1", 70, 30], ["signal", "group_2", 80, 20]]
+    assert not _only(run("validity", tables=_table(columns, rows)), MISSING)
+    rows.append(["baseline_score", "overall", 140, 60])
+    assert _only(run("validity", tables=_table(columns, rows)), MISSING)
+
+
+@pytest.mark.parametrize("missing,warns", [(20, False), (30, True)])
+def test_rounded_group_counts_must_prove_threshold_crossing(run, missing, warns):
+    rows = [["baseline_score", group, 70, missing] for group in ("group_1", "group_2")]
+    tables = _table(["variable", "group", "n", "missing_n"], rows)
+    assert bool(_only(run("validity", tables=tables), MISSING)) is warns
+
+
+def test_prediction_without_an_exposure_has_no_post_treatment_warning(run):
+    covariate = dict(key="baseline_score", role="baseline", window=_window(1, 5))
+    findings = run(
+        "adjustment",
+        args=dict(time_zero="Enrollment", prediction="static", covariates=[covariate]),
+    )
+    assert not _only(findings, TIMING)
+    assert _only(findings, "post_prediction_time_feature")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Identification requires positivity, consistency, and exchangeability.",
+        "Our analysis relies on positivity and exchangeability.",
+        "```markdown\n## References\n```\n\nWe assumed conditional exchangeability.",
+    ],
+)
+def test_explicit_assumption_disclosures_are_recognized(run, text):
+    assert not _causal(run, "IPTW", text)

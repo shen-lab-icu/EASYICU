@@ -1685,7 +1685,8 @@ def _validity(
 ) -> Iterator[_Finding]:
     yield from _adjusted_balance(document, ctx)
     yield from _prediction_validation(document, params, ctx)
-    yield from _epi.complete_case_missingness_findings(document, ctx)
+    count_range = partial(_count_range, increment=ctx.config.round_to)
+    yield from _epi.complete_case_missingness_findings(document, ctx, count_range)
     for table in document.tables:
         if not re.search(
             r"\b(positivity|overlap)\b", _normalized(table.id + " " + table.title)

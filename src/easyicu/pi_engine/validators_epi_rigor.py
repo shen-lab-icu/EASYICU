@@ -22,11 +22,10 @@ _CAUSAL = (
 _ASSUMPTION = (
     r"\b(?:conditional exchangeability|no unmeasured confounding|ignorability|"
     r"sutva|no interference|common support|propensity score overlap|"
-    r"(?:positivity|consistency|exchangeability) assumption|"
-    r"assum\w* (?:positivity|consistency|exchangeability)|"
-    r"exchangeability.{0,40}\bpositivity)\b|可交换性|无未测量?混杂|正值性|一致性假设"
+    r"positivity|consistency|exchangeability)\b|可交换性|无未测量?混杂|正值性|一致性假设"
 )
-_OMISSION = r"\b(?:(?:did|do|were|was|are|is) not|without assessing|no discussion of)\b"
+_DISCLOSURE = r"\b(?:we|(?:our|this|the) (?:analysis|study)|identification) (?:assum\w*|requires?|rel(?:y|ies|ied) on)\b|本(?:研究|分析)假设"
+_OMISSION = r"\b(?:not|never|without assessing|no discussion of|(?:prior|previous|earlier|other) (?:work|study|studies|research|analys(?:is|es)))\b"
 _REFS = r"(?im)^\s*#*\s*(?:references|bibliography|参考文献)\s*$"
 
 
@@ -41,14 +40,17 @@ def _label(key):
     return "a model covariate"
 
 
-def _missing_stat(row, minimum, overall):
+def _missing_stat(row, minimum, overall, count_range):
     missing = row.get("missing n")
     if "missing n" not in row and overall:
         pct = row.get("missing pct", row.get("missing percent", row.get("missing %")))
         if isinstance(pct, str) and re.fullmatch(r"\s*\d{1,3}(?:\.\d+)?\s*%\s*", pct):
             pct = float(pct.strip()[:-1])
-        if type(pct) in (int, float) and 0 <= pct <= 100:
-            return pct, 100
+        denominator = row.get("n", row.get("total n"))
+        if type(pct) in (int, float) and 20 < pct < 100 and type(denominator) is int:
+            share = pct / (100 - pct) if "n" in row else min(pct, 100 - pct) / 100
+            if count_range(denominator)[0] >= max(minimum, minimum / share):
+                return pct, 100, pct - 20
     if type(missing) is not int:
         return None
     observed = row.get("n")
@@ -58,45 +60,53 @@ def _missing_stat(row, minimum, overall):
     if type(observed) is not int or missing + observed <= 0:
         return None
     if all(n == 0 or n >= minimum for n in (missing, observed)):
-        return missing, missing + observed
+        low = count_range(missing)[0]  # Test the lower bound against one fifth.
+        if "total n" in row:
+            return missing, total, 5 * low - count_range(total)[1]
+        return missing, missing + observed, 4 * low - count_range(observed)[1]
 
 
-def _missing_rates(table, minimum):
+def _missing_rates(table, minimum, count_range):
     columns = [_normalize(col) for col in table.columns]
     if len(set(columns)) != len(columns):
         return
     by_term = defaultdict(lambda: defaultdict(set))
+    partitions = defaultdict(set)
     for cells in table.rows:
         row = dict(zip(columns, cells))
         term, group = row.get("variable", row.get("covariate")), row.get("group", "")
-        if not isinstance(term, str):
+        model = row.get("model id")
+        if not isinstance(term, str) or not isinstance(model, str):
             continue
         valid = isinstance(group, str) and len(cells) == len(columns)
         group = _normalize(group) if valid else ""
         overall = group in _OVERALL
-        stat = _missing_stat(row, minimum, overall) if valid else None
-        by_term[_normalize(term)]["" if overall else group].add(stat)
-    for term, groups in by_term.items():
+        stat = _missing_stat(row, minimum, overall, count_range) if valid else None
+        partitions[model].add(group if valid else None)
+        by_term[model, _normalize(term)]["" if overall else group].add(stat)
+    for (model, term), groups in by_term.items():
+        if "" not in groups and partitions[model] - _OVERALL != groups.keys():
+            continue
         selected = [groups[""]] if "" in groups else groups.values()
         if all(len(group) == 1 and None not in group for group in selected):
-            missing, total = map(sum, zip(*(next(iter(group)) for group in selected)))
-            yield term, 100 * missing / total
+            missing, total, margin = map(sum, zip(*(next(iter(g)) for g in selected)))
+            if margin > 0:
+                yield (model, term), 100 * missing / total
 
 
-def complete_case_missingness_findings(document, ctx):
-    terms = set()
+def complete_case_missingness_findings(document, ctx, count_range):
+    remaining = {}
     for estimate in document.estimates:
         method = _normalize(estimate.method)
         complete = method in _REGRESSION or re.search(_COMPLETE, method)
+        term_id = estimate.id.removeprefix(f"{estimate.model_id}_")
         if estimate.supported and complete and not re.search(_IMPUTED, method):
-            terms.update(d.key for d in document.definitions if d.role == "covariate")
-            if method in _REGRESSION and re.fullmatch(_TERM_ID, estimate.id):
-                terms.add(estimate.label)
-    remaining = {_normalize(term): term for term in sorted(terms) if term.strip()}
+            if re.fullmatch(_TERM_ID, term_id) and (term := _normalize(estimate.label)):
+                remaining[estimate.model_id or estimate.id, term] = estimate.label
     minimum = max(document.min_cell, ctx.config.min_cell)
     for i, table in enumerate(document.tables if remaining else ()):
-        for term, rate in _missing_rates(table, minimum):
-            if term in remaining and rate > 20:
+        for term, rate in _missing_rates(table, minimum, count_range):
+            if term in remaining:
                 label = _label(remaining.pop(term))
                 yield _finding(
                     "complete_case_high_missingness",
@@ -110,10 +120,12 @@ def complete_case_missingness_findings(document, ctx):
 def post_treatment_findings(document, params, valid_window):
     roles = {d.key: d.role for d in document.definitions}
     roles.update({d.variant: d.role for d in document.definitions if d.variant})
+    if "exposure" not in roles.values():
+        return
     cutoff = 0
     for key, window in params.windows.items():
         if roles.get(key) == "exposure" and valid_window(window, params.time_zero):
-            cutoff = min(cutoff, window.end_hours)
+            cutoff = min(cutoff, window.start_hours)
     for term in params.covariates or ():
         role = roles.get(term.key, term.role)
         if role in {"exposure", "outcome"} or term.role == "outcome":
@@ -138,12 +150,16 @@ def causal_identification_findings(document, ctx):
     for path, content in _manuscript_sources(ctx):
         if not content:
             continue
-        body = re.split(_REFS, content, maxsplit=1)[0]
-        for region in manuscript_sentence_context.manuscript_regions(body):
+        for region in manuscript_sentence_context.manuscript_regions(content):
+            prose = content[region.start : region.end]
+            if region.kind == "heading" and re.fullmatch(_REFS, prose):
+                break
             if region.kind != "prose":
                 continue
-            prose = body[region.start : region.end]
+            prose = manuscript_sentence_context.SENTENCE_CITATIONS_RE.sub(" ", prose)
             for sentence in re.split(r"[.!?。！？;]", _normalize(prose)):
+                if not re.search(_DISCLOSURE, sentence):
+                    continue
                 disclosed = re.search(_ASSUMPTION, sentence)
                 if disclosed and not re.search(_OMISSION, sentence):
                     return
