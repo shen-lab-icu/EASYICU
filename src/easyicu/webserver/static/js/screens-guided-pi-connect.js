@@ -1,23 +1,7 @@
 /* Owner: Guided Pi deferred model connection. */
-/* A researcher can enter the workspace before connecting a model: projects,
-   data sources and skills need none. The step that first needs a model asks
-   for the connection in a dialog and resumes once it is ready. The connection
-   form, verification and account login stay with the provider owners; this
-   module only decides when to ask and what to resume. Provider authority
-   stays on the server (ai_optin / provider_gate): deferring grants nothing. */
+/* A model-dependent action can request a connection and resume after verification. */
 (function () {
   'use strict';
-
-  const STORAGE_KEY = 'easyicu.copilot.connectionDeferred';
-
-  // A per-browser convenience only; private windows and blocked storage fall
-  // back to showing the connection page first.
-  function readDeferred() {
-    try { return window.localStorage.getItem(STORAGE_KEY) === '1'; } catch (_) { return false; }
-  }
-  function writeDeferred() {
-    try { window.localStorage.setItem(STORAGE_KEY, '1'); } catch (_) { /* storage unavailable */ }
-  }
 
   const REASONS = Object.freeze({
     start_conversation: [
@@ -36,7 +20,6 @@
 
   function create(options) {
     const { state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup, body } = options;
-    state.connectionDeferred = readDeferred();
     state.connectPrompt = null;
 
     // The administrator connects the model of a hosted instance
@@ -44,21 +27,6 @@
     function hosted() {
       const owner = window.EasyICU.guidedPi.optional('hosted');
       return owner && owner.active() ? owner : null;
-    }
-
-    // The full connection page shows on first entry, until the researcher
-    // chooses to explore first, and whenever they open connection settings.
-    function pageRequired() {
-      if (hosted()) return false;
-      return state.showSetup || (!options.wizard && !connectionReady() && !state.connectionDeferred);
-    }
-
-    function deferConnection() {
-      state.connectionDeferred = true;
-      writeDeferred();
-      state.showSetup = false;
-      state.error = '';
-      render();
     }
 
     // Returns true when the model is ready; otherwise opens the dialog and
@@ -144,7 +112,6 @@
 
     // Delegated events from the screen's host; returns true when handled.
     function handleClick(event) {
-      if (event.target.closest('[data-gpi-connect-later]')) { deferConnection(); return true; }
       if (event.target.closest('[data-gpi-connect-open]')) { ask('manual'); return true; }
       if (event.target.closest('[data-gpi-connect-continue]')) { void proceed(); return true; }
       if (event.target.closest('[data-gpi-connect-dismiss]')) { dismiss(); return true; }
@@ -158,7 +125,7 @@
       return true;
     }
 
-    return Object.freeze({ pageRequired, deferConnection, ask, dismiss, proceed, dialogHtml, focusDialog, handleClick, handleKeydown });
+    return Object.freeze({ ask, dismiss, proceed, dialogHtml, focusDialog, handleClick, handleKeydown });
   }
 
   window.EasyICU.guidedPi.declare('connect', { create });

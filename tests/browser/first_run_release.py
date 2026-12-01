@@ -15,8 +15,7 @@ def exercise(browser, base, language, out, token=""):
     context.add_init_script(f"if (!localStorage.getItem('easyicu_lang')) localStorage.setItem('easyicu_lang', '{language}')")
     context.add_init_script("""window.projectBeforeConnect = false;
       new MutationObserver(() => {
-        if (!document.querySelector('[data-first-run-step]') &&
-          document.querySelector('.gpi-first-question, .gpi-panel:not(.gpi-restoring)')) {
+        if (document.querySelector('[data-gpi-first-question], .gpi-panel:not(.gpi-restoring)')) {
           window.projectBeforeConnect = true;
         }
       }).observe(document, {childList:true, subtree:true});""")
@@ -71,7 +70,8 @@ def exercise(browser, base, language, out, token=""):
 
     route("copilot/pi/provider-config", configure)
     route("workspaces/registry", lambda r: r.fulfill(json={"sources": [
-        {"ok": True, "path": f"/synthetic/{source}", "label": label}
+        {"ok": True, "path": f"/synthetic/{source}", "label": label,
+         "database": "miiv_demo" if source == MIMIC else "eicu_demo"}
         for source, label in ((MIMIC, "MIMIC-IV demo"), (EICU, "eICU demo")) if source in state["registered"]
     ]}))
     route("demo-sources", lambda r: r.fulfill(json={"sources": [
@@ -115,21 +115,22 @@ def exercise(browser, base, language, out, token=""):
         page.locator("[data-storage-cancel]").click()
     change_export.click()
     browse_once("export_dir")
-    page.evaluate("location.hash = '#guided'")
+    assert page.request.post(base + "/api/settings", data={"first_run_completed": True}).ok
+    page.evaluate("localStorage.setItem('easyicu.copilot.connectionDeferred', '1')")
+    page.goto(base + "/#guided")
     first = page.locator("[data-gpi-first-question]")
-    cards = page.locator("[data-gpi-starter-example]")
 
-    provider = page.locator('[data-first-run-step="1"]')
+    provider = page.locator("[data-gpi-home-provider]")
     data = page.locator(".gpi-home-data")
     empty = page.locator(".gpi-home-empty")
 
     def shots(stage):
-        for width, height in ((1440, 900), (1280, 800)):
+        for width, height in ((1440, 900), (1280, 800), (1024, 700)):
             page.set_viewport_size({"width": width, "height": height})
             assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
             assert not data.is_visible() or data.locator("[data-gpi-home-data]:visible").count() == 1
             assert page.evaluate('''() => [...document.querySelectorAll(
-              ".gpi-entry-home, .gpi-compose-card, .gpi-home-data, .gpi-starter-card, [data-first-run-step]"
+              ".gpi-entry-home, .gpi-compose-card, .gpi-home-data, .gpi-starter-card, [data-gpi-home-provider]"
             )].filter(el => el.offsetWidth).every(el => el.scrollWidth <= el.clientWidth + 1)''')
             page.screenshot(path=str(out / f"{stage}-{language}-{width}x{height}.png"))
 
@@ -138,44 +139,34 @@ def exercise(browser, base, language, out, token=""):
 
     expect(provider).to_be_visible()
     expect(first).to_have_count(0)
-    expect(cards).to_have_count(0)
+    expect(page.get_by_role("button", name="Skip setup" if language == "en" else "跳过设置")).to_have_count(0)
+    expect(page.locator("[data-gpi-connect-later], [data-first-run=skip-model]")).to_have_count(0)
+    expect(page.locator(".gpi-entry-compose > [data-gpi-home-provider]")).to_be_visible()
+    expect(button("model")).to_have_count(0)
     assert not page.evaluate("window.projectBeforeConnect")
     assert "desktop_token" not in page.url
     shots("a-provider")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    slot = provider.bounding_box()
     page.locator("[data-gpi-codex-login]").click()
     expect(provider.locator(".gpi-error")).to_be_visible()
-    button("skip-model").click()
-    expect(first).to_be_visible()
     expect(empty).to_be_visible()
-    assert not state["jobs"]
-    shots("c-skip")
+    expect(page.locator(".gpi-entry-home .gpi-home-empty")).to_have_count(0)
     visible = page.locator("[data-gpi-starter-example]:visible")
     expect(visible).to_have_count(3)
     expect(visible.nth(0)).to_contain_text("MIMIC-IV demo")
     expect(visible.nth(1)).to_contain_text("eICU demo")
-    expect(visible.nth(2).locator(".gpi-starter-badge")).to_contain_text(
-        ["技能", "需要自己的数据库"] if language == "zh" else ["Skill", "Needs your own database"])
-    expect(page.locator("[data-gpi-starter-browse]")).to_be_visible()
-    prompt = visible.nth(0).get_attribute("data-gpi-starter-compose")
+    expect(visible.nth(2).locator(".gpi-starter-data")).to_contain_text(
+        "需要自己的数据库" if language == "zh" else "Needs your own database")
+    page.locator(".gd-rail-collapse").click()
+    visible.nth(2).click()
+    expect(data.locator('[data-gpi-home-tab="folder"]')).to_be_focused()
     visible.nth(0).click()
-    expect(first).to_have_value(prompt)
-    expect(page.locator("#gpi-connect-title")).to_have_count(0)
-    page.locator("[data-gpi-starter-shuffle]").click()
-    expect(visible).to_have_count(3)
-    expect(visible.nth(0)).not_to_have_attribute("data-gpi-starter-compose", prompt)
-    search = page.locator("[data-gpi-home-search]")
-    search.fill("eICU demo")
-    expect(visible).to_have_count(1)
-    search.fill("")
-    expect(first).to_have_value(prompt)
-    first.press("Control+k")
-    expect(page.locator("[data-gpi-search-input]")).to_be_focused()
-    page.locator("[data-gpi-search-close]").click()
-    first.press("Enter")
-    expect(page.locator("#gpi-connect-title")).to_have_text(
-        "连接模型后继续" if language == "zh" else "Connect a model to continue")
-    page.locator("[data-gpi-connect-dismiss]").first.click()
-    expect(first).to_have_value(prompt)
+    expect(data.locator('[data-gpi-home-tab="demo"]')).to_be_focused()
+    expect(visible.nth(0).locator(".gpi-starter-data")).to_be_visible()
+    expect(visible.nth(0).locator(".gpi-starter-badge")).to_have_text("技能" if language == "zh" else "Skill")
+    expect(page.locator("[data-gpi-starter-browse]")).to_be_visible()
+    assert not state["jobs"]
     data.locator("[data-official-demo-widget] summary").click()
     data.locator(f'[data-official-demo="{MIMIC}"]').click()
     expect(data.locator("[data-official-demo-widget] [role=status]")).to_contain_text(
@@ -183,6 +174,9 @@ def exercise(browser, base, language, out, token=""):
     expect(data.locator("[data-official-demo-widget] [role=status]")).to_contain_text(
         "已验证并登记" if language == "zh" else "validated and registered")
     expect(empty).to_be_hidden()
+    expect(visible.nth(0).locator(".gpi-starter-data")).to_be_hidden()
+    expect(visible.nth(1).locator(".gpi-starter-data")).to_be_visible()
+    expect(visible.nth(2).locator(".gpi-starter-data")).to_be_visible()
     shots("d-data")
     page.goto(base + "/#extraction")
     widget = page.locator("[data-official-demo-widget]")
@@ -200,8 +194,9 @@ def exercise(browser, base, language, out, token=""):
     assert state["jobs"] == [MIMIC, EICU]
     page.goto(base + "/#guided")
     page.reload()
-    expect(first).to_be_visible()
-    expect(page.locator("[data-first-run-step]")).to_have_count(0)
+    expect(provider).to_be_visible()
+    expect(first).to_have_count(0)
+    prompt = visible.nth(0).get_attribute("data-gpi-starter-compose")
     page.goto(base + "/#settings")
     state["registered"].clear()
     page.locator("[data-setup-reset]").click()
@@ -225,6 +220,46 @@ def exercise(browser, base, language, out, token=""):
     demo_cache = saved.value.json()["data_dir"]
     expect(empty).to_be_visible()
     shots("b-connected")
+    page.set_viewport_size({"width": 1440, "height": 900})
+    composer = page.locator(".gpi-entry-compose .gpi-compose-card").bounding_box()
+    assert all(abs(slot[axis] - composer[axis]) <= 1 for axis in ("x", "y", "width"))
+    assert page.evaluate("""() => {
+      const get = selector => getComputedStyle(document.querySelector(selector));
+      const line = 'rgb(219, 215, 206)';
+      return ['.gpi-capability-head strong', '.gpi-home-apps strong', '.gpi-starter-category',
+              '.gd-project-picker summary small', '.gpi-home-data .gpi-conversations-heading strong']
+        .every(sel => get(sel).fontFamily.includes('ui-monospace') && get(sel).textTransform === 'uppercase'
+          && get(sel).color === 'rgb(98, 89, 80)' && [10, 11].includes(parseInt(get(sel).fontSize)))
+        && ['.gd-project-picker summary span', '.gpi-entry-title h2']
+          .every(sel => get(sel).fontFamily.includes('Georgia') && get(sel).fontWeight === '500')
+        && ['.gpi-starter-card', '.gpi-home-apps button', '.gpi-global-nav', '.gd-rail-top', '.gpi-home-data']
+          .every(sel => [get(sel).borderTopColor, get(sel).borderBottomColor, get(sel).borderRightColor].includes(line))
+        && get('.gpi-compose-card').borderTopColor === 'rgb(42, 38, 34)'
+        && get('[data-project-from-question]').backgroundColor === 'rgb(163, 219, 214)';
+    }""")
+    assert page.evaluate("""() => {
+      const measure = sel => document.querySelector(sel).getBoundingClientRect().width;
+      const area = document.querySelector('.gpi-home-layout');
+      const cards = [...document.querySelectorAll('.gpi-starter-card:not([hidden])')];
+      return measure('.gpi-global-nav') === 64 && measure('.gd-rail') === 384
+        && measure('.gpi-entry-home') === 768 && area.scrollHeight <= area.clientHeight + 1
+        && cards.length === 3 && new Set(cards.map(card => card.offsetTop)).size === 1
+        && getComputedStyle(cards[0].querySelector('small')).webkitLineClamp === '2';
+    }""")
+    expect(page.locator(".gpi-home-privacy")).to_contain_text(
+        "在本机运行" if language == "zh" else "run on your machine")
+    first.fill(prompt)
+    page.locator("[data-gpi-starter-shuffle]").click()
+    expect(visible).to_have_count(3)
+    expect(visible.nth(0)).not_to_have_attribute("data-gpi-starter-compose", prompt)
+    search = page.locator("[data-gpi-home-search]")
+    search.fill("eICU demo")
+    expect(visible).to_have_count(1)
+    search.fill("")
+    expect(first).to_have_value(prompt)
+    first.press("Control+k")
+    expect(page.locator("[data-gpi-search-input]")).to_be_focused()
+    page.locator("[data-gpi-search-close]").click()
     tab = data.locator('[data-gpi-home-tab="folder"]')
     tab.click()
     toggle = page.locator(".gpi-global-nav [data-lang-toggle]")
@@ -267,7 +302,7 @@ def exercise(browser, base, language, out, token=""):
     page.reload()
     expect(first).to_be_visible()
     expect(visible).to_have_count(3)
-    expect(page.locator("[data-first-run-step]")).to_have_count(0)
+    expect(page.locator("[data-gpi-home-provider]")).to_have_count(0)
     page.goto(base + "/#settings")
     page.locator('[data-settings-jump="set-model"]').click()
     expect(page.locator("#set-model")).to_be_visible()

@@ -496,7 +496,7 @@
         }
         if (locked) return;
         if (event.target.closest('[data-gpi-home-new]')) {
-          document.querySelector('[data-gpi-first-question]')?.focus();
+          (document.querySelector('[data-gpi-first-question]') || document.getElementById('gpi-first-run-title'))?.focus();
           return;
         }
         // Delete asks in place first: the item turns into 确认删除 and the

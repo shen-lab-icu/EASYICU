@@ -62,7 +62,7 @@
         await api.hydrateWorkspaceRegistry();
         show('dataReady');
       } catch (_) { show('dataError'); }
-      finally { dataBusy = false; repaint(); }
+      finally { dataBusy = false; buttons.forEach(button => { button.disabled = false; }); repaint(); }
     });
   }
 
@@ -122,52 +122,50 @@
     });
   }
 
-  function create({ state, api, render, configured, verify, connectionBody, isStaticPreview }) {
+  function create({ state, api, render, configured, ready, verify, connectionBody }) {
     let pending = false, busy = false, notice = '';
     async function open(host) {
-      if (isStaticPreview() || modules.optional('hosted')?.active() || state.connectPrompt) return;
+      if (modules.optional('hosted')?.active() || state.connectPrompt) return;
       const settings = window.EU_SETTINGS || await api().hydrateSettings().catch(() => null);
       if (state.host === host) {
-        pending = settings?.first_run_completed === false;
+        pending = !ready() || (state.researchProvider === 'codex' && settings?.first_run_completed === false);
         notice = '';
       }
     }
+    function required() {
+      return !modules.optional('hosted')?.active() && (pending || state.showSetup || !ready());
+    }
     function html() {
-      if (!pending || state.connectPrompt) return '';
+      if (state.connectPrompt) return '';
       const locked = busy || state.setupSaving || state.codexBusy || state.modelDiscovering;
-      return `<div class="gpi-setup-wrap gpi-provider-setup" data-gpi-connection-page><section class="gpi-provider-shell" data-first-run-step="1" aria-labelledby="gpi-first-run-title">
-        <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title">${t('model')}</h2><p>${t('modelHint')}</p></div>
-          <button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${window.t('Switch language', '切换语言')}">${window.EU_LANG === 'zh' ? 'EN' : '中'}</button></header>
+      return `<section class="gpi-provider-shell gpi-home-provider" data-gpi-home-provider aria-labelledby="gpi-first-run-title">
+        <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title" tabindex="-1">${t('model')}</h2><p>${t('modelHint')}</p></div></header>
         ${connectionBody()}
         ${notice ? `<p class="gpi-error inline" role="alert">${t(notice)}</p>` : ''}
-        <div class="gpi-setup-actions">
-          ${button('skip-model', 'skipSetup', locked)}
-          ${configured() ? button('model', state.setupSaving ? 'verifying' : 'verify', locked, 'primary') : ''}
-        </div>
-      </section></div>`;
+        ${configured() ? `<div class="gpi-setup-actions">${button('model', state.setupSaving ? 'verifying' : 'verify', locked, 'primary')}</div>` : ''}
+      </section>`;
     }
-    async function complete(action) {
-      if (!pending || busy || state.setupSaving || state.codexBusy || state.modelDiscovering) return;
-      if (action !== 'model' && action !== 'skip-model') return;
-      busy = true; notice = '';
+    async function complete() {
+      if (!required() || !configured() || busy || state.setupSaving || state.codexBusy || state.modelDiscovering) return false;
+      pending = busy = true; notice = '';
       try {
-        if (action === 'model' && !await verify(true)) return;
+        if (!await verify(true)) return false;
         render();
         const saved = await api().saveSettings({ first_run_completed: true });
         if (saved?.first_run_completed !== true) throw new Error('first_run_completion_not_saved');
         window.applySettingsState?.(saved, { syncStorage: true });
         pending = false;
         state.showSetup = false;
-      } catch (_) { notice = 'saveError'; }
+        return true;
+      } catch (_) { notice = 'saveError'; return false; }
       finally { busy = false; render(); }
     }
     function bind(host) {
       host.addEventListener('click', event => {
-        const trigger = event.target.closest('[data-first-run-step] [data-first-run]');
-        if (trigger) void complete(trigger.dataset.firstRun);
+        if (event.target.closest('[data-gpi-home-provider] [data-first-run="model"]')) void complete();
       });
     }
-    return { open, html, bind };
+    return { open, required, html, complete, bind };
   }
 
   modules.declare('firstRun', { create, providerState, bindData, dataHtml, bindDemoData, demoDataHtml });

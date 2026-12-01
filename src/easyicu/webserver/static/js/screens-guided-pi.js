@@ -210,10 +210,11 @@
   const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
   const FIRST_RUN = MODULES.optional('firstRun')?.create({
     state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
-    isStaticPreview,
   });
   const HOME = MODULES.optional('home')?.create({ state, tr, esc, iconHtml, ask: () => CONNECT.ask('manual') });
-  const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
+  const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionConfigured,
+    connectionReady: () => connectionReady() && !FIRST_RUN?.required(),
+    finishProviderSetup: verify => FIRST_RUN?.required() ? FIRST_RUN.complete() : finishProviderSetup(verify),
     wizard: FIRST_RUN, body: connectionBody });
   const RUN_OUTCOME = MODULES.require('runOutcome').create({
     tr, esc, iconHtml, resourceButton, api, projectId, host: () => state.host, session: () => state.session,
@@ -546,11 +547,6 @@
       staticPreview: isStaticPreview(),
     };
   }
-  function setupPanel() {
-    const owner = MODULES.require('provider');
-    return owner && typeof owner.renderSetup === 'function' ? owner.renderSetup(setupOptions()) : '';
-  }
-
   function providerBindingSummary() {
     const owner = MODULES.require('provider');
     return owner && typeof owner.renderBindingSummary === 'function'
@@ -604,18 +600,16 @@
     EVENTS.captureComposer(); STUDY_WORKSPACE.capture(state.host); PROVIDER_CONTROL.captureForm(state.host);
     const previousLog = preserveScroll && state.host.querySelector('[data-gpi-log]');
     const previousTop = previousLog ? previousLog.scrollTop : null;
-    const previousConnection = state.host.querySelector('[data-gpi-connection-page]');
-    const previousConnectionTop = previousConnection ? previousConnection.scrollTop : null;
     if (!state.demoMode) RUN_FILES.sync();
     const restoring = !state.session && (state.loading || state.projectLoading || state.projectDiscoveryLoading);
-    const wizard = state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
+    const providerRequired = !restoring && state.shell !== 'legacy' && !state.demoMode && FIRST_RUN?.required();
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
-      && (wizard || CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
+      && !providerRequired && state.projectIssue === 'pi_project_study_context_missing';
     const homeData = HOME && !restoring && !setupFocused && state.shell !== 'legacy'
       && !state.demoMode && !MODULES.optional('hosted')?.active();
     const emptySessionFocused = !restoring && !setupFocused && state.shell !== 'legacy'
-      && !state.demoMode && (!projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
+      && !state.demoMode && (providerRequired || !projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
       && !state.taskDraft
       && state.messages.length === 0 && state.workflowReceipts.length === 0));
     const main = state.host.closest('.gd-main');
@@ -623,6 +617,7 @@
       main.classList.toggle('gpi-workspace', state.shell !== 'legacy');
       main.classList.toggle('gpi-setup-focus', setupFocused);
       main.classList.toggle('gpi-empty-session-focus', emptySessionFocused);
+      main.classList.toggle('gpi-home-layout', Boolean(homeData && (providerRequired || !projectId())));
     }
     const desktopShell = window.EU_DESKTOP_MODULE_SHELL;
     if (desktopShell && desktopShell.rememberContext && projectId()) {
@@ -634,19 +629,22 @@
       });
     }
     state.host.hidden = false;
-    const markup = wizard || ((restoring
+    const markup = (restoring
       ? restoringPanel()
       : state.shell === 'legacy'
       ? statusBanner()
-      : (state.demoMode ? demoPanel() : (state.projectIssue === 'pi_project_study_context_missing'
+      : state.demoMode ? demoPanel()
+      : providerRequired || !projectId() ? projectRequiredPanel()
+      : state.projectIssue === 'pi_project_study_context_missing'
         ? activatePanel()
-        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel()))))))) + (setupFocused ? '' : CONNECT.dialogHtml()));
+        : TASKS && TASKS.shown() ? TASKS.panel()
+        : state.session ? sessionPanel() : activatePanel()) + (setupFocused ? '' : CONNECT.dialogHtml());
     // A menu the researcher has open (layout, more, composer) survives the
     // repaint that every progress event of a running job triggers.
     const menus = window.EU_POPOVER_MENUS;
     if (menus && menus.keepOpen) menus.keepOpen(state.host, () => { state.host.innerHTML = markup; });
     else state.host.innerHTML = markup;
-    EVENTS.restoreComposer(); PROVIDER_CONTROL.restoreForm(state.host);
+    EVENTS.restoreComposer();
     const preview = MODULES.optional('preview');
     if (preview && preview.setWorkflowContext) {
       preview.setWorkflowContext(previewWorkflowContext());
@@ -665,7 +663,8 @@
       resources: RUN_OUTCOME.collection(state.latestRun, state.workflow), openResource: EVENTS.openResource,
       materialsInteractive: !emptySessionFocused, rename: renameSession, remove: removeSession,
       mark: id => { const attention = MODULES.optional('attention'); return attention ? attention.conversationMarkHtml(projectId(), id) : ''; } });
-    HOME?.sync(state.host, homeData);
+    HOME?.sync(state.host, homeData, providerRequired ? FIRST_RUN.html() : null);
+    PROVIDER_CONTROL.restoreForm(state.host);
     const attention = MODULES.optional('attention');
     if (attention) void attention.seen();
     DATA_BINDING.resumeWaiting();
@@ -691,8 +690,6 @@
           : state.demoScrollTopPending || log.classList.contains('gpi-log-start') ? 0 : log.scrollHeight;
         state.demoScrollTopPending = false;
       }
-      const connectionPage = state.host && state.host.querySelector('[data-gpi-connection-page]');
-      if (connectionPage) connectionPage.scrollTop = previousConnectionTop === null ? 0 : previousConnectionTop;
       ACTIVITY.syncLiveClock(state.host, state.busy || Boolean(state.childJobId));
       MESSAGE_QUEUE.sync();
     });
@@ -713,7 +710,6 @@
         try { await prepareProject(); }
         catch (error) { state.error = errorText(error); }
       }
-      if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;
     } catch (error) {
       state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
       state.error = errorText(error);

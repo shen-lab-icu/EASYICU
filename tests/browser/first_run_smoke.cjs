@@ -79,26 +79,29 @@ async function exercise(browser, lang) {
   page.on('response', response => {
     if (response.url().includes('/api/copilot/pi/provider-config')) publicResponses.push(response.text());
   });
-  const steps = n => page.locator(`[data-first-run-step="${n}"]`);
+  const provider = page.locator('[data-gpi-home-provider]');
   const button = action => page.locator(`[data-first-run="${action}"]`);
   const first = page.locator('[data-gpi-first-question]');
   const setup = page.locator('#gpi-connect-title');
-  const shot = n => screenshots && steps(n).screenshot({ path: path.join(screenshots, `wizard-${lang}-step${n}.png`) });
+  const shot = () => screenshots && provider.screenshot({ path: path.join(screenshots, `provider-${lang}.png`) });
   await page.request.post(api('settings'), { data: { first_run_completed: false } });
   await page.goto(base + '/#guided');
-  await steps(1).waitFor();
-  assert.match(await steps(1).innerText(), lang === 'zh' ? /连接模型/ : /Connect a model/);
-  await shot(1);
-  await button('skip-model').click();
-  await first.waitFor();
+  await provider.waitFor();
+  assert.match(await provider.innerText(), lang === 'zh' ? /连接模型/ : /Connect a model/);
+  await shot();
   await page.reload();
-  await first.waitFor();
-  assert.equal(await page.locator('[data-first-run-step]').count(), 0);
-  await first.fill(question);
-  await first.press('Enter');
+  await provider.waitFor();
+  assert.equal(await first.count(), 0);
+  await page.evaluate(prompt => {
+    const shell = window.EasyICU.guidedPi.require('shell');
+    shell.requireModel(() => {
+      document.querySelector('[data-gpi-first-question]').value = prompt;
+      document.querySelector('[data-project-from-question]').click();
+    });
+  }, question);
   await setup.waitFor();
   assert.equal(await setup.innerText(), lang === 'zh' ? '连接模型后继续' : 'Connect a model to continue');
-  assert.equal(await first.inputValue(), question);
+  assert.equal(await first.count(), 0);
   assert.equal(requests, 0);
 
   await page.locator('[data-gpi-research-provider="api"]').click();
@@ -122,8 +125,6 @@ async function exercise(browser, lang) {
 
   await page.goto(base + '/#settings');
   await page.locator('[data-setup-reset]').click();
-  await steps(1).waitFor();
-  await button('model').click();
   await first.waitFor();
   await page.locator('.gpi-home-empty').waitFor();
   const data = page.locator('.gpi-home-data');
@@ -154,9 +155,8 @@ async function exercise(browser, lang) {
   assert.equal(demoJobs, lang === 'zh' ? 1 : 0);
   await page.locator('.gpi-home-empty').waitFor({ state: 'hidden' });
   await first.waitFor();
-  assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
   await page.locator('[data-gpi-starter-example="example-eicu-demo"]:visible').click();
-  assert.match(await first.inputValue(), /eICU demo/);
+  assert.equal(await data.locator('[data-gpi-home-tab="demo"]').getAttribute('aria-pressed'), 'true');
   await page.goto(base + '/#settings');
   const status = page.locator('[data-settings-model-status]');
   await status.filter({ hasText: model }).waitFor();
@@ -166,12 +166,12 @@ async function exercise(browser, lang) {
   await page.locator('[data-gpi-connect-dismiss]').first().click();
   await page.reload();
   await first.waitFor();
-  assert.equal(await page.locator('[data-first-run-step]').count(), 0);
+  assert.equal(await page.locator('[data-gpi-home-provider]').count(), 0);
   if (lang === 'en') {
     registered = false;
     await page.goto(base + '/#settings');
     await page.locator('[data-setup-reset]').click();
-    await button('model').click();
+    await first.waitFor();
     await folderTab.click();
     await folder.fill('/raw');
     await button('folder').click();
@@ -182,7 +182,6 @@ async function exercise(browser, lang) {
     await folder.waitFor();
     assert.equal(await folder.inputValue(), '/raw');
     await first.waitFor();
-    assert.equal((await (await page.request.get(api('settings'))).json()).first_run_completed, true);
   }
   await context.close();
   console.log(`PASS ${lang} home, deferred send, data validation, settings, reload, masking`);
