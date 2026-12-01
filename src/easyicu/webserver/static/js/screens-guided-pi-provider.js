@@ -212,7 +212,7 @@
             <span class="gpi-connection-mark" aria-hidden="true">✦</span>
             <strong>EasyICU</strong>
           </div>
-          <button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${tr('Switch language', '切换语言')}">${languageLabel}</button>
+          <button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${languageLabel} — ${tr('switch to Chinese', '切换到英文')}">${languageLabel}</button>
         </header>
         <section class="gpi-connection-stage" aria-labelledby="gpi-connection-title">
           <div class="gpi-connection-intro">
