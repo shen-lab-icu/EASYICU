@@ -461,12 +461,15 @@ def _analyze(params, ctx):
     frame, groups = _read_build(ctx, params)
     if isinstance(params, LandmarkCategorical):
         series = frame[params.exposure.column]
-        if series.dtype.kind in "iuf" and tm._binary_kind(series) is None:
+        if (kind := tm._binary_kind(series)) or series.dtype.kind in "iuf":
+            zero, one = (0, 1) if kind == "zero_one" else (False, True)
+            codes = {False: zero, True: one}
+            encode = pd.to_numeric if not kind else lambda v: codes.get(tm._truth(v), v)
             review = params.model_dump()
             term = review["exposure"]
-            term["levels"] = [pd.to_numeric(value) for value in term["levels"]]
-            term["reference"] = pd.to_numeric(term["reference"])
-            review["primary_level"] = pd.to_numeric(review["primary_level"])
+            term["levels"] = [encode(value) for value in term["levels"]]
+            term["reference"] = encode(term["reference"])
+            review["primary_level"] = encode(review["primary_level"])
             params = LandmarkCategorical.model_validate(review)
         contrasts = {params.exposure.reference, params.primary_level}
         if len(contrasts) != 2 or not contrasts.issubset(params.exposure.levels):

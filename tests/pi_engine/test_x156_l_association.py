@@ -378,10 +378,16 @@ def test_landmark_absolute_risks_use_declared_order_and_report_unknown(cohort, l
 
 
 @pytest.mark.parametrize("field", ("reference", "primary_level"))
-def test_landmark_normalizes_mixed_level_spelling(cohort, field):
-    ctx, _ = cohort
+@pytest.mark.parametrize("binary", (False, True), ids=["multi_level", "binary"])
+def test_landmark_normalizes_mixed_level_spelling(cohort, field, binary):
+    ctx, frame = cohort
+    if binary:
+        frame["hr"] = frame["hr"].replace(2, 1)
     params = arguments(LANDMARK, build(cohort, landmark=True))
     params["exposure"]["levels"] = [0, 1, 2]
+    if binary:
+        params["exposure"].update(levels=[0, 1], reference=0)
+        params["primary_level"] = 1
     control = run_landmark(ctx, params)
     assert control["status"] == "ok", control.get("error_code")
     target = params["exposure"] if field == "reference" else params
@@ -391,6 +397,18 @@ def test_landmark_normalizes_mixed_level_spelling(cohort, field):
     for estimate in mixed["data"]["estimates"] + control["data"]["estimates"]:
         estimate["id"] = estimate["id"].removeprefix(estimate.pop("model_id") + "_")
     assert mixed["data"] == control["data"]
+
+
+def test_landmark_binary_requires_distinct_levels_and_primary(cohort):
+    ctx, frame = cohort
+    frame["hr"] = frame["hr"].replace(2, 1)
+    params = arguments(LANDMARK, build(cohort, landmark=True)) | {"primary_level": 0}
+    params["exposure"].update(levels=[0, 1], reference="0")
+    assert run_landmark(ctx, params)["error_code"] == "pe_invalid_arguments"
+    params["exposure"]["levels"] = [0, "0"]
+    params["primary_level"] = 1
+    assert run_landmark(ctx, params)["error_code"] == "method_failed"
+    assert read_analysis(ctx)["analyses"] == []
 
 
 @pytest.mark.parametrize(
