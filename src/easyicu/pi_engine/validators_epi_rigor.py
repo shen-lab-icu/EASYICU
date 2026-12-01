@@ -99,9 +99,8 @@ def _missing_rates(table, minimum, count_range):
             continue
         selected = [groups[""]] if "" in groups else groups.values()
         if all(len(group) == 1 and None not in group for group in selected):
-            missing, total, margin, observed_high = map(
-                sum, zip(*(next(iter(g)) for g in selected))
-            )
+            stats = (next(iter(group)) for group in selected)
+            missing, total, margin, observed_high = map(sum, zip(*stats))
             if margin > 0:
                 yield (model, term), 100 * missing / total, observed_high
 
@@ -150,7 +149,9 @@ def post_treatment_findings(document, params, valid_window):
             yield _finding(
                 "post_treatment_adjustment",
                 f"Covariate '{_label(term.key)}' starts after exposure or time zero.",
-                "Remove downstream adjustment terms or justify a longitudinal design.",
+                "Timing relative to successive treatment decisions is unknown. Establish when measurements were available."
+                if params.exposure_assignment == "time_varying"
+                else "Remove downstream adjustment terms or justify a longitudinal design.",
                 f"{_RESULTS}#/definitions",
                 severity="warning",
             )

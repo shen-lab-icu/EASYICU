@@ -153,7 +153,7 @@ def _window(start, end, origin="enrollment"):
     return dict(origin=origin, start_hours=start, end_hours=end)
 
 
-def _adjustment(run, exposure, term):
+def _adjustment(run, exposure, term, **options):
     definitions = [
         dict(key="intervention", variant="intervention_variant", role="exposure"),
         dict(key="baseline_score", role="covariate"),
@@ -166,6 +166,7 @@ def _adjustment(run, exposure, term):
             time_zero="Enrollment",
             covariates=[dict(key="baseline_score", role="baseline", window=term)],
             windows=dict(intervention_variant=exposure, response=_window(20, 50)),
+            **options,
         ),
     )
 
@@ -353,3 +354,13 @@ def test_missingness_bounds_must_allow_the_fitted_sample(run, columns, cells, fi
     estimates = [_term("baseline_score", "model_demo", n=fit_n, estimate=1.2)]
     findings = run("validity", estimates=estimates, tables=tables)
     assert bool(_only(findings, MISSING)) is warns
+
+
+def test_post_treatment_qualifies_time_varying_assignment(run):
+    exposure, adjustment = _window(-10, -5), _window(-4, -2)
+    fixed = _only(_adjustment(run, exposure, adjustment), TIMING)
+    [varying] = _only(
+        _adjustment(run, exposure, adjustment, exposure_assignment="time_varying"), TIMING
+    )
+    assert fixed and varying != fixed[0]
+    assert "relative to successive treatment decisions is unknown" in varying["fix_hint"]
