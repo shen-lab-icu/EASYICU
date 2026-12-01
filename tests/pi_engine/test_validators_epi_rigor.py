@@ -238,7 +238,12 @@ def test_causal_families_warn_when_methods_omit_disclosure(run, method):
         "We report the estimate.\n\n<!-- We assumed conditional exchangeability. -->",
         "Prior studies reported common support.\n\n## Methods\n\nWe applied IPTW.",
         "Other studies asserted that identification requires positivity.",
+        "An earlier trial found that identification requires positivity.",
+        "A published article concluded that identification requires common support.",
+        "Identification requires positivity, according to an earlier trial.",
+        "Identification requires positivity, according to Smith et al.",
         "Our analysis does not assume positivity or exchangeability.",
+        "We explicitly never assumed positivity and exchangeability.",
     ],
 )
 def test_benign_or_non_prose_terms_do_not_count_as_disclosure(run, text):
@@ -316,6 +321,8 @@ def test_prediction_without_an_exposure_has_no_post_treatment_warning(run):
     [
         "Identification requires positivity, consistency, and exchangeability.",
         "Our analysis relies on positivity and exchangeability.",
+        "We explicitly assumed positivity and exchangeability.",
+        "For our analysis, we also assumed common support.",
         "```markdown\n## References\n```\n\nWe assumed conditional exchangeability.",
     ],
 )

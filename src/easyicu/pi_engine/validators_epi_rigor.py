@@ -24,8 +24,11 @@ _ASSUMPTION = (
     r"sutva|no interference|common support|propensity score overlap|"
     r"positivity|consistency|exchangeability)\b|可交换性|无未测量?混杂|正值性|一致性假设"
 )
-_DISCLOSURE = r"\b(?:we|(?:our|this|the) (?:analysis|study)|identification) (?:assum\w*|requires?|rel(?:y|ies|ied) on)\b|本(?:研究|分析)假设"
-_OMISSION = r"\b(?:not|never|without assessing|no discussion of|(?:prior|previous|earlier|other) (?:work|study|studies|research|analys(?:is|es)))\b"
+_DISCLOSURE = (
+    r"^\s*(?:(?:in|for) (?:our|this) [^,]+,\s*)?(?:we|(?:our|this|the) (?:analysis|study)|identification)"
+    r"(?: (?:[a-z]+ly|also|further|a priori))* (?:assum\w*|requires?|rel(?:y|ies|ied) on)\b|^\s*本(?:研究|分析)假设"
+)
+_OMISSION = r"\b(?:not|never|without assessing|no discussion of|according to|(?:prior|previous|earlier|other) (?:work|study|studies|trials?|research|analys(?:is|es)))\b"
 _REFS = r"(?im)^\s*#*\s*(?:references|bibliography|参考文献)\s*$"
 
 
