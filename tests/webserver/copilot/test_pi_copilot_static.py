@@ -2224,12 +2224,14 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
       const fs = require('node:fs');
       const vm = require('node:vm');
       const key = 'easyicu_guided_active_project:v1';
+      const railKey = 'easyicu.guided.projectRailCollapsed.v1';
       const noop = () => {};
       const owner = { init: noop, restoreSlot: noop, handleClick: noop };
       async function startup(query, pointer, checked, opened, hosted = false, refresh = false, options = {}) {
         const drafts = [{ id: 'foreign' }, { id: 'inside', project_dir: '/synthetic/workspace/nested/project' }];
         if (hosted && (query || options.newer)) drafts[1].updated_at = '2026-11-30';
         const storage = new Map(pointer ? [[key, pointer]] : []);
+        if (options.collapsed) storage.set(railKey, '1');
         const requests = [], binds = [];
         const listeners = new Map();
         let picker, markup, notice, select;
@@ -2294,7 +2296,9 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
         assert.deepEqual(requests.map(body => body.draft_id), checked);
         assert.ok(requests.every(body => body.automatic_restore === true && !('project_dir' in body)));
         assert.deepEqual([...new Set(binds)], opened ? [opened] : []);
-        assert.equal(storage.get(key), opened || (pointer === 'inside' ? pointer : undefined));
+        if (options.collapsed) assert.equal(storage.get(railKey), '0');
+        const remembered = [...storage].filter(([name]) => name !== railKey);
+        assert.deepEqual(remembered, opened ? [[key, opened]] : pointer === 'inside' ? [[key, pointer]] : []);
         if (process.argv[2] === 'foreign_url_shows_project_list' || options.collapsed) {
           assert.match(rail.innerHTML, /data-project-id="inside"/);
           assert.equal(picker.open, true);
