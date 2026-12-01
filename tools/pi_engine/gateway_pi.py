@@ -356,8 +356,7 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
             setup = setup.replace("Verified parquet source unavailable", "pi_run_input_mismatch")
             template = setup + (
                 "    from easyicu.pi_engine.review_checkpoint import verify_replay_approval\n"
-                '    staged = {raw_directory} if source_path is None and SOURCE.get("format") != "parquet" else None\n'
-                f"    verify_replay_approval(__file__, {approval!r}, ctx, staged)\n"
+                f"    verify_replay_approval(__file__, {approval!r}, ctx, {{raw_directory}}, SOURCE, {{archive}})\n"
             ) + anchor + calls
         path.write_text(
             template.format(

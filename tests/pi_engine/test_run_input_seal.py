@@ -1,8 +1,10 @@
 """Approved scientific inputs stay bound across native Pi continuations."""
 
+import gzip
 import json
 import os
 import runpy
+import shutil
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -237,6 +239,71 @@ def test_generated_replay_requires_its_originating_approval(context, tmp_path, m
     with pytest.raises(SystemExit, match=f"^{MISMATCH}$"):
         replay(target, ctx.source["path"])
     assert list(target.iterdir()) == []
+
+
+def approved_replay(ctx, raw_directory=""):
+    from gateway_pi import PiGateway
+
+    assert confirm(ctx, pause(ctx, FREEZE, PROPOSAL)["digest"]) == {"code": None}
+    script = ctx.workspace / "code/pe_tool_replay.py"
+    gateway = SimpleNamespace(
+        call_log=[{"tool": FREEZE, "arguments": PROPOSAL}],
+        source=ctx.source,
+        run=ctx.workspace.parent,
+        stage={"raw_directory": raw_directory},
+    )
+    PiGateway.write_replay(gateway, script)
+    return runpy.run_path(str(script))["main"]
+
+
+@pytest.mark.parametrize("source_spelling", ["copy", "trailing_dot", "approved_trailing_dot"])
+def test_replay_accepts_identical_explicit_source_bytes(context, tmp_path, source_spelling):
+    source = context.source["path"]
+    if source_spelling == "approved_trailing_dot":
+        context = replace(context, source=context.source | {"path": source + "/."})
+    replay = approved_replay(context)
+    if source_spelling == "copy":
+        source = str(shutil.copytree(source, tmp_path / "copied-source"))
+    elif source_spelling == "trailing_dot":
+        source += "/."
+    target = tmp_path / "replay"
+    target.mkdir()
+    replay(target, source)
+    assert (target / "results/specs/review.json").is_file()
+    if source_spelling == "copy":
+        (Path(source) / "patient.parquet").write_bytes(b"Different synthetic source")
+        untouched = tmp_path / "replay-with-different-source"
+        untouched.mkdir()
+        with pytest.raises(SystemExit, match=f"^{MISMATCH}$"):
+            replay(untouched, source)
+        assert list(untouched.iterdir()) == []
+
+
+def test_replay_checks_the_selected_default_staged_source(context, tmp_path):
+    stage = tmp_path / "data" / "synthetic"
+    stage.mkdir(parents=True)
+    (stage / "patient.csv.gz").write_bytes(
+        gzip.compress(b"patientunitstayid,age\n100,60\n")
+    )
+    ctx = replace(
+        context,
+        source={"database": "eicu", "format": "csv.gz", "path": str(stage)},
+    )
+    replay = approved_replay(ctx, "synthetic")
+    target = tmp_path / "replay" / "work"
+    target.mkdir(parents=True)
+    selected = shutil.copytree(stage, target.parent / "data" / "synthetic")
+    replay(target)
+    assert (target / "results/specs/review.json").is_file()
+
+    (selected / "patient.csv.gz").write_bytes(
+        gzip.compress(b"patientunitstayid,age\n100,61\n")
+    )
+    untouched = target.with_name("next-work")
+    untouched.mkdir()
+    with pytest.raises(SystemExit, match=f"^{MISMATCH}$"):
+        replay(untouched)
+    assert list(untouched.iterdir()) == []
 
 
 def test_frozen_run_keeps_the_handoff_evidence_that_supplied_its_plan(context):

@@ -125,9 +125,12 @@ def _source_digest(path):
 def _scope(ctx, *, replay=False):
     config = ctx.config.model_dump_json()
     paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
-    scope = [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
+    source = dict(ctx.source)
+    if path := source.get("path"):
+        source["path"] = str(Path(path).absolute())
+    scope = [ctx.session_id, ctx.run_id, source, config, *map(str, paths)]
     if replay:
-        scope = [dict(ctx.source), *map(str, paths[:2])]
+        scope = [source, *map(str, paths[:2])]
     code = definitions._code_digest(definitions._package_root())
     dictionary = definitions._packaged_dictionary_fingerprint.__wrapped__()
     return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
@@ -386,17 +389,29 @@ def replay_approval_reference(run):
                 raise RunInputIntegrityError(INPUT_MISMATCH) from None
 
 
-def verify_replay_approval(script, reference, ctx, staged):
+def verify_replay_approval(script, reference, ctx, staged, binding=None, archive=None):
+    from .tools_data import _profile, bind_snapshot
+    from .tools_replication import bind_demo_source
+
     origin = Path(script).resolve().parent.parent
     if origin.name == "work":
         origin = origin.parent
-    source = dict(ctx.source)
-    if staged is not None:
-        source["path"] = str(origin / "data" / staged)
-    original = replace(ctx, workspace=origin / "work", private_dir=origin / "private", source=source)
     try:
+        binding = ctx.source if binding is None else binding
+        original = replace(ctx, workspace=origin / "work", private_dir=origin / "private", source=binding)
+        if binding.get("binding") == "evaluator_snapshot":
+            path = bind_snapshot(binding["snapshot_id"], _profile(original).schema_database).path
+        elif binding.get("format") == "parquet":
+            path = bind_demo_source(binding["database"], archive_sha256=archive)["path"]
+        elif staged is not None:
+            path = str(origin / "data" / staged)
+        else:
+            path = binding["path"]
+        original = replace(original, source=dict(binding, path=path))
         assert_run_input(original, replay_reference=reference)
-    except RunInputIntegrityError:
+        if _source_digest(path) != _source_digest(ctx.source["path"]):
+            raise ValueError
+    except _INVALID:
         raise SystemExit(INPUT_MISMATCH) from None
 
 
