@@ -118,6 +118,7 @@ from .errors import exception_label
 from .errors import masked_cause as _masked_cause
 from .guard import NO_PATIENT_COUNT, _count, _reject_constant, _unique_pairs
 from .guard import safe_text
+from .table_names import identifier_table_name
 from .receipts import write_cohort_flow
 from .receipts import read_analysis
 from .receipts import update_failed_builds
@@ -1986,6 +1987,12 @@ def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
 def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
     from .definition_variants import record_pinned_definitions, stated_definitions
 
+    if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or identifier_table_name(params.name):
+        return ToolResult(
+            status="error",
+            error_code="pe_invalid_arguments",
+            summary="Use a lowercase table name of up to forty-eight characters without identifier tokens.",
+        )
     outcomes = params.outcome_columns()
     outcome_keys = {column.key for column in outcomes}
     allowed = {*_OUTCOMES, _trial_bind.DEATH_TIME}

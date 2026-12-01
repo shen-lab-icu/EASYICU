@@ -19,6 +19,7 @@ import statsmodels.api as sm
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from ..table_names import identifier_table_name
 from ..guard import _identifier, _normalize, _time_key, guard_output, safe_text
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_w6_common import Column, Spec, rounded
@@ -88,7 +89,7 @@ def _read_panel(ctx, params):
         if _TERMINAL.search(_normalize(col)) or _time_key(col) or not safe_text(col):
             raise ValueError
     path = Path(params.table_path)
-    if path.parent != Path("tables") or path.suffix != ".parquet":
+    if path.parent != Path("tables") or path.suffix != ".parquet" or identifier_table_name(path.stem):
         raise ValueError
     with SecureDirectory(ctx.workspace / "tables") as directory:
         flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)

@@ -12,6 +12,7 @@ from statsmodels.tools.sm_exceptions import PerfectSeparationError
 
 from easyicu.runtime.platform_compat import SecureDirectory
 
+from ..table_names import identifier_table_name
 from .. import tools_methods as pi
 from ..contracts import ToolResult
 from ..registry import _err
@@ -54,6 +55,8 @@ def _result(summary, **data):
 
 def _rows(ctx, params, columns, binary=None):
     name = params.table_path.removeprefix("tables/")
+    if identifier_table_name(name.removesuffix(".parquet")):
+        raise pi._MethodError("Select a table built under a non-identifying name.")
     with SecureDirectory(ctx.workspace / "tables") as tables:
         info = tables.stat(name)
         if not S_ISREG(info.st_mode) or info.st_nlink != 1:

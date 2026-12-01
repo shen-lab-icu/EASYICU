@@ -5,6 +5,7 @@ import math
 import os
 import warnings
 from collections.abc import Mapping
+from pathlib import PurePosixPath
 from typing import Annotated, Literal
 
 import numpy as np
@@ -31,6 +32,7 @@ from ..config import validate_privacy
 from ..contracts import ToolContext
 from ..guard import _unique_pairs, guard_output
 from ..receipts import _ANALYSIS_FILE
+from ..table_names import identifier_table_name
 from ..tools_data import ABSENCE_SEMANTICS_METADATA
 from ..tools_results import _open_artifact
 from ..tools_w6_common import Column, Spec, rounded
@@ -112,6 +114,8 @@ class DynamicPrediction(Spec):
 
 
 def _read(ctx, journal, table_path, columns):
+    if identifier_table_name(PurePosixPath(table_path).stem):
+        raise ValueError("Select a table built under a non-identifying name.")
     builds = {row["path"]: row for row in journal["builder_definitions"]}
     build = builds[table_path]
     with _open_artifact(ctx.workspace, table_path) as handle:
@@ -122,7 +126,7 @@ def _read(ctx, journal, table_path, columns):
         parquet = pq.ParquetFile(handle)
         meta = parquet.schema_arrow.metadata or {}
         tags = json.loads(meta.get(ABSENCE_SEMANTICS_METADATA, b"{}"))
-        return parquet.read(columns=columns).to_pandas(ignore_metadata=True), tags
+        return parquet.read(columns=columns).to_pandas(ignore_metadata=True)[columns], tags
 
 
 def _keys(values):

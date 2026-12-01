@@ -87,7 +87,10 @@ class SurvivalWorkflow(Reconciliation, _RiskSetSpec):
         return self
 
 
-SurvivalWorkflowParams = TableParams[SurvivalWorkflow]
+class SurvivalWorkflowParams(TableParams[SurvivalWorkflow]):
+    table_path: str = Field(description="Build journal key (build_table_key).")
+
+
 GROUPS = ("group_1", "group_2")
 
 
@@ -146,6 +149,18 @@ def _cells_supported(ctx, event, groups, codes):
     return bool((cells.to_numpy() >= _minimum(ctx)).all())
 
 
+def _grouped_cif(duration, coded, times):
+    """Evaluate the right-continuous Aalen–Johansen CIF for event code one."""
+    counts = pd.crosstab(duration, coded).reindex(columns=[0, 1, 2], fill_value=0)
+    counts = counts.sort_index()
+    removed = counts.sum(axis=1)
+    at_risk = removed.iloc[::-1].cumsum().iloc[::-1]
+    all_events = counts[1] + counts[2]
+    survival_before = (1 - all_events / at_risk).cumprod().shift(fill_value=1.0)
+    incidence = (survival_before * counts[1] / at_risk).cumsum()
+    return incidence.reindex(times, method="ffill", fill_value=0.0)
+
+
 def _comparisons(ctx, rows, spec, groups, coded, terms):
     duration = rows[spec.duration]
     codes = [0, 1, 2] if spec.competing_level is not None else [0, 1]
@@ -170,24 +185,23 @@ def _comparisons(ctx, rows, spec, groups, coded, terms):
         spec.evaluation_times, duration, coded, groups, ctx, require
     )
     gray = gray_test(duration, coded, groups)
-    fine_gray = competing_risks.fit_fine_gray(
-        rows.assign(**{spec.event_column: coded}),
-        duration_col=spec.duration,
-        event_col=spec.event_column,
-        covariates=terms,
-    )
+    columns = {"duration_col": spec.duration, "event_col": spec.event_column}
+    try:
+        fine_gray = competing_risks.fit_fine_gray(
+            rows.assign(**{spec.event_column: coded}), covariates=terms, **columns
+        )
+    except competing_risks.FineGrayError:
+        fine_gray = None
     cif = {}
     for label, mask in zip(GROUPS, (first, ~first), strict=True):
         if times:
-            estimates = competing_risks.estimate_cif(
-                duration[mask], coded[mask], 1, times
-            )
+            estimates = _grouped_cif(duration[mask], coded[mask], times)
             cif[label] = _CifGrid(
                 spec.time_unit,
                 {
                     f"point_{i}": {"time": time, "estimate": value}
                     for i, (time, value) in enumerate(
-                        zip(times, estimates.cif, strict=True), 1
+                        zip(times, estimates, strict=True), 1
                     )
                 },
             )
@@ -203,7 +217,9 @@ def _comparisons(ctx, rows, spec, groups, coded, terms):
             "estimand": "subdistribution_hazard_ratio",
             "censoring_weights": "pooled",
             "terms": coefficients(fine_gray.estimates, "Fine Gray"),
-        },
+        }
+        if fine_gray is not None
+        else {"status": "unavailable"},
     }
 
 
@@ -263,6 +279,19 @@ def _workflow(ctx, params):
     if not np.isfinite(duration).all() or duration.le(0).any():
         raise SurvivalMethodError(
             "invalid_followup", "Declare finite positive follow up for every row."
+        )
+    observed = frame[spec.event_column].ne(spec.censored_level)
+    if (
+        spec.time_column != spec.duration
+        and not duration[observed]
+        .eq(numeric(frame.loc[observed, spec.time_column]))
+        .all()
+    ):
+        audit["status"] = "unreconciled"
+        raise SurvivalMethodError(
+            "event_time_unreconciled",
+            "Observed event times must match follow up on the declared clock.",
+            {"time_to_event_reconciliation": audit},
         )
     # Validate the closed domains before complete-case or horizon filtering.
     exposure_groups = (
