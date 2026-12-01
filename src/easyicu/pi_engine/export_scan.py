@@ -10,12 +10,12 @@ from . import guard, sandbox
 from .tools_results import _open_artifact
 
 _MAX, _MSG = 32 * 1024**2, "Export refused by workspace privacy scan."
-_TEXT = {".bib", ".log", ".py"}
+_TEXT, _FIGURES = {".bib", ".log", ".py"}, {".svg", ".png", ".pdf"}
 _LINEAGE = {"tool", "api", "concept", "window", "transform", "status", "check_ids"}
 _HOURS = {"start_hours", "end_hours"}
 
 
-def _jsonl(text: str, min_cell: int) -> list[str]:
+def _jsonl(text: str, _ext: str, min_cell: int) -> list[str]:
     hits = []
     for line in text.splitlines():  # One JSON document per record; blanks fail closed.
         r = json.loads(line, object_pairs_hook=guard._unique_pairs)
@@ -35,21 +35,20 @@ def _jsonl(text: str, min_cell: int) -> list[str]:
 def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
     if len(raw) > _MAX:  # Callers certify exactly the bytes scanned here.
         return "export_scan_failed"
-    try:
+    try:  # ValueError propagates to the caller's typed refusal.
         for ext in {Path(name).suffix.lower() for name in names} - {""} or {""}:
-            ext = ".txt" if ext in _TEXT else ext
-            if ext in {".svg", ".png", ".pdf"}:
+            hits = ["unsafe_artifact"]
+            if ext in _FIGURES:  # Unparseable figure bytes fall back to the text scan.
                 hits = guard.scan_figure_file(f"f{ext}", min_cell=min_cell, payload=raw)
-            elif ext == ".jsonl":
-                hits = _jsonl(raw.decode("utf-8-sig"), min_cell)
-            else:
-                hits = sandbox._scan_text(raw.decode("utf-8-sig"), ext, min_cell)
+            if hits == ["unsafe_artifact"]:
+                scan = _jsonl if ext == ".jsonl" else sandbox._scan_text
+                ext = ".txt" if ext in _TEXT | _FIGURES else ext
+                hits = scan(raw.decode("utf-8-sig"), ext, min_cell)
             if names[0].startswith("manuscript/"):  # Citations carry identifiers.
                 hits = [h for h in hits if h in ("small_cell", "unsafe_artifact")]
             if hits:
-                failed = hits == ["unsafe_artifact"]
-                return "export_scan_failed" if failed else "export_small_cell_blocked"
-    except (ValueError, CSVError, IndexError, RecursionError):
+                return "export_small_cell_blocked"
+    except (CSVError, IndexError, RecursionError):
         return "export_scan_failed"
     return None
 

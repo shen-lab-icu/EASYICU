@@ -182,7 +182,7 @@ def test_inventory_figures_scanned_before_writes(tmp_path: Path):
 def test_manuscript_inventory_small_cell_and_citation_ids(tmp_path: Path):
     for case, rel, body, code in (
         ("prose", "manuscript/manuscript.md", m1.COMPLETE_MANUSCRIPT + "Only 5 patients died.\n", "export_small_cell_blocked"),
-        ("pdf", "manuscript/manuscript.pdf", "% n=5\n", "export_scan_failed"),
+        ("pdf", "manuscript/manuscript.pdf", "% n=5\n", "export_small_cell_blocked"),
         ("pmid", "manuscript/references.bib", "@article{a, pmid = {26903338}}\n", None),
     ):
         ctx = _setup(tmp_path / case)

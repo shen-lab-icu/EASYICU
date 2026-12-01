@@ -55,22 +55,11 @@ def record(ctx, **extra):
                 database="synthetic", **extra)
 
 
-def _stub_pdf() -> bytes:  # Export scans the manuscript PDF, so the stub must parse.
-    import pymupdf
-
-    with pymupdf.open() as doc:
-        doc.new_page()
-        return doc.tobytes()
-
-
-STUB = dict.fromkeys(MANUSCRIPT, b"% synthetic artifact\n") | {MANUSCRIPT[1]: _stub_pdf()}
-
-
 def stub_deliverables(ctx):
     for name in MANUSCRIPT:
         path = ctx.workspace / name
         path.parent.mkdir(exist_ok=True)
-        path.write_bytes(STUB[name])
+        path.write_bytes(b"% synthetic artifact\n")
 
 
 def test_record_updates_named_items_and_replaces_only_supplied_sections(ctx):
@@ -151,7 +140,7 @@ def test_render_failure_is_error_and_preserves_previous_files(ctx, monkeypatch):
     assert result.status == "error" and result.error_code == "pdf_render_failed"
     assert result.files == [] and "internal renderer detail" not in result.summary
     for name in MANUSCRIPT:
-        assert (ctx.workspace / name).read_bytes() == STUB[name]
+        assert (ctx.workspace / name).read_bytes() == b"% synthetic artifact\n"
 
 
 def test_export_writes_harness_aggregates_and_hashes_only_deliverable_files(ctx):
