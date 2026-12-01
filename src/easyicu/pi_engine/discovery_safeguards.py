@@ -12,6 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, StrictBool, StrictFloat, StrictInt, model_validator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, PrivateAttr, StringConstraints, ValidationError, WithJsonSchema
+from pydantic.json_schema import SkipJsonSchema
 
 from easyicu.databases.profiles import get_database_profile
 from easyicu.pi_engine.definition_variants import stated_definitions
@@ -32,6 +33,7 @@ from .builder_aki import AKI_REFERENCE_VALUES
 from .contracts import Estimate, ToolContext, ToolResult, ToolSpec
 from . import discovery_adjustment as adjustment
 from . import discovery_handoff as handoff
+from . import plan_revision
 from . import review_checkpoint as review
 from .errors import mask
 from .guard import guard_output, safe_file_part, _unsafe_text, _unique_pairs
@@ -158,6 +160,8 @@ class Spec(Idea):
     endpoints: list[Endpoint] | None = None
     sensitivity_variants: list[SensitivityVariant] | None = None
     amends: IdeaKey | None = None
+    # The live revision request supplies this form after analysis.
+    revision: SkipJsonSchema[plan_revision.RevisionEvidence | None] = None
 
     @model_validator(mode="before")
     @classmethod
@@ -488,6 +492,8 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
                     {"column": v} if isinstance(v, str) else v for v in variables
                 ]
         try:
+            if "revision" in arguments:
+                spec.revision = plan_revision.RevisionEvidence.model_validate(arguments.pop("revision"))
             params = method.model_validate(arguments)
         except ValidationError as exc:
             from .registry import _invalid_fields
@@ -578,7 +584,11 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             trial_review = review_recorded_trial(ctx, spec)
             if trial_review.status != "ok" or trial_review.data["findings"]:
                 return _error("pe_invalid_arguments", "Trial approval is blocked.")
-        if review.active.get():
+        if spec.revision and (denied := plan_revision.prepare(ctx, spec, methods)):
+            return denied
+        if review.active.get() and not spec.revision:
+            if spec.amends and plan_revision.completed(ctx, spec.amends):
+                return plan_revision.refusal("stale_receipt")
             if gated := _run_build_table(table, ctx, freeze=("pe_spec_freeze", spec.model_dump(mode="json", exclude_unset=True))):
                 return gated
         if spec.idea_id not in index:
@@ -605,6 +615,7 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             with AnchoredDirectory.open(ctx.private_dir / "plan_locks") as authority:
                 authority.replace_bytes("index.json", canonical_json(index | {spec.idea_id: digest}).encode())
     advice = stated_definitions(spec.question or "", spec.discovery_db)
+    work = dict(tool=spec.method.tool, idea_id=spec.idea_id) if spec.revision else {}
     return ToolResult(
         status="ok",
         summary="Saved the immutable discovery spec.",
@@ -614,6 +625,7 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             if spec.negative_control
             else "not_declared",
             **({"advisories": advice} if advice else {}),
+            **({"remaining_work": work} if work else {}),
         },
         files=[relative],
     )
@@ -931,6 +943,9 @@ def observe(name, args: Mapping, ctx, dispatch):
             public, guard = guard_output(denied.model_dump(mode="json"), ctx)
             return public | {"guard": guard}
         status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)
+        if spec and spec.revision and (set(changed) - {"outcome_read_order"} or plan_revision.completed(ctx, idea)):
+            denied = plan_revision.refusal("remaining_work_only")
+            return dict(denied.model_dump(), guard="blocked")
         if spec and spec.question and spec.outcome.key in _MORTALITY_COLUMNS:
             roles = set("outcome event event_time death_hours duration receipt table_path".split())
             roles.add(spec.outcome.key)

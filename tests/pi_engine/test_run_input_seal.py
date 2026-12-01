@@ -27,7 +27,6 @@ from tests.support.cohort_membership_support import (
     pause,
     write_synthetic_manuscript,
 )
-from tests.support.pi_review_fixtures import native_review_context as context
 
 RESULTS = "pe_results_record"
 RESULTS_ARGS = {"question": "Synthetic cohort measurements", "database": "eicu"}
