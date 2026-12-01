@@ -249,10 +249,10 @@
       } catch (_) { /* The staged question remains usable without browser storage. */ }
       return { source: pending.source, id: pending.id };
     }
-    function takeHubQuestion(projectId, session, creating = false) {
+    function takeHubQuestion(projectId, session, requireAttachment = false) {
       if (!hubQuestion || !session || hubQuestion.context !== contextKey(projectId, session.session_id)) return '';
       // Navigation can leave the create flag set after the attachment is saved.
-      if (creating && !attachOwner()?.attached?.(session, 'builtin', hubQuestion.skillId)) return '';
+      if (requireAttachment && !attachOwner()?.attached?.(session, 'builtin', hubQuestion.skillId)) return '';
       const { question } = hubQuestion;
       hubQuestion = null;
       return question;

@@ -305,9 +305,8 @@ test('a new conversation carries the Skill Hub question alongside its method dur
 
 test('switching conversations during a Skill Hub attachment keeps its question in the new conversation', async () => {
   const h = harness({ host: null });
-  const input = { value: '' }, host = { closest: () => null, querySelector: () => input };
-  const storage = new Map(), key = 'easyicu.skillHub.question', save = deferred();
-  const writes = [], skill = { source: 'builtin', id: 'synthetic', version: 'v1' };
+  const input = { value: '' }, storage = new Map(), save = deferred();
+  const key = 'easyicu.skillHub.question', writes = [], skill = { source: 'builtin', id: 'synthetic', version: 'v1' };
   Object.assign(h.context.window, { t: h.context.tr, EU_HTML: { esc: String }, sessionStorage: {
     getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
   }, EU_API: { loadPiSessionSkills: async () => ({ items: [skill] }),
@@ -323,7 +322,7 @@ test('switching conversations during a Skill Hub attachment keeps its question i
   h.context.render = () => { input.value = h.state.draft; events.restoreComposer(); };
   vm.runInContext(section('  function mount(', '  // A hosted clinician'), h.context);
   h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
-  const question = storage.get(key), startup = h.context.mount(host);
+  const question = storage.get(key), startup = h.context.mount({ closest: () => null, querySelector: () => input });
   await flush();
   assert.deepEqual(writes, [['created-a', { project_id: 'project-a', attached_skills: [skill] }]]);
   const created = h.state.session;
