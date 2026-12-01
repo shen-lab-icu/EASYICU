@@ -36,7 +36,6 @@ from easyicu.webserver.pi_copilot.contracts import (
 )
 from easyicu.webserver.pi_copilot.provider_config import (
     DEFAULT_API_TRANSPORT,
-    DEFAULT_BASE_URL,
     DEFAULT_PROVIDER,
     PiProviderConnection,
     PiProviderDeclarationState,
@@ -515,7 +514,7 @@ class PiProviderConfigRequest(BaseModel):
 
     provider: ProviderText = "easyicu-local"
     api_key: CredentialText = ""
-    base_url: EndpointText = "http://127.0.0.1:8317/v1"
+    base_url: EndpointText
     model: ModelText | None = None
     api_transport: Literal[
         "anthropic-messages",
@@ -539,7 +538,7 @@ class PiProviderModelsRequest(BaseModel):
 
     provider: ProviderText = DEFAULT_PROVIDER
     api_key: str = ""
-    base_url: EndpointText = DEFAULT_BASE_URL
+    base_url: EndpointText
     api_transport: str = DEFAULT_API_TRANSPORT
     enable_ai: StrictBool = False
     credential_source: Literal["typed", "openrouter_login"] = "typed"
