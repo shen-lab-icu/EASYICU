@@ -7,6 +7,14 @@
 (function () {
   'use strict';
 
+  function connectionTarget(state) {
+    const { session, researchProvider, researchModel, runtime } = state;
+    if (session?.model_connection != null) return session.model_connection;
+    if (session?.model_connection === null || session?.model?.id) return { provider: 'openai', model: session.model?.id };
+    return researchProvider === 'codex' ? { provider: 'codex', model: researchModel }
+      : { provider: 'openai', model: runtime?.configuration?.model };
+  }
+
   function create(options) {
     const {
       state, api, tr, render, runtimeReady, shellReady,
@@ -489,14 +497,17 @@
 
     async function finishProviderSetup(verify = false) {
       if (!connectionConfigured() || state.setupSaving) return false;
-      if (state.researchProvider === 'codex') state.codexVerification = null;
+      const { provider, model } = connectionTarget(state);
+      const selectionRevision = state.sessionSelectionRevision;
+      if (provider === 'codex') state.codexVerification = null;
       state.setupSaving = true; state.error = ''; render();
       try {
-        if (state.researchProvider === 'codex') {
-          const { codexAuth: auth, researchModel: model } = state;
+        if (provider === 'codex') {
+          const auth = state.codexAuth;
           const result = await api().verifyPiCopilotCodexModel(model);
-          if (result?.ok !== true || auth !== state.codexAuth || model !== state.researchModel
-            || state.researchProvider !== 'codex' || !connectionConfigured()) {
+          const current = connectionTarget(state);
+          if (result?.ok !== true || auth !== state.codexAuth || model !== current.model
+            || provider !== current.provider || selectionRevision !== state.sessionSelectionRevision || !connectionConfigured()) {
             throw new Error('codex_model_probe_failed');
           }
           // The status API exposes a masked account label. Bind this proof to
@@ -554,5 +565,5 @@
     });
   }
 
-  window.EasyICU.guidedPi.declare('providerControl', { create });
+  window.EasyICU.guidedPi.declare('providerControl', { create, connectionTarget });
 })();

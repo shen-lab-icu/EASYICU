@@ -122,6 +122,68 @@ test('inline verification restores saved tasks on a project-only URL', async () 
   assert.equal(state.session.session_id, 'saved-task');
 });
 
+function boundTask(provider, model, researchProvider) {
+  const auth = { authentication_verified: true };
+  const session = row('bound-task', { model_connection: { provider, model } });
+  const { context, state, modules, api } = harness({ session, researchProvider, researchModel: 'default-model',
+    codexAuth: auth, codexModels: [{ id: 'default-model' }, { id: model }],
+    codexVerification: researchProvider === 'codex' ? { auth, model: 'default-model' } : null,
+    runtime: { status: 'ready', configuration: { model: 'default-model',
+      connection_verified: true, credential_present: true, api_transport: 'openai-completions' } } });
+  const checks = [], posts = [], prepared = [];
+  Object.assign(context.window, { EU_HTML: { esc: String }, EU_FIRST_RUN_TEXT: String });
+  for (const owner of ['provider-control', 'first-run']) {
+    vm.runInContext(fs.readFileSync(path.join(JS, `screens-guided-pi-${owner}.js`), 'utf8'), context);
+  }
+  vm.runInContext(section('  function runtimeReady()', '  function projectId()'), context);
+  const controller = modules.require('providerControl').create(context);
+  const firstRun = modules.require('firstRun');
+  const gate = firstRun.create({ ...context, configured: context.connectionConfigured, ready: context.connectionReady,
+    verify: controller.finishProviderSetup, connectionBody: () => {
+      const form = firstRun.providerState(state, state.runtime.configuration);
+      return [form.researchProvider, form.researchModel].join(':');
+    } });
+  Object.assign(api, { saveSettings: async settings => settings,
+    verifyPiCopilotCodexModel: async model => { checks.push(model); return { ok: true }; },
+    sendPiCopilotMessage: async id => { posts.push(id); return { job_id: 'synthetic' }; } });
+  Object.assign(context, { FIRST_RUN: gate, sessionIsStale: () => false,
+    IDEA_SOURCE: { async prepareForMessage() { prepared.push(true); } }, ensureActivity() {}, upsertActivityStep() {} });
+  vm.runInContext(section('  async function sendText(', '  async function continueReplyExplanation('), context);
+  return { gate, checks, posts, state, context, prepared, send: () => context.sendText('Synthetic question', [], '', false) };
+}
+
+for (const [label, provider, model, selection] of [
+  ['an API proof cannot enable a ChatGPT task', 'codex', 'pinned-model', 'api'],
+  ['a default ChatGPT proof cannot enable a differently pinned model', 'codex', 'pinned-model', 'codex'],
+  ['a matching API proof enables the saved task', 'openai', 'default-model', 'codex'],
+]) {
+  test(label, async () => {
+    const task = boundTask(provider, model, selection);
+    if (provider === 'codex') {
+      assert.equal(task.gate.required(), true);
+      assert.match(task.gate.html(), /codex:pinned-model/);
+      await task.send();
+      assert.deepEqual([task.prepared.length, task.posts.length, task.checks.length], [0, 0, 0]);
+      assert.equal(await task.gate.complete(), true);
+      assert.deepEqual(task.checks, [model]);
+    }
+    assert.equal(task.gate.required(), false);
+    await task.send();
+    await task.send();
+    assert.deepEqual(task.posts, ['bound-task']);
+  });
+}
+
+test('a binding change during message preparation prevents the POST', async () => {
+  const task = boundTask('openai', 'default-model', 'api');
+  task.context.IDEA_SOURCE.prepareForMessage = async () => {
+    task.state.session.model_connection = { provider: 'openai', model: 'different-model' };
+  };
+  await task.send();
+  assert.deepEqual(task.posts, []);
+  assert.equal(task.gate.required(), true);
+});
+
 test('a delayed create response cannot select its conversation in another project', async () => {
   const h = harness();
   const pending = deferred();

@@ -74,19 +74,23 @@
       state.researchProvider = 'api';
     }
   }
-  function connectionConfigured() {
-    if (state.providerStatusRequest?.pending) return false;
-    if (state.researchProvider !== 'codex') return apiResearchReady();
+  const connectionTarget = () => MODULES.require('providerControl').connectionTarget(state);
+  function connectionConfigured({ provider, model } = connectionTarget()) {
+    if (state.providerStatusRequest?.pending || typeof model !== 'string' || !model.trim()) return false;
+    if (provider === 'openai') return apiResearchReady() && model === state.runtime?.configuration?.model;
     return !!(
-      !state.codexSigningOut && state.runtime && state.runtime.status !== 'unavailable'
+      provider === 'codex' && !state.codexSigningOut && state.runtime && state.runtime.status !== 'unavailable'
       && state.codexAuth?.authentication_verified === true
-      && state.researchModel
     );
   }
-  function connectionReady() {
-    return connectionConfigured() && (state.researchProvider !== 'codex' || (shellReady()
-      && state.codexVerification?.auth === state.codexAuth && state.codexVerification.model === state.researchModel));
+  function connectionVerification() {
+    const target = connectionTarget();
+    if (!connectionConfigured(target)) return null;
+    if (target.provider === 'openai') return state.runtime;
+    const proof = state.codexVerification;
+    return shellReady() && proof?.auth === state.codexAuth && proof.model === target.model ? proof : null;
   }
+  function connectionReady() { return Boolean(connectionVerification()); }
   function projectId() { return String((state.project && state.project.id) || '').trim(); }
   async function recordHostAction(actionCode, actionKey, childJobId) {
     const sessionId = String((state.session && state.session.session_id) || '').trim();
@@ -1341,6 +1345,7 @@
   }
   async function sendText(text, grantsOverride, turnIntent, visibleUserMessage = true, messageOrigin = 'host_prompt', openingQuestion = '') {
     if (!state.session || state.projectLoading || state.busy || state.childJobId || sessionIsStale()) return;
+    if (FIRST_RUN?.required() && !connectionReady()) { render(); return; }
     if (!CONNECT.ask('send_message', () => sendText(text, grantsOverride, turnIntent, visibleUserMessage, messageOrigin, openingQuestion))) return;
     if (!sessionMatchesUiLanguage(state.session)) {
       handleLanguageChange();
@@ -1351,7 +1356,8 @@
     const expectedSessionId = state.session.session_id;
     const expectedProjectId = projectId();
     const selectionRevision = state.sessionSelectionRevision;
-    const verification = state.researchProvider === 'codex' ? state.codexVerification : state.runtime;
+    const verification = connectionVerification();
+    if (!verification) return;
     const isCurrent = () => state.session && state.session.session_id === expectedSessionId
       && projectId() === expectedProjectId && state.sessionSelectionRevision === selectionRevision;
     let ideaSource = null;
@@ -1363,8 +1369,8 @@
       if (!isCurrent()) return;
       state.error = errorText(error); render(); return;
     }
-    if (!isCurrent() || state.busy || state.childJobId || !connectionReady() || FIRST_RUN?.required()
-      || verification !== (state.researchProvider === 'codex' ? state.codexVerification : state.runtime)) return;
+    if (!isCurrent() || state.busy || state.childJobId || FIRST_RUN?.required()
+      || verification !== connectionVerification()) return;
     state.editingMessageId = '';
     const grants = Array.isArray(grantsOverride) ? grantsOverride : turnGrants();
     const submittedAt = Date.now();

@@ -68,9 +68,19 @@
   }
 
   const settingsUi = () => window.SCREENS.settings;
-  const providerState = (state, config) =>
-    !state.apiDraft && !config.credential_present && window.EU_SETTINGS?.inference_location === 'local'
-      ? { ...state, apiDraft: { preset: 'ollama' } } : state;
+  function providerState(state, config) {
+    const draft = !state.apiDraft && !config.credential_present && window.EU_SETTINGS?.inference_location === 'local'
+      ? { preset: 'ollama' } : state.apiDraft;
+    if (state.session) {
+      const target = modules.require('providerControl').connectionTarget(state);
+      if (target.provider === 'codex' && target.model) {
+        const row = state.codexModels.find(model => model.id === target.model) || { id: target.model };
+        return { ...state, researchProvider: 'codex', researchModel: target.model, codexModels: [row] };
+      }
+      if (target.provider === 'openai') return { ...state, researchProvider: 'api', apiDraft: { ...draft, model: target.model } };
+    }
+    return draft === state.apiDraft ? state : { ...state, apiDraft: draft };
+  }
   const button = (action, label, disabled = false, style = '') =>
     `<button type="button" class="btn ${style}" data-first-run="${action}" ${disabled ? 'disabled' : ''}>${t(label)}</button>`;
   const demoDataHtml = () => `<div data-official-demo-widget>${demoChoices('data-official-demo', dataBusy)}<p role="status">${dataNotice ? esc(t(dataNotice)) : ''}</p></div>`;
@@ -132,7 +142,8 @@
       notice = '';
     }
     function required() {
-      return !modules.optional('hosted')?.active() && (pending || state.showSetup || !ready());
+      if (modules.optional('hosted')?.active()) return Boolean(state.session) && !ready();
+      return busy || (pending && !state.session) || state.showSetup || !ready();
     }
     function html() {
       if (state.connectPrompt) return '';
