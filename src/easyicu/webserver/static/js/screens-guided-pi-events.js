@@ -28,6 +28,7 @@
     const paintedComposers = new WeakMap();
     const draftKey = (project, session) => JSON.stringify([project ?? '', session ?? '']);
     const composerKey = () => draftKey(projectId?.(), state.session?.session_id);
+    const fromOutgoingPanel = event => event.target.closest?.('.gpi-panel[inert]');
     let renderedComposer;
     saveDraft(composerKey(), state.draft);
     // The shell reads and writes the draft for its selected conversation.
@@ -194,6 +195,7 @@
       const MENTIONS = window.EasyICU.guidedPi.optional('mentions');
       if (MENTIONS) MENTIONS.onChange(() => render(true));
       state.host.addEventListener('click', event => {
+        if (fromOutgoingPanel(event)) return;
         if (CONNECT && CONNECT.handleClick(event)) return;
         if (HELP && HELP.handleClick(event)) return;
         if (PROVIDER_CONTROL && PROVIDER_CONTROL.handleClick(event)) return;
@@ -813,6 +815,7 @@
         if (event.target.matches('[data-gpi-skill-search]')) STUDY_WORKSPACE.filterSkills(state.host, event.target.value);
       });
       state.host.addEventListener('change', event => {
+        if (fromOutgoingPanel(event)) return;
         const deliverables = event.target.closest('[data-gpi-plan-deliverables]');
         if (deliverables) {
           window.EasyICU.guidedPi.require('planActions').deliverableSelection(deliverables);
@@ -841,6 +844,7 @@
       });
       state.host.addEventListener('keydown', event => {
         if (event.defaultPrevented) return;
+        if (fromOutgoingPanel(event)) return;
         if (CONNECT && CONNECT.handleKeydown(event)) return;
         if (event.key === 'Escape') {
           if (state.host.querySelector('[data-gpi-material-picker]')) {
@@ -861,6 +865,7 @@
         }
       });
       state.host.addEventListener('submit', event => {
+        if (fromOutgoingPanel(event)) return;
         if (MESSAGE_ACTIONS.handleSubmit(event)) return;
         const deliverables = event.target.closest('[data-gpi-plan-deliverables]');
         if (deliverables) {

@@ -53,6 +53,9 @@
         if (expectedProjectId !== projectId() || selectionRevision !== state.sessionSelectionRevision) return;
         const recoveryOwner = MODULES.optional('skillAttach');
         if (recoveryOwner && recoveryOwner.clearDefaultFailure) recoveryOwner.clearDefaultFailure(expectedProjectId);
+        // The next render replaces this panel. Its controls still belong to the old session.
+        const outgoingPanel = state.host?.querySelector?.('.gpi-panel');
+        if (outgoingPanel) outgoingPanel.inert = true;
         state.session = payload.session; state.messages = transcriptMessages(state.session);
         STUDY_WORKSPACE.applyHubIntent(expectedProjectId, state.session);
         const hubAttachment = STUDY_WORKSPACE.takeHubAttachment(expectedProjectId, state.session);

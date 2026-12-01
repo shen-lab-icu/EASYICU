@@ -84,7 +84,7 @@ function harness(overrides = {}) {
     displayProjectTitle: context.displayProjectTitle, tr: context.tr, EFFORT_MENU: context.EFFORT_MENU,
     loadWorkflow: (...args) => context.loadWorkflow(...args), transcriptMessages: context.transcriptMessages,
     STUDY_WORKSPACE: context.STUDY_WORKSPACE, hydrateProjectedJob: context.hydrateProjectedJob,
-    rememberSession: context.rememberSession, errorText: context.errorText, render: context.render,
+    rememberSession: context.rememberSession, errorText: context.errorText, render: (...args) => context.render(...args),
     navigationSessionTitle: context.navigationSessionTitle, sessionMatchesUiLanguage: context.sessionMatchesUiLanguage,
     rememberedSession: context.rememberedSession, openSession: context.openSession, uiLanguage: context.uiLanguage,
     closeSource: context.closeSource, closeChildSource: context.closeChildSource, setShell: context.setShell,
@@ -307,7 +307,9 @@ test('a new conversation carries the Skill Hub question alongside its method dur
 
 async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch = true, composerVisible = () => true } = {}) {
   const h = harness({ host: null });
-  const input = { value: '', focus() {}, matches: selector => selector === '[data-gpi-input]' };
+  let panel;
+  const input = { value: '', focus() {}, setSelectionRange() {}, matches: selector => selector === '[data-gpi-input]',
+    closest: selector => selector === '.gpi-panel[inert]' && panel?.inert ? panel : null };
   const listeners = new Map(), save = deferred();
   const key = 'easyicu.skillHub.question', writes = [], skill = { source: 'builtin', id: 'synthetic', version: 'v1' };
   const saving = deferred();
@@ -331,6 +333,12 @@ async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch 
   }
   const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String });
   Object.assign(h.context.STUDY_WORKSPACE, workspace);
+  Object.assign(h.context, { sessionIsStale: () => false, agentMode: () => h.state.agentMode,
+    turnGrants: () => [], ensureActivity: () => ({}), upsertActivityStep() {}, requestAnimationFrame: fn => fn() });
+  vm.runInContext(fs.readFileSync(path.join(JS, 'composer-keyboard.js'), 'utf8'), h.context);
+  vm.runInContext(section('  async function sendText(', '  async function continueReplyExplanation('), h.context);
+  vm.runInContext(section('  async function sendMessage(', '  async function confirmCohortEligibility('), h.context);
+  vm.runInContext(section('  function editWorkflow(', '  function studySetupReviewPrompt('), h.context);
   h.context.MESSAGE_QUEUE = h.modules.require('messageQueue').create({ ...h.context, render: () => h.context.render() });
   const events = h.modules.require('events').create({ ...h.context, CONNECT: null, EFFORT_MENU: null,
     COHORT_ELIGIBILITY: { actionFromEvent: () => null }, MESSAGE_ACTIONS: { handleClick: () => false },
@@ -339,6 +347,7 @@ async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch 
   h.context.dismissHeaderOverflow = events.dismissHeaderOverflow;
   h.context.render = () => {
     events.captureComposer();
+    panel = composerVisible() ? { inert: false } : null;
     if (!composerVisible()) return;
     input.paintedSession = h.state.session?.session_id;
     input.value = h.state.draft.replace(/^\n/, ''); // HTML textarea parsing consumes one leading LF.
@@ -349,7 +358,8 @@ async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch 
   vm.runInContext(section('  function bindProject(', '  function setProjectDiscoveryLoading('), h.context);
   if (launch) h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
   const question = storage.get(key), startup = h.context.mount({ closest: () => null,
-    querySelector: selector => selector === '[data-gpi-input]' && h.state.session && composerVisible() ? input : null,
+    querySelector: selector => selector === '.gpi-panel' ? panel
+      : selector === '[data-gpi-input]' && h.state.session && composerVisible() ? input : null,
     addEventListener: (name, listener) => listeners.set(name, listener),
   });
   if (launch) {
@@ -358,6 +368,43 @@ async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch 
   } else await startup;
   return { ...h, input, question, startup, save, skill, workspace, listeners, storage, hostDraft,
     type(text) { input.value = text; listeners.get('input')({ target: input }); } };
+}
+
+for (const control of ['Send', 'Enter', 'Add research requirements', 'Send awaiting progression']) {
+  test(`the old conversation's ${control} cannot act on a pending Hub conversation`, async () => {
+    const alreadyStarted = control === 'Send awaiting progression';
+    const h = await startHubAttachment({ launch: !alreadyStarted });
+    const sent = [], progression = deferred();
+    h.api.sendPiCopilotMessage = async id => { sent.push(id); return { job_id: 'synthetic-job' }; };
+    h.context.PLAN_ACTIONS.continueUserRequestedSystemProgression = () => alreadyStarted ? progression.promise : false;
+    h.state.workflow.next_action_code = 'provider_ready_to_generate_plan';
+    h.type('Synthetic question for the displayed conversation');
+
+    let completion = h.startup;
+    if (alreadyStarted) {
+      h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
+      completion = h.nav.createSession();
+    }
+    assert.equal(h.input.paintedSession, 'session-a');
+    if (control === 'Enter') {
+      h.listeners.get('keydown')({ target: h.input, key: 'Enter', preventDefault() {} });
+    } else {
+      const button = control === 'Add research requirements' ? '[data-gpi-confirm-edit]' : '[data-gpi-send]';
+      h.listeners.get('click')({ target: { closest: selector => selector === button ? {} : h.input.closest(selector) } });
+    }
+    await flush();
+    assert.equal(h.state.session.session_id, 'created-a');
+    progression.resolve(false);
+    await flush();
+    assert.deepEqual(sent, [], 'nothing from the old pane can reach the transport');
+    assert.equal(h.state.draft, '', 'the old card cannot populate the new conversation');
+    assert.ok(h.input.closest('.gpi-panel[inert]'), 'the old panel is inert while saving');
+    h.save.resolve({ attached_skills: [h.skill] });
+    await completion;
+    assert.equal(h.input.paintedSession, 'created-a');
+    assert.equal(h.input.closest('.gpi-panel[inert]'), null);
+    assert.ok(h.input.value);
+  });
 }
 
 test('typing in the still-painted conversation during a Hub attachment keeps both drafts scoped', async () => {

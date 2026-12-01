@@ -1557,7 +1557,10 @@
       render(); return;
     }
     state.taskDraft = '';
+    const sessionId = state.session.session_id, project = projectId(), revision = state.sessionSelectionRevision;
     if (!referencing && await PLAN_ACTIONS.continueUserRequestedSystemProgression(text)) return;
+    if (sessionId !== state.session?.session_id || project !== projectId()
+        || revision !== state.sessionSelectionRevision) return;
     const intent = referencing ? undefined : state.pendingEntryIntent
       || (IDEA_SOURCE && IDEA_SOURCE.suggestsIdeaMining(text) ? 'idea_mining_entry' : undefined);
     const decorated = STUDY_WORKSPACE.decorateMessage(
