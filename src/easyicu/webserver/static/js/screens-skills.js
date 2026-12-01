@@ -195,7 +195,7 @@
         <button type="button" role="menuitem" data-sk-create-with aria-label="${tr('Create with EasyICU', '使用 EasyICU 开发')}"><span>${icon('spark', 16)}</span><span><strong>${tr('Create with EasyICU', '使用 EasyICU 开发')}</strong><small>${tr('Open a new task with a Skill Builder draft', '在新任务中打开技能开发草稿')}</small></span></button>
       </div></details>`;
     const title = { workflows: tr('Research workflows', '研究流程'), methods: tr('Modules', '模块') }[ui.catalogMode] || tr('Skills', '技能');
-    return `<div class="eusk-head"><div><span class="eusk-eyebrow">SKILL HUB</span><h1>${title}</h1></div>${createMenu}</div>`;
+    return `<div class="eusk-head"><div><span class="eusk-eyebrow">${tr('SKILL HUB', '技能中心')}</span><h1>${title}</h1></div>${createMenu}</div>`;
   }
   function modeTabs(skills, methods, studies) {
     return `<div class="eusk-mode-tabs" role="tablist" aria-label="${tr('Catalog level', '目录层级')}">${[
@@ -313,7 +313,7 @@
   }
   function installer() {
     return `<button type="button" class="eusk-back" data-sk-cancel>← ${tr('Back to skills', '返回技能目录')}</button>
-      <div class="eusk-head"><div><span class="eusk-eyebrow">SKILL HUB</span><h1>${ui.editing ? tr('Edit SKILL.md', '编辑 SKILL.md') : tr('Upload a skill', '上传技能')}</h1><p>${tr('Import instructions and text references for your workspace. Review before enabling in a new conversation.', '导入指令与文字参考资料到自己的工作区，审阅后再对新会话启用。')}</p></div></div>
+      <div class="eusk-head"><div><span class="eusk-eyebrow">${tr('SKILL HUB', '技能中心')}</span><h1>${ui.editing ? tr('Edit SKILL.md', '编辑 SKILL.md') : tr('Upload a skill', '上传技能')}</h1><p>${tr('Import instructions and text references for your workspace. Review before enabling in a new conversation.', '导入指令与文字参考资料到自己的工作区，审阅后再对新会话启用。')}</p></div></div>
       <div class="eusk-install"><div class="eusk-upload-note"><span>${icon('file', 18)}</span><div><strong>${tr('SKILL.md and references', 'SKILL.md 与参考资料')}</strong><p>${tr('Main file: 12 KB; unpacked package: 48 KB / 64 entries; ZIP: 256 KB. Only references/*.md and *.txt are kept. Scripts are ignored.', '主文件限 12 KB；解包限 48 KB、64 项；ZIP 限 256 KB。仅保留 references 中的 .md、.txt，忽略脚本。')}</p></div></div>
       ${ui.editing ? '' : `<label>${tr('Select SKILL.md or ZIP', '选择 SKILL.md 或 ZIP')}<input type="file" accept=".md,.zip" data-sk-file></label>
       <label>${tr('Or select a folder', '或选择文件夹')}<input type="file" webkitdirectory multiple data-sk-folder></label>`}

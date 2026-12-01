@@ -169,7 +169,9 @@
 
   function scopeText(source, helpers) {
     const scope = (source && source.scope) || {};
-    if (scope.summary) return String(scope.summary);
+    if (scope.summary) return String(scope.summary)
+      .replace(/\bpatients\b/g, word => hT(helpers, word, '名患者'))
+      .replace(/\bICU stays\b/g, words => hT(helpers, words, '次 ICU 住院'));
     if (scope.patients) return `${scope.patients} ${hT(helpers, 'patients', '名患者')}`;
     if (scope.icu_stays) return `${scope.icu_stays} ${hT(helpers, 'ICU stays', '次 ICU 住院')}`;
     return hT(helpers, 'bounded public cohort', '公开演示队列');
@@ -430,7 +432,7 @@
             ))}</p>
           </div>
         </div>
-        ${state.error ? `<div class="note warn"><div class="body"><div class="d">${hEsc(helpers, state.error === 'prepared_registry_refresh_failed' ? hT(helpers, 'Could not refresh prepared data. Use Refresh and try again.', '无法刷新已准备的数据，请点击刷新后重试。') : state.error)}</div></div><button class="btn sm" type="button" data-demo-source-retry>${hEsc(helpers, hT(helpers, 'Retry', '重试'))}</button></div>` : ''}
+        ${state.error ? `<div class="note warn"><div class="body"><div class="d">${hEsc(helpers, state.error === 'prepared_registry_refresh_failed' ? hT(helpers, 'Could not refresh prepared data. Use Refresh and try again.', '无法刷新已准备的数据，请点击刷新后重试。') : state.error === 'Official demo-source API is unavailable.' ? hT(helpers, state.error, '官方演示数据接口不可用。') : state.error)}</div></div><button class="btn sm" type="button" data-demo-source-retry>${hEsc(helpers, hT(helpers, 'Retry', '重试'))}</button></div>` : ''}
         <div class="official-demo-source-grid">
           ${sources.map(source => renderSource(source, helpers, options)).join('')}
         </div>
