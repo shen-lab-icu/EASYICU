@@ -85,14 +85,6 @@ export class HotSessionLifecycle {
     this.rssBytes = rssBytes;
     this.suspendedSessions = 0;
     this._idleTimer = null;
-
-    // Host turn handlers delete the active request after their cleanup finishes.
-    const deleteRequest = activeRequests.delete.bind(activeRequests);
-    activeRequests.delete = (sessionId) => {
-      const removed = deleteRequest(sessionId);
-      if (removed) this.touch(sessionId);
-      return removed;
-    };
   }
 
   startIdleSweep({ intervalMs } = {}) {

@@ -1180,8 +1180,6 @@ _UNSAFE_PROSE = re.compile(
     re.I,
 )
 _JOB_ID_PAT = r"[A-Za-z0-9][A-Za-z0-9_.-]{0,159}"
-# Pi SessionManager uses short hex IDs with a UUIDv4 fallback on collisions.
-_SESSION_ENTRY_ID_PAT = r"[0-9a-f]{8}(?:-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})?"
 _LIT_URL_PAT = r"(?:https://pubmed\.ncbi\.nlm\.nih\.gov/[0-9]{1,12}/|https://doi\.org/10\.[0-9]{4,9}/[A-Za-z0-9._;()/:+\-]+)"
 _MEDIA_TYPES = {
     **{ext: MimeTypes().guess_type(f"file.{ext}")[0] for ext in "pdf png svg csv json txt html zip".split()},
@@ -1460,7 +1458,7 @@ def project_transcript(rows: Any, *, limit: int = 200, handle=None):
             block["text"] = text
         public = {"role": role, "content": blocks}
         for key, pattern in (
-            ("entry_id", _SESSION_ENTRY_ID_PAT),
+            ("entry_id", _JOB_ID_PAT),
             ("timestamp", _EVENT_TIME),
             ("stop_reason", _EVENT_TOKENS["stop_reason"]),
             ("error_code", _EVENT_TOKENS["error_code"]),
