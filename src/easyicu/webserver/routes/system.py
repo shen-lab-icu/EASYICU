@@ -191,12 +191,19 @@ def post_settings_reset() -> dict:
 def get_codex_path() -> dict:
     if hosted.is_hosted():
         hosted.unavailable()
-    path = settings_store.load_settings()["codex_executable_path"]
+    path = None
     source = "default"
-    if getenv(subprocess_env.CODEX_APP_SERVER_EXECUTABLE_ENV, "").strip():
-        source = "environment"
-    elif path is not None and not codex._usable(codex.bundled_codex_executable()):
-        source = "setting"
+    override_key = subprocess_env.CODEX_APP_SERVER_EXECUTABLE_ENV
+    try:
+        path = settings_store.load_settings()["codex_executable_path"]
+        if override := getenv(override_key, "").strip():
+            codex.resolve_codex_app_server_executable({override_key: override})
+            source = "environment"
+        elif path is not None and not codex._usable(codex.bundled_codex_executable()):
+            codex.selected_codex_path(path if isinstance(path, str) else "")
+            source = "setting"
+    except (OSError, RuntimeError, ValueError):
+        source = "unavailable"
     return {"path": path if isinstance(path, str) else None, "source": source}
 
 

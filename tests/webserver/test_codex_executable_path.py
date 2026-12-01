@@ -177,6 +177,17 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
     assert codex.resolve_codex_app_server_executable(env) == str(on_path)
 
 
+@POSIX
+def test_settings_keeps_unavailable_codex_path_visible(picker, tmp_path, monkeypatch):
+    monkeypatch.delenv(CODEX_APP_SERVER_EXECUTABLE_ENV, raising=False)
+    path = executable(tmp_path / "codex")
+    assert select(picker, TEST, path).status_code == select(picker, SAVE, path).status_code == 200
+    path.chmod(0o600)
+    assert picker.get(SAVE).json() == {"path": str(path), "source": "unavailable"}
+    path.unlink()
+    assert picker.get(SAVE).json() == {"path": str(path), "source": "unavailable"}
+
+
 @pytest.fixture
 def login_shell_install(picker, tmp_path, monkeypatch):
     import pwd
