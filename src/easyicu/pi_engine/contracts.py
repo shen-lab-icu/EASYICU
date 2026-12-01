@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    ValidationError,
     computed_field,
     field_validator,
     model_serializer,
@@ -35,6 +37,10 @@ ToolGroup = Literal[
 ]
 GuardStatus = Literal["passed", "redacted", "blocked"]
 ENGINE_TOOL_PREFIX = "pe_"
+PUBMED_EMAIL = re.compile(
+    r"\A(?=.{0,100}\Z)(?!.*[0-9]{6})(?:[A-Za-z0-9_+%-]+(?:\.[A-Za-z0-9_+%-]+)*@"
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\.)+[A-Za-z]{2,})?\Z"
+)
 
 
 class EngineConfig(BaseModel):
@@ -51,6 +57,16 @@ class EngineConfig(BaseModel):
     allow_external_figure_upload: bool = Field(default=False, strict=True)
     min_cell: int = 10
     round_to: int = 10
+    literature_strategy: Literal["offline_staged", "pubmed"] = "offline_staged"
+    pubmed_question: str = Field(default="", max_length=500, exclude=True, repr=False)
+    pubmed_email: str = Field(default="", max_length=100, exclude=True, repr=False)
+
+    @field_validator("pubmed_email", mode="before")
+    def validate_pubmed_email(cls, value: str) -> str:
+        if isinstance(value, str) and PUBMED_EMAIL.fullmatch(value):
+            return value
+        detail = {"type": "value_error", "ctx": {"error": "invalid PubMed email"}}
+        raise ValidationError.from_exception_data(cls.__name__, [detail])
 
     @field_validator("min_cell", mode="before")
     @classmethod
@@ -73,6 +89,9 @@ class ToolContext:
     literature_packet: Path | None = None
     skills_dir: Path | None = None
     private_dir: Path | None = None
+    review_mode: Literal["off", "interactive"] = "off"
+    pubmed_egress: bool = False
+    proxy_env: Mapping[str, str] | None = None
 
 
 class ToolResult(BaseModel):

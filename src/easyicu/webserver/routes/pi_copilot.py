@@ -748,6 +748,13 @@ def get_pi_engine_receipt(run_id: ShortText) -> dict:
     )
 
 
+@router.api_route("/api/copilot/pi/engine-runs/{run_id}/review", methods=["GET", "POST"])
+def engine_review(run_id: ShortText, project_id: ShortText, request: Request, body: dict | None = None) -> dict:
+    if request.method == "POST" and (not is_same_origin(request) or body is None):
+        raise HTTPException(403, detail={"error": "pi_review_refused"})
+    return _call_pi_engine(lambda: get_pi_copilot_service().engine_review(run_id, project_id, body))
+
+
 @router.get("/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}")
 def get_pi_engine_run_file(
     run_id: ShortText, relative_path: str, request: Request
@@ -1651,6 +1658,7 @@ def post_pi_copilot_message(session_id: ShortText, body: PiMessageRequest) -> di
             queue_if_busy=body.queue_if_busy,
             attached_skills=body.attached_skills,
             mentions=body.mentions,
+            review_mode="interactive",
         )
     except PiCopilotError as exc:
         _raise_http(exc)
@@ -1840,6 +1848,7 @@ def post_pi_copilot_regenerate(
             message_intent=body.turn_intent,
             idea_source=(body.idea_source.model_dump() if body.idea_source else None),
             message_origin=body.message_origin,
+            review_mode="interactive",
         )
     except PiCopilotError as exc:
         _raise_http(exc)

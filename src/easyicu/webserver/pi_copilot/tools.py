@@ -14,7 +14,6 @@ from easyicu.extensions import ExtensionRegistry, ExtensionRegistryError
 from easyicu.extensions.mcp_client import call_mcp_tool, validate_mcp_tool_call
 
 from easyicu.ai_optin import is_offline_llm_choice
-from easyicu.research_agent.canonical_json import canonical_sha256
 from easyicu.research_agent.reporting.result_card import (
     build_result_interpretation_card,
 )
@@ -5603,11 +5602,6 @@ def execute_tool(
             result = {"status": "error", "error_code": "pi_session_data_source_confirmation_required", "summary": "Confirm a data source before using PI research tools.", "data": {}, "files": [], "guard": "blocked"}
         else:
             result = dispatch_recorded(tool_name, arguments, engine_receipt.run)
-            if tool_name == "pe_spec_freeze" and result["status"] == "ok":
-                run = engine_receipt.run
-                sources = sorted((k, v) for k, v in run.source.items() if k != "path")
-                plan = [run.run_id, sources, result["data"]["sha256"]]
-                result["data"]["plan_digest"] = canonical_sha256(plan)
         engine_receipt.record_tool(tool_name, result)
         return result
     handler = _DISPATCH.get(tool_name)

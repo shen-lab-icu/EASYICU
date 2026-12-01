@@ -55,6 +55,19 @@ function questionnaireResponse(body, prompt) {
   };
   const last = body.messages.at(-1);
   const freeze = prompt.includes("hosted freeze") && last.role === "user";
+  if (prompt.includes("review route") && last.tool_call_id === "call_freeze") {
+    const result = JSON.parse(last.content);
+    if (result.error_code === "review_cancelled") {
+      const chunk = {id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
+        choices: [{index: 0, delta: {content: "Synthetic review cancelled."}, finish_reason: "stop"}]};
+      return new Response(`data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`,
+        {headers: {"Content-Type": "text/event-stream"}});
+    }
+    if (result.status !== "ok" || !result.data?.plan_digest || body.model !== "synthetic"
+        || !body.messages.at(-2).tool_calls?.some(call => call.id === last.tool_call_id)) {
+      throw new Error("Review did not return the confirmed result to the original call.");
+    }
+  }
   const frozen = last.tool_call_id === "call_freeze" && JSON.parse(last.content).data;
   if (frozen) hostedDigest = frozen.plan_digest ?? frozen.sha256;
   const followup = last.role === "tool" && !frozen;
@@ -328,3 +341,144 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
         assert (confirmation["auto_accepted"], confirmation["payload"]) == (True, {"databases": ["eicu"]})
     else:
         assert not receipt.exists()
+
+
+@pytest.mark.parametrize("action", [
+    "confirm", "edit", "cancel", "expired", "tampered", "park_failure",
+    "receipt_tampered", "journal_added",
+])
+def test_hosted_freeze_review_route(offline_sidecar, tmp_path, monkeypatch, action):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from easyicu.pi_engine.contracts import EngineConfig
+    from easyicu.pi_engine import review_checkpoint as review
+    from easyicu.pi_engine.receipts import RECEIPT_FILE, _ANALYSIS_FILE
+    from easyicu.official_demo_sources import SOURCES
+    from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
+    from easyicu.webserver.routes import pi_copilot
+    from tests.support.native_demo_export import _native_demo
+    service, project = offline_sidecar, "synthetic-review-route"
+    demo, manifest = _native_demo(tmp_path / "demo")
+    (demo / "patient.csv").write_text("patientunitstayid,uniquepid,age\n1,1,40\n2,2,60\n")
+    raw = demo / "patient.csv"
+    manifest["exported_files"] = [{"file": raw.name, "sha256": sha256_file(raw), "bytes": raw.stat().st_size}]
+    (demo / "_manifest.json").write_text(json.dumps(manifest))
+    if action == "park_failure":
+        monkeypatch.setattr(review, "save_provider_context", lambda *_: None)
+    source = next(item for item in SOURCES if item.database == "eicu_demo")
+    monkeypatch.setattr("easyicu.pi_engine.tools_data.verified_public_demo_raw", lambda path: source if path == demo else None)
+    service.project_store.bind(project, study_contexts.upsert_context({
+        "title": project, "data_source": {"path": str(demo), "database": "eicu_demo"},
+    })["id"])
+    service.set_engine_config(project, EngineConfig(engine="pi"))
+    spec = {
+        "idea_id": "synthetic_review", "discovery_db": "eicu", "population": {"age_min": 40},
+        "outcome": {"key": "age"}, "kind": "descriptive", "covariates": [], "question": "Synthetic cohort age",
+        "method": {"tool": "pe_methods_describe", "arguments": {
+            "table_path": "tables/synthetic_review.parquet",
+            "model": {"group_by": "age", "group_levels": [40, 60], "variables": [{"column": "age"}]},
+        }},
+    }
+    session = service.create_session(project_id=project, external_llm_opt_in=True)["session"]
+    sid = session["session_id"]
+    service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
+    (tmp_path / "node_app/src/freeze.json").write_text(json.dumps(spec))
+    monkeypatch.setattr(pi_copilot, "get_pi_copilot_service", lambda: service)
+    with TestClient(FastAPI(routes=pi_copilot.router.routes)) as client:
+        response = client.post(f"/api/copilot/pi/sessions/{sid}/message", json={
+            "project_id": project, "message": "Synthetic questionnaire hosted freeze review route", "message_origin": "typed",
+        })
+        assert response.is_success
+        job_id = response.json()["job_id"]
+        job = jobs.MANAGER.get(job_id)
+        _wait_for(lambda: job.status != "running" or any(
+            row["run_id"] == job_id and row["status"] == "paused"
+            for row in service.list_engine_runs(project)
+        ))
+        work, receipt = service.engine_run_resource(job_id)
+        spec_path = work / "results/specs" / f"{spec['idea_id']}.json"
+        if action == "park_failure":
+            assert not spec_path.exists() and receipt["status"] != "paused"
+            assert review.pending(work.parent / ".private" / work.name) is None
+            return
+        assert job.status == "running", job.error
+        assert receipt["status"] == "paused"
+        assert not spec_path.exists()
+        url = f"/api/copilot/pi/engine-runs/{job_id}/review?project_id={project}"
+        card = client.get(url).json()
+        assert card["kind"] == "cohort"
+        headers = {"Origin": "http://testserver"}
+        assert client.post(url, json={"action": "reopen"}, headers=headers).json() == card
+        decision = {"action": "confirm", "digest": card["digest"]}
+        assert client.post(url, json=decision).status_code == 403
+        assert client.post(url.replace(project, "other-project"), json=decision, headers=headers).json() == {"error_code": review.REFUSED}
+        assert client.post(url, json={}, headers=headers).json() == {"error_code": review.REFUSED}
+        folder = work.parent / ".private" / work.name
+        saved = folder / review.PROVIDER_CONTEXT
+        assert saved.stat().st_mode & 0o777 == 0o600
+        context = json.loads(saved.read_text())
+        assert context["tool_call_id"] == "call_freeze"
+        assert context["messages"][-1]["role"] == "assistant"
+        assert any(block.get("tool_call_id") == "call_freeze" for block in context["messages"][-1]["content"])
+        refused = {"error_code": review.REFUSED}
+        if action == "expired":
+            expires = review.load(folder)["pending"]["expires"]
+            monkeypatch.setattr(review, "time", lambda: expires)
+        if action == "tampered":
+            context.pop("digest")
+            context["messages"].clear()
+            saved.write_text(json.dumps(dict(context, digest=canonical_sha256(context))))
+        if action == "receipt_tampered":
+            (work / RECEIPT_FILE).write_text(
+                json.dumps(receipt | {"model": {"id": "changed-synthetic"}})
+            )
+        if action == "journal_added":
+            assert not (work / _ANALYSIS_FILE).exists()
+            (work / _ANALYSIS_FILE).write_text('{"tables": {}, "analyses": []}')
+        if action in {"expired", "tampered", "receipt_tampered", "journal_added"}:
+            paths = (work / RECEIPT_FILE, work / _ANALYSIS_FILE, folder / review.STATE, saved)
+            before = {path: path.read_bytes() for path in paths if path.exists()}
+            assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
+            assert client.post(url, json=decision, headers=headers).json() == refused
+            assert {path: path.read_bytes() for path in paths if path.exists()} == before
+            assert job.status == "running" and not spec_path.exists()
+            job.request_cancel()
+            _wait_for(lambda: job.status != "running")
+            return
+        if action == "edit":
+            assert client.post(url, json=decision | {
+                "action": "edit", "changes": {"population": {"age_min": 50}},
+            }, headers=headers).json() == {"error_code": review.REQUIRED}
+            amended = client.get(url).json()
+            assert amended["digest"] != card["digest"]
+            assert client.post(url, json=decision, headers=headers).json() == refused
+            decision["digest"] = amended["digest"]
+            service.set_engine_config(project, EngineConfig(engine="pi", min_cell=20))
+        if action == "cancel":
+            decision["action"] = action
+        assert client.post(url, json=decision, headers=headers).json() == {"error_code": None}
+        _wait_for(lambda: job.status != "running")
+        assert job.status == "done", job.error
+        final = service.engine_run_resource(job_id)[1]
+        assert (final["run_id"], final["started"], final["model"]) == (job_id, receipt["started"], receipt["model"])
+        assert final["engine_config"] == receipt["engine_config"]
+        assert [row["run_id"] for row in service.list_engine_runs(project)] == [job_id]
+        assert client.post(url, json={"action": "reopen"}, headers=headers).json() == refused
+        events, _ = job.events_since(0)
+        streamed = "".join(event.get("event", {}).get("delta", "") for event in events)
+        if action == "cancel":
+            assert final["status"] == "cancelled" and not spec_path.exists()
+            assert "Synthetic review cancelled." in streamed
+        else:
+            assert final["status"] == "done" and spec_path.is_file()
+            assert json.loads(spec_path.read_text())["population"]["age_min"] == (50 if action == "edit" else 40)
+            digest = canonical_sha256([job_id, [["database", "eicu_demo"], ["format", "auto"]], sha256_file(spec_path)])
+            assert [c["payload"]["plan_digest"] for c in final["confirmations"]] == [digest]
+            assert "Synthetic confirmation turn ended." in streamed
+
+
+def _wait_for(condition):
+    deadline = time.monotonic() + 30
+    while not condition() and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert condition()

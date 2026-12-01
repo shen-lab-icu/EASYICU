@@ -26,6 +26,8 @@ from easyicu.pi_engine import (
     cancel as pi_engine_cancel,
     config as pi_engine_config,
     registry as pi_engine_registry,
+    review_checkpoint as review,
+    tools_data,
 )
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.publication_skills import bind_publication_skills
@@ -44,6 +46,7 @@ from easyicu.webserver import (
     agent_runs,
     codex_account_sessions,
     guided_sessions,
+    hosted,
     jobs,
     primary_cohort,
     provider_gate,
@@ -119,6 +122,7 @@ from .registered_source_offer import (
 )
 from .source_recommendation import registered_sources_named_in_question
 from .projections import (
+    _check_projection_privacy,
     project_archived_job_stop,
     project_job_for_replay as project_job,
     project_pi_replay_event,
@@ -146,7 +150,7 @@ from .host_study_extraction import (
     submit_host_study_extraction,
     submit_host_turn_tool,
 )
-from .tools import extraction_workspace_resource
+from .tools import extraction_workspace_resource, require_copilot_data_clearance
 from .workspace import ProjectWorkspace
 from .workspace_csv_download import CSV_FILENAME, MAX_CSV_BYTES
 from .workflow import (
@@ -355,6 +359,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             )
         )
         self._lock = threading.RLock()
+        self._engine_reviews = {}
         self._active_message_jobs: Dict[str, str] = {}
         self._busy_sessions: set[str] = set()
         self.followups = FollowupQueue(self.store_path.with_suffix(".followups.json"))
@@ -1703,11 +1708,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
     def engine_run_file(self, run_id: str, name: str) -> tuple[Path, bytes]:
         run, receipt = self.engine_run_resource(run_id)
         path = public_file(run, name)
-        published = receipt["deliverables"]
-        digests = {item["sha256"] for item in published if item["path"] == name}
+        digests = {item["sha256"] for item in receipt["deliverables"] if item["path"] == name}
         if path and (name == RECEIPT_FILE or digests):
             suffix = path.suffix.lower()
-            suffixes = ".json .csv .md .txt .svg .png .pdf .tex .bib .docx".split()
+            suffixes = ".json .csv .md .txt .svg .png .pdf .tex .bib .docx .zip".split()
             unsafe_name = suffix == ".csv" and not CSV_FILENAME.fullmatch(path.name)
             if suffix not in suffixes or unsafe_name:
                 raise PiCopilotError(
@@ -1731,12 +1735,50 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 )
             digest = hashlib.sha256(body).hexdigest() if body is not None else None
             if digest is not None and (name == RECEIPT_FILE or digest in digests):
-                return path, body
+                folder = run.parent / ".private" / run.name
+                if (name == RECEIPT_FILE or receipt["engine_config"]["engine"] != "pi"
+                        or review.permits(folder, name, digest)):
+                    return path, body
         raise PiCopilotError(
             "pi_run_file_not_found",
             "This PI engine file is unavailable.",
             status_code=404,
         )
+
+    def engine_review(self, run_id, project_id, decision=None):
+        refused = {"error_code": review.REFUSED}
+        with self._lock:
+            if not (paused := self._engine_reviews.get(run_id)):
+                return refused
+            writer, context, digest, live, release = paused
+            folder = writer.run.private_dir
+            card = review.pending(folder, after=review.time()) or {}
+            if (
+                project_id != context.session.project_id
+                or not live()
+                or not card.get("digest")
+                or not review.valid_provider_context(folder, digest)
+            ):
+                return refused
+            try:
+                writer.read_paused()
+            except ValueError:
+                return refused
+            context.assert_authority_fresh()
+            if decision is None or decision == {"action": "reopen"}:
+                return card
+            require_copilot_data_clearance(context)
+            result = review.transact(writer.run, decision=decision)
+            if not review.pending(folder):
+                cancelled = decision["action"] == "cancel"
+                if cancelled:
+                    context.invalidate_authority("review_cancelled")
+                writer.finish("cancelled" if cancelled else "running")
+                if not cancelled:
+                    writer.record_tool(card["tool"], result)
+                self._engine_reviews.pop(run_id)
+                release(review.CANCELLED if cancelled else result)
+            return {"error_code": result.get("error_code")}
 
     @staticmethod
     def _engine_session_params(config: EngineConfig) -> Dict[str, Any]:
@@ -1769,6 +1811,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         run_id: str,
         config: EngineConfig,
         model: Mapping[str, str],
+        *, review_mode="off", reopen=False,
     ) -> RunReceipt:
         workspace = EngineWorkspace(
             self.workspace_root,
@@ -1798,15 +1841,24 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             and bound.get("database")
             else {}
         )
+        auth = record.data_source_authorization
+        if source and not hosted.is_hosted() and auth.status == "confirmed":
+            if auth.confirmed_at and auth.local_content:
+                source["local_content"] = auth.local_content
         run, specs = (
-            workspace.create_run(record.session_id, run_id, source, config),
+            workspace.create_run(record.session_id, run_id, source, config, review_mode=review_mode, reopen=reopen),
             pi_engine_registry.all_tools(config),
         )
+        try:
+            tools_data.local_source_binding(run, write=not reopen, optional=True)
+        except tools_data._LOCAL_ERRORS:
+            raise PiCopilotError("pe_local_source_refused", "Confirmed local source unavailable.", status_code=409) from None
         receipt = RunReceipt(
             run,
             model,
             {s.name for s in specs},
             {s.name for s in specs if s.group in {"validators", "numeric_audit"}},
+            reopen=reopen,
         )
         bind_publication_skills(receipt, settings.load_settings())
         return receipt
@@ -2701,6 +2753,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             extraction_scope=extraction_scope,
             source=source,
             confirmed_at=utc_now(),
+            local_content=tools_data.local_confirmation(context.get("data_source")),
         )
         self._save_record(record)
         return {
@@ -2743,6 +2796,11 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             source=source,
             confirmed_at=utc_now(),
             confirmation_source="system" if confirm_recommended_default else None,
+            local_content=(
+                tools_data.local_confirmation(context.get("data_source"))
+                if not from_question and not confirm_recommended_default
+                else None
+            ),
             question_source_default=(
                 default
                 if default
@@ -3120,6 +3178,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         message=item["message"],
                         message_origin="typed",
                         _followup_delivery=token,
+                        review_mode="interactive",
                     )
                     submitted_job = jobs.MANAGER.get(submitted["job_id"])
                     self.followups.update(
@@ -3197,6 +3256,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         attached_skills: Optional[list] = None,
         mentions: Optional[list] = None,
         _followup_delivery: Optional[object] = None,
+        review_mode="off",
     ) -> Dict[str, Any]:
         with self._lock:
             if (
@@ -3790,8 +3850,50 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         job.id,
                         engine_config,
                         model if isinstance(model, Mapping) else {},
+                        review_mode=review_mode,
                     )
                     active_tool_context.pi_engine_receipt = engine_receipt
+                    if review_mode == "interactive":
+
+                        def park_review(tool, call_id, live, release):
+                            folder = engine_receipt.run.private_dir
+                            card = review.pending(folder, after=review.time()) or {}
+                            if card.get("tool") != tool or "digest" not in card:
+                                return False
+
+                            def refuse():
+                                with self._lock:
+                                    if job.id not in self._engine_reviews:
+                                        review.transact(engine_receipt.run, decision={"action": "cancel", "digest": card["digest"]})
+                                return False
+
+                            try:
+                                state = conversation_gateway.request(
+                                    "session.state", {"session_id": record.session_id}, timeout=5,
+                                )
+                                messages = project_transcript(state.get("transcript"))
+                                _check_projection_privacy(messages)
+                            except (OSError, PiCopilotError):
+                                return refuse()
+                            with self._lock:
+                                if job.id in self._engine_reviews or job.cancel_requested:
+                                    return refuse()
+                                digest = review.save_provider_context(
+                                    folder, messages, call_id
+                                )
+                                if not digest:
+                                    return refuse()
+                                try:
+                                    engine_receipt.finish("paused")
+                                except review._INVALID:
+                                    return refuse()
+                                self._engine_reviews[job.id] = (
+                                    engine_receipt, active_tool_context, digest,
+                                    lambda: live() and not job.cancel_requested, release,
+                                )
+                                return True
+
+                        active_tool_context.review_gate = park_review
                     params["run_pids_file"] = str(
                         pi_engine_cancel.pids_file(engine_receipt.run.workspace)
                     )
@@ -3802,6 +3904,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")
+                        with self._lock:
+                            if paused := self._engine_reviews.pop(job.id, None):
+                                paused[-1](review.CANCELLED)
 
                         def _abort() -> None:
                             try:
@@ -3960,6 +4065,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 delivery_reservation.close()
                 pending_retirement = False
                 with self._lock:
+                    self._engine_reviews.pop(job.id, None)
                     if self._active_message_jobs.get(record.session_id) == job.id:
                         self._active_message_jobs.pop(record.session_id, None)
                     self._busy_sessions.discard(record.session_id)

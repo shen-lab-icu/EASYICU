@@ -77,7 +77,7 @@ from .contracts import (
     ToolSpec,
 )
 from .flow_projection import flow_with_denominators
-from .guard import _identifier, _is_count, _normalize, _unsafe_text, safe_file_part
+from .guard import _identifier, _is_count, _normalize, _project, _unsafe_text, safe_file_part
 from .receipts import read_analysis, read_builder_definitions, read_population_context, read_receipt
 from .replication_artifacts import replication_artifacts
 from .tools_data import bound_source_info
@@ -688,9 +688,31 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
     from collections import Counter
     from math import log1p
 
+    pubmed = None
+    if ctx.pubmed_egress:
+        from .pubmed import authorized_query, search
+
+        query = authorized_query(params.query, ctx.config.pubmed_question)
+        if query is None:
+            return ToolResult(
+                status="error",
+                error_code="pubmed_query_refused",
+                summary="Use the original question or comma-separated registered concept keys.",
+            )
+        pubmed = search(query, params.limit, ctx.config.pubmed_email, ctx.proxy_env)
+        if pubmed and pubmed["citations"]:
+            return ToolResult(
+                status="ok",
+                summary="Searched PubMed.",
+                data={"source": "pubmed", **pubmed},
+            )
+
     legacy_words = params.query.casefold().split()
     terms = set(_lit_tokens(params.query))
-    packet = _packet_citations(ctx)
+    try:
+        packet = _packet_citations(ctx)
+    except (OSError, ValueError):
+        packet = {}
     records = {key: record for key, (record, _, _) in packet.items()}
     for key, record in _curated_citations().items():
         records.setdefault(key, record)
@@ -740,11 +762,12 @@ def _search_literature(params: LiteratureSearchParams, ctx: ToolContext) -> Tool
             safe, key=lambda s: len(terms & set(_lit_tokens(s))), default=""
         ):
             item["abstract"] = snippet
-        matches[key] = item
+        with suppress(ValueError):
+            matches.update(_project({key: item}, 10, 10))
     return ToolResult(
         status="ok",
         summary="Searched the offline literature sources.",
-        data={"citations": matches},
+        data={"source": "offline_staged", **(pubmed or {}), "citations": matches},
     )
 
 
@@ -1559,10 +1582,14 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
+    from . import review_checkpoint as review
+    from .discovery_safeguards import assert_plan_lock_byte_identity
+    files = [_EXPORT_RECEIPT, _EXPORT_RESULTS]
     from .validators import _finding
     from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
 
     with _workspace_lock(ctx.workspace):
+        assert_plan_lock_byte_identity(ctx)
         try:
             document = _read_results(ctx)
             aggregate = _json_bytes(_delivery_results(document, params, ctx))
@@ -1575,6 +1602,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             for relative in dict.fromkeys(
                 (*_MANUSCRIPT, *figures, *replication, *_OPTIONAL_DELIVERABLES)
             ):
+                if review.active.get() and relative == "receipts/run_receipt.json":
+                    continue
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
                         digest = hashlib.file_digest(handle, "sha256").hexdigest()
@@ -1585,6 +1614,28 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 entries.append({"path": relative, "sha256": digest, "size_bytes": size})
             missing_bibliography = _empty_bibliography(ctx.workspace)
+            interactive = archive = None
+            if interactive := review.active.get():
+                from .receipts import _ANALYSIS_FILE
+                from .reproducible_project import ARCHIVE, project_payload
+
+                cohort = interactive[0]["cohort"]
+                args = params.model_dump(mode="json", exclude_unset=True)
+                with _open_artifact(ctx.workspace, _RESULTS) as handle:
+                    available = [_file_entry(_RESULTS, handle.read()), *entries[1:]]
+                journal = archive = None
+                with suppress(FileNotFoundError), _open_artifact(ctx.workspace, _ANALYSIS_FILE) as handle:
+                    journal = hashlib.file_digest(handle, "sha256").hexdigest()
+                if ctx.config.round_to == 10:
+                    with suppress(Exception):
+                        archive = project_payload(ctx, params, saved=json.loads(aggregate))
+                if archive is not None:
+                    files.append(ARCHIVE)
+                approved = {entry["path"]: entry["sha256"] for entry in available}
+                display = cohort["display"] | {"outputs": sorted({*approved, *files})}
+                binding = [cohort, approved, journal, hashlib.sha256(archive).hexdigest() if archive else None]
+                if gate := review.offer(ctx, "export", "pe_export_package", args, binding, display, approved):
+                    return gate
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
             feedback = _analysis_status(document, ctx)
@@ -1634,6 +1685,8 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                 result = _error("disclosure_incomplete", "Disclosure is incomplete.")
                 result.data["findings"] = findings
                 return result
+            if interactive and archive is not None:
+                _write_artifact(ctx.workspace, ARCHIVE, archive)
             _write_artifact(ctx.workspace, _EXPORT_RESULTS, aggregate)
             if feedback.get("protocol") == "missing":
                 if not missing_bibliography and not feedback.get("protocol_nudged"):
@@ -1673,7 +1726,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
         status="ok",
         summary=summary,
         data=feedback,
-        files=[_EXPORT_RECEIPT, _EXPORT_RESULTS],
+        files=files,
     )
 
 

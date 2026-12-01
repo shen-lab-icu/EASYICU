@@ -1,0 +1,298 @@
+"""Private authority for clinician approval of native research calls."""
+
+import hashlib
+import json
+import os
+from contextlib import suppress
+from contextvars import ContextVar
+from dataclasses import replace
+from math import lcm
+from pathlib import Path
+from time import time
+from uuid import uuid4
+
+from easyicu import export_publication as publication
+from easyicu.concept import definition_identity as definitions
+from easyicu.research_agent.authority.filesystem import (
+    AnchoredDirectory,
+    AuthorityFilesystemError,
+)
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
+
+from .contracts import ToolResult
+from .guard import _reject_constant, _unique_pairs, guard_output
+
+REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
+CANCELLED = {"status": "error", "error_code": "review_cancelled"}
+STATE = "clinical_review.json"
+PROVIDER_CONTEXT = "review_provider_context.json"
+active = ContextVar("clinical_review", default=None)
+_INVALID = (
+    AuthorityFilesystemError,
+    OSError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    RecursionError,
+)
+
+
+class PlanLockIntegrityError(ValueError):
+    """The live frozen spec lacks matching private authority."""
+
+
+def plan_authority_available(ctx):
+    try:
+        private, workspace = ctx.private_dir.resolve(), ctx.workspace.resolve()
+        with AnchoredDirectory.open(ctx.private_dir):
+            return (
+                private == ctx.private_dir.absolute()
+                and not private.is_relative_to(workspace)
+                and not workspace.is_relative_to(private)
+            )
+    except _INVALID + (RuntimeError,):
+        return False
+
+
+def load(folder):
+    from .tools_results import _open_artifact
+
+    try:
+        with _open_artifact(folder, STATE) as handle:
+            raw = handle.read(262145)
+    except FileNotFoundError:
+        return dict(pending=None, cohort=None, export=None)
+    state = json.loads(
+        raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+    )
+    if (
+        len(raw) > 262144
+        or not isinstance(state, dict)
+        or state.keys() != {"pending", "cohort", "export"}
+    ):
+        raise ValueError("Invalid review state.")
+    for item in state.values():
+        if item is not None and type(item["expires"]) is not int:
+            raise ValueError("Invalid review expiry.")
+    canonical_sha256(state)
+    return state
+
+
+def _source_digest(path):
+    from .tools_data import _input_members
+    from .tools_results import _open_artifact
+    from .validators import _read
+
+    if not path:
+        return None
+    root = Path(path)
+    files = {}
+    for name, _, _ in _input_members(root):
+        with _open_artifact(root, name) as handle:
+            files[name] = hashlib.file_digest(handle, "sha256").hexdigest()
+    manifests = {publication.NATIVE_MANIFEST, publication.LEGACY_MANIFEST}
+    manifests.update(publication.SOURCE_PREPARATION_MANIFESTS)
+    members = {key: files[key] for key in files.keys() - manifests}
+    for name in files.keys() & manifests:
+        if name in publication.SOURCE_PREPARATION_MANIFESTS:
+            # A prepared (converted) source proves itself by its own receipt; its bytes stay in the digest.
+            publication._validate_source_receipts(root)
+            continue
+        raw = _read(root, name)
+        declaration = json.loads(raw, object_pairs_hook=_unique_pairs)
+        records = publication.manifest_member_records(declaration)
+        expected = {key: rec[0] if rec else None for key, rec in records.items()}
+        if sidecar := declaration.get("column_metadata"):
+            if files[sidecar["file"]] != sidecar["sha256"]:
+                raise ValueError
+            expected.setdefault(sidecar["file"], sidecar["sha256"])
+        if not records or files[name] != sha256_bytes(raw) or expected != members:
+            raise ValueError
+    return canonical_sha256(files)
+
+
+def _scope(ctx):
+    config = ctx.config.model_dump_json()
+    paths = (ctx.workspace, ctx.private_dir, ctx.literature_packet, ctx.skills_dir)
+    scope = [ctx.session_id, ctx.run_id, dict(ctx.source), config, *map(str, paths)]
+    code = definitions._code_digest(definitions._package_root())
+    dictionary = definitions._packaged_dictionary_fingerprint.__wrapped__()
+    return canonical_sha256([scope, _source_digest(ctx.source.get("path")), dictionary, code])
+
+
+def offer(ctx, kind, tool, args, binding, display, files=None):
+    state, approved = active.get()
+    call = [tool, args, canonical_sha256(binding)]
+    if approved and approved["call"] == call:
+        return None
+    if kind == "cohort":
+        config = ctx.config.model_copy(
+            update={"round_to": lcm(10, ctx.config.round_to)}
+        )
+        guarded, status = guard_output({"data": display}, replace(ctx, config=config))
+        if status == "blocked":
+            return _result(REFUSED)
+        display = guarded["data"]
+    item = dict(kind=kind, call=call, display=display, files=files or {})
+    state["pending"] = dict(
+        item, context=_scope(ctx), expires=int(time()) + 86400, revision=uuid4().hex
+    )
+    return _result(REQUIRED)
+
+
+def _result(code):
+    return ToolResult(
+        status="error", error_code=code, summary="Clinician review is required."
+    )
+
+
+def _artifact_digest(workspace, path):
+    from .tools_results import _open_artifact
+
+    with _open_artifact(workspace, path) as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+def transact(ctx, tool=None, args=None, *, decision=None):
+    from .discovery_safeguards import assert_plan_lock_byte_identity
+    from .receipts import dispatch_unpaused as dispatch
+    from .tools_results import _workspace_lock
+
+    if ctx.review_mode == "off" or (
+        tool == "pe_spec_freeze" and not plan_authority_available(ctx)
+    ):
+        return dispatch(tool, args, ctx)
+    try:
+        ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
+        with (
+            _workspace_lock(ctx.private_dir),
+            AnchoredDirectory.open(ctx.private_dir) as directory,
+        ):
+            state = load(ctx.private_dir)
+            item = state["pending"]
+            action = None
+            if decision is not None:
+                action = decision["action"]
+                if (
+                    not item
+                    or decision["digest"] != canonical_sha256(item)
+                ):
+                    raise ValueError
+                tool, args, _ = item["call"]
+                if action != "cancel":
+                    retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
+                    assert_plan_lock_byte_identity(ctx, retry=retry)
+                    if item["expires"] <= time() or item["context"] != _scope(ctx):
+                        raise ValueError
+                if action == "edit" and len(decision) == 3:
+                    edits = decision["changes"]
+                    if item["kind"] == "cohort" and edits.keys() != {"population"}:
+                        raise ValueError
+                    if args | edits == args:
+                        raise ValueError
+                    args = args | edits
+                elif action not in {"confirm", "cancel"} or len(decision) != 2:
+                    raise ValueError
+            elif item or (tool == "pe_export_package" and not state["cohort"]):
+                return dict(
+                    _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
+                )
+            if tool == "pe_export_package" and action != "cancel":
+                try:
+                    files = state["cohort"]["files"]
+                    if not files or files != {
+                        path: _artifact_digest(ctx.workspace, path) for path in files
+                    }:
+                        raise ValueError
+                except _INVALID:
+                    state.update(pending=None, export=None)
+                    directory.replace_bytes(
+                        STATE, json.dumps(state, allow_nan=False).encode()
+                    )
+                    raise
+            approved = item if action == "confirm" else None
+            token = active.set((state, approved))
+            try:
+                result = (
+                    dict(status="ok")
+                    if action == "cancel"
+                    else dispatch(tool, args, ctx)
+                )
+            finally:
+                active.reset(token)
+            if state["pending"] is not item:
+                state["export"] = None
+                if state["pending"]["kind"] == "cohort":
+                    state["cohort"] = None
+                if approved:
+                    result = dict(_result(REFUSED).model_dump(), guard="blocked")
+            elif approved or action == "cancel":
+                if approved and result["status"] == "ok":
+                    item["files"].update(
+                        (path, _artifact_digest(ctx.workspace, path))
+                        for path in result["files"]
+                    )
+                    state[item["kind"]] = item
+                state["pending"] = None
+            if item or state["pending"]:
+                directory.replace_bytes(
+                    STATE, json.dumps(state, allow_nan=False).encode()
+                )
+            return result
+    except _INVALID:
+        return dict(_result(REFUSED).model_dump(), guard="blocked")
+
+
+def save_provider_context(folder, messages, call_id):
+    with suppress(*_INVALID):
+        if not (isinstance(messages, list) and messages and isinstance(call_id, str) and call_id.strip()):
+            return None
+        body = dict(messages=messages, tool_call_id=call_id)
+        digest = canonical_sha256(body)
+        payload = json.dumps(dict(body, digest=digest), ensure_ascii=False).encode()
+        if len(payload) <= 262144:
+            with AnchoredDirectory.open(folder) as directory:
+                directory.replace_bytes(PROVIDER_CONTEXT, payload)
+            return digest
+
+
+def valid_provider_context(folder, digest):
+    from .tools_results import _open_artifact
+
+    try:
+        with _open_artifact(folder, PROVIDER_CONTEXT) as handle:
+            if os.fstat(handle.fileno()).st_mode & 0o777 != 0o600:
+                return False
+            raw = handle.read(262145)
+        payload = json.loads(
+            raw, object_pairs_hook=_unique_pairs, parse_constant=_reject_constant
+        )
+        return (
+            len(raw) <= 262144
+            and payload.pop("digest") == digest == canonical_sha256(payload)
+            and payload.keys() == {"messages", "tool_call_id"}
+        )
+    except _INVALID:
+        return False
+
+
+def pending(folder, *, after=float("-inf")):
+    try:
+        if (item := load(folder)["pending"]) and item["expires"] > after:
+            return dict(
+                item["display"],
+                digest=canonical_sha256(item),
+                kind=item["kind"],
+                tool=item["call"][0],
+            )
+    except _INVALID:
+        return {"error_code": REFUSED}
+
+
+def permits(folder, name, digest):
+    try:
+        state = load(folder)
+        return not state["pending"] and state["export"]["files"].get(name) == digest
+    except _INVALID:
+        return False

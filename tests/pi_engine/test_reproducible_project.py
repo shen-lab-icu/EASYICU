@@ -609,7 +609,8 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
 def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
-    ctx = replace(ctx, config=EngineConfig(engine="pi"))
+    (private := tmp_path / "private").mkdir()
+    ctx = replace(ctx, config=EngineConfig(engine="pi"), private_dir=private)
     recipe = _json(project / "analysis/recipe.json")
     tool, arguments = recipe["calls"][-1]
     arguments["table_path"] = "tables/analysis.parquet"
@@ -763,7 +764,8 @@ def test_empty_population_matches_base_zip(native, monkeypatch):
 
     class FixedZip(ZipFile):
         def writestr(self, name, data):
-            return super().writestr(ZipInfo(name), data)
+            info = name if isinstance(name, ZipInfo) else ZipInfo(name)
+            return super().writestr(info, data)
 
     # Golden hashes from 8b66f486b with the ZIP clock and runtime receipt fixed.
     monkeypatch.setattr(portable, "ZipFile", FixedZip)
