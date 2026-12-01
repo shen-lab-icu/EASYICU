@@ -69,3 +69,51 @@ test('MCP extension state changes carry the reviewed revision', async () => {
   assert.match(window.EU_SETTINGS_EXTENSIONS.renderSkills(), /href="#skills"/);
   assert.doesNotMatch(window.EU_SETTINGS_EXTENSIONS.renderSkills(), /data-ext-install-skill|data-ext-skill-file/);
 });
+
+async function codexPathPicker(language, postJSON) {
+  const elements = Object.fromEntries(['path', 'test', 'save', 'clear', 'source', 'result'].map(name => [name, {}]));
+  Object.assign(elements.path, { value: '', disabled: true, focus() {} });
+  const form = { elements };
+  const window = { EU_LANG: language, EU_HTML: { esc: String },
+    EU_API: { getJSON: async () => ({ path: null, source: 'default' }), postJSON } };
+  vm.runInNewContext(fs.readFileSync(path.join(JS, 'screens-settings-pi-engine.js'), 'utf8'), { window });
+  window.EU_SETTINGS_PI_ENGINE.bind({ querySelector: selector => selector === '[data-set-codex-path]' ? form : null });
+  await new Promise(setImmediate);
+  return { ...elements, runTest: () => form.onsubmit({ preventDefault() {} }) };
+}
+
+test('Codex Save requires a successful Test of the current field and Clear drops the test', async () => {
+  const requests = [];
+  const { path, save, clear, result, runTest } = await codexPathPicker('en', async (route, body) => {
+    requests.push([route, body.path]);
+    return { code: 'ok', version: '1.2.3', output: 'synthetic command output' };
+  });
+  await save.onclick();
+  path.value = '/sample/Codex Tools/codex';
+  await runTest();
+  path.value += '-other'; path.oninput();
+  await save.onclick();
+  assert.equal(requests.length, 1);
+  await runTest();
+  await save.onclick();
+  assert.deepEqual(requests.pop(), ['/api/settings/codex-path', '/sample/Codex Tools/codex-other']);
+  path.value = '/sample/codex'; await runTest();
+  clear.onclick();
+  assert.deepEqual([path.value, result.textContent, save.disabled], ['', '', true]);
+});
+
+test('Codex Test gives a distinct localized explanation for every error code', async () => {
+  for (const language of ['en', 'zh']) {
+    let code;
+    const { path, result, save, runTest } = await codexPathPicker(language, async () => { throw { detail: { code }, message: 'synthetic command output' }; });
+    path.value = '/sample/codex';
+    const messages = new Set();
+    for (code of ['invalid_request', 'not_found', 'not_executable', 'no_version', 'timeout', 'test_required', 'path_unavailable']) {
+      await runTest();
+      assert.match(result.textContent, language === 'zh' ? /[\u3400-\u9fff]/ : /^[A-Z]/);
+      assert.ok(save.disabled && !result.textContent.includes('synthetic command output'));
+      messages.add(result.textContent);
+    }
+    assert.equal(messages.size, 7);
+  }
+});

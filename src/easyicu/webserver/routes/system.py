@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from logging import getLogger
+from os import getenv
 from time import monotonic
 from typing import Annotated, Any, Dict, Literal
 
@@ -14,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from easyicu.research_agent.method_skills import MethodSkillPackageNotFound
 from easyicu.research_agent.providers import codex_app_server as codex
-from easyicu.webserver import capabilities
+from easyicu.research_agent.providers import subprocess_env
+from easyicu.webserver import capabilities, hosted
 from easyicu.webserver import settings as settings_store
 from easyicu.webserver.catalog import build_catalog, build_concept_lineage
 from easyicu.webserver.catalog_source_map import build_source_map
@@ -183,6 +185,19 @@ def post_settings(patch: Dict[str, Any]) -> dict:
 def post_settings_reset() -> dict:
     """Reset local settings to backend defaults."""
     return settings_store.settings_response(settings_store.reset_settings())
+
+
+@router.get("/api/settings/codex-path")
+def get_codex_path() -> dict:
+    if hosted.is_hosted():
+        hosted.unavailable()
+    path = settings_store.load_settings()["codex_executable_path"]
+    source = "default"
+    if getenv(subprocess_env.CODEX_APP_SERVER_EXECUTABLE_ENV, "").strip():
+        source = "environment"
+    elif path is not None and not codex._usable(codex.bundled_codex_executable()):
+        source = "setting"
+    return {"path": path if isinstance(path, str) else None, "source": source}
 
 
 @router.post("/api/settings/codex-path")
