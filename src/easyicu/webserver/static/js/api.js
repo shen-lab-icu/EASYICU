@@ -676,14 +676,22 @@
     if (!attentionReads.has(path)) {
       const request = getJSON(path).finally(() => {
         // Visibility and timer callbacks can fire just after a fast reply.
-        setTimeout(() => attentionReads.delete(path), 250);
+        setTimeout(() => {
+          if (attentionReads.get(path) === request) attentionReads.delete(path);
+        }, 250);
       });
       attentionReads.set(path, request);
     }
     return attentionReads.get(path);
   }
-  function acknowledgeAttention(body) {
-    return postJSON('/api/attention/ack', body || {});
+  async function acknowledgeAttention(body) {
+    const clientQuery = new URLSearchParams({ client_id: String(body?.client_id || '') });
+    const prefix = '/api/attention?' + clientQuery.toString() + '&';
+    const payload = await postJSON('/api/attention/ack', body || {});
+    for (const path of attentionReads.keys()) {
+      if (path.startsWith(prefix)) attentionReads.delete(path);
+    }
+    return payload;
   }
   // One search over this instance's projects, conversations, runs and files.
   function searchWorkspace(params) {

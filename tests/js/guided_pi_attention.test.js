@@ -47,7 +47,7 @@ function railRow(projectId, markHtml = '') {
   return row;
 }
 
-function harness({ visible = true, bridge = null, rail = [] } = {}) {
+function harness({ visible = true, bridge = null, rail = [], transport = null } = {}) {
   const calls = [];
   const declared = {};
   const store = new Map();
@@ -74,6 +74,11 @@ function harness({ visible = true, bridge = null, rail = [] } = {}) {
   };
   const intervals = [];
   const context = vm.createContext({ window, document, setInterval: fn => { intervals.push(fn); return 1; } });
+  if (transport) {
+    Object.assign(document, { readyState: 'loading', querySelector: () => null });
+    Object.assign(context, { URLSearchParams, ...transport });
+    vm.runInContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), context);
+  }
   for (const file of ['html-escape.js', 'screens-guided-pi-attention.js']) {
     vm.runInContext(fs.readFileSync(path.join(JS, file), 'utf8'), context, { filename: file });
   }
@@ -84,8 +89,40 @@ function harness({ visible = true, bridge = null, rail = [] } = {}) {
     selected = sessionId;
     attention.bind({ projectId: () => 'p1', selectedId: () => selected, openSession: async id => calls.push(['open', id]), onChange: () => changes.push(document.title) });
   };
-  return { attention, calls, document, store, bind, select: id => { selected = id; }, changes, intervals };
+  return { attention, calls, document, store, bind, select: id => { selected = id; }, changes, intervals, api: window.EU_API };
 }
+
+test('a same-cursor poll after acknowledgement keeps the badge clear', async () => {
+  let unread = 1, reads = 0;
+  const expirations = [];
+  const { attention, api, bind, select, document } = harness({ transport: {
+    setTimeout: expire => expirations.push(expire),
+    fetch: async (url, options) => {
+      if (options.method === 'POST') {
+        unread = 0;
+        return { ok: true, json: async () => ({ acknowledged: [41] }) };
+      }
+      reads++;
+      const initial = new URL(url, 'https://synthetic.test').searchParams.get('after') === '0';
+      return { ok: true, json: async () => ({ items: initial ? [ITEMS[0]] : [], next_after: 41, unacknowledged_count: unread }) };
+    },
+  } });
+  bind('');
+  await settle();
+  await attention.poll();
+  assert.equal(document.title, '(1) EasyICU');
+  const other = { client_id: 'another-client', after: 41 };
+  const cached = api.loadAttention(other);
+  await cached;
+  select('c1');
+  await attention.seen();
+  await attention.poll();
+  assert.equal(document.title, 'EasyICU');
+  assert.equal(api.loadAttention(other), cached);
+  expirations[1]();
+  await attention.poll();
+  assert.equal(reads, 4, 'the old expiry preserves the replacement read');
+});
 
 test('rows carry their strongest mark and the tab title counts open items', async () => {
   const { attention, calls, document, bind } = harness();
