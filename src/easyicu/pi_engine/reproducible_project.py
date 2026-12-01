@@ -213,7 +213,7 @@ def _recipe(ctx, document, journal, database):
                 table = build
                 args = args | {"table_path": path}
             elif table is None:
-                continue
+                raise Refusal("project_calls_incomplete")
         cutoff = row["builder_definition_count"]
         if type(cutoff) is not int or not 0 < cutoff <= len(paths):
             raise ValueError

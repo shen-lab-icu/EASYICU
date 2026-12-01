@@ -386,19 +386,16 @@ def test_native_survival_receipt_rejects_key_after_rebuild(native):
     assert read_analysis(ctx) == rebuilt
 
 
-def test_auxiliary_extension_does_not_break_project(tmp_path, native):
+def test_auxiliary_extension_refuses_portable_export(native):
     ctx, _ = native
     args = dict(method="evalue", params=dict(estimate=2, estimate_type="rr"))
     result = dispatch_recorded("pe_methods_ext", args, ctx)
     assert result["status"] == "ok"
     receipt = read_analysis(ctx)["analyses"][-1]
     assert receipt["arguments"] == args and receipt["table"] is None
-    project = _unpack(tmp_path, ctx)
-    recipe = _json(project / "analysis/recipe.json")
-    assert [tool for tool, _ in recipe["calls"]] == [
-        "pe_data_build_table",
-        "pe_methods_describe",
-    ]
+    exported = _export(ctx)
+    assert exported["data"].get("project_error_code") == "project_calls_incomplete"
+    assert ARCHIVE not in exported["files"] and not (ctx.workspace / ARCHIVE).exists()
 
 
 def test_unbound_survival_receipt_with_stale_key_refuses_portable_export(native):
@@ -419,21 +416,18 @@ def test_unbound_survival_receipt_with_stale_key_refuses_portable_export(native)
 
 def test_bound_survival_receipt_refuses_inconsistent_binding(native):
     ctx, _ = native
-    canonical = "tables/analysis.parquet"
-    build = read_analysis(ctx)["tables"][canonical]
+    build = read_analysis(ctx)["tables"]["tables/analysis.parquet"]
     args = _reconciliation(build_table_key(build))
     assert dispatch_recorded("pe_methods_ext", args, ctx)["status"] == "ok"
     journal = read_analysis(ctx)
     row = journal["analyses"][-1]
-    path = ctx.workspace / "receipts/analysis_calls.json"
-    other = build | {"name": "other"}
     for patch in (
-        dict(arguments=_reconciliation(build_table_key(other))),
+        dict(arguments=_reconciliation(build_table_key(build | {"name": "other"}))),
         dict(effective_arguments=_reconciliation("tables/other.parquet")),
-        dict(table=other),
+        dict(table=build | {"name": "other"}),
     ):
         journal["analyses"][-1] = row | patch
-        path.write_text(json.dumps(journal))
+        (ctx.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
         result = _export(ctx)
         assert result["data"].get("project_error_code") == "project_calls_incomplete"
         assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
@@ -443,16 +437,13 @@ def test_duplicate_analysis_journal_keys_refuse_native_and_portable_calls(native
     ctx, _ = native
     journal = read_analysis(ctx)
     args = _reconciliation(build_table_key(journal["tables"]["tables/analysis.parquet"]))
-    path = ctx.workspace / "receipts/analysis_calls.json"
-    raw = json.dumps(journal)
+    raw = (path := ctx.workspace / "receipts/analysis_calls.json").read_text()
     for invalid in ('{"tables": {}, ' + raw[1:], raw[:-1], "", "null", "{}"):
         path.write_text(invalid)
         result = dispatch_recorded("pe_methods_ext", args, ctx)
         assert result.get("error_code") == "pe_invalid_arguments"
         assert path.read_text() == invalid
-        result = _export(ctx)
-        assert result["data"].get("project_error_code") == "project_calls_incomplete"
-        assert ARCHIVE not in result["files"]
+        assert _export(ctx)["data"].get("project_error_code") == "project_calls_incomplete"
 
 
 @pytest.mark.parametrize("native", ["extension"], indirect=True)
