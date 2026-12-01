@@ -292,7 +292,11 @@ def _spec_names(path):
     return set()
 
 
-def assert_plan_lock_byte_identity(ctx, idea_id=None, *, retry=None) -> dict[str, str]:
+def assert_plan_lock_byte_identity(ctx, idea_id=None, *, retry=None, check_run_input=True) -> dict[str, str]:
+    from .registry import _RUNNING_TOOL
+
+    if check_run_input and review.active.get() is None and not _RUNNING_TOOL.get():
+        review.assert_run_input(ctx)
     try:
         index = {}
         if ctx.private_dir is not None:

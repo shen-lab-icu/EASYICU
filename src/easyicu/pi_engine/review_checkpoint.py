@@ -26,8 +26,10 @@ from .contracts import ToolResult
 from .guard import _reject_constant, _unique_pairs, guard_output
 
 REQUIRED, REFUSED = "pi_review_required", "pi_review_refused"
+INPUT_MISMATCH = "pi_run_input_mismatch"
 CANCELLED = {"status": "error", "error_code": "review_cancelled"}
 STATE = "clinical_review.json"
+INPUT_SEAL_MARKER = "receipts/.run_input_approved"
 PROVIDER_CONTEXT = "review_provider_context.json"
 active = ContextVar("clinical_review", default=None)
 _INVALID = (
@@ -43,6 +45,10 @@ _INVALID = (
 
 class PlanLockIntegrityError(ValueError):
     """The live frozen spec lacks matching private authority."""
+
+
+class RunInputIntegrityError(PlanLockIntegrityError):
+    """The approved native run inputs no longer match their seal."""
 
 
 def plan_authority_available(ctx):
@@ -72,7 +78,7 @@ def load(folder):
     if (
         len(raw) > 262144
         or not isinstance(state, dict)
-        or state.keys() - {"memberships"} != {"pending", "cohort", "export"}
+        or state.keys() - {"memberships", "input_seal"} != {"pending", "cohort", "export"}
         or not isinstance(state.setdefault("memberships", {}), dict)
     ):
         raise ValueError("Invalid review state.")
@@ -186,6 +192,141 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
+def _analysis_digest(ctx):
+    from .receipts import _ANALYSIS_FILE
+
+    with suppress(FileNotFoundError):
+        return _artifact_digest(ctx.workspace, _ANALYSIS_FILE)
+
+
+def _receipt_evidence(ctx, evidence):
+    from .discovery_safeguards import _BINDINGS, _events
+    from .receipts import _ANALYSIS_FILE, _checkpoint_json
+
+    tables = [path for path in evidence if path.startswith("tables/")]
+    plans = {
+        PurePosixPath(path).stem
+        for path in evidence
+        if path.startswith("results/specs/")
+    }
+    receipts = {}
+    if tables:
+        journal = _checkpoint_json(ctx.workspace, _ANALYSIS_FILE)
+        receipts["builds"] = {path: journal["tables"][path] for path in tables}
+        receipts["definitions"] = [
+            row
+            for row in journal.get("builder_definitions", ())
+            if row["path"] in tables
+        ]
+    if plans:
+        index = _checkpoint_json(ctx.private_dir, "plan_locks/index.json")
+        receipts["plans"] = {idea: index[idea] for idea in plans}
+        receipts["freezes"] = [
+            row
+            for row in _events(ctx, _BINDINGS)
+            if row["event"] == "freeze" and row["idea_id"] in plans
+        ]
+    return canonical_sha256(receipts)
+
+
+def _seal_run_input(ctx, state, item):
+    from .validators import _read
+
+    prior = state.get("input_seal", {})
+    evidence = prior.get("evidence", {}).copy()
+    private = prior.get("private_evidence", {}).copy()
+    export = None
+    if item["kind"] == "cohort":
+        evidence.update(item["files"])
+        for path in item["files"]:
+            if path.startswith("results/cohort_flow_"):
+                name = PurePosixPath(path).name
+                private[name] = _artifact_digest(ctx.private_dir, name)
+            if path.startswith("results/specs/"):
+                anchor = f"plan_locks/{PurePosixPath(path).name}"
+                private[anchor] = _artifact_digest(ctx.private_dir, anchor)
+                binding = json.loads(_read(ctx.workspace, path)).get("_handoff_binding")
+                if binding is not None:
+                    source, digest = binding["source"], binding["source_digest"]
+                    if _artifact_digest(ctx.workspace, source) != digest:
+                        raise RunInputIntegrityError
+                    evidence[source] = digest
+    else:
+        export = {"files": item["files"], "analysis": _analysis_digest(ctx)}
+    body = {
+        "scope": item["context"],
+        "recipe": canonical_sha256([prior.get("recipe"), item["call"]]),
+        "cohorts": canonical_sha256(state["memberships"]),
+        "evidence": evidence,
+        "private_evidence": private,
+        "receipts": _receipt_evidence(ctx, evidence),
+        "export": export,
+    }
+    state["input_seal"] = dict(body, digest=canonical_sha256(body))
+
+
+def assert_run_input(ctx, state=None, *, fresh_review=False):
+    try:
+        try:
+            marker = _artifact_digest(ctx.workspace, INPUT_SEAL_MARKER)
+        except FileNotFoundError:
+            if state is None and ctx.private_dir is not None:
+                # Pre-seal runs in review-off mode do not consume review state.
+                with suppress(*_INVALID):
+                    state = load(ctx.private_dir)
+            if state is None or "input_seal" not in state:
+                return
+            raise
+        if state is None:
+            state = load(ctx.private_dir)
+        seal = state["input_seal"].copy()
+        if marker != sha256_bytes(b"approved") or seal.pop(
+            "digest"
+        ) != canonical_sha256(seal):
+            raise ValueError
+        if seal["scope"] != _scope(ctx):
+            raise ValueError
+        if ctx.source.get("binding") == "evaluator_snapshot":
+            from .tools_data import _profile, bind_snapshot
+
+            entry = bind_snapshot(
+                ctx.source["snapshot_id"], _profile(ctx).schema_database
+            )
+            if (
+                canonical_sha256(entry.model_dump())
+                != ctx.source["registry_entry_sha256"]
+            ):
+                raise ValueError
+        memberships = state["memberships"]
+        legacy = (state["cohort"] and not state["cohort"].get("membership")) or (
+            None in memberships.values()
+        )
+        if seal["cohorts"] != canonical_sha256(memberships) and not (
+            fresh_review and legacy
+        ):
+            raise ValueError
+        for root, files in (
+            (ctx.workspace, seal["evidence"]),
+            (ctx.private_dir, seal["private_evidence"]),
+        ):
+            if any(
+                _artifact_digest(root, path) != digest for path, digest in files.items()
+            ):
+                raise ValueError
+        if seal["receipts"] != _receipt_evidence(ctx, seal["evidence"]):
+            raise ValueError
+        if not fresh_review and (export := seal["export"]) is not None:
+            if export["analysis"] != _analysis_digest(ctx) or any(
+                _artifact_digest(ctx.workspace, path) != digest
+                for path, digest in export["files"].items()
+            ):
+                raise ValueError
+    except _INVALID as exc:
+        raise RunInputIntegrityError(
+            "Approved run inputs failed integrity verification."
+        ) from exc
+
+
 def _extension_table_paths(ctx, args):
     from pydantic import ValidationError
 
@@ -273,11 +414,15 @@ def _record_membership(state, item):
 def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
-    from .tools_results import _workspace_lock
+    from .tools_results import _workspace_lock, _write_artifact
 
     if ctx.review_mode == "off" or (
         tool == "pe_spec_freeze" and not plan_authority_available(ctx)
     ):
+        try:
+            assert_run_input(ctx)
+        except RunInputIntegrityError:
+            return dict(_result(INPUT_MISMATCH).model_dump(), guard="blocked")
         return dispatch(tool, args, ctx)
     try:
         ctx.private_dir.mkdir(mode=0o700, exist_ok=True)
@@ -298,7 +443,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                 tool, args, _ = item["call"]
                 if action != "cancel":
                     retry = (args["idea_id"], None) if tool == "pe_spec_freeze" else None
-                    assert_plan_lock_byte_identity(ctx, retry=retry)
+                    assert_plan_lock_byte_identity(ctx, retry=retry, check_run_input=False)
                     if item["expires"] <= time() or item["context"] != _scope(ctx):
                         raise ValueError
                 if action == "edit" and len(decision) == 3:
@@ -331,6 +476,18 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                         STATE, json.dumps(state, allow_nan=False).encode()
                     )
                     raise
+            if action != "cancel":
+                try:
+                    assert_run_input(
+                        ctx, state,
+                        fresh_review=tool in {"pe_data_build_table", "pe_spec_freeze", "pe_export_package"},
+                    )
+                except RunInputIntegrityError:
+                    if tool == "pe_data_build_table" and isinstance(args, Mapping):
+                        prior = state["memberships"].get(f"tables/{args.get('name')}.parquet")
+                        if prior and prior["frozen"]:
+                            return dict(cohort_membership.refusal().model_dump(), guard="blocked")
+                    raise
             if action is not None and before_dispatch is not None:
                 before_dispatch()
             approved = item if action == "confirm" else None
@@ -361,12 +518,18 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     )
                     _record_membership(state, item)
                     state[item["kind"]] = item
+                    first_approval = "input_seal" not in state
+                    _seal_run_input(ctx, state, item)
+                    if first_approval:
+                        _write_artifact(ctx.workspace, INPUT_SEAL_MARKER, b"approved")
                 state["pending"] = None
             if item or state["pending"]:
                 directory.replace_bytes(
                     STATE, json.dumps(state, allow_nan=False).encode()
                 )
             return result
+    except RunInputIntegrityError:
+        return dict(_result(INPUT_MISMATCH).model_dump(), guard="blocked")
     except _INVALID:
         return dict(_result(REFUSED).model_dump(), guard="blocked")
 

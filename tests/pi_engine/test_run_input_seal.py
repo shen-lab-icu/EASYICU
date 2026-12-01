@@ -1,0 +1,262 @@
+"""Approved scientific inputs stay bound across native Pi continuations."""
+
+import json
+import os
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from easyicu.pi_engine import discovery_handoff, review_checkpoint
+from easyicu.pi_engine.receipts import RunReceipt, dispatch_recorded
+from easyicu.pi_engine.registry import dispatch
+from tests.support.cohort_membership_support import (
+    ARGS,
+    COMPLETE_MANUSCRIPT,
+    EXPORT,
+    FREEZE,
+    PROPOSAL,
+    confirm,
+    pause,
+)
+from tests.support.cohort_membership_support import context as context
+
+RESULTS = "pe_results_record"
+RESULTS_ARGS = {"question": "Synthetic cohort measurements", "database": "eicu"}
+FLOW = "results/cohort_flow_review.json"
+MISMATCH = "pi_run_input_mismatch"
+
+
+@pytest.fixture
+def approved_run(context):
+    assert confirm(context, pause(context)["digest"]) == {"code": None}
+    return context
+
+
+def assert_input_refusal(result):
+    assert (result.get("error_code"), result["guard"], result["files"]) == (
+        MISMATCH,
+        "blocked",
+        [],
+    )
+
+
+def test_approved_recipe_reuses_without_exposing_private_authority(approved_run):
+    ctx = approved_run
+    state = review_checkpoint.load(ctx.private_dir)
+    seal = state["input_seal"]
+    result = dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert seal == review_checkpoint.load(ctx.private_dir)["input_seal"]
+    assert all(
+        len(seal[field]) == 64 for field in ("scope", "recipe", "cohorts", "digest")
+    )
+    assert seal["digest"] not in json.dumps(result)
+    assert state["cohort"]["membership"]["digest"] not in json.dumps(seal)
+    assert str(ctx.workspace) not in json.dumps(seal)
+    assert str(ctx.source["path"]) not in json.dumps(seal)
+
+
+@pytest.mark.parametrize(
+    "change", ["source", "dictionary", "code", "configuration", "run"]
+)
+def test_recorded_results_require_the_approved_scientific_recipe(
+    approved_run, monkeypatch, change
+):
+    ctx = approved_run
+    if change == "configuration":
+        ctx = replace(ctx, config=ctx.config.model_copy(update={"round_to": 20}))
+    elif change == "run":
+        ctx = replace(ctx, run_id="another-synthetic-run")
+    elif change == "source":
+        member = Path(ctx.source["path"]) / "patient.parquet"
+        member.write_bytes(member.read_bytes() + b"synthetic change")
+    else:
+        owner = review_checkpoint.definitions
+        if change == "code":
+            monkeypatch.setattr(owner, "_code_digest", lambda _: "changed")
+        else:
+            monkeypatch.setattr(
+                owner._packaged_dictionary_fingerprint, "__wrapped__", lambda: "changed"
+            )
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+    assert not (ctx.workspace / "results/result_tables.json").exists()
+
+
+def test_recorded_results_require_the_live_snapshot_registration(approved_run):
+    registry = Path(os.environ["PI_ENGINE_SNAPSHOT_REGISTRY"])
+    (registration,) = json.loads(registry.read_bytes())
+    registration["restriction"] = "updated synthetic registration"
+    registry.write_text(json.dumps([registration]))
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, approved_run))
+
+
+@pytest.mark.parametrize(
+    "change",
+    ["proof", "seal", "checksum", "blank", "truncated", "duplicate", "marker", "state"],
+)
+def test_recorded_reuse_requires_complete_private_authority(approved_run, change):
+    ctx = approved_run
+    checkpoint = ctx.private_dir / review_checkpoint.STATE
+    if change == "marker":
+        (ctx.workspace / review_checkpoint.INPUT_SEAL_MARKER).unlink()
+    elif change == "state":
+        checkpoint.unlink()
+    elif change == "duplicate":
+        checkpoint.write_bytes(checkpoint.read_bytes()[:-1] + b',"input_seal":null}')
+    elif change == "truncated":
+        checkpoint.write_bytes(checkpoint.read_bytes()[:-1])
+    else:
+        state = review_checkpoint.load(ctx.private_dir)
+        if change == "proof":
+            state["memberships"]["tables/review.parquet"]["membership"]["digest"] = (
+                "a" * 64
+            )
+        elif change == "seal":
+            state.pop("input_seal")
+        elif change == "checksum":
+            state["input_seal"]["recipe"] = "a" * 64
+        else:
+            state["input_seal"] = ""
+        checkpoint.write_text(json.dumps(state))
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["guard"] == "blocked"
+    assert not (ctx.workspace / "results/result_tables.json").exists()
+
+
+@pytest.mark.parametrize(
+    "change", ["missing", "changed", "symlink", "fifo", "hardlink", "private"]
+)
+def test_recorded_reuse_requires_the_approved_cohort_evidence(approved_run, change):
+    ctx = approved_run
+    flow = (
+        (ctx.private_dir / Path(FLOW).name)
+        if change == "private"
+        else (ctx.workspace / FLOW)
+    )
+    if change == "missing":
+        flow.unlink()
+    elif change in {"changed", "private"}:
+        flow.write_bytes(flow.read_bytes() + b" ")
+    else:
+        original = flow.with_suffix(".copy")
+        flow.rename(original)
+        if change == "fifo":
+            os.mkfifo(flow)
+        elif change == "hardlink":
+            flow.hardlink_to(original)
+        else:
+            flow.symlink_to(original)
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+
+
+def test_resumed_confirmation_checks_prior_evidence_before_claiming_dispatch(
+    approved_run,
+):
+    ctx = approved_run
+    writer = RunReceipt(ctx, {}, {FREEZE})
+    card = pause(ctx, FREEZE, PROPOSAL)
+    writer.finish("paused")
+    reopened = RunReceipt(ctx, {}, {FREEZE}, reopen=True)
+    (ctx.workspace / FLOW).unlink()
+    claims = []
+    result = review_checkpoint.transact(
+        reopened.run,
+        decision={"action": "confirm", "digest": card["digest"]},
+        before_dispatch=lambda: claims.append(True),
+    )
+    assert_input_refusal(result)
+    assert claims == []
+    assert not (ctx.workspace / "results/specs/review.json").exists()
+
+
+def test_recorded_replay_checks_the_original_evidence_even_with_review_off(
+    approved_run,
+):
+    ctx = replace(approved_run, review_mode="off")
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+    assert_input_refusal(
+        dispatch_recorded(RESULTS, RESULTS_ARGS, replace(ctx, private_dir=None))
+    )
+    arguments = {
+        "method": "missingness_audit",
+        "params": {
+            "table_path": "tables/review.parquet",
+            "columns": ["age"],
+        },
+    }
+    assert dispatch("pe_methods_ext", arguments, ctx)["status"] == "ok"
+    (ctx.workspace / FLOW).unlink()
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+    assert (
+        dispatch("pe_methods_ext", arguments, ctx)["error_code"] == "plan_lock_mismatch"
+    )
+
+
+def test_frozen_run_keeps_the_handoff_evidence_that_supplied_its_plan(context):
+    candidate = {
+        "candidate": "synthetic-idea",
+        "state": "ready",
+        "draft": {
+            "discovery_db": "eicu",
+            "kind": "descriptive",
+            "exposure": None,
+            "outcome": {"key": "age"},
+            "covariates": [],
+        },
+    }
+    handoffs = discovery_handoff.publish(
+        context, "synthetic-evidence", {"summary": "Synthetic evidence"}, [candidate]
+    )
+    idea = handoffs["handoffs"]["synthetic-idea"]
+    assert (
+        dispatch_recorded("pe_idea_register", {"idea_id": idea}, context)["status"]
+        == "ok"
+    )
+    assert confirm(
+        context, pause(context, FREEZE, PROPOSAL | {"idea_id": idea})["digest"]
+    ) == {"code": None}
+    evidence = context.workspace / "results/ideas/synthetic-evidence.json"
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, context)["status"] == "ok"
+    evidence.unlink()
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, context))
+
+
+@pytest.mark.parametrize(
+    "path", ["receipts/analysis_calls.json", "manuscript/manuscript.md"]
+)
+def test_approved_export_reuse_checks_its_recorded_evidence(approved_run, path):
+    ctx = approved_run
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+    manuscript = ctx.workspace / "manuscript"
+    manuscript.mkdir()
+    (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+    (manuscript / "manuscript.pdf").write_text("Synthetic manuscript.")
+    (manuscript / "references.bib").write_text("")
+    assert confirm(ctx, pause(ctx, EXPORT, {})["digest"]) == {"code": None}
+    assert dispatch_recorded(RESULTS, RESULTS_ARGS, ctx)["status"] == "ok"
+    evidence = ctx.workspace / path
+    evidence.write_bytes(evidence.read_bytes() + b" ")
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+
+
+def test_reuse_checks_the_recorded_builder_recipe(approved_run):
+    ctx = approved_run
+    journal = ctx.workspace / "receipts/analysis_calls.json"
+    saved = json.loads(journal.read_bytes())
+    saved["tables"]["tables/review.parquet"]["population"]["age_min"] += 1
+    journal.write_text(json.dumps(saved))
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, ctx))
+
+
+@pytest.mark.parametrize("missing", ["anchor", "index", "receipt"])
+def test_reuse_requires_the_frozen_plan_authority(context, missing):
+    assert confirm(context, pause(context, FREEZE, PROPOSAL)["digest"]) == {
+        "code": None
+    }
+    paths = {
+        "anchor": context.private_dir / "plan_locks/review.json",
+        "index": context.private_dir / "plan_locks/index.json",
+        "receipt": context.workspace / "receipts/discovery.jsonl",
+    }
+    paths[missing].unlink()
+    assert_input_refusal(dispatch_recorded(RESULTS, RESULTS_ARGS, context))
