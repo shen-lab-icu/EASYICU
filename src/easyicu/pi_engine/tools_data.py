@@ -2645,6 +2645,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             if local_versions:
                 local_source_binding(ctx)
             if review.active.get():
+                from .cohort_membership import proof
+
                 records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]
                 versions = sorted({r["definition_id"] for r in records[1:] if r.get("definition_id")})
                 flow_keys = ("step", "n_before", "n_excluded", "n_remaining")
@@ -2652,7 +2654,15 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                            "eligibility": rules,
                            "flow": {"columns": list(flow_keys), "rows": [[row[k] for k in flow_keys] for row in exact]}}
                 tool, args = freeze or ("pe_data_build_table", params.model_dump(mode="json", exclude_unset=True))
-                gate = review.offer(ctx, "cohort", tool, args, display, display)
+                selector = population.model_dump(
+                    mode="json", exclude={"icu_stays", "index_stay", "exclude_chronic_dialysis"}
+                )
+                membership = proof(
+                    relative.as_posix(),
+                    [selector, population.index_stay, hours, enabled, bool(hospital)],
+                    table[id_col].tolist(),
+                )
+                gate = review.offer(ctx, "cohort", tool, args, display, display, membership=membership)
                 if gate is not None or freeze is not None:
                     return gate
             public.extend(
