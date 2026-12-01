@@ -12,7 +12,12 @@ from fastapi.testclient import TestClient
 
 from easyicu.pi_engine import state_upgrade
 from easyicu.pi_engine.contracts import EngineConfig
-from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, dispatch_recorded
+from easyicu.pi_engine.receipts import (
+    RECEIPT_FILE,
+    RunReceipt,
+    dispatch_recorded,
+    record_analysis,
+)
 from easyicu.pi_engine.workspace import RUN_ENGINE_FILE, EngineWorkspace
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from easyicu.webserver.routes import pi_copilot
@@ -385,3 +390,113 @@ def test_approved_archive_delivers_only_the_registered_manuscript_bytes(archived
     ]
     file.write_bytes(body + b"Changed.\n")
     assert client.get(download).status_code == 404
+
+
+@pytest.mark.parametrize(
+    "column_field", ["concepts", "outcomes"], ids=["concept-key", "outcome-key"]
+)
+def test_archive_table_build_requires_native_column_keys(archived_run, column_field):
+    run, client = archived_run
+    build = {"name": "synthetic", column_field: [{}]}
+    write_record(
+        run.workspace / JOURNAL,
+        {"tables": {"tables/synthetic.parquet": build}, "analyses": []},
+    )
+    assert client.get(REVIEW_URL, params=PROJECT).json() == {"error_code": INVALID}
+    assert not (run.private_dir / "state_upgrade.json").exists()
+
+
+@pytest.mark.parametrize("argument_field", ["arguments", "effective_arguments", "both"])
+def test_archive_descriptive_records_require_native_method_parameters(
+    archived_run, release_analysis_journal, argument_field
+):
+    run, client = archived_run
+    describe = release_analysis_journal["analyses"][0]
+    fields = (
+        ("arguments", "effective_arguments")
+        if argument_field == "both"
+        else (argument_field,)
+    )
+    for field in fields:
+        describe[field] = describe[field] | {"model": {}}
+    write_record(run.workspace / JOURNAL, release_analysis_journal)
+    assert client.get(REVIEW_URL, params=PROJECT).json() == {"error_code": INVALID}
+    assert not (run.private_dir / "state_upgrade.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("journal_field", "invalid_value"),
+    [
+        ("advisory_methods", None),
+        ("advisory_methods", ["pe_methods_missing_data"] * 2),
+        (
+            "advisory_methods",
+            ["pe_methods_multiple_testing", "pe_methods_missing_data"],
+        ),
+        (
+            "advisory_bindings",
+            [{"tool": "pe_methods_missing_data", "endpoint_id": " "}],
+        ),
+        ("builder_definitions", 42),
+        ("builder_definitions", [{"path": "tables/synthetic.parquet"}]),
+        ("concept_definitions", {"age": None}),
+        ("failed_builds", [{}]),
+        ("unknown_field", []),
+    ],
+)
+def test_archive_journal_requires_release_metadata(
+    archived_run, journal_field, invalid_value
+):
+    run, client = archived_run
+    journal = {"tables": {}, "analyses": [], journal_field: invalid_value}
+    write_record(run.workspace / JOURNAL, journal)
+    assert client.get(REVIEW_URL, params=PROJECT).json() == {"error_code": INVALID}
+    assert not (run.private_dir / "state_upgrade.json").exists()
+
+
+def test_archive_accepts_writer_descriptive_arguments_without_inference_fields(
+    archived_run, release_analysis_journal
+):
+    run, client = archived_run
+    describe = release_analysis_journal["analyses"][0]
+    record_analysis(
+        run,
+        describe["tool"],
+        describe["arguments"],
+        {"status": "ok", "guard": "passed", "data": {"tables": describe["tables"]}},
+    )
+    journal = json.loads((run.workspace / JOURNAL).read_bytes())
+    effective = journal["analyses"][0]["effective_arguments"]["model"]
+    assert "p_values_required" not in effective
+    assert "test" not in effective["variables"][0]
+    assert client.get(REVIEW_URL, params=PROJECT).json()["error_code"] == REQUIRED
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        JOURNAL,
+        "receipts/advisory_review.json",
+        "manuscript/sections.json",
+        "results/replay_deviation.json",
+    ],
+)
+def test_archive_internal_records_stay_unavailable_with_matching_digests(
+    archived_run, name
+):
+    run, client = archived_run
+    path = run.workspace / name
+    if name != JOURNAL:
+        write_record(path, {})
+    body = path.read_bytes()
+    receipt = release_receipt(run.run_id)
+    receipt["deliverables"] = [
+        dict(path=name, sha256=sha256(body).hexdigest(), bytes=len(body))
+    ]
+    write_record(run.workspace / RECEIPT_FILE, receipt)
+    card = client.get(REVIEW_URL, params=PROJECT).json()
+    decision = {"action": "confirm", "digest": card.get("digest", "0" * 64)}
+    confirmed = client.post(REVIEW_URL, params=PROJECT, json=decision).json()
+    assert client.get(f"{ARCHIVE_URL}/files/{name}").status_code == 404
+    assert card == confirmed == {"error_code": INVALID}
+    assert not (run.private_dir / "state_upgrade_approved").exists()

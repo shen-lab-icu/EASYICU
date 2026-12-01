@@ -5,9 +5,14 @@ import re
 from contextlib import suppress
 from hashlib import sha256
 
+from .builder_definitions import is_definition_record
+from .contracts import EngineConfig, Estimate, ResultTable
 from .guard import _safe_files
 from .receipts import RECEIPT_FILE, _ANALYSIS_FILE, _checkpoint_json, read_receipt
+from .receipts import endpoint_labels
+from .registry import all_tools
 from .review_checkpoint import STATE, load
+from .tools_data import BuildTableParams
 from .tools_results import _open_artifact, _workspace_lock, _write_artifact
 from .workspace import RUN_ENGINE_FILE
 
@@ -16,6 +21,16 @@ INVALID = "pi_state_upgrade_invalid"
 REFUSALS = (REQUIRED, INVALID)
 _PROOF, _APPROVAL = "state_upgrade.json", "state_upgrade_approved"
 _SOURCE = {"source_format": "v0.1.9-unsealed", "schema_version": 1}
+# Release tool results register these paths. Receipt files used for replay stay internal.
+_DELIVERABLE = re.compile(
+    r"manuscript/(?:manuscript\.(?:md|pdf)|references\.bib)|receipts/deliverables\.json"
+    r"|figures/[a-z_-]+_[a-p]{12}\.png"
+    r"|results/(?:result_tables\.json|figure_claim_boundaries\.json|cohort_flow_[\w-]+\.json"
+    r"|[a-z_]+_[a-p]{16}-[a-p]{16}\.json|replication/[a-p]{16}\.json"
+    r"|(?:ideas|specs)/[\w.-]+\.json|ideas/(?:query_log|ledger)\.jsonl)"
+    r"|(?:results|figures)/sandbox-[a-f0-9]{32}/.+"
+)
+_ADVISORY = "pe_methods_competing_risks pe_methods_missing_data pe_methods_ipw_missing pe_methods_multiple_testing"
 
 
 def _require(valid):
@@ -40,7 +55,8 @@ def _release_records(run):
     _fields(receipt, "run_id job_id started status")
     _require(receipt["run_id"] == receipt["job_id"] == run.name)
     _fields(receipt["model"])
-    _require(receipt["engine_config"]["engine"] == "pi")
+    config = EngineConfig.model_validate(receipt["engine_config"])
+    _require(config.engine == "pi")
     _require(receipt["status"] in ("running", "done", "failed", "cancelled", "refused"))
     if receipt["status"] != "running" or receipt["ended"] is not None:
         _fields(receipt, "ended")
@@ -51,6 +67,7 @@ def _release_records(run):
     paths = [row["path"] for row in _rows(receipt["deliverables"])]
     _require(_safe_files(paths) and len(paths) == len(set(paths)))
     for row in receipt["deliverables"]:
+        _require(_DELIVERABLE.fullmatch(row["path"]))
         _require(re.fullmatch("[a-f0-9]{64}", row["sha256"]))
         _require(type(row["bytes"]) is int and row["bytes"] >= 0)
     yield RECEIPT_FILE, receipt
@@ -63,11 +80,13 @@ def _release_records(run):
             _fields(answer, "id value")
             _require(isinstance(answer["label"], str))
         yield f"{RECEIPT_FILE}#confirmations/{index}", row
-    with suppress(FileNotFoundError):
+    try:
         journal = _checkpoint_json(run, _ANALYSIS_FILE)
-        _fields(journal)
-        _release_journal(journal)
-        yield _ANALYSIS_FILE, journal
+    except FileNotFoundError:
+        return
+    _fields(journal)
+    _release_journal(journal, config)
+    yield _ANALYSIS_FILE, journal
 
 
 def _rows(value):
@@ -76,18 +95,37 @@ def _rows(value):
 
 
 def _release_build(path, build):
-    _fields(build, "name")
-    _require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", build["name"]))
-    _require(path == f"tables/{build['name']}.parquet")
-    concepts, outcomes = _rows(build.get("concepts", [])), build.get("outcomes", [])
-    _require(isinstance(outcomes, list) and (concepts or outcomes))
-    _require(all(isinstance(item, (str, dict)) for item in outcomes))
+    _require(path == f"tables/{BuildTableParams.model_validate(build).name}.parquet")
 
 
-def _release_journal(journal):
+def _release_journal(journal, config):
+    optional = "advisory_methods advisory_bindings builder_definitions concept_definitions failed_builds"
+    _require(journal.keys() <= {"tables", "analyses", *optional.split()})
     _require(isinstance(tables := journal["tables"], dict))
     for path, build in tables.items():
         _release_build(path, build)
+    advisory = journal.get("advisory_methods", [])
+    _require(isinstance(advisory, list))
+    _require(advisory == sorted(set(advisory).intersection(_ADVISORY.split())))
+    for binding in _rows(journal.get("advisory_bindings", [])):
+        labels = endpoint_labels(binding)
+        _require(labels and binding == dict(labels, tool=binding["tool"]))
+        _require(binding["tool"] in advisory)
+    for build in _rows(journal.get("builder_definitions", [])):
+        _require(build["path"] in tables)
+        _fields(build["columns"])
+        _fields(build["cohort_flow"])
+        for definition in _rows(build["definitions"]):
+            _require(is_definition_record({"population_rules": {}, **definition}))
+    concepts = journal.get("concept_definitions", {})
+    _fields(concepts)
+    _require(all(isinstance(value, str) and value for value in concepts.values()))
+    failure_codes = ("pe_column_unavailable", "pe_population_unavailable")
+    for failure in _rows(journal.get("failed_builds", [])):
+        _require(failure["error_code"] in failure_codes)
+        _fields(failure["cohort"])
+        _rows(failure["siblings"])
+    methods = {tool.name: tool.params for tool in all_tools(config)}
     for row in _rows(journal["analyses"]):
         _fields(row, "tool")
         if "files" in row:
@@ -98,18 +136,23 @@ def _release_journal(journal):
             continue
         _fields(row, "recorded_at")
         _require(row["tool"].startswith("pe_methods_"))
+        params = methods[row["tool"]]
+        # Descriptive effective arguments can omit tests and p_values_required.
         for arguments in (row["arguments"], row["effective_arguments"]):
-            _fields(arguments, "table_path")
-            _require(isinstance(arguments["model"], dict))
+            params.model_validate(arguments)
+        path = row["effective_arguments"]["table_path"]
+        _require(path == row["arguments"]["table_path"] and path.strip())
+        endpoint_labels(row)
         if row["table"] is not None:
-            _release_build(row["effective_arguments"]["table_path"], row["table"])
+            _release_build(path, row["table"])
         _require(isinstance(row["database"], (str, type(None))))
         count = row["builder_definition_count"]
         _require(type(count) is int and count >= 0)
         for estimate in _rows(row["estimates"]):
-            _fields(estimate, "id model_id")
+            Estimate.model_validate(estimate, context={"min_cell": config.min_cell})
         if row["tool"] == "pe_methods_describe":
-            _require(all(table["id"] == "table_one" for table in _rows(row["tables"])))
+            for table in _rows(row["tables"]):
+                _require(ResultTable.model_validate(table).id == "table_one")
 
 
 def inspect(run, decision=None, *, artifact=None):
