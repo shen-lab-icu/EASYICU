@@ -258,9 +258,7 @@
 
   function renderRoute(opts = {}) {
     if (cancelRouteTransition) cancelRouteTransition();
-    const startingGuided = route === 'guided' && window.EU_GUIDED_STARTUP;
-    // The restore cover owns the transition while the workspace starts.
-    if (startingGuided || app.querySelector('[data-guided-startup-shield]') || !routeMotionAllowed()) {
+    if (!routeMotionAllowed()) {
       render(opts);
       return;
     }

@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 const apiSource = fs.readFileSync(process.argv[3], 'utf8');
 
-function setup(startup) {
+function setup() {
   const marks = [];
   const rendered = [];
   const focused = [];
@@ -26,10 +26,7 @@ function setup(startup) {
   let timerId = 0;
   let allowedMotion = true;
   const app = {
-    addEventListener() {},
-    querySelector(selector) {
-      return selector === '[data-guided-startup-shield]' && rendered.at(-1) === 'guided' && startup?.isActive() ? {} : null;
-    },
+    addEventListener() {}, querySelector() { return null; },
     querySelectorAll() { return []; }, setAttribute() {},
     dataset: {},
     focus() { focused.push(rendered.at(-1)); },
@@ -77,7 +74,6 @@ function setup(startup) {
     addEventListener(type, callback) { listeners[type] = callback; },
     matchMedia(query) { return { matches: query.includes('min-width') && allowedMotion }; },
     EU_BOOT: { mark: (name) => marks.push(name) },
-    EU_GUIDED_STARTUP: startup,
   };
   const context = vm.createContext({
     document, window, location, requestAnimationFrame: (callback) => callback(),
@@ -101,18 +97,6 @@ function setup(startup) {
 }
 
 async function main() {
-  let restoring = false;
-  const restore = setup({ isActive: () => restoring });
-  restore.go('guided');
-  restoring = true;
-  assert.equal(restore.rendered.at(-1), 'guided', 'outgoing page is gone before the restore cover is removed');
-  assert.equal(restore.transitions.length, 0, 'no old-page snapshot can outlive the cover');
-  restore.go('patient');
-  assert.deepEqual(restore.rendered, ['cohort', 'guided', 'patient']);
-  assert.equal(restore.transitions.length, 0);
-  restore.go('extraction');
-  assert.equal(restore.transitions.length, 1, 'other pages animate once the cover leaves the DOM');
-
   const stalled = setup();
   assert.deepEqual(stalled.rendered, ['cohort']);
   stalled.go('patient');
