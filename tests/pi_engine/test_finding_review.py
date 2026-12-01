@@ -15,7 +15,6 @@ from tests.support.pi_review_fixtures import (
     synthetic_research_context,
     write_analysis_script,
 )
-from tests.support.pi_review_fixtures import native_review_context as context
 
 FREEZE = "pe_spec_freeze"
 

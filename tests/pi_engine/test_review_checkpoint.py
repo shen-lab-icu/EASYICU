@@ -17,7 +17,6 @@ from easyicu.pi_engine.tools_data import SnapshotEntry, input_hashes
 from easyicu.pi_engine.tools_results import _EXPORT_RECEIPT, _EXPORT_RESULTS
 from easyicu.research_agent.canonical_json import canonical_sha256
 from tests.support.pi_review_fixtures import ARGS, BUILD, pause
-from tests.support.pi_review_fixtures import native_review_context as context
 
 EXPORT = "pe_export_package"
 

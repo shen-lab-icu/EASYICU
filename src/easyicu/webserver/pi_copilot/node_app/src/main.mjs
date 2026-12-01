@@ -825,7 +825,16 @@ function userEntryConfirmedMethod(branch, entryId, host = userEntryHostContext(b
   const confirmation = branch.find(entry =>
     entry.type === "custom" && entry.customType === "easyicu_confirmed_method_v1" &&
     entry.data?.user_entry_id === entryId);
-  return confirmation?.data.method_tool ?? host.method_tool;
+  const method = confirmation?.data.method_tool ?? host.method_tool;
+  if (method !== undefined) return method;
+
+  // Earlier sessions recorded CP2 in the built-in questionnaire entry.
+  const target = branch.findIndex(entry => entry.id === entryId);
+  const nextTurn = branch.findIndex((entry, index) =>
+    index > target && entry.type === "message" && entry.message?.role === "user");
+  return branch.slice(target + 1, nextTurn < 0 ? undefined : nextTurn).findLast(entry =>
+    entry.type === "custom" && entry.customType === "research-confirm" &&
+    entry.data?.point === "study_design" && entry.data?.payload?.method_pin)?.data.payload.method_pin.method_tool;
 }
 
 function restrictMethodPin(pin, method, code) {

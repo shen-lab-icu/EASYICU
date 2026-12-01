@@ -4,9 +4,6 @@ import hashlib
 import json
 
 import pytest
-from test_finding_review import DRAFT
-from test_m4_copilot import _wait_for
-from test_m4_copilot import offline_sidecar as offline_sidecar
 
 from easyicu.extensions import method_attachments
 from easyicu.pi_engine.contracts import EngineConfig
@@ -15,10 +12,13 @@ from easyicu.official_demo_sources import SOURCES
 from easyicu.webserver import jobs, study_contexts
 from easyicu.webserver.pi_copilot.contracts import PiCopilotError
 from tests.support.native_demo_export import _native_demo
+from tests.support.offline_pi_sidecar import hosted_pi_sidecar, wait_for_hosted_turn
+from tests.support.pi_review_fixtures import DRAFT
 
 _PROJECT = "synthetic-method-pin"
 _MESSAGE = "Synthetic pinned method design."
 _PIN_FIXTURE = r"""
+import { readFileSync } from "node:fs";
 const priorFetch = globalThis.fetch;
 globalThis.fetch = async (input, init) => {
   const body = JSON.parse(init?.body ?? await input.clone().text());
@@ -41,7 +41,20 @@ globalThis.fetch = async (input, init) => {
     if (!result?.content?.includes(marker)) throw new Error("Unexpected synthetic pin response.");
   };
   let delta;
-  switch (results.length) {
+  if (spec.kind === "confirmatory") {
+    const proposed = spec.method.tool;
+    const earlier = proposed === "pe_methods_linear" ? "pe_methods_logistic" : "pe_methods_linear";
+    const last = results.at(-1)?.content ?? "";
+    if (!results.length) delta = call("questionnaire", cp2(proposed));
+    else if (last.includes("confirm a method_tool")) delta = call("questionnaire", cp2(earlier));
+    else if (last.includes("status: confirmed")) {
+      const method = results.length === 1 ? proposed : earlier;
+      delta = call("pe_spec_freeze", {...spec, method: {...spec.method, tool: method}});
+    } else {
+      expect(results.at(-1), "plan_digest");
+      delta = {content: "Synthetic pinned design confirmed."};
+    }
+  } else switch (results.length) {
     case 0: delta = call("questionnaire", cp2(wrong)); break;
     case 1:
       expect(results[0], "confirm a method_tool");
@@ -69,6 +82,11 @@ globalThis.fetch = async (input, init) => {
     {headers: {"Content-Type": "text/event-stream"}});
 };
 """
+
+
+@pytest.fixture
+def offline_sidecar(tmp_path, monkeypatch):
+    yield from hosted_pi_sidecar(tmp_path, monkeypatch, _PIN_FIXTURE)
 
 
 def _stage(service, tmp_path, pin, monkeypatch):
@@ -118,15 +136,20 @@ def _complete_review(service, sid, **kwargs):
         **kwargs,
     )["job_id"]
     job = jobs.MANAGER.get(job_id)
-    _wait_for(
-        lambda: (
-            job.status != "running"
-            or any(
-                row["run_id"] == job_id and row["status"] == "paused"
-                for row in service.list_engine_runs(_PROJECT)
-            )
-        )
-    )
+
+    def review_receipt_published():
+        if job.status != "running":
+            return True
+        try:
+            return service.engine_run_resource(job_id)[1]["status"] == "paused"
+        except json.JSONDecodeError:
+            return False
+        except PiCopilotError as error:
+            if error.code != "pi_run_not_found":
+                raise
+            return False
+
+    wait_for_hosted_turn(review_receipt_published)
     root, receipt = service.engine_run_resource(job_id)
     assert receipt["status"] == "paused"
     assert not (root / "results/specs/finding.json").exists()
@@ -134,7 +157,7 @@ def _complete_review(service, sid, **kwargs):
     assert (card["kind"], card["method_tool"]) == ("cohort", "pe_methods_describe")
     decision = {"action": "confirm", "digest": card["digest"]}
     assert service.engine_review(job_id, _PROJECT, decision) == {"error_code": None}
-    _wait_for(lambda: job.status != "running")
+    wait_for_hosted_turn(lambda: job.status != "running")
     assert job.status == "done"
     assert (root / "results/specs/finding.json").is_file()
     return service.engine_run_resource(job_id)[1]
@@ -145,8 +168,6 @@ def test_pin_is_confirmed_before_freeze_and_rebound_on_regeneration(
 ):
     service = offline_sidecar
     fixture = tmp_path / "node_app/src/model-fixture.mjs"
-    with fixture.open("a") as handle:
-        handle.write(_PIN_FIXTURE)
     (fixture.parent / "freeze.json").write_text(json.dumps(DRAFT))
     pin = method_attachments.builtin_attachment("cohort-characterization-table-one")
     sid = _stage(service, tmp_path, pin, monkeypatch)
@@ -203,6 +224,77 @@ def test_pin_is_confirmed_before_freeze_and_rebound_on_regeneration(
         expected,
         expected,
     ]
+
+
+def test_regeneration_preserves_confirmed_method_until_design_is_edited(
+    offline_sidecar, tmp_path, monkeypatch
+):
+    service = offline_sidecar
+    sid = _stage(
+        service,
+        tmp_path,
+        method_attachments.builtin_attachment("adjusted-association-model"),
+        monkeypatch,
+    )
+    spec = tmp_path / "node_app/src/freeze.json"
+    linear, logistic = "pe_methods_linear", "pe_methods_logistic"
+
+    def freeze(proposed_method, message=_MESSAGE, **regeneration):
+        draft = DRAFT | {
+            "kind": "confirmatory",
+            "exposure": {"key": "weight"},
+            "method": {
+                "tool": proposed_method,
+                "arguments": {
+                    "table_path": "tables/finding.parquet",
+                    "model": {"outcome": "age", "covariates": ["weight"]},
+                },
+            },
+        }
+        spec.write_text(json.dumps(draft))
+        turn = service.send_message(
+            sid,
+            project_id=_PROJECT,
+            message=message,
+            message_origin="typed",
+            review_mode="off",
+            **regeneration,
+        )
+        job = jobs.MANAGER.get(turn["job_id"])
+        wait_for_hosted_turn(lambda: job.status != "running")
+        assert job.status == "done"
+        root, receipt = service.engine_run_resource(turn["job_id"])
+        confirmed = [
+            c["payload"]["method_pin"]["method_tool"] for c in receipt["confirmations"]
+        ]
+        frozen = json.loads((root / "results/specs/finding.json").read_text())[
+            "method"
+        ]["tool"]
+        return confirmed, frozen
+
+    def target_turn():
+        state = service.gateway.request("session.state", {"session_id": sid})
+        return next(
+            row["entry_id"]
+            for row in reversed(state["transcript"])
+            if row["role"] == "user"
+        )
+
+    assert freeze(linear) == ([linear], linear)
+    original = target_turn()
+    service.gateway.request("session.dispose", {"session_id": sid})
+    assert freeze(logistic, regenerate_user_entry_id=original) == ([linear], linear)
+    revised = _MESSAGE + " Use a revised binary outcome design."
+    assert freeze(
+        logistic,
+        revised,
+        regenerate_user_entry_id=target_turn(),
+        regeneration_intent="user_edited_message",
+    ) == ([logistic], logistic)
+    assert freeze(linear, revised, regenerate_user_entry_id=target_turn()) == (
+        [logistic],
+        logistic,
+    )
 
 
 def test_incompatible_builtin_is_refused_before_hosted_turn(
