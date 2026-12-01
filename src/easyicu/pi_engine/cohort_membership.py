@@ -11,7 +11,9 @@ def _digest(value):
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
-def proof(path, selector, members):
+def ordered_members(members):
+    if members is None:
+        return None
     ordered = []
     seen = set()
     for member in members:
@@ -23,6 +25,13 @@ def proof(path, selector, members):
             return None
         seen.add(member)
         ordered.append(member)
+    return ordered
+
+
+def proof(path, selector, members):
+    ordered = ordered_members(members)
+    if ordered is None:
+        return None
     selector = _digest(selector)
     return {
         "path": path,
