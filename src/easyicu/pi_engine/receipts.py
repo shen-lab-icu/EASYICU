@@ -356,6 +356,10 @@ def record_analysis(
     discovery = result.get("data", {}).get("discovery", {})
     if figures and discovery.get("status") == "frozen":
         figure_fields["figure_spec_hash"] = arguments.get("spec_hash")
+    selector = arguments["method"] if name == "pe_methods_ext" else None
+    is_ext = selector is not None
+    if is_ext and (selector == "list" or selector.startswith("describe:")):
+        return
     is_describe = name == "pe_methods_describe"
     advisory_method = not estimates and name in {
         "pe_methods_competing_risks",
@@ -368,6 +372,7 @@ def record_analysis(
         or is_sandbox
         or estimates
         or is_describe
+        or is_ext
         or advisory_method
         or name
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
@@ -463,7 +468,8 @@ def record_analysis(
                         }
                     )
             else:
-                table = journal["tables"].get(typed["table_path"])
+                path = typed["params"].get("table_path") if is_ext else typed["table_path"]
+                table = journal["tables"].get(path) if isinstance(path, str) else None
                 if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
                     subgroups = [{"column": axis["column"]} for axis in axes]
                     typed["model"]["subgroups"] = subgroups
@@ -476,12 +482,12 @@ def record_analysis(
                         "tool": name,
                         "arguments": arguments,
                         "effective_arguments": typed,
-                **figure_fields,
+                        **figure_fields,
                         "database": ctx.source.get("database"),
                         "table": table,
-                "builder_definition_count": len(journal.get("builder_definitions", ())),
-                **protocol,
-                "recorded_at": _utc_now(),
+                        "builder_definition_count": len(journal.get("builder_definitions", ())),
+                        **protocol,
+                        "recorded_at": _utc_now(),
                         **(labels),
                         **(
                             {
@@ -494,8 +500,6 @@ def record_analysis(
                             if is_describe
                             else {}
                         ),
-                        **({"tables": [table for table in result["data"]["tables"] if table["id"] == "table_one"]}
-                           if is_describe else {}),
                         **{
                             key: result["data"][key]
                             for key in ("matching", "weighting", "balance_summary")

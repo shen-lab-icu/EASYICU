@@ -186,6 +186,8 @@ def _time_varying_cox(params, ctx):
         unique = rows[[s.stay, covariate]].drop_duplicates()[covariate].value_counts()
         if len(unique) == 2:
             require(ctx, *unique)
+            hit = rows[pd.to_numeric(rows[s.event]).eq(1)][[s.stay, covariate]].drop_duplicates()
+            require(ctx, *hit[covariate].value_counts().reindex(unique.index, fill_value=0))
     fit = fit_cluster_robust_time_varying_cox(
         rows, id_col=s.stay, group_col=s.cluster, start_col=s.start, stop_col=s.stop,
         event_col=s.event, covariates=s.covariates,
@@ -284,14 +286,14 @@ def _trends(params, ctx):
 TOOLS = (
     tool("missing_data", "Chained multiple imputation, Rubin pooling, optional tipping point.",
          TableParams[Imputation], _impute),
-    tool("ipw_missing", "Refit declared complete cases with inverse probability weights.",
+    tool("ipw_missing", "Inverse-probability-weighted refit of declared complete cases.",
          TableParams[IPW], _ipw),
-    tool("time_varying_panel", "Build an early running maximum start stop panel and return coverage aggregates.",
+    tool("time_varying_panel", "Early running maximum start-stop panel with coverage aggregates.",
          TableParams[Panel], _panel),
-    tool("time_varying_cox", "Fit clustered Cox regression on a declared start stop panel.",
+    tool("time_varying_cox", "Clustered Cox on a declared start-stop panel.",
          TableParams[TimeVaryingCox], _time_varying_cox),
-    tool("fairness", "Compute subgroup odds ratios and interaction tests in a shared hypothesis family.",
+    tool("fairness", "Subgroup odds ratios and interaction tests. Shared hypothesis family.",
          TableParams[Fairness], _fairness),
-    tool("ordered_trends", "Compute Wilson intervals, Cochran-Armitage and Jonckheere-Terpstra tests.",
+    tool("ordered_trends", "Wilson intervals, Cochran-Armitage and Jonckheere-Terpstra tests.",
          TableParams[Trends], _trends),
 )
