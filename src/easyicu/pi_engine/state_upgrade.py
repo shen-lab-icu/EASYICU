@@ -60,20 +60,59 @@ def _release_records(run):
         _require(row["confirmed_by"] in ("user", "system"))
         _require(type(row["ts"]) in (int, float))
         for answer in _rows(row["answers"]):
-            _fields(answer, "id value label")
+            _fields(answer, "id value")
+            _require(isinstance(answer["label"], str))
         yield f"{RECEIPT_FILE}#confirmations/{index}", row
     with suppress(FileNotFoundError):
         journal = _checkpoint_json(run, _ANALYSIS_FILE)
         _fields(journal)
-        _require(isinstance(journal["tables"], dict))
-        for row in _rows(journal["analyses"]):
-            _fields(row, "tool")
+        _release_journal(journal)
         yield _ANALYSIS_FILE, journal
 
 
 def _rows(value):
     _require(isinstance(value, list) and all(isinstance(row, dict) for row in value))
     return value
+
+
+def _release_build(path, build):
+    _fields(build, "name")
+    _require(re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,63}", build["name"]))
+    _require(path == f"tables/{build['name']}.parquet")
+    concepts, outcomes = _rows(build.get("concepts", [])), build.get("outcomes", [])
+    _require(isinstance(outcomes, list) and (concepts or outcomes))
+    _require(all(isinstance(item, (str, dict)) for item in outcomes))
+
+
+def _release_journal(journal):
+    _require(isinstance(tables := journal["tables"], dict))
+    for path, build in tables.items():
+        _release_build(path, build)
+    for row in _rows(journal["analyses"]):
+        _fields(row, "tool")
+        if "files" in row:
+            _require(_safe_files(files := row["files"]) and files)
+            _require(all(path.startswith("figures/") for path in files))
+        if "figure_spec_hash" in row:
+            _require("files" in row)
+            _require(isinstance(row["figure_spec_hash"], (str, type(None))))
+        if row["tool"] == "pe_sandbox_run_python":
+            _require(row.keys() <= {"tool", "files", "figure_spec_hash"})
+            continue
+        _fields(row, "recorded_at")
+        _require(row["tool"].startswith("pe_methods_"))
+        for arguments in (row["arguments"], row["effective_arguments"]):
+            _fields(arguments, "table_path")
+            _require(isinstance(arguments["model"], dict))
+        if row["table"] is not None:
+            _release_build(row["effective_arguments"]["table_path"], row["table"])
+        _require(isinstance(row["database"], (str, type(None))))
+        count = row["builder_definition_count"]
+        _require(type(count) is int and count >= 0)
+        for estimate in _rows(row["estimates"]):
+            _fields(estimate, "id model_id")
+        if row["tool"] == "pe_methods_describe":
+            _require(all(table["id"] == "table_one" for table in _rows(row["tables"])))
 
 
 def inspect(run, decision=None):
