@@ -258,7 +258,7 @@ class RunReceipt:
                     ]
             self._write()
 
-    def finish(self, status: str) -> None:
+    def finish(self, status: str, *, model_usage: dict | None = None) -> None:
         with self._lock:
             if self._receipt["status"] == "cancelled":
                 return
@@ -267,6 +267,7 @@ class RunReceipt:
                 status="failed"
                 if status == "done" and self._last_tool_failed
                 else status,
+                **({"model_usage": model_usage} if model_usage is not None else {}),
             )
 
 

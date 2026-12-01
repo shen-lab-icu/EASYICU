@@ -103,6 +103,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   let html = engine.render({ projectId: 'piProject' });
   assert.match(html, /data-gpi-engine/);
   assert.match(html, /Research run · Running/);
+  assert.doesNotMatch(html, /Reported model usage/);
   assert.match(html, /stub-model/);
   assert.match(html, /3 tool calls · 1 passed · 1 redacted · 1 blocked/);
   assert.match(html, /<code>pe_methods_cox<\/code><span class="gpi-engine-chip is-redacted">redacted<\/span>/);
@@ -120,6 +121,8 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   // 4. The run ends: deliverables render from the fixture receipt and results.
   server.runs.piProject[1] = { ...server.runs.piProject[1], status: 'done', ended: '2026-11-25T09:30:00Z' };
   server.receipts['run-2'] = { ...server.receipts['run-2'], status: 'done', ended: '2026-11-25T09:30:00Z',
+    model_usage: { schema_version: 'easyicu.pi-run-usage/1', model: 'stub-model', input_tokens: 7,
+      output_tokens: 3, cached_input_tokens: 2, estimated_cost_usd: 0.00000285, cost_reason_code: null },
     deliverables: [
       { path: 'results/result_tables.json', sha256: 'a', bytes: 2048 },
       { path: 'manuscript/manuscript.md', sha256: 'b', bytes: 900 },
@@ -135,6 +138,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   await flush();
   html = engine.render({ projectId: 'piProject' });
   assert.match(html, /Research run · Complete/);
+  assert.match(html, /7 input · 3 output · 2 cached tokens · Est\. \$0\.00000285/);
   assert.ok(!html.includes('data-gpi-engine-cancel'), 'an ended run offers no Cancel');
   assert.match(html, /href="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/manuscript\/manuscript\.pdf"/);
   assert.match(html, /<p class="gpi-md-heading">Early vasopressin<\/p><p>We studied <strong>60<\/strong> stays\.<\/p>/, 'manuscript markdown is previewed through the markdown owner');

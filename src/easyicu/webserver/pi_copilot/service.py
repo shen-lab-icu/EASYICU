@@ -3716,6 +3716,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             terminal_assistant = None
             engine_receipt = None
             engine_turn_status = "failed"
+            engine_model_usage = None
             unregister_engine_cancel = None
             try:
                 if job.cancel_requested:
@@ -3939,6 +3940,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     event_sink=emit,
                     tool_context=active_tool_context,
                 )
+                engine_model_usage = state.get("model_usage")
                 if not job.cancel_requested:
                     self._finish_quick_reading_repair(
                         active_tool_context, message_job_id=job.id
@@ -4073,7 +4075,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if engine_receipt is not None:
                     pi_engine_cancel.clear_run(engine_receipt.run.workspace)
                     engine_receipt.finish(
-                        "cancelled" if job.cancel_requested else engine_turn_status
+                        "cancelled" if job.cancel_requested else engine_turn_status,
+                        model_usage=engine_model_usage,
                     )
 
         try:

@@ -1465,6 +1465,7 @@ function sessionState(record, options = {}) {
     session_file: session.sessionFile,
     model: session.model ? { provider: session.model.provider, id: session.model.id } : null,
     thinking_level: session.thinkingLevel,
+    model_usage: record.runReceiptPath && !session.isStreaming ? record.usageLedger.runUsage(session.model?.id, record.budgetGuard) : undefined,
     message_count: session.messages.filter(message => message.role !== "system").length,
     streaming: session.isStreaming,
     enabled_tools: session.getActiveToolNames().filter((name) => (

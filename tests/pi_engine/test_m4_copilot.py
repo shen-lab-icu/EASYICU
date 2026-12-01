@@ -138,6 +138,7 @@ globalThis.fetch = async (input, init) => {
           const chunk = {
             id: "synthetic", object: "chat.completion.chunk", created: 1, model: body.model,
             choices: [{ index: 0, delta, finish_reason }],
+            usage: { prompt_tokens: 7, completion_tokens: 2, total_tokens: 9, prompt_tokens_details: { cached_tokens: 3 } },
           };
           const events = `data: ${JSON.stringify(chunk)}\n\ndata: [DONE]\n\n`;
           return new Response(events, {headers: {"Content-Type": "text/event-stream"}});
@@ -282,6 +283,11 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     ]
     assert receipt["model"]["id"] == "synthetic"
     assert receipt["status"] == "done"
+    assert receipt["model_usage"] == dict(
+        schema_version="easyicu.pi-run-usage/1", model="synthetic", input_tokens=14,
+        output_tokens=4, cached_input_tokens=6, estimated_cost_usd=None,
+        cost_reason_code="price_unavailable",
+    )
 
     turn_id = _send_and_wait(service, session_id, project, "Synthetic questionnaire authorized")
     confirmations = json.loads((receipts_dir / turn_id / "receipts/run_receipt.json").read_bytes())

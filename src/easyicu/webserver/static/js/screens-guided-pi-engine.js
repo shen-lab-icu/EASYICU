@@ -149,6 +149,15 @@
     ? `<span class="gpi-engine-chip is-${status}">${esc(tr(...GUARD[status]))}</span>`
     : `<span class="gpi-engine-chip">${esc(status || tr('unknown', '未知'))}</span>`;
 
+  function modelUsageHtml(usage) {
+    if (usage?.schema_version !== 'easyicu.pi-run-usage/1') return '';
+    const {input_tokens: input, output_tokens: output, cached_input_tokens: cached, estimated_cost_usd: usd} = usage;
+    if (![input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) return '';
+    const tokens = tr(`${input} input · ${output} output · ${cached} cached tokens`, `输入 ${input} · 输出 ${output} · 缓存 ${cached} 令牌`);
+    const cost = Number.isFinite(usd) && usd >= 0 ? tr(`Est. $${usd}`, `预估 $${usd}`) : tr('Cost unavailable', '费用未知');
+    return `<p class="gpi-trust-usage">${esc(tr('Reported model usage', '已报告的模型用量'))} · ${esc(tokens)} · ${esc(cost)}</p>`;
+  }
+
   function progressHtml(run, receipt) {
     const status = (receipt && receipt.status) || run.status;
     const label = STATUS[status] ? tr(...STATUS[status]) : String(status || tr('Status unknown', '状态未知'));
@@ -163,7 +172,7 @@
     return `<div class="gpi-engine-progress" role="status" aria-live="polite">
       <div class="gpi-engine-head"><strong>${tr('Research run', '研究运行')} · ${esc(label)}</strong>
         <time>${esc(durationText((receipt && receipt.started) || run.started, (receipt && receipt.ended) || run.ended))}</time>
-        ${receipt && receipt.model ? `<small>${esc(receipt.model)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}
+        ${receipt && receipt.model ? `<small>${esc(receipt.model.id || receipt.model)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}${modelUsageHtml(receipt?.model_usage)}
       <details class="gpi-engine-tools" data-gpi-engine-open="${esc(key)}" ${state.open.has(key) ? 'open' : ''}>
         <summary>${tr(`${tools.length} tool calls`, `${tools.length} 次工具调用`)} · ${counts.map(([name, count]) => `${count} ${esc(tr(...GUARD[name]))}`).join(' · ')}</summary>
         ${list ? `<ol>${list}</ol>` : `<p>${tr('No tool calls yet.', '尚无工具调用。')}</p>`}

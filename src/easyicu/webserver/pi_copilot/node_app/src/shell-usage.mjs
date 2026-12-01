@@ -68,6 +68,7 @@ export class ShellUsageLedger {
       const input = measured ? components[0] + components[2] + components[3] : null;
       const output = measured ? components[1] : null;
       this.write({ ...row, state, input_tokens: input, output_tokens: output,
+        cached_input_tokens: measured ? components[2] : null,
         accounted_tokens: measured ? input + output : row.accounted_tokens,
         estimated_cost_usd: measured && pricing ? (input * pricing.input_price + output * pricing.output_price) / 1e6 : row.estimated_cost_usd,
       });
@@ -87,6 +88,17 @@ export class ShellUsageLedger {
       },
       result: () => stream.result(),
     };
+  }
+
+  runUsage(model, { sessionProviderCalls, messageProviderCalls }) {
+    const calls = [...this.rows.values()].filter(row => row.call_id > sessionProviderCalls - messageProviderCalls && row.call_id <= sessionProviderCalls);
+    const measured = calls.filter(row => [row.input_tokens, row.output_tokens, row.cached_input_tokens].every(validCount) && row.cached_input_tokens <= row.input_tokens);
+    const complete = this.valid && measured.length > 0 && measured.length === messageProviderCalls;
+    const sum = key => measured.reduce((total, row) => total + row[key], 0);
+    const reason = !complete ? "usage_unavailable" : calls.some(row => row.estimated_cost_usd === null) ? "price_unavailable" : null;
+    return { schema_version: "easyicu.pi-run-usage/1", model, input_tokens: sum("input_tokens"),
+      output_tokens: sum("output_tokens"), cached_input_tokens: sum("cached_input_tokens"),
+      estimated_cost_usd: reason ? null : sum("estimated_cost_usd"), cost_reason_code: reason };
   }
 
   summary(providerCalls) {
