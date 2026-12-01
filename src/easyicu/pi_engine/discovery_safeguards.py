@@ -941,7 +941,9 @@ def observe(name, args: Mapping, ctx, dispatch):
             public, guard = guard_output(denied.model_dump(mode="json"), ctx)
             return public | {"guard": guard}
         status, changed, order = _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts)
-        if spec and spec.revision and (set(changed) - {"outcome_read_order"} or plan_revision.completed(ctx, idea)):
+        if spec and spec.revision and (
+            set(changed) - {"outcome_read_order"} or plan_revision.completed(ctx, idea, digest)
+        ):
             denied = plan_revision.refusal("remaining_work_only")
             return dict(denied.model_dump(), guard="blocked")
         if spec and spec.question and spec.outcome.key in _MORTALITY_COLUMNS:

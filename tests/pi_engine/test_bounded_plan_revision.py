@@ -172,6 +172,25 @@ def test_revision_runs_only_its_remaining_method(completed_study):
     assert json.loads(journal.read_bytes()) == appended
 
 
+def test_revision_method_identified_by_hash_only_runs_once(completed_study):
+    ctx, amendment = proposed_amendment(completed_study)
+    confirmed = approve(ctx, FREEZE, amendment)
+    tool = confirmed["data"]["remaining_work"]["tool"]
+    args = amendment["method"]["arguments"] | {"spec_hash": confirmed["data"]["sha256"]}
+    journal, ledger = ctx.workspace / JOURNAL, ctx.workspace / LEDGER
+    before = journal.read_bytes()
+
+    result = dispatch_recorded(tool, args, ctx)
+    assert result["status"] == "ok"
+    assert result["guard"] in {"passed", "redacted"}
+    completed = journal.read_bytes(), ledger.read_bytes()
+    assert completed[0] != before
+
+    retry = dispatch_recorded(tool, args, ctx)
+    assert retry.get("error_code") == "revision_remaining_work_only"
+    assert (journal.read_bytes(), ledger.read_bytes()) == completed
+
+
 @pytest.mark.parametrize(
     ("field", "value", "reason"),
     [
@@ -217,7 +236,9 @@ def test_revision_refuses_a_receipt_from_another_run(completed_study, tmp_path):
     assert not (workspace / AMENDMENT).exists()
 
 
-def test_interactive_amendment_offers_review_and_preserves_completed_analysis(completed_study):
+def test_interactive_amendment_offers_review_and_preserves_completed_analysis(
+    completed_study,
+):
     ctx, amendment = proposed_amendment(completed_study)
     del amendment["revision"]
     journal = ctx.workspace / JOURNAL
@@ -225,7 +246,9 @@ def test_interactive_amendment_offers_review_and_preserves_completed_analysis(co
     card = pause(ctx, FREEZE, amendment)
     assert not (ctx.workspace / AMENDMENT).exists()
     assert journal.read_bytes() == completed
-    result = review.transact(ctx, decision={"action": "confirm", "digest": card["digest"]})
+    result = review.transact(
+        ctx, decision={"action": "confirm", "digest": card["digest"]}
+    )
     assert result["status"] == "ok"
     assert result["guard"] == "passed"
     assert "remaining_work" not in result["data"]

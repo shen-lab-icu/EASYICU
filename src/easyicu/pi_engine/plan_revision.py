@@ -142,6 +142,10 @@ def prepare(ctx, spec, methods):
         return review.offer(ctx, "cohort", tool, args, card, card, membership=proof)
 
 
-def completed(ctx, idea):
+def completed(ctx, idea, digest):
     rows = read_analysis(ctx, strict=True)["analyses"]
-    return any(row.get("idea_id") == idea for row in rows)
+    return any(
+        row.get("idea_id") == idea
+        or (row.get("idea_id") is None and row.get("spec_hash") == digest)
+        for row in rows
+    )
