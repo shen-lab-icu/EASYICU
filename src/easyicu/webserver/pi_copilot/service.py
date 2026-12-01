@@ -3994,9 +3994,12 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                                 )
                                 if not digest:
                                     return refuse()
+                                from .session_storage import seal_journal
+
                                 try:
+                                    seal_journal(conversation_gateway, record)
                                     engine_receipt.finish("paused")
-                                except review._INVALID:
+                                except (*review._INVALID, PiCopilotError):
                                     return refuse()
                                 self._engine_reviews[job.id] = (
                                     engine_receipt, active_tool_context, digest,

@@ -298,7 +298,7 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     (staged_app / "freeze.json").write_text(json.dumps(spec))
     sid = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
     service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
-    run_id = _send_and_wait(service, sid, project, "Synthetic questionnaire hosted freeze")
+    run_id = _send_and_wait(service, sid, project, "Synthetic questionnaire hosted freeze for ICU")
     baseline = service.get_session(sid, project_id=project)["session"]["transcript"]
     assert any(row["role"] == "assistant" for row in baseline)
     journal = Path(service._get_record(sid).pi_session_file)
@@ -306,7 +306,7 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     committed = journal.read_bytes()
     assert b"easyicu.reflection-memory/1" in committed
     assert not list(journal.parent.glob("*.resume"))  # The sidecar no longer seals.
-    turn = service.send_message(sid, project_id=project, message="X208 interrupted")
+    turn = service.send_message(sid, project_id=project, message="X208 interrupted ICU discussion")
     job = jobs.MANAGER.get(turn["job_id"])
     deadline = time.monotonic() + 15
     while not (staged_app / "crash-ready").exists() and time.monotonic() < deadline:
@@ -391,7 +391,7 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
         session = service.get_session(sid, project_id=project)["session"]
         assert session["recovery_notice"] is None
     seal.write_text(json.dumps(recovery_seal))
-    _send_and_wait(service, sid, project, "X208 recovered")
+    _send_and_wait(service, sid, project, "X208 recovered ICU discussion")
     restored = service.get_session(sid, project_id=project)["session"]
     assert "Synthetic restored conversation." in json.dumps(restored["transcript"])
     assert restored["recovery_notice"] == notice
@@ -405,7 +405,7 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
 
     finish_turn = service.replay_store.finish_turn
     monkeypatch.setattr(service.replay_store, "finish_turn", crash_at_replay_commit)
-    turn = service.send_message(sid, project_id=project, message="X208 recovered, sealed")
+    turn = service.send_message(sid, project_id=project, message="X208 recovered, sealed ICU discussion")
     while jobs.MANAGER.get(turn["job_id"]).status == "running":
         time.sleep(0.02)
     grown = journal.read_bytes()
@@ -515,14 +515,14 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
         calls.append((params.enabled, ctx.source["database"], ctx.source["path"]))
         return ToolResult(status="ok", summary="Measured synthetic totals.", data={"n": 20})
 
-    module_name = "easyicu.pi_engine.tools_data"
+    module_name = "easyicu.pi_engine.tools_synthetic_measurement"
     module = ModuleType(module_name)
     module.TOOLS = (
         ToolSpec("pe_data_measure", "data", "Measure.", Measure, run),
         ToolSpec("pe_concepts_measure", "concepts", "Measure concepts.", Measure, run),
     )
     monkeypatch.setitem(sys.modules, module_name, module)
-    monkeypatch.setattr(registry, "_TOOL_MODULES", ("tools_data",))
+    monkeypatch.setattr(registry, "_TOOL_MODULES", ("tools_synthetic_measurement",))
     monkeypatch.setattr(guard, "guard_output", lambda payload, ctx: (payload, "redacted"))
 
     study = workspace.EngineWorkspace(service.workspace_root, project, bound["id"])
@@ -863,9 +863,10 @@ def test_restart_exact_review_invocation(offline_sidecar, tmp_path, monkeypatch,
 
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-    from test_m1c_results import COMPLETE_MANUSCRIPT
+    import pymupdf
 
-    from easyicu.pi_engine import cancel, review_checkpoint as review, tools_results
+    from easyicu.pi_engine import cancel, cohort_membership, review_checkpoint as review, tools_results
+    from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.pi_engine.receipts import dispatch_recorded
     from easyicu.pi_engine import registry
@@ -879,7 +880,9 @@ def test_restart_exact_review_invocation(offline_sidecar, tmp_path, monkeypatch,
     attempts, host_outcomes, assistant_outcomes = [], [], []
 
     def measure(params, ctx):
-        offered = review.offer(ctx, "cohort", tool, params.model_dump(), {}, {})
+        arguments = params.model_dump()
+        membership = cohort_membership.proof("tables/synthetic.parquet", arguments, range(20))
+        offered = review.offer(ctx, "cohort", tool, arguments, {}, {}, membership=membership)
         if offered:
             return offered
         attempts.append(True)
@@ -905,7 +908,9 @@ def test_restart_exact_review_invocation(offline_sidecar, tmp_path, monkeypatch,
             manuscript = run.workspace / "manuscript"
             manuscript.mkdir(exist_ok=True)
             (manuscript / "manuscript.md").write_text(COMPLETE_MANUSCRIPT)
-            (manuscript / "manuscript.pdf").write_bytes(b"%PDF-1.4\n%%EOF\n")
+            with pymupdf.open() as document:
+                document.new_page()
+                document.save(manuscript / "manuscript.pdf")
             (manuscript / "references.bib").write_text("")
         result = dispatch_recorded(name, arguments, run)
         host_outcomes.append(result.get("error_code"))

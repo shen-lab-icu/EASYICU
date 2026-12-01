@@ -19,7 +19,7 @@ from tests.support.skill_attachments import _session, registry as registry, serv
 from tests.webserver.copilot.pi_copilot_contract_fixtures import study_state as study_state
 
 PROJECT = "synthetic-project"
-MESSAGE = "Explain the synthetic setup."
+MESSAGE = "Explain the synthetic ICU study setup."
 NODE_SRC = Path("src/easyicu/webserver/pi_copilot/node_app/src").resolve()
 
 
@@ -52,8 +52,11 @@ def sidecar(params, previous=None, *, malformed=False):
     source = (NODE_SRC / "main.mjs").read_text()
     prompt = source.split("function modelPrompt(", 1)[1].split("function userPromptStudySnapshot", 1)[0]
     handlers = source.split("async function promptSession(", 1)[1].split("async function retryWorkspaceSession(", 1)[0]
+    guard_binding = source.split("function bindRunGuard(", 1)[1].split("const activeRequestBySession", 1)[0]
+    method_guidance = source.split("function methodPinPrompt(", 1)[1].split("const { loadExtensions }", 1)[0]
     script = f"""
       import {{ createHash }} from "node:crypto";
+      import {{ delimiter, isAbsolute }} from "node:path";
       import {{ attachedSkillContext, mentionedObjectContext, piTurnContext, ATTACHED_SKILL_MARKER }}
         from {json.dumps((NODE_SRC / "attached-skills.mjs").as_uri())};
       const HOST_LANGUAGE_MARKER = "\\n\\n[EASYICU_INTERNAL_RESPONSE_LANGUAGE_V1]\\n";
@@ -64,6 +67,7 @@ def sidecar(params, previous=None, *, malformed=False):
         if (Object.keys(value).some(key => !keys.has(key))) throw Error("Unexpected parameter");
       }};
       const noop = () => {{}}, sessionState = () => ({{}}), userPromptStudySnapshot = noop;
+      const repairDraftOnce = noop;
       const sessionLifecycle = {{ admit: noop, touch: noop }};
       const params = {json.dumps(params)}, previous = {json.dumps(previous)};
       let outgoing;
@@ -78,6 +82,8 @@ def sidecar(params, previous=None, *, malformed=False):
           setActiveToolsByName: noop, navigateTree: () => ({{ cancelled: false }}) }}
       }};
       const sessions = new Map([[params.session_id, record]]), activeRequestBySession = new Map();
+      function bindRunGuard({guard_binding}
+      function methodPinPrompt({method_guidance}
       function modelPrompt({prompt}
       async function promptSession({handlers}
       try {{

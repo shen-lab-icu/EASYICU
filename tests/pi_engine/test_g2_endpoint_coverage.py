@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from unittest.mock import patch
 
+import pymupdf
 import pytest
 from pydantic import ValidationError
 
@@ -30,9 +31,11 @@ def ctx(tmp_path):
     private.mkdir(mode=0o700)
     for directory in ("manuscript", "receipts", "results"):
         (workspace / directory).mkdir()
-    for name in ("manuscript.md", "manuscript.pdf", "references.bib"):
-        (workspace / "manuscript" / name).write_text("% Synthetic artifact\n" if name.endswith(".bib") else "Synthetic artifact")
     (workspace / "manuscript/manuscript.md").write_text(COMPLETE_MANUSCRIPT)
+    (workspace / "manuscript/references.bib").write_text("% Synthetic artifact\n")
+    with pymupdf.open() as manuscript:
+        manuscript.new_page()
+        manuscript.save(workspace / "manuscript/manuscript.pdf")
     return with_plan_authority(ToolContext(
         "session",
         "run",

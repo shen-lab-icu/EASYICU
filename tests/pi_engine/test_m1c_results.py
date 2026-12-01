@@ -235,7 +235,8 @@ def test_export_refuses_unsafe_figures(ctx, suffix):
         path = ctx.workspace / "figures/summary.png"
         path.parent.mkdir()
         path.write_bytes(b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXJvV3NzeW50aGV0aWNkLJzxAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"))  # Private roWs chunk.
-    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_package_failed"
+    expected = "export_small_cell_blocked" if suffix == "pdf" else "export_package_failed"
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == expected
     assert not (ctx.workspace / RECEIPT).exists()
 
 
@@ -253,7 +254,7 @@ def test_export_refuses_declared_jpg(ctx, content):
     exif = image.getexif()
     exif[270] = "n=3"
     image.save(path, format=content, exif=exif)
-    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_package_failed"
+    assert dispatch("pe_export_package", {}, ctx)["error_code"] == "export_jpeg_unsupported"
     assert not (ctx.workspace / RECEIPT).exists()
     assert not (ctx.workspace / "deliverables/result_tables.json").exists()
 

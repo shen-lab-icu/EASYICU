@@ -433,7 +433,7 @@ async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch 
       hostDraft.skills = plain(payload.attached_skills);
       return payload;
     } } });
-  Object.assign(h.context, { location: {}, FIRST_RUN: null, document: { addEventListener() {} },
+  Object.assign(h.context, { location: {}, FIRST_RUN: null, HOME: null, document: { addEventListener() {} },
     IDEA_SOURCE: null, loadStatus: async () => h.context.render(), openHostedConversation() {}, createSession: h.nav.createSession });
   h.context.HOST_JOBS.stopAll = () => {};
   for (const file of ['guided-pi-study-workspace', 'guided-pi-events', 'guided-pi-skill-attach', 'skills-workflows', 'guided-pi-message-queue']) {

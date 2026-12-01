@@ -197,8 +197,9 @@ def test_linked_jsonl_uses_structured_count_checks(tmp_path: Path):
         {"key": "lactate", "window": {"start_hours": 0, "end_hours": 24}, "aggregation": "max"}]}}
     (run := tmp_path / "bridge").mkdir()
     (run / "guard.jsonl").write_text(json.dumps(lineage) + "\n")
-    assert db._write_lineage(run, run / "none.py", run / "lineage.jsonl")
-    record = (run / "lineage.jsonl").read_text()
+    raw_lineage = db._lineage_bytes(run, run / "none.py")
+    assert raw_lineage
+    record = raw_lineage.decode()
     for case, body, code in (
         ("json", doc, "export_small_cell_blocked"),
         ("jsonl", doc + "\n", "export_small_cell_blocked"),

@@ -11,6 +11,7 @@ from easyicu.pi_engine.workspace import run_directories
 from easyicu.webserver import hosted, jobs
 
 from .contracts import PiCopilotError, ToolExecutionContext
+from .session_storage import seal_journal
 
 _STARTED = "review_resume_started"
 UNCERTAIN = {
@@ -121,6 +122,7 @@ def resume(service, run_id, project_id, decision):
                 binding = gateway.request("session.review", target, timeout=5)
                 messages = [{"review_binding": binding}]
                 if digest := review.save_provider_context(folder, messages, call_id):
+                    seal_journal(gateway, record)
                     writer.finish("paused")
                     clear(folder)
                     reviews[run_id] = writer, context, digest, live, release
@@ -147,6 +149,7 @@ def resume(service, run_id, project_id, decision):
         if job.status == "failed" or job.cancel_reason == "server_shutdown":
             return dict(UNCERTAIN)
         status = "cancelled" if decision["action"] == "cancel" else job.status
+        seal_journal(gateway, record)
         writer.finish(status)
         record.active_message_job_id, record.last_turn_status = None, status
         service._save_record(record)

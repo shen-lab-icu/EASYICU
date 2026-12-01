@@ -507,7 +507,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(card, /value="raw_tables_mode" checked>/);
 
   const metered = server.receipts['run-2'].model_usage;
-  server.runs.piProject[1].status = server.receipts['run-2'].status = 'cancelled';
+  server.runs.piProject.find(run => run.run_id === 'run-2').status = server.receipts['run-2'].status = 'cancelled';
   delete server.receipts['run-2'].model_usage;
   await engine.refresh('piProject');
   assert.match(engine.render({ projectId: 'piProject' }), /Model usage unreported/);
