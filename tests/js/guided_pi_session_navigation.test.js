@@ -267,6 +267,30 @@ test('a language change waits for the active turn before replacing its session',
   assert.deepEqual(h.calls.list, [{ limit: 100, project: 'project-a' }]);
 });
 
+for (const [from, to] of [['en', 'zh'], ['zh', 'en']]) {
+  test(`switching UI language ${from}→${to} preserves the confirmed conversation and draft`, async () => {
+    const source = { status: 'confirmed' };
+    const skills = [{ source: 'builtin', id: 'cohort-characterization-table-one' }];
+    const selected = row('session-a', { language: from, data_source_authorization: source, draft_attached_skills: skills });
+    const h = harness({ session: selected, sessions: [selected], draft: 'Unsaved synthetic question' });
+    h.context.window.EU_LANG = from;
+    h.context.SESSION_NAVIGATION = h.nav;
+    vm.runInContext(section('  function uiLanguage(', '  function displaySessionTitle('), h.context);
+    vm.runInContext(section('  function handleLanguageChange(', '  function reconcileDurableWrapupActivity('), h.context);
+    h.context.window.EU_LANG = to;
+    h.context.handleLanguageChange();
+    await flush();
+    assert.ok(h.state.session === selected, 'the confirmed conversation remains selected');
+    assert.equal(h.state.draft, 'Unsaved synthetic question');
+    assert.equal(h.state.session.draft_attached_skills, skills);
+    assert.equal(h.state.session.data_source_authorization, source);
+    assert.equal(h.state.session.language, from);
+    assert.equal(h.context.sessionMatchesUiLanguage(selected), true);
+    assert.equal(h.context.sessionMatchesUiLanguage(row('session-other', { language: from })), false);
+    assert.deepEqual(h.calls.list, []);
+  });
+}
+
 test('new conversation reuses the currently empty draft without creating or opening another', async () => {
   const h = harness();
   await h.nav.startEntry();

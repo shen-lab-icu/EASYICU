@@ -180,6 +180,32 @@ def test_f17_j13_checkpoint_confirm():
     pytest.skip("X10 le_checkpoint2 is absent from c54b7428b and the reviewed harness merge")
 
 
+def test_x193_language_preserves_confirmed_conversation(boot, research_page, research_model, folder, locale):
+    from playwright.sync_api import expect
+
+    with boot() as instance, research_page(instance) as (page, shot):
+        project, session = prepare_study(page, research_model[0], folder, locale)
+        api(page, "/api/settings", {"first_run_completed": True, "language": locale})
+        page.goto(f"/?pi_project={project}&pi_session={session}#guided")
+        route = f"{fx.PI}/sessions/{session}?project_id={project}"
+        source = api(page, route)["session"]["data_source_authorization"]["source"]["identity_sha256"]
+        composer = page.locator("[data-gpi-input]")
+        draft = "Unsaved synthetic question "
+        composer.fill(f"{draft}/{METHOD}")
+        page.locator("[data-gpi-slash-row]").filter(has_text=METHOD).click()
+        expect(composer).to_have_value(draft)
+        for lang in (("zh", "en") if locale == "en" else ("en", "zh")):
+            page.locator("[data-lang-toggle]:visible").first.click()
+            expect(page.get_by_role("button", name="发送" if lang == "zh" else "Send", exact=True)).to_be_enabled()
+            expect(page.locator(f'[data-gpi-rail-session="{session}"]')).to_have_attribute("aria-current", "page")
+            expect(composer).to_have_value(draft)
+            expect(page.locator(f'[data-gpi-attached-remove="builtin:{METHOD}"]')).to_be_visible()
+            authorization = api(page, route)["session"]["data_source_authorization"]
+            assert authorization["status"] == "confirmed"
+            assert authorization["source"]["identity_sha256"] == source
+            shot(f"switched-{lang}")
+
+
 @pytest.mark.xfail(strict=True, reason="X194", raises=AssertionError)
 def test_f18_j15_method_skill(study):
     from playwright.sync_api import expect

@@ -227,8 +227,13 @@
       }
     }
 
+    function hasConfirmedSource() {
+      return Boolean(projectId() && state.session?.data_source_authorization?.status === 'confirmed');
+    }
     function handleLanguageChange() {
       if (!state.host) return;
+      state.mountedLanguage = uiLanguage();
+      if (hasConfirmedSource()) return render(true);
       state.pendingLanguageReload = true;
       state.projectLoading = Boolean(projectId());
       render();
@@ -273,7 +278,7 @@
       }
     }
     return { createSession, renameSession, removeSession, loadProjectSessions,
-      reloadSessionsForLanguage, handleLanguageChange, startEntry };
+      reloadSessionsForLanguage, handleLanguageChange, hasConfirmedSource, startEntry };
   }
   MODULES.declare('sessionNavigation', { create });
 })();
