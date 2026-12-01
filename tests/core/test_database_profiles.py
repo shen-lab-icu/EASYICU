@@ -301,11 +301,10 @@ def test_load_concepts_required_bounded_sample_fails_closed(
 
 
 def test_load_concepts_bounded_flag_preserves_legacy_positional_tail() -> None:
-    parameters = list(inspect.signature(api.load_concepts).parameters)
-
-    # New flags may only be APPENDED here — every existing name must keep its
-    # index so legacy positional callers stay correct.
-    assert parameters[parameters.index("max_patients") : parameters.index("kwargs")] == [
+    parameters = tuple(inspect.signature(api.load_concepts).parameters.values())
+    # Appending options preserves the absolute positions used by legacy callers.
+    positional_tail = parameters[18:25]
+    assert tuple(param.name for param in positional_tail) == (
         "max_patients",
         "limit",
         "sample_strategy",
@@ -313,7 +312,10 @@ def test_load_concepts_bounded_flag_preserves_legacy_positional_tail() -> None:
         "memory_efficient",
         "require_bounded_sample",
         "allow_unbounded_fallback",
-    ]
+    )
+    assert {param.kind for param in positional_tail} == {
+        inspect.Parameter.POSITIONAL_OR_KEYWORD
+    }
 
 
 def test_load_concepts_positional_database_guard_resolves_alias_to_key(
