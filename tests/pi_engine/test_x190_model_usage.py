@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt, read_receipt
 from easyicu.pi_engine.workspace import atomic_write
 
 
@@ -46,3 +48,33 @@ def test_headless_receipts_meter_only_their_own_run(tmp_path, monkeypatch):
             "schema_version": "easyicu.pi-run-usage/1",
             "model": model,
         }
+
+
+def test_receipt_projects_usage_and_accepts_only_one_late_update(tmp_path):
+    run = ToolContext("session", "run", tmp_path, {}, EngineConfig(), tmp_path / "guard")
+    model = {"provider": "synthetic", "id": "model"}
+    meter = dict(schema_version="easyicu.pi-run-usage/1", model="model", input_tokens=7,
+                 output_tokens=3, cached_input_tokens=2, estimated_cost_usd=0.00000285,
+                 cost_reason_code=None)
+    path = tmp_path / RECEIPT_FILE
+    writer = RunReceipt(run, model, ())
+    writer.finish("cancelled")
+    cancelled = read_receipt(tmp_path)
+    writer.finish("done", model_usage=meter | {"extra_text": "synthetic marker"})
+    assert json.loads(path.read_bytes()) == cancelled | {"model_usage": meter}
+    writer.finish("failed", model_usage=None)
+    assert json.loads(path.read_bytes()) == cancelled | {"model_usage": meter}
+    for rpc in (None, {}, {"model": ""}, {"model": "other"}, {"input_tokens": True},
+                {"input_tokens": 7.0}, {"input_tokens": -1}, {"input_tokens": 2**53},
+                {"cached_input_tokens": 8}, {"estimated_cost_usd": float("inf")},
+                {"estimated_cost_usd": float("nan")}, {"cost_reason_code": ["invalid"]}):
+        writer = RunReceipt(run, model, ())
+        writer.finish("failed", model_usage=meter | rpc if rpc else rpc)
+        usage = json.loads(path.read_bytes())["model_usage"]
+        assert usage["model"] == "model" and usage["cost_reason_code"] == "usage_unavailable"
+        assert usage["estimated_cost_usd"] is None
+        assert usage["input_tokens"] == (7 if rpc and {"estimated_cost_usd", "cost_reason_code"} & rpc.keys() else 0)
+    atomic_write(path, json.dumps(cancelled | {"model_usage": meter | {"estimated_cost_usd": float("nan"), "extra_text": "synthetic"}}))
+    assert read_receipt(tmp_path)["model_usage"] == meter | {"estimated_cost_usd": None, "cost_reason_code": "usage_unavailable"}
+    atomic_write(path, '{"model_usage":')
+    assert read_receipt(tmp_path) is None

@@ -7,6 +7,7 @@ from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from sys import float_info
 from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock
 from typing import Any, get_args
@@ -43,7 +44,33 @@ def _utc_now() -> str:
 
 def read_receipt(run: Path) -> dict[str, Any] | None:
     path = public_file(run, RECEIPT_FILE)
-    return json.loads(path.read_bytes()) if path else None
+    body = None
+    with suppress(OSError, ValueError):
+        body = json.loads(path.read_bytes()) if path else None
+    if isinstance(body, dict) and "model_usage" in body:
+        body["model_usage"] = _model_usage(body["model_usage"], body.get("model"))
+    return body if isinstance(body, dict) else None
+
+
+def _model_usage(value: object, model: object) -> dict[str, Any]:
+    model = model.get("id") if isinstance(model, dict) else model
+    model = model if isinstance(model, str) and model else None
+    fields = dict(schema_version="easyicu.pi-run-usage/1", model=model)
+    value = value if isinstance(value, dict) and model else {}
+    if any(value.get(key) != bound for key, bound in fields.items()):
+        value = {}
+    keys = "input_tokens output_tokens cached_input_tokens".split()
+    counts = {key: value.get(key) for key in keys}
+    valid = all(type(n) is int and 0 <= n < 2**53 for n in counts.values())
+    if not valid or counts["cached_input_tokens"] > counts["input_tokens"]:
+        counts, value = dict.fromkeys(counts, 0), {}
+    cost = value.get("estimated_cost_usd")
+    reason = value.get("cost_reason_code", "usage_unavailable")
+    priced = reason is None and type(cost) in (int, float)
+    if not priced or not 0 <= cost <= float_info.max:
+        cost = None
+        reason = reason if reason == "price_unavailable" else "usage_unavailable"
+    return dict(fields, **counts, estimated_cost_usd=cost, cost_reason_code=reason)
 
 
 def _checkpoint_json(root, path):
@@ -258,16 +285,21 @@ class RunReceipt:
                     ]
             self._write()
 
-    def finish(self, status: str, *, model_usage: dict | None = None) -> None:
+    def finish(self, status: str, *, model_usage: object = ...) -> None:
         with self._lock:
+            usage = {}
+            if model_usage is not ...:
+                usage["model_usage"] = _model_usage(model_usage, self._receipt["model"])
             if self._receipt["status"] == "cancelled":
+                if usage and "model_usage" not in self._receipt:
+                    self._write(status="cancelled", **usage)
                 return
             self._write(
                 ended=None if status in {"paused", "running"} else _utc_now(),
                 status="failed"
                 if status == "done" and self._last_tool_failed
                 else status,
-                **({"model_usage": model_usage} if model_usage is not None else {}),
+                **usage,
             )
 
 

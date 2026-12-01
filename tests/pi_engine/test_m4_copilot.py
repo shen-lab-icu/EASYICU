@@ -99,17 +99,18 @@ globalThis.fetch = async (input, init) => {
           const body = JSON.parse(init?.body ?? await input.text());
   const userText = JSON.stringify(body.messages.findLast(message => message.role === "user")?.content);
   if (userText.includes("Synthetic questionnaire")) return questionnaireResponse(body, userText);
+          const meterOnly = userText.includes("meter fixture");
           const system = body.messages.find(message => message.role === "system")?.content;
-          if (typeof system !== "string" || !system.includes("Follow fixture skill.")
+          if (!meterOnly && (typeof system !== "string" || !system.includes("Follow fixture skill.")
               || system.includes("Disabled fixture skill.") || system.includes("easyicu_run")
               || !system.includes("pe_results_write_manuscript")
-              || !system.includes("pe_export_package")) throw new Error("Unexpected PI system prompt");
+              || !system.includes("pe_export_package"))) throw new Error("Unexpected PI system prompt");
           const prompt = JSON.stringify(body.messages.findLast(message => message.role === "user")?.content);
           const cancelling = prompt.includes("cancellation fixture");
-          const newRun = cancelling || prompt.includes("without the measure tool");
+          const newRun = meterOnly || cancelling || prompt.includes("without the measure tool");
           const unconfirmed = prompt.includes("before selecting a source");
           const names = body.tools?.map(tool => tool.function.name).sort().join() ?? "";
-          if (names !== (newRun ? "questionnaire" : "pe_data_measure,questionnaire")) {
+          if (names !== (meterOnly ? "" : newRun ? "questionnaire" : "pe_data_measure,questionnaire")) {
             throw new Error("Unexpected PI tool catalog");
           }
           if (cancelling) {
@@ -186,6 +187,22 @@ def _send_and_wait(service, session_id, project, message):
         time.sleep(0.02)
     assert job.status == "done"
     return turn["job_id"]
+
+
+def test_run_meter_prices_only_the_configured_provider_model(offline_sidecar):
+    gateway = offline_sidecar.gateway
+    gateway.environ.update(EASYICU_PI_INPUT_PRICE_USD_PER_1M_TOKENS="1",
+                           EASYICU_PI_OUTPUT_PRICE_USD_PER_1M_TOKENS="2",
+                           EASYICU_PI_MAX_COST_USD_PER_MESSAGE="1",
+                           EASYICU_PI_MAX_COST_USD_PER_SESSION="2")
+    session = {"session_id": "meter"}
+    gateway.request("session.create", session | {"pi_engine": {"tools": [], "skills": [], "extensions": []}})
+    prompt = session | {"message": "Synthetic meter fixture.", "run_receipt_path": "synthetic.json"}
+    priced = gateway.request("session.prompt", prompt)["model_usage"]
+    assert priced["estimated_cost_usd"] == 0.000011 and priced["cost_reason_code"] is None
+    gateway.request("session.set_model", session | {"model": "unpriced"})
+    unpriced = gateway.request("session.prompt", prompt)["model_usage"]
+    assert unpriced == priced | {"model": "unpriced", "estimated_cost_usd": None, "cost_reason_code": "price_unavailable"}
 
 
 def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
@@ -315,6 +332,20 @@ def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
     assert marker.read_text(encoding="utf-8") == "aborted"
     cancelled = json.loads((receipts_dir / job.id / "receipts/run_receipt.json").read_bytes())
     assert cancelled["status"] == "cancelled"
+    request = service.gateway.request
+
+    def fail_after_events(method, *args, **kwargs):
+        result = request(method, *args, **kwargs)
+        if method == "session.prompt":
+            raise OSError("Synthetic lost turn RPC response")
+        return result
+
+    monkeypatch.setattr(service.gateway, "request", fail_after_events)
+    turn = service.send_message(session_id, project_id=project, message="Retry without the measure tool.", message_origin="typed")
+    job = jobs.MANAGER.get(turn["job_id"])
+    _wait_for(lambda: job.status != "running")
+    failed = service.engine_run_resource(job.id)[1]
+    assert (failed["status"], failed["model_usage"]) == ("failed", receipt["model_usage"] | dict(input_tokens=7, output_tokens=2, cached_input_tokens=3))
 
 
 @pytest.mark.parametrize("case", ["prompt", "regenerate", "unbound", "mismatch", "ambient_receipt", "ambient_workspace"])
