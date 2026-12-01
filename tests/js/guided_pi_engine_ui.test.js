@@ -14,6 +14,9 @@ global.document = {
   querySelector: () => null,
 };
 global.window = { EU_LANG: 'en' };
+let Checkpoint;
+global.customElements = { define(_name, ctor) { Checkpoint = ctor; } };
+global.HTMLElement = class {};
 
 // ---- Fixture server: the frozen UI endpoints from pi_engine/INTERFACES.md ----
 const RESULTS = {
@@ -68,6 +71,7 @@ window.fetch = async (url, options = {}) => {
     return json({ ok: true, config: body });
   }
   if (parsed.pathname === '/api/copilot/pi/engine-runs') return json(server.runs[project] || []);
+  if (parsed.pathname === '/api/copilot/pi/engine-runs/run-next/review') return json(server.review);
   let match = parsed.pathname.match(/^\/api\/copilot\/pi\/engine-runs\/([^/]+)\/receipt$/);
   if (match) return json(server.receipts[decodeURIComponent(match[1])]);
   match = parsed.pathname.match(/^\/api\/copilot\/pi\/engine-runs\/([^/]+)\/files\/(.+)$/);
@@ -93,7 +97,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.equal(engine.render({ projectId: 'legacyProject' }), '', 'legacy conversations hold no engine markup');
   assert.ok(!calls.some(call => call.url.includes('/engine-runs')), 'legacy never reads engine runs');
   const sessionView = fs.readFileSync(path.resolve('src/easyicu/webserver/static/js/screens-guided-pi-session-view.js'), 'utf8');
-  assert.match(sessionView, /MODULES\.optional\('piEngine'\)\?\.render\(\{ projectId: projectId\(\) \}\) \|\| ''/,
+  assert.match(sessionView, /MODULES\.optional\('piEngine'\)\?\.render\(\{\s+projectId: projectId\(\), jobId: state\.busy \? state\.jobId : '',\s+\}\) \|\| ''/,
     'the conversation adds only the owner output, which is empty for legacy');
 
   // 2. engine=pi, running run: progress from the fixture receipt.
@@ -157,6 +161,58 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.equal(engine.readable('results/../code/a.py'), false);
   assert.equal(engine.readable('figures/a.png'), true);
   await assert.rejects(engine.transport.loadFile('run-2', 'tables/analysis.parquet'));
+
+  // A follow-up can pause before the browser ever observes it as running.
+  const originalRuns = server.runs.piProject.slice();
+  const originalQuery = document.querySelector;
+  const originalSetTimeout = global.setTimeout;
+  const originalClearTimeout = global.clearTimeout;
+  let poll;
+  try {
+    document.querySelector = () => ({});
+    global.setTimeout = callback => { poll = () => { poll = null; callback(); }; return 1; };
+    global.clearTimeout = () => { poll = null; };
+    const context = { projectId: 'piProject', jobId: 'run-next' };
+    engine.render(context);
+    await engine.state.loading;
+    assert.equal(typeof poll, 'function', 'poll while the active job has no receipt yet');
+    server.runs.piProject.push(
+      { run_id: 'run-next', started: '2026-11-25T10:00:00Z', status: 'paused' },
+      { run_id: 'run-other', started: '2026-11-25T11:00:00Z', status: 'paused' },
+    );
+    server.receipts['run-next'] = { status: 'paused' };
+    poll();
+    await engine.state.loading;
+    html = engine.render(context);
+    assert.match(html, /data-run="run-next" data-project="piProject"/);
+    assert.doesNotMatch(html, /data-run="run-other"/);
+    assert.equal(poll, null, 'leave the review mounted until a decision');
+    const status = {}, input = { value: '{', focus() {} }, confirm = {}, change = {};
+    const form = { hidden: true, querySelector: () => input };
+    const controls = { p: status, form, '[data-confirm]': confirm, '[data-change]': change };
+    const review = Object.assign(new Checkpoint(), { isConnected: true,
+      dataset: { run: 'run-next', project: 'piProject' }, querySelector: key => controls[key] });
+    server.review = null;
+    await review.connectedCallback();
+    assert.match(status.textContent, /could not be loaded/);
+    server.review = { kind: 'cohort', digest: 'a'.repeat(64), definition: ['population@1'],
+      eligibility: {}, flow: { columns: ['n_remaining'], rows: [['<10']] }, unexpected: 'hidden-canary' };
+    await review.connectedCallback();
+    assert.match(review.innerHTML, /&lt;10/);
+    assert.doesNotMatch(review.innerHTML, /hidden-canary|aaaaaa/);
+    change.onclick();
+    confirm.onclick();
+    form.onsubmit({ preventDefault() {} });
+    assert.match(status.textContent, /Enter a population object/);
+    assert.ok(!calls.some(call => call.method === 'POST'), 'no automatic or malformed decision is sent');
+  } finally {
+    document.querySelector = originalQuery;
+    global.setTimeout = originalSetTimeout;
+    global.clearTimeout = originalClearTimeout;
+    server.runs.piProject = originalRuns;
+    engine.render({ projectId: 'piProject' });
+    await engine.load('piProject');
+  }
 
   // 5. Settings toggles round-trip through GET/PUT engine-config.
   assert.equal(engine.currentProject(), 'piProject');

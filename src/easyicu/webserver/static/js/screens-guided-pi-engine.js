@@ -18,7 +18,7 @@
   const CONFIG_KEYS = ['engine', 'disabled_tool_groups', 'disabled_tools', 'disabled_skills', 'raw_tables_mode', 'min_cell', 'round_to'];
   const READABLE_ROOTS = new Set(['results', 'figures', 'manuscript', 'receipts']);
   const STATUS = {
-    running: ['Running', '运行中'], done: ['Complete', '已完成'],
+    running: ['Running', '运行中'], paused: ['Review required', '需要审阅'], done: ['Complete', '已完成'],
     failed: ['Did not complete', '未完成'], cancelled: ['Cancelled', '已取消'],
   };
   const GUARD = { passed: ['passed', '通过'], redacted: ['redacted', '已脱敏'], blocked: ['blocked', '已拦截'] };
@@ -58,14 +58,15 @@
     },
   };
 
-  const state = { project: '', configs: new Map(), runs: [], checkedAt: 0, receipts: new Map(), files: new Map(),
+  const state = { project: '', jobId: '', configs: new Map(), runs: [], checkedAt: 0, receipts: new Map(), files: new Map(),
     open: new Set(), cancelling: new Set(), error: '', loading: null, timer: 0 };
   try { state.project = window.sessionStorage.getItem(PROJECT_KEY) || ''; } catch (_) { /* storage unavailable */ }
 
   function currentProject() { return state.project; }
   function configFor(projectId) { return state.configs.get(projectId || '') || null; }
   function setConfig(projectId, config) { state.configs.set(projectId || '', onlyConfig(config)); paint(); }
-  function latestRun() {
+  function currentRun() {
+    if (state.jobId) return state.runs.find(run => run.run_id === state.jobId) || null;
     return rows(state.runs).slice().sort((a, b) => String(b.started || '').localeCompare(String(a.started || '')))[0] || null;
   }
   function running(run) { return Boolean(run) && run.status === 'running'; }
@@ -83,7 +84,7 @@
       const runs = await transport.loadRuns(projectId);
       if (ticket !== state.project) return;
       state.runs = rows(runs).filter(run => run && run.run_id && run.engine !== 'legacy');
-      const run = latestRun();
+      const run = currentRun();
       const cached = run && state.receipts.get(run.run_id);
       // A receipt read while the run was running is re-read once it ends.
       if (run && (running(run) || !cached || cached.status !== run.status)) {
@@ -100,7 +101,9 @@
   function schedule() {
     if (state.timer) clearTimeout(state.timer);
     state.timer = 0;
-    if (!running(latestRun()) || !mounted()) return;
+    const run = currentRun();
+    // The current turn can pause before it ever appears in the run list.
+    if (!(running(run) || (state.jobId && !run)) || !mounted()) return;
     state.timer = setTimeout(() => { state.timer = 0; load(state.project).then(schedule); }, POLL_MS);
   }
   function load(projectId) {
@@ -221,11 +224,13 @@
   function innerHtml() {
     const config = configFor(state.project);
     if (!config || config.engine !== 'pi') return '';
-    const run = latestRun();
+    const run = currentRun();
     const error = state.error ? `<p class="gpi-run-files-error" role="alert">${esc(tr('Engine run status could not be read: ', '运行状态未能读取：') + state.error)}</p>` : '';
     if (!run) return error;
     const receipt = state.receipts.get(run.run_id) || null;
-    return error + progressHtml(run, receipt) + (run.status === "paused" ? `<pi-engine-review data-run="${esc(run.run_id)}" data-project="${esc(state.project)}"></pi-engine-review>` : running(run) ? '' : deliverablesHtml(run, receipt));
+    const review = run.status === 'paused' && run.run_id === state.jobId
+      ? `<pi-engine-checkpoint data-run="${esc(run.run_id)}" data-project="${esc(state.project)}"></pi-engine-checkpoint>` : '';
+    return error + progressHtml(run, receipt) + (review || (running(run) || run.status === 'paused' ? '' : deliverablesHtml(run, receipt)));
   }
   function mounted() {
     return typeof document !== 'undefined' && document.querySelector && Boolean(document.querySelector('[data-gpi-engine]'));
@@ -245,14 +250,17 @@
 
   function render(ctx) {
     const projectId = String((ctx && ctx.projectId) || '').trim();
+    const jobId = typeof ctx?.jobId === 'string' ? ctx.jobId.trim() : '';
     if (!projectId) return '';
     if (projectId !== state.project) {
       state.project = projectId; state.runs = []; state.checkedAt = 0; state.error = '';
       try { window.sessionStorage.setItem(PROJECT_KEY, projectId); } catch (_) { /* storage unavailable */ }
     }
+    const jobChanged = jobId !== state.jobId;
+    state.jobId = jobId;
     const config = configFor(projectId);
     // Throttled, so a missing endpoint is not re-read on every conversation repaint.
-    if ((!config || config.engine === 'pi') && Date.now() - state.checkedAt > REFRESH_MS) load(projectId);
+    if ((!config || config.engine === 'pi') && (jobChanged || Date.now() - state.checkedAt > REFRESH_MS)) load(projectId);
     if (config && config.engine !== 'pi') return '';
     return `<section class="gpi-engine" data-gpi-engine ${config ? '' : 'hidden'}>${innerHtml()}</section>`;
   }
@@ -281,6 +289,82 @@
       const runId = key.slice('deliverables:'.length);
       if (!state.files.has(runId)) loadDeliverables(runId).then(paint);
     }
+  }
+
+  if (typeof customElements !== 'undefined') {
+    customElements.define('pi-engine-checkpoint', class extends HTMLElement {
+      async connectedCallback() {
+        const { run, project } = this.dataset;
+        if (!run || !project) return;
+        const url = `${BASE}/engine-runs/${encodeURIComponent(run)}/review${query(project)}`;
+        const problem = tr('The review could not be loaded. Refresh to try again.', '未能读取审阅，请刷新后重试。');
+        this.innerHTML = '<p role="status"></p>';
+        const status = this.querySelector('p');
+        const card = await getJSON(url).catch(() => null);
+        if (!this.isConnected) return;
+        if (!card || typeof card.digest !== 'string' || !/^[a-f0-9]{64}$/.test(card.digest)) {
+          status.textContent = problem;
+          return;
+        }
+        if (card.kind === 'export') {
+          this.innerHTML = `<pi-engine-review data-run="${esc(run)}" data-project="${esc(project)}"></pi-engine-review>`;
+          return;
+        }
+        const { definition, eligibility, flow } = card;
+        if (card.kind !== 'cohort' || !Array.isArray(definition) || !eligibility
+          || !Array.isArray(flow?.columns) || !Array.isArray(flow?.rows)) {
+          status.textContent = problem;
+          return;
+        }
+        this.dataset.kind = card.kind;
+        this.innerHTML = `<section class="gpi-engine-progress" aria-label="${tr('Cohort review', '队列审阅')}">
+          <h4>${tr('Review the cohort', '审阅队列')}</h4>
+          <pre class="gpi-engine-md">${esc(JSON.stringify({ definition, eligibility }, null, 2))}</pre>
+          ${table(flow.columns, flow.rows.filter(Array.isArray), tr('Cohort flow', '队列流程'))}
+          <button type="button" class="btn primary sm" data-confirm>${tr('Confirm', '确认')}</button>
+          <button type="button" class="btn sm" data-change>${tr('Change', '更改')}</button>
+          <form hidden><label>${tr('Population changes (JSON)', '人群更改（JSON）')}<textarea required></textarea></label>
+            <button class="btn sm" type="submit">${tr('Review changes', '审阅更改')}</button></form>
+          <p role="status"></p></section>`;
+        const form = this.querySelector('form'), input = form.querySelector('textarea');
+        const confirm = this.querySelector('[data-confirm]'), change = this.querySelector('[data-change]');
+        const feedback = this.querySelector('p');
+        let submitting = false;
+        const decide = async (action, changes) => {
+          if (submitting || !this.isConnected) return;
+          submitting = confirm.disabled = change.disabled = input.disabled = true;
+          try {
+            const body = JSON.stringify({ action, digest: card.digest, ...(changes ? { changes } : {}) });
+            const response = await request(url, { method: 'POST', body }).then(res => res.json());
+            if (response?.error_code !== null && response?.error_code !== 'pi_review_required') throw new Error();
+            if (state.loading) await state.loading;
+            if (state.project === project && state.jobId === run) await load(project);
+          } catch (_) {
+            feedback.textContent = tr('The decision could not be recorded. Check the current review and try again.', '未能记录决定，请核对当前审阅后重试。');
+          } finally {
+            submitting = change.disabled = input.disabled = false;
+            confirm.disabled = !form.hidden;
+          }
+        };
+        confirm.onclick = () => { if (form.hidden) void decide('confirm'); };
+        change.onclick = () => {
+          form.hidden = !form.hidden;
+          confirm.disabled = !form.hidden;
+          if (!form.hidden) input.focus();
+        };
+        form.onsubmit = event => {
+          event.preventDefault();
+          if (form.hidden || submitting) return;
+          try {
+            const population = JSON.parse(input.value);
+            if (!population || typeof population !== 'object' || Array.isArray(population)) throw new Error();
+            void decide('edit', { population });
+          } catch (_) {
+            feedback.textContent = tr('Enter a population object in JSON.', '请输入 JSON 格式的人群对象。');
+          }
+        };
+      }
+    });
   }
   if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
     document.addEventListener('click', handleClick);
