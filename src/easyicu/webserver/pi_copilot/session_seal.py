@@ -82,8 +82,23 @@ def _body(session_id: str) -> dict:
         return json.loads(handle.read(256))
 
 
-def seal_bytes(session_id: str, prefix: bytes, pending: int | None = None) -> None:
+def recovery_notice(session_id: str) -> dict:
+    try:
+        count = _body(session_id).get("discarded_bytes")
+    except (AttributeError, OSError, ValueError):
+        return {}
+    if type(count) is not int or count <= 0:
+        return {}
+    return {"code": "recovered_discarded_tail", "discarded_bytes": count}
+
+
+def seal_bytes(
+    session_id: str, prefix: bytes, pending: int | None = None, *, discarded: int = 0
+) -> None:
     body = {"size": len(prefix), "mac": _mac(session_id, prefix)}
+    count = discarded or recovery_notice(session_id).get("discarded_bytes")
+    if count is not None:
+        body["discarded_bytes"] = count
     if pending is not None:  # Bytes a recovery is discarding, kept until resealed.
         body["pending"] = pending
     _write_artifact(_store(), _name(session_id), json.dumps(body).encode())

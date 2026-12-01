@@ -7112,6 +7112,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         replay_cursor: Optional[str] = None,
         replay_limit: int = 48,
     ) -> Dict[str, Any]:
+        from .session_seal import recovery_notice
+
         state = gateway_state or {}
         replay = (
             self.replay_store.snapshot(
@@ -7180,6 +7182,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             # browser, and therefore never reach the next-step buttons the
             # front end parses out of this same text.
             "transcript": project_transcript(state.get("transcript")),
+            "recovery_notice": recovery_notice(record.session_id) or None,
             "reply_continuation": project_recovery_state(self, record, state),
             "quick_answer_offer_retry_available": (
                 record.agent_mode == "research"

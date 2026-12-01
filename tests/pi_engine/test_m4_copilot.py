@@ -325,7 +325,7 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     # A crash between the note write and its reseal keeps the original count.
     journal.write_bytes(interrupted)
     seal_bytes = session_seal.seal_bytes
-    monkeypatch.setattr(session_seal, "seal_bytes", lambda s, b, p=None: (
+    monkeypatch.setattr(session_seal, "seal_bytes", lambda s, b, p=None, **_: (
         seal_bytes(s, b, p) if p is not None else (_ for _ in ()).throw(OSError())))
     with pytest.raises(PiCopilotError):
         service.get_session(sid, project_id=project)
@@ -335,14 +335,26 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     assert recovered.startswith(committed) and b"X208 interrupted" not in recovered
     note = json.loads(recovered[len(committed):])
     assert note["customType"] == "easyicu.recovered-discarded-tail/1"
-    assert note["data"] == {"code": "recovered_discarded_tail", "discarded_bytes": len(interrupted) - len(committed)}
+    notice = {
+        "code": "recovered_discarded_tail",
+        "discarded_bytes": len(interrupted) - len(committed),
+    }
+    assert note["data"] == notice
+    assert reopened["recovery_notice"] == notice
     assert json.loads(seal.read_bytes())["size"] == len(recovered)  # The host note is sealed.
     assert reopened["transcript"] == baseline
     assert "reflection-memory" not in json.dumps(reopened)
     assert str(journal) not in json.dumps(reopened)
+    recovery_seal = json.loads(seal.read_bytes())
+    for invalid in (None, True, -1, 1.5, "7", {"unexpected": "synthetic"}):
+        seal.write_text(json.dumps({**recovery_seal, "discarded_bytes": invalid}))
+        session = service.get_session(sid, project_id=project)["session"]
+        assert session["recovery_notice"] is None
+    seal.write_text(json.dumps(recovery_seal))
     _send_and_wait(service, sid, project, "X208 recovered")
-    restored = service.get_session(sid, project_id=project)["session"]["transcript"]
-    assert "Synthetic restored conversation." in json.dumps(restored)
+    restored = service.get_session(sid, project_id=project)["session"]
+    assert "Synthetic restored conversation." in json.dumps(restored["transcript"])
+    assert restored["recovery_notice"] == notice
     assert json.loads(seal.read_bytes())["size"] == len(journal.read_bytes())  # Commit advanced it.
     sealed_turn = journal.read_bytes()
 
@@ -389,16 +401,14 @@ def test_migration_retry_after_first_seal_refuses_late_journals(tmp_path, monkey
         start.setattr(session_seal, "_publish_once", unavailable)
         SessionStorageMaintenance(journals)
     assert not marker.exists()
-
     header = b'{"type":"session"}\n'
     session_seal.seal_bytes("s-sealed", header)
-    late = journals / "late.jsonl"
     raw = header + b'{"type":"message","id":"late"}\n'
-    late.write_bytes(raw)
+    (journals / "late.jsonl").write_bytes(raw)
     SessionStorageMaintenance(journals)
     assert json.loads(marker.read_bytes()) == []
     with pytest.raises(ValueError, match="pi_session_seal_missing"):
-        session_seal.committed_size("s-late", journals, late.name, raw)
+        session_seal.committed_size("s-late", journals, "late.jsonl", raw)
 
 
 def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):

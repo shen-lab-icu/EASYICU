@@ -383,7 +383,7 @@ def _recover(root, record, workspace_root, config, replay):
             )
             kept = raw[:size] + json.dumps(note).encode() + b"\n"
             _write_artifact(root, path.name, kept)
-            session_seal.seal_bytes(record.session_id, kept)
+            session_seal.seal_bytes(record.session_id, kept, discarded=discarded)
     except PlanLockIntegrityError as exc:
         raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
     except _INVALID as exc:
