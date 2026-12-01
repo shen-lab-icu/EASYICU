@@ -77,6 +77,8 @@ def agent_command(run: Path, bridge: Path, node_bin: Path, pi_modules: Path, *, 
     binds = [("--bind", run / "runtime", "/runtime"), ("--ro-bind", run / "PROMPT.md", "/pi_engine/PROMPT.md"), ("--ro-bind", system_prompt_file, "/pi_engine/system_prompt.md"), ("--ro-bind", tool_catalog_file, "/pi_engine/tool_catalog.json"), ("--ro-bind", TOOLS_DIR / "runtime_pi.py", "/pi_engine/runtime_pi.py"), ("--ro-bind", TOOLS_DIR / "pi_runner.mjs", "/pi_engine/pi_runner.mjs"), ("--ro-bind", pi_modules, "/pi_engine/node_modules"), ("--ro-bind", node_bin, "/pi_engine/node"), ("--ro-bind", bridge, "/bridge")]
     if pi_skills_dir is not None and pi_skills_dir.is_dir():
         binds.append(("--ro-bind", pi_skills_dir, "/pi_engine/pi_skills"))
+    if (requested := run / "requested_deliverables.json").is_file():  # X213b: host-derived keys only (stage_pi.py)
+        binds.append(("--ro-bind", requested, "/pi_engine/requested_deliverables.json"))
     env = {"HOME": "/runtime/home", "TMPDIR": "/runtime/tmp", "PATH": "/usr/bin:/bin", "XDG_CACHE_HOME": "/runtime/home/cache", "XDG_CONFIG_HOME": "/runtime/home/config", "XDG_DATA_HOME": "/runtime/home/data", "LANG": "C.UTF-8", "TZ": "UTC", "TERM": "dumb", "PYTHONDONTWRITEBYTECODE": "1", "EASYICU_ENGINE": "pi", "PI_ENGINE_MODEL": model, "PI_ENGINE_EFFORT": effort, "PI_ENGINE_MAX_NUDGES": str(max_nudges), "EASYICU_RUN_RECEIPT_PATH": "/runtime/receipts/run_receipt.json", **({"EASYICU_BOUND_DATABASES": bound_db} if bound_db else {})}
     if (budget := os.environ.get("EASYICU_PI_TOKEN_BUDGET")) is not None:
         env["EASYICU_PI_TOKEN_BUDGET"] = budget

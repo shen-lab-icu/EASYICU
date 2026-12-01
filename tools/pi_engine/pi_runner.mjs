@@ -27,6 +27,15 @@ function bindFrozenPlan(text) {
   if (digest === Reflect.get(globalThis, planAuthority)) result.data.plan_digest = digest;
   return JSON.stringify(result);
 }
+// X213b: stage_pi.py derives keys-only {include, exclude} host-side (delivery_requests) beside PROMPT.md; anything else ignores the whole file.
+const HOST_DELIVERY_KINDS = ["article_preview", "manuscript_pdf", "references"];
+export function loadRequestedDeliverables(file = "/pi_engine/requested_deliverables.json") {
+  try {
+    const r = JSON.parse(fs.readFileSync(file, "utf8")), keys = [...r.include, ...r.exclude];
+    if (Object.keys(r).sort().join() === "exclude,include" && keys.length && new Set(keys).size === keys.length && keys.every((k) => HOST_DELIVERY_KINDS.includes(k))) return Object.freeze({ include: Object.freeze([...r.include]), exclude: Object.freeze([...r.exclude]) });
+  } catch {}
+  return undefined;
+}
 const callToolBridge = (name, args) => new Promise((resolve) => {
   const payload = JSON.stringify({ name, arguments: args ?? {} });
   const req = http.request({ socketPath: process.env.EASYICU_PI_GATEWAY_SOCK || "/bridge/gateway.sock", path: "/tool", method: "POST", headers: { "content-type": "application/json", "content-length": Buffer.byteLength(payload) } }, (res) => {
@@ -172,6 +181,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === HERE_FILE) {
   const { session } = await createAgentSession({ cwd, agentDir, model, modelRuntime, settingsManager, resourceLoader, sessionManager: SessionManager.inMemory(cwd), thinkingLevel, noTools: "builtin", customTools: customTools.filter((t) => !extTools.includes(t.name)), tools: [...new Set([...customTools.map((t) => t.name), ...extTools])] });
   try {
     let input = fs.readFileSync(0, "utf8");
+    Reflect.set(globalThis, Symbol.for("easyicu.pi.requestedDeliverables"), loadRequestedDeliverables());
     for (let nudges = 0; ; nudges++) {
       await session.prompt(input);
       if (exported) break;
