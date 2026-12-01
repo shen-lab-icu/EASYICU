@@ -18,7 +18,7 @@ def build_table_key(build):
 def resolve_build_table(ctx, key, *, journal=None):
     try:
         if journal is None:
-            journal = read_analysis(ctx)
+            journal = read_analysis(ctx, strict=True)
         [(path, build)] = [
             (path, build)
             for path, build in journal["tables"].items()

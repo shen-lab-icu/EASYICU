@@ -438,12 +438,14 @@ def test_duplicate_analysis_journal_keys_refuse_native_and_portable_calls(native
     journal = read_analysis(ctx)
     args = _reconciliation(build_table_key(journal["tables"]["tables/analysis.parquet"]))
     raw = (path := ctx.workspace / "receipts/analysis_calls.json").read_text()
-    for invalid in ('{"tables": {}, ' + raw[1:], raw[:-1], "", "null", "{}"):
+    for invalid in (raw.rstrip()[:-1], "", "null", "{}", '{"tables": {}, ' + raw[1:]):
         path.write_text(invalid)
         result = dispatch_recorded("pe_methods_ext", args, ctx)
         assert result.get("error_code") == "pe_invalid_arguments"
         assert path.read_text() == invalid
-        assert _export(ctx)["data"].get("project_error_code") == "project_calls_incomplete"
+    result = _export(ctx)
+    assert result["data"].get("project_error_code") == "project_calls_incomplete"
+    assert ARCHIVE not in result["files"]
 
 
 @pytest.mark.parametrize("native", ["extension"], indirect=True)

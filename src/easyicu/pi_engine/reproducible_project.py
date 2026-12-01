@@ -198,12 +198,9 @@ def _recipe(ctx, document, journal, database):
         effective = row["effective_arguments"]
         table = row["table"]
         if tool == _EXT:
-            if args["method"] != effective["method"]:
-                raise ValueError
-            submitted = args["params"]
             args = effective["params"]
             if effective["method"] in survival.SURVIVAL_BUILD_KEY_METHODS:
-                key = submitted["table_path"]
+                key = row["arguments"]["params"]["table_path"]
                 path = survival.resolve_build_table(ctx, key, journal=journal)
                 if not path or path in paths[row["builder_definition_count"] :]:
                     raise ValueError

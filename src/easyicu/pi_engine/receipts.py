@@ -287,10 +287,11 @@ _ANALYSIS_FILE = "receipts/analysis_calls.json"
 _ANALYSIS_LOCK = Lock()
 
 
-def read_analysis(ctx: ToolContext) -> dict[str, Any]:
+def read_analysis(ctx: ToolContext, *, strict=False) -> dict[str, Any]:
     path = public_file(ctx.workspace, _ANALYSIS_FILE)
     if path:
-        return json.loads(path.read_bytes(), object_pairs_hook=_unique_pairs)
+        hook = _unique_pairs if strict else None
+        return json.loads(path.read_bytes(), object_pairs_hook=hook)
     return {"tables": {}, "analyses": []}
 
 
@@ -389,7 +390,7 @@ def record_analysis(
     labels = endpoint_labels(arguments) if name.startswith("pe_methods_") else {}
 
     with _ANALYSIS_LOCK:
-        journal = read_analysis(ctx)
+        journal = read_analysis(ctx, strict=True)
         if advisory_method:
             journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
             if labels:
