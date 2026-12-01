@@ -417,6 +417,28 @@ def test_unbound_survival_receipt_with_stale_key_refuses_portable_export(native)
     assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
 
 
+def test_bound_survival_receipt_refuses_inconsistent_binding(native):
+    ctx, _ = native
+    canonical = "tables/analysis.parquet"
+    build = read_analysis(ctx)["tables"][canonical]
+    args = _reconciliation(build_table_key(build))
+    assert dispatch_recorded("pe_methods_ext", args, ctx)["status"] == "ok"
+    journal = read_analysis(ctx)
+    row = journal["analyses"][-1]
+    path = ctx.workspace / "receipts/analysis_calls.json"
+    other = build | {"name": "other"}
+    for patch in (
+        dict(arguments=_reconciliation(build_table_key(other))),
+        dict(effective_arguments=_reconciliation("tables/other.parquet")),
+        dict(table=other),
+    ):
+        journal["analyses"][-1] = row | patch
+        path.write_text(json.dumps(journal))
+        result = _export(ctx)
+        assert result["data"].get("project_error_code") == "project_calls_incomplete"
+        assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+
+
 @pytest.mark.parametrize("native", ["extension"], indirect=True)
 def test_project_replays_extension_on_its_bound_build(tmp_path, native):
     ctx, _ = native

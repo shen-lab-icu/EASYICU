@@ -198,17 +198,22 @@ def _recipe(ctx, document, journal, database):
         effective = row["effective_arguments"]
         table = row["table"]
         if tool == _EXT:
+            if args["method"] != effective["method"]:
+                raise ValueError
+            submitted = args["params"]
             args = effective["params"]
-            if table is None:
-                if effective["method"] not in survival.SURVIVAL_BUILD_KEY_METHODS:
-                    continue
-                path = survival.resolve_build_table(
-                    ctx, args["table_path"], journal=journal
-                )
-                if not path:
+            if effective["method"] in survival.SURVIVAL_BUILD_KEY_METHODS:
+                key = submitted["table_path"]
+                path = survival.resolve_build_table(ctx, key, journal=journal)
+                if not path or path in paths[row["builder_definition_count"] :]:
                     raise ValueError
-                table = journal["tables"][path]
+                build = journal["tables"][path]
+                if (table, args["table_path"]) not in ((None, key), (build, path)):
+                    raise ValueError
+                table = build
                 args = args | {"table_path": path}
+            elif table is None:
+                continue
         cutoff = row["builder_definition_count"]
         if type(cutoff) is not int or not 0 < cutoff <= len(paths):
             raise ValueError
