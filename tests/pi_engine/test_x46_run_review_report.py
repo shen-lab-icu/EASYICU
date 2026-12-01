@@ -726,9 +726,10 @@ def test_partition_cannot_reveal_suppressed_count(
         )
         return
     ev = res.evidence_counts
-    assert ev["cohort_flow"][1]["n"] == "suppressed"
-    shown = [r["n"] for r in ev["subgroups"] if type(r["n"]) is int]
-    assert len(shown) == 1 and shown[0] != eligible
+    assert ev["cohort_flow"][1] == {"n": "suppressed", "excluded": "<10"}
+    # round_to >= min_cell: rounded parts only bound the hidden n (never exact).
+    shown = [r["n"] for r in ev["subgroups"]]
+    assert shown == [mod.guard._count(n, 10, 10) for n in parts]
     assert f"size | {eligible}" not in plain + page
 
 
@@ -740,9 +741,11 @@ def test_parent_minus_visible_child_cannot_reveal_hidden_count(tmp_path):
     ]
     res, plain, _ = _policy_run(tmp_path, flow, [])
     first, second, third = res.evidence_counts["cohort_flow"]
+    # No flow cascade: excluded 60 stays; n 140 is hidden only as it rounds like
+    # the hidden 135 (200 - 60 gives a rounded value, never an exact count).
     assert (first["n"], second["n"], third["n"]) == (200, "suppressed", "suppressed")
-    assert second["excluded"] == "suppressed"  # 200 - 60 would give 140
-    assert "removed | 60" not in plain
+    assert (second["excluded"], third["excluded"]) == (60, "<10")
+    assert "size | 135" not in plain
 
 
 def test_complementary_suppression_all_cells_hidden_and_wide_tables(tmp_path):
@@ -1027,7 +1030,9 @@ def test_events_and_partitions_are_declared_groups(tmp_path):
         {"label": "b", "n": 310, "events": 70},
     ]
     res, _, _ = _doc_run(tmp_path / "d", flow, sub)  # flow 140 = events 70 + 70
-    assert [r["events"] for r in res.evidence_counts["subgroups"]] == ["suppressed", 70]
+    # A flow complement is no fixpoint target at round_to >= min_cell.
+    assert [r["events"] for r in res.evidence_counts["subgroups"]] == [70, 70]
+    assert res.evidence_counts["cohort_flow"][1]["excluded"] == "<10"
     flow, hundreds = [{"step": "x", "n": 300}], [{"label": "g", "n": 100}] * 10
     res, _, _ = _doc_run(tmp_path / "i2", flow, hundreds, **_HIDE)  # one partition
     assert [r["n"] for r in res.evidence_counts["subgroups"]].count(100) == 2
@@ -1043,9 +1048,53 @@ def test_complementary_search_is_bounded(tmp_path, size, top):
         [f"r{i}", rng.randrange(10, top), rng.randrange(10, 500)] for i in range(size)
     ]
     table = {"id": "t", "columns": ["label", "n", "events"], "rows": rows}
+    small = {"id": "s", "columns": ["label", "n"], "rows": [["a", 120], ["b", 80]]}
     start = time.monotonic()
-    res, plain, _ = _doc_run(
-        tmp_path, [{"step": "x", "n": 4327}], tables=[table], **_HIDE
+    res, plain, page = _doc_run(
+        tmp_path, [{"step": "x", "n": 4327}], tables=[table, small], **_HIDE
     )
     assert time.monotonic() - start < 10
-    assert (res.status, res.guard_status, plain) == ("guard_blocked", "blocked", "")
+    # Over the work budget only that table is hidden; the report is not refused.
+    assert (res.status, res.guard_status) == ("complete", "redacted")
+    sub = res.evidence_counts["subgroups"]
+    assert all(isinstance(r[k], str) for r in sub[:size] for k in ("n", "events"))
+    assert [r["n"] for r in sub[size:]] == [120, 80]
+    assert "size | 43" not in plain + page
+
+
+def test_one_complement_per_margin_and_no_flow_cascade(tmp_path):
+    # Lane E fx4 P1: guard complements are no targets; one complement per margin.
+    flow = [{"step": f"s{i}", "n": n} for i, n in enumerate((9000, 8000, 7994, 7000))]
+    for prev, row in zip(flow, flow[1:]):
+        row["excluded"] = prev["n"] - row["n"]
+    rows = ((3000, 700), (2000, 400), (1940, 300), (60, 4))
+    sub = [{"label": f"g{i}", "n": n, "events": e} for i, (n, e) in enumerate(rows)]
+    res, _, _ = _doc_run(tmp_path, flow, sub)  # 700 - 400 = complement 300
+    ev = res.evidence_counts
+    flow_hidden = [
+        (i, k)
+        for i, r in enumerate(ev["cohort_flow"])
+        for k in ("n", "excluded")
+        if isinstance(r[k], str)
+    ]
+    assert flow_hidden == [(2, "n"), (2, "excluded"), (3, "excluded")]
+    assert [r["events"] for r in ev["subgroups"]] == [700, 400, "suppressed", "<10"]
+    assert [r["n"] for r in ev["subgroups"]] == [3000, 2000, 1940, 60]
+
+
+def test_wide_forest_with_small_exclusion_is_not_refused(tmp_path):
+    # S732 fx4b D60: 30 binary variables (60 rows, n + events), 6 excluded.
+    rng = random.Random(60)
+    flow = [{"step": "all", "n": 5006}, {"step": "known", "n": 5000, "excluded": 6}]
+    sub = []
+    for v in range(30):
+        n, e = rng.randrange(900, 4100), rng.randrange(100, 800)
+        sub += [{"label": f"v{v}a", "n": n, "events": e}]
+        sub += [{"label": f"v{v}b", "n": 5000 - n, "events": 850 - e}]
+    res, _, _ = _doc_run(tmp_path, flow, sub)
+    assert (res.status, res.evidence_counts["cohort_flow"][1]["n"]) == (
+        "complete",
+        "suppressed",
+    )
+    sub = res.evidence_counts["subgroups"]
+    assert not any(isinstance(r[k], str) for r in sub for k in ("n", "events"))

@@ -291,9 +291,18 @@ def project_run_review_report(
         guarded, status = {"data": dict.fromkeys(clinical, [])}, "redacted"
         guarded["data"]["cohort_status"] = "missing"
     evidence = guarded["data"]
+    sections = ("cohort_flow", "estimates", "subgroups")
+    comp = {  # cells the guard hid as complements
+        (id(r), k)
+        for s in sections
+        for r in evidence[s]
+        for k, x in r.items()
+        if x == "suppressed"
+    }
     reasons = rd.get("missing_reasons")
     reasons = reasons if isinstance(reasons, dict) else {}
     previous, hidden = None, False
+    seeds: set[tuple[int, str]] = set()  # upstream privacy_suppressed cells
     for raw, safe in zip(fl, evidence["cohort_flow"]):
         n, denominator = count(raw.get("n")), count(raw.get("denominator", previous))
         small = type(n) is type(denominator) is int and 0 < denominator - n < floor
@@ -303,7 +312,9 @@ def project_run_review_report(
             reason = reasons.get(f"cohort_flow.{label}.{key}")
             if isinstance(reason, dict) and reason.get("code") == "privacy_suppressed":
                 safe[key], status = "suppressed", "redacted"
-        if (small or isinstance(safe["excluded"], str)) and type(safe["n"]) is int:
+                seeds.add((id(safe), key))
+        small |= (id(safe), "excluded") in seeds or str(safe["excluded"])[:1] == "<"
+        if small and type(safe["n"]) is int:  # own exclusion only: no cascade
             safe["n"], status = "suppressed", "redacted"
         hidden_n = isinstance(safe["n"], str)
         if (hidden or hidden_n) and type(safe["excluded"]) is int:
@@ -320,25 +331,34 @@ def project_run_review_report(
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
             row[key], status = "suppressed", "redacted"
-    # Fixpoint: no hidden count (raw, rounded +/- a step) is a partition sum/difference.
+    # Fixpoint: no protected count (raw, rounded +/- a step) and no chained cell is a
+    # partition sum/difference. Protected: upstream privacy_suppressed cells; when
+    # round_to < min_cell also every other hidden cell except guard complements (a
+    # sum of cells rounded to >= min_cell cannot narrow a '<min_cell' count).
     hid, work = set(), 0
     for v, row, k in cells:
-        if isinstance(row[k], str) and type(v) is int:
+        cell = (id(row), k)
+        seed = cell in seeds or step < floor and cell not in comp
+        if isinstance(row[k], str) and type(v) is int and seed:
             r = guard._count(v, floor, step)
             hid |= {v, *(r + d for d in (-step, 0, step) if type(r) is int)}
     while hid := {h for h in hid if h > 0}:
-        for part in parts.values():
+        for part in sorted(parts.values(), key=len):  # small partitions first
             vis = [(row[k], row, k, v) for v, row, k in part if type(row[k]) is int]
             work += (len(part) + 2) * len(hid)  # scan + match cost of this visit
             limit = max([*hid, *(c[0] for c in vis)])
             sums: dict[int, list[int]] = {0: []}
             for i, (x, *_) in enumerate(vis):
                 work += len(sums) + sum(map(len, sums.values()))  # copy cost
-                if work > 2**24:  # Bounded search: refuse instead of hanging.
-                    return _blocked()
+                if work > 2**24:
+                    break
                 for tot, idx in list(sums.items()):
                     if tot + x <= limit and len(sums.get(tot + x, ())) <= len(idx):
                         sums[tot + x] = [*idx, i]
+            if work > 2**24:  # Bounded search: hide this and every later partition.
+                for _, cell_row, cell_key, _ in vis:
+                    cell_row[cell_key], status = "suppressed", "redacted"
+                continue
             match = [sums[h] for h in hid if len(sums.get(h, ())) > 1]
             match += [
                 [*sums[p - h], j]
