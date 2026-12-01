@@ -44,7 +44,7 @@ const confirmation = modules.optional('confirmation')?.create({
 const events = {};
 const drafts = [];
 const calls = [];
-const authorizationPopup = {};
+const authorizationPopup = () => {};
 const recovery = { scrollIntoView() { calls.push('reveal'); }, setAttribute() {}, focus() {} };
 const state = { session: {}, busy: false, workflow, latestRun: run,
   host: { addEventListener: (name, callback) => { events[name] = callback; }, querySelector: selector => selector === '.gpi-confirmation[data-gpi-review-recovery]' ? recovery : null } };
@@ -53,7 +53,7 @@ modules.require('events').create({ state, tr,
   RESOURCE_OWNER: { fromButton: () => null },
   retryFailedExecution: reason => calls.push(reason || 'retry'), confirmWorkflowAction: () => calls.push('confirm'),
   editWorkflow: () => calls.push('edit'), render: () => drafts.push(state.draft),
-  openAuthorizationPopup: () => authorizationPopup,
+  openAuthorizationPopup: authorizationPopup,
   startCodexLogin: (flow, popup) => calls.push([flow, popup]),
   authorizeDataSource: action => calls.push(action), confirmPlanDecision: selection => calls.push(selection),
   COHORT_ELIGIBILITY: { actionFromEvent: () => null },

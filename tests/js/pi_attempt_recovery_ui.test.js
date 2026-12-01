@@ -304,20 +304,21 @@ test('a completed workspace retry remains protected from generic regeneration af
     /data-gpi-message-edit/);
 });
 
-test('the explicit artifact entry preserves the draft and selects workspace without sending', () => {
+test('the explicit artifact entry preserves the draft and selects workspace without sending', async () => {
   const ctx = context(['events']); const calls = []; let click;
-  const state = { draft: 'Create a synthetic 24-row brief', messages: [],
+  const state = { draft: 'Create a synthetic 24-row brief', messages: [], sessionSelectionRevision: 0,
     host: { addEventListener: (name, fn) => { if (name === 'click') click = fn; }, querySelector: () => null } };
   ctx.window.EasyICU.guidedPi.require('events').create({ state,
     tr: en => en, RUN_FILES: { handleClick: () => false }, MESSAGE_ACTIONS: { handleClick: () => false },
     STARTERS: { actionFromEvent: () => null }, COHORT_ELIGIBILITY: { actionFromEvent: () => null },
     STUDY_WORKSPACE: { removeReference() {}, removeSkill() {}, removeMethod() {} },
-    switchMode: (...args) => calls.push(args), sendText: () => calls.push('sent'),
+    projectId: () => 'project-a', render() {}, sendText: () => calls.push('sent'),
+    switchMode: (...args) => { calls.push(args); state.sessionSelectionRevision++; state.session = { session_id: 'created' }; },
   }).wire();
-  click({ target: { closest: selector => selector === '[data-gpi-new-workspace]' ? {} : null },
+  await click({ target: { closest: selector => selector === '[data-gpi-new-workspace]' ? {} : null },
     preventDefault() {}, stopPropagation() {} });
   assert.equal(calls.length, 1); assert.equal(calls[0][0], 'workspace');
-  assert.equal(calls[0][1].newSession, true); assert.equal(calls[0][1].draft, state.draft);
+  assert.equal(calls[0][1].newSession, true); assert.equal(state.draft, 'Create a synthetic 24-row brief');
 });
 
 test('failed workspace tool arguments never become artifacts while confirmed earlier files remain available', () => {

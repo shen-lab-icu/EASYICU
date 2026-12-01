@@ -25,8 +25,39 @@
     } = options;
     const slash = window.EasyICU.guidedPi.optional('slashMenu')?.create({ state, projectId, render });
     const drafts = new Map();
-    const composerKey = () => state.session?.session_id && `easyicu.pi.draft:${JSON.stringify([projectId(), state.session.session_id])}`;
-    let activeComposer, composerInput, transientDraft, workspacePrefill;
+    const draftKey = (project, session) => JSON.stringify([project ?? '', session ?? '']);
+    const composerKey = () => draftKey(projectId?.(), state.session?.session_id);
+    let renderedComposer;
+    saveDraft(composerKey(), state.draft);
+    // The shell reads and writes the draft for its selected conversation.
+    Object.defineProperty(state, 'draft', {
+      configurable: true,
+      get: () => drafts.get(composerKey())?.text ?? '',
+      set: text => saveDraft(composerKey(), text),
+    });
+
+    // Both deletion callers await the shared API before updating selection.
+    const transport = api?.();
+    const { deletePiCopilotSession, removeGuidedDraft } = transport || {};
+    if (deletePiCopilotSession) transport.deletePiCopilotSession = async (session, body) => {
+      const key = draftKey(body?.project_id, session);
+      const result = await deletePiCopilotSession.call(transport, session, body);
+      if (result?.ok === true && result.deleted === true) discardDraft(key);
+      return result;
+    };
+    if (removeGuidedDraft) transport.removeGuidedDraft = async body => {
+      const result = await removeGuidedDraft.call(transport, body);
+      if (result?.ok === true && (!body?.trash_project_folder || result.project_folder_trashed === true)) {
+        for (const key of drafts.keys()) if (JSON.parse(key)[0] === result.draft_id) discardDraft(key);
+      }
+      return result;
+    };
+    MESSAGE_QUEUE?.bindDraftCapture?.((project, session, text) => {
+      const key = draftKey(project, session), submitted = drafts.get(key);
+      return () => {
+        if (submitted?.text.trim() === text && drafts.get(key) === submitted) discardDraft(key);
+      };
+    });
 
     // Outside presses, Escape, and opening another menu are handled for every
     // floating menu by popover-menus.js; this only closes a menu when an
@@ -99,12 +130,12 @@
 
     function prepareEntryCompose(action) {
       if (action.method) STUDY_WORKSPACE.selectMethodTemplate(projectId(), state.session, action.method);
-      state.draft = action.text;
       state.pendingEntryIntent = action.intent;
       state.followUpDraft = action.origin ? {
         origin: action.origin, projectId: projectId ? projectId() : '', sessionId: state.session.session_id,
         selectionRevision: state.sessionSelectionRevision,
       } : null;
+      saveDraft(composerKey(), action.text);
       render();
       window.requestAnimationFrame(() => {
         const input = state.host && state.host.querySelector('[data-gpi-input]');
@@ -143,6 +174,16 @@
       if (projectId() !== expectedProjectId || state.sessionSelectionRevision !== selectionRevision
         || !state.session || state.busy || state.childJobId || state.session.stale?.stale) return;
       prepareEntryCompose({ text: prompt, intent: '', origin: 'host_prompt' });
+    }
+
+    async function openWorkspace(text) {
+      const project = projectId(), revision = state.sessionSelectionRevision;
+      const sameSelection = offset => projectId() === project && state.sessionSelectionRevision === revision + offset;
+      if (CONNECT?.ask?.('start_conversation', () => sameSelection(0) && openWorkspace(text)) === false) return;
+      await switchMode('workspace', { newSession: true });
+      if (!sameSelection(1) || !state.session) return;
+      saveDraft(composerKey(), text);
+      render();
     }
 
     function wire() {
@@ -204,9 +245,8 @@
           if (route === 'edit' && typeof editWorkflow === 'function') editWorkflow();
           if (route === 'connect') openConnection();
           if (route === 'codex-login' && !state.codexBusy
-            && typeof startCodexLogin === 'function' && typeof openAuthorizationPopup === 'function') {
-            startCodexLogin('browser', openAuthorizationPopup());
-          }
+            && typeof startCodexLogin === 'function' && typeof openAuthorizationPopup === 'function')
+            startCodexLogin('browser', openAuthorizationPopup);
           if (route === 'data' && typeof authorizeDataSource === 'function') authorizeDataSource('begin_local_selection');
           if (route === 'draft') {
             const copy = review?.stopActionCopy(action, tr);
@@ -436,14 +476,11 @@
         const modeSwitch = event.target.closest('[data-gpi-mode-switch]');
         if (event.target.closest('[data-gpi-new-workspace]')) {
           if (state.creating || state.projectLoading || state.busy || state.session?.streaming) return;
-          workspacePrefill = true;
-          void switchMode('workspace', { newSession: true, draft: String(state.draft || state.taskDraft || '') });
-          return;
+          return openWorkspace(String(state.draft || state.taskDraft || ''));
         }
         if (event.target.closest('[data-gpi-task-workspace]')) {
           const task = window.EasyICU.guidedPi.optional('taskScope')?.current(state);
-          workspacePrefill = Boolean(task?.kind && !state.busy);
-          if (task && task.kind) switchMode('workspace', { newSession: true, draft: task.text });
+          if (task?.kind && !state.busy) void openWorkspace(task.text);
           return;
         }
         if (modeSwitch) { switchMode(modeSwitch.dataset.gpiModeSwitch); return; }
@@ -464,12 +501,10 @@
           return;
         }
         if (event.target.closest('[data-gpi-codex-login]')) {
-          const popup = openAuthorizationPopup();
-          startCodexLogin('browser', popup); return;
+          startCodexLogin('browser', openAuthorizationPopup); return;
         }
         if (event.target.closest('[data-gpi-codex-device]')) {
-          const popup = openAuthorizationPopup();
-          startCodexLogin('device_code', popup); return;
+          startCodexLogin('device_code', openAuthorizationPopup); return;
         }
         if (event.target.closest('[data-gpi-codex-cancel]')) { cancelCodexLogin(); return; }
         if (event.target.closest('[data-gpi-codex-logout]')) { logoutCodex(); return; }
@@ -655,7 +690,6 @@
           // A′: a request the researcher reviews and sends; nothing is sent here.
           const input = state.host.querySelector('[data-gpi-input]');
           state.draft = String(prefill.dataset.gpiComposerPrefill || '');
-          saveDraft(activeComposer, state.followUpDraft ? '' : state.draft);
           if (input) { input.value = state.draft; input.focus(); }
           return;
         }
@@ -747,9 +781,8 @@
         }
         if (event.target.matches('[data-gpi-input]')) {
           // A manual edit in this conversation supersedes its pending suggestion.
-          if (activeComposer === composerKey()) STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
+          STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
           state.draft = event.target.value;
-          saveDraft(activeComposer, state.followUpDraft ? '' : state.draft);
           if (state.composerErrorSessionId && String(state.draft || '').trim()) {
             state.composerErrorSessionId = '';
             const hint = state.host.querySelector('[data-gpi-composer-error]');
@@ -848,31 +881,33 @@
     }
 
     function saveDraft(key, text) {
-      if (!key || typeof text !== 'string' || drafts.get(key) === text) return;
-      drafts.set(key, text);
-      try { window.sessionStorage.setItem(key, text); } catch (_) {}
+      if (typeof text !== 'string' || !text) drafts.delete(key);
+      else drafts.set(key, { text, transient: Boolean(state.followUpDraft) });
+    }
+
+    function discardDraft(key) {
+      drafts.delete(key);
+      if (key === composerKey()) {
+        state.followUpDraft = null;
+        const input = state.host?.querySelector?.('[data-gpi-input]');
+        if (input) input.value = '';
+      }
     }
 
     function captureComposer() {
+      const key = composerKey();
+      if (renderedComposer !== key && drafts.get(renderedComposer)?.transient) drafts.delete(renderedComposer);
+      if (drafts.get(key)?.transient && !state.followUpDraft) drafts.get(key).transient = false;
+      renderedComposer = key;
       slash?.capture();
-      const next = composerKey();
-      if (next !== activeComposer) {
-        const outgoing = composerInput?.value ?? drafts.get(activeComposer);
-        if (!transientDraft) saveDraft(activeComposer, outgoing);
-        if (activeComposer && (next || !workspacePrefill) && state.draft === outgoing) state.draft = '';
-        try { state.draft ||= drafts.get(next) ?? (next && window.sessionStorage.getItem(next)) ?? ''; } catch (_) {}
-        activeComposer = next;
-      }
-      workspacePrefill = false;
-      transientDraft = Boolean(state.followUpDraft);
-      saveDraft(next, transientDraft ? '' : state.draft);
     }
 
     function restoreComposer() {
       slash?.restore();
       const sessionId = state.session?.session_id, startup = state.startupPromise;
-      composerInput = state.host?.querySelector('[data-gpi-input]');
-      if (!sessionId || !composerInput) return;
+      const composer = state.host?.querySelector('[data-gpi-input]');
+      if (!sessionId || !composer) return;
+      if (state.draft.startsWith('\n') && composer.value === state.draft.slice(1)) composer.value = state.draft;
       const project = projectId(), revision = state.sessionSelectionRevision;
       const restore = () => {
         if (project !== projectId() || revision !== state.sessionSelectionRevision
@@ -880,15 +915,13 @@
         const input = state.host?.querySelector('[data-gpi-input]');
         const skills = state.session.draft_attached_skills;
         const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, true);
-        if (!question) { if (startup && input && !state.draft) state.draft = input.value; return; }
-        saveDraft(composerKey(), question);
-        state.draft = question;
+        if (!question) { if (startup && input && !state.draft) saveDraft(draftKey(project, sessionId), input.value); return; }
+        saveDraft(draftKey(project, sessionId), question);
         state.focusComposerUntil = Date.now() + 3000;
         input.value = question;
         if (skills !== state.session.draft_attached_skills) render(true);
       };
-      // Startup can still clear the previous conversation's draft after
-      // session creation paints its composer.
+      // Startup can clear the selected draft after painting the composer.
       if (state.startupPromise) void state.startupPromise.then(restore, restore);
       else restore();
     }

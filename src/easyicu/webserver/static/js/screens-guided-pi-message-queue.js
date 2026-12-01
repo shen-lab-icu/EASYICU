@@ -10,6 +10,7 @@
     let timer = null;
     let checking = false;
     let submitting = false;
+    let captureDraft;
     const seen = new Set();
     function stop() { if (timer) clearTimeout(timer); timer = null; }
     function sync() {
@@ -59,13 +60,16 @@
       submitting = true; state.queueSubmitting = true; repaint();
       const sessionId = state.session.session_id;
       const project = projectId();
+      const clearDraft = captureDraft?.(project, sessionId, text);
       const current = () => state.session && state.session.session_id === sessionId && projectId() === project;
       try {
         const payload = await api().sendPiCopilotMessage(sessionId, {
           project_id: project, message: text, message_origin: 'typed', queue_if_busy: true,
         });
+        if (!(payload?.status === 'queued' ? payload.queue : payload?.job_id)) return;
+        clearDraft?.();
         if (!current()) return;
-        if (String(state.draft || '').trim() === text) state.draft = '';
+        if (!clearDraft && String(state.draft || '').trim() === text) state.draft = '';
         if (payload.status === 'queued') state.session.followup_queue = payload.queue;
         else { await refreshSession(false); if (!current()) return; state.busy = true; state.jobId = payload.job_id; watchJob(payload.job_id); }
       } catch (error) { if (current()) throw error; }
@@ -83,7 +87,7 @@
         if (state.session && state.session.session_id === sessionId && projectId() === project) { state.error = errorText(error); repaint(); }
       }
     }
-    return { send, cancel, reconcile, sync, stop };
+    return { send, cancel, reconcile, sync, stop, bindDraftCapture: capture => { captureDraft = capture; } };
   }
   window.EasyICU.guidedPi.declare('messageQueue', { create, render });
 }());

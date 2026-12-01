@@ -23,6 +23,7 @@ function wire(ctx, state, switchMode, sent) {
   let click;
   state.host = { addEventListener(name, fn) { if (name === 'click') click = fn; }, querySelector() { return null; } };
   ctx.window.EasyICU.guidedPi.require('events').create({ state,
+    projectId: ctx.projectId, render: ctx.render,
     tr: en => en, RUN_FILES: { handleClick: () => false }, MESSAGE_ACTIONS: { handleClick: () => false },
     STARTERS: { actionFromEvent: () => null }, COHORT_ELIGIBILITY: { actionFromEvent: () => null },
     STUDY_WORKSPACE: { removeReference() {}, removeSkill() {}, removeMethod() {} },
@@ -58,7 +59,7 @@ test('a new project with no session has a visible explicit artifact entry in bot
 });
 
 test('the first artifact action creates one workspace session in the current project, preserving its draft without sending', async () => {
-  const ctx = context(['events', 'session-navigation']), calls = [], sent = [], pending = [];
+  const ctx = context(['events', 'session-navigation']), calls = [], sent = [];
   const modules = ctx.window.EasyICU.guidedPi;
   modules.declare('replay', {});
   modules.declare('project', { syncLocation: (...args) => calls.push(['location', ...args]) });
@@ -86,8 +87,8 @@ test('the first artifact action creates one workspace session in the current pro
   const navigation = modules.require('sessionNavigation').create(ctx);
   ctx.createSession = navigation.createSession;
   vm.runInContext(section('  async function switchMode(', '  const LIVE_STREAM ='), ctx);
-  const click = wire(ctx, state, (...args) => { const work = ctx.switchMode(...args); pending.push(work); return work; }, sent);
-  click(); click();
+  const click = wire(ctx, state, ctx.switchMode, sent);
+  const creation = click(); click();
   assert.equal(state.creating, true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls.filter(row => row[0] === 'create').length, 1);
@@ -96,7 +97,7 @@ test('the first artifact action creates one workspace session in the current pro
   assert.equal(created.research_provider, 'openai');
   assert.equal(calls.find(row => row[0] === 'initialize')[1].project_id, 'draft_fresh');
   finishCreation({ session: { session_id: 'fresh_workspace', agent_mode: 'workspace', transcript: [] } });
-  await Promise.all(pending);
+  await creation;
   assert.equal(state.session.session_id, 'fresh_workspace'); assert.equal(state.agentMode, 'workspace');
   assert.equal(state.draft, 'Create the current project’s synthetic 24-row brief');
   assert.equal(state.researchProvider, 'openai'); assert.equal(state.researchModel, 'unchanged-model');
