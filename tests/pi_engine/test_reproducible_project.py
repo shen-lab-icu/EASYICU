@@ -19,7 +19,7 @@ from easyicu.pi_engine import reproducible_project as portable
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import scan_text_lines
 from easyicu.pi_engine.methods_ext._survival_table_binding import build_table_key
-from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis, record_analysis
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.reproducible_project import Refusal, _db, _preflight
 from easyicu.pi_engine.tools_data import input_hashes
@@ -363,6 +363,27 @@ def test_extension_receipt_binds_canonical_table(native):
     assert receipt["arguments"] == args
     assert receipt["effective_arguments"] == _reconciliation(canonical)
     assert receipt["table"] == build
+
+
+def test_native_survival_receipt_rejects_key_after_rebuild(native):
+    ctx, _ = native
+    tool = "pe_methods_ext"
+    canonical = "tables/analysis.parquet"
+    build = read_analysis(ctx)["tables"][canonical]
+    args = _reconciliation(build_table_key(build))
+    other = dispatch_recorded("pe_data_build_table", build | {"name": "audit"}, ctx)
+    assert other["status"] == "ok"
+
+    result = dispatch_recorded(tool, args, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert read_analysis(ctx)["analyses"][-1]["table"] == build
+
+    changed = build | {"population": build["population"] | {"age_min": 31}}
+    assert dispatch_recorded("pe_data_build_table", changed, ctx)["status"] == "ok"
+    rebuilt = read_analysis(ctx)
+    with pytest.raises(ValueError, match="Missing canonical survival table"):
+        record_analysis(ctx, tool, args, result)
+    assert read_analysis(ctx) == rebuilt
 
 
 def test_auxiliary_extension_does_not_break_project(tmp_path, native):

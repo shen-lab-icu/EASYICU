@@ -473,8 +473,15 @@ def record_analysis(
                     )
             else:
                 path = typed["params"].get("table_path") if is_ext else typed["table_path"]
-                if is_ext and isinstance(path, str):
-                    path = typed["params"]["table_path"] = Path(path).as_posix()
+                if is_ext:
+                    from .methods_ext import _survival_table_binding as survival
+
+                    if selector in survival.SURVIVAL_BUILD_KEY_METHODS:
+                        path = survival.resolve_build_table(ctx, path, journal=journal)
+                        if not path:
+                            raise ValueError("Missing canonical survival table")
+                    if isinstance(path, str):
+                        path = typed["params"]["table_path"] = Path(path).as_posix()
                 table = journal["tables"].get(path) if isinstance(path, str) else None
                 if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
                     subgroups = [{"column": axis["column"]} for axis in axes]
