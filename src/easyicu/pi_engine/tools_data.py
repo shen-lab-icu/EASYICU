@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import ExitStack, contextmanager, nullcontext, suppress
 import json
 import logging
 from functools import cache
@@ -13,8 +13,10 @@ from math import inf, lcm
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+from shutil import copyfileobj
 import stat
 import sys
+from tempfile import TemporaryDirectory
 from threading import Lock, get_ident
 import time
 from typing import Annotated, Literal, get_args
@@ -1869,7 +1871,7 @@ def _check_local_manifest_paths(node, root, check_path):
             _check_local_manifest_paths(value, root, check_path)
 
 
-def _local_identity(source, excluded=()):
+def _local_identity(source, excluded=(), *, view=None):
     from .tools_results import _open_artifact
 
     root = _absolute_source(Path(source["path"]))
@@ -1958,7 +1960,15 @@ def _local_identity(source, excluded=()):
         versions = {}
         for name, path, info in members:
             with _open_artifact(root, name) as stream:
-                digest = file_digest(stream, "sha256").hexdigest()
+                if view is None:
+                    digest = file_digest(stream, "sha256").hexdigest()
+                else:
+                    target = view / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("x+b") as copy:
+                        copyfileobj(stream, copy)
+                        copy.seek(0)
+                        digest = file_digest(copy, "sha256").hexdigest()
                 signature = _stat_signature(os.fstat(stream.fileno()))
             if digest != expected[name] or signature != _stat_signature(info):
                 raise Refused(_LOCAL_REFUSED)
@@ -1977,7 +1987,7 @@ def local_confirmation(source):
         return _CONVERT_FIRST if str(exc) == _CONVERT_FIRST else None
 
 
-def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
+def local_source_binding(ctx: ToolContext, *, write=False, optional=False, view=None):
     from .tools_results import _open_artifact
 
     identity = ctx.source.get("local_content")
@@ -1997,13 +2007,29 @@ def local_source_binding(ctx: ToolContext, *, write=False, optional=False):
             raise Refused(_LOCAL_REFUSED)
         if h.read(65) != expected:
             raise Refused(_LOCAL_REFUSED)
-    actual, versions = _local_identity(ctx.source, (ctx.workspace, ctx.private_dir))
+    actual, versions = _local_identity(ctx.source, (ctx.workspace, ctx.private_dir), view=view)
     if actual != identity:
         raise Refused(_LOCAL_REFUSED)
     return versions
 
 
+def local_source_view(ctx: ToolContext, stack: ExitStack) -> Path:
+    """Use only bytes captured from the checked descriptors in this call."""
+    view = Path(stack.enter_context(TemporaryDirectory(dir=Path(ctx.private_dir))))
+    local_source_binding(ctx, view=view)
+    info = (view / CONVERSION_MANIFEST).stat()
+    key = (str(view / CONVERSION_MANIFEST), info.st_size, info.st_mtime_ns)
+    stack.callback(storage_layout._CONVERSION_INDEX.pop, key, None)
+    stack.callback(storage_layout._DERIVED_FROM.pop, key, None)
+    return view
+
+
 def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None) -> ToolResult | None:
+    with ExitStack() as stack:
+        return _run_build_table_in_scope(params, ctx, stack, freeze=freeze)
+
+
+def _run_build_table_in_scope(params, ctx, stack, *, freeze):
     from .definition_variants import record_pinned_definitions, stated_definitions
 
     if not re.fullmatch(r"[a-z][a-z0-9_]{0,47}", params.name) or identifier_table_name(params.name):
@@ -2126,7 +2152,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                     "Choose a later endpoint or set landmark_hours before the outcome horizon."
                 ),
             )
-    local_versions = None
+    local = False
     try:
         profile = _profile(ctx)
         database = profile.schema_database
@@ -2146,7 +2172,8 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
             if demo.database != database:
                 raise ValueError
         else:
-            local_versions = local_source_binding(ctx)
+            source = local_source_view(ctx, stack)
+            local = True
     except _LOCAL_ERRORS as exc:
         if str(exc) == _CONVERT_FIRST:
             hint = "Convert to a checksummed EasyICU export first. 请先转换为带校验摘要的 EasyICU 导出。"
@@ -2155,7 +2182,9 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
         return _error(summary, "pe_source" if hospital else _LOCAL_REFUSED)
     if hospital:
         try:
-            run, hf = _hf.authorize(ctx.source, database, params.include_patient_key)
+            run, hf = _hf.authorize(
+                ctx.source, database, params.include_patient_key, view=source if local else None
+            )
         except _hf.Refused as exc:
             data = {"cause": exc.cause} if exc.cause else {}  # value-free lower code
             return _error(str(exc), str(exc)).model_copy(update={"data": data})
@@ -2246,7 +2275,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
     definitions = []
     landmark = {}
     try:
-        scope = binding_unit({"versions": local_versions}) if local_versions else nullcontext()
+        scope = binding_unit() if local else nullcontext()
         with _mute_extraction_logs(), scope:
             id_col = api.get_id_col_for_database(database)
             if hospital:
@@ -2650,7 +2679,7 @@ def _run_build_table(params: BuildTableParams, ctx: ToolContext, *, freeze=None)
                 audit = _observation_audit(table, concepts, absence_semantics, pairs)
             report_flow = {"source_icu_stays": {"n": initial_selection_size}, **flow}
             exact, public = _reporting_flow(report_flow, rules, ctx)
-            if local_versions:
+            if local and hospital:
                 local_source_binding(ctx)
             if review.active.get():
                 records = [*definitions, *(definition_record(c.key, None) for c in population.criteria)]

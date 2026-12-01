@@ -1,5 +1,6 @@
 """Bind the legacy hospital follow-up endpoint to Pi's verified source."""
 
+from dataclasses import replace
 from functools import partial
 import json
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from pandas.api.types import infer_dtype
 
 from easyicu.research_agent.acquisition import hospital_mortality_followup as followup
-from easyicu.research_agent.canonical_json import canonical_sha256
+from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
 from easyicu.webserver import raw_source_authority as authority
 
 KEYS = frozenset(followup.HOSPITAL_MORTALITY_FOLLOWUP_COLUMNS[1:])
@@ -23,7 +24,7 @@ class Refused(Exception):
         self.cause = cause
 
 
-def authorize(source, database, grouping, time_varying=True):
+def authorize(source, database, grouping, time_varying=True, *, view=None):
     from .tools_data import bind_snapshot
 
     if grouping is not True or time_varying is not True:
@@ -38,6 +39,16 @@ def authorize(source, database, grouping, time_varying=True):
                 export_path=source["path"], database=database.removesuffix("_demo")
             )
             grant = binding.public_receipt()
+            if view is not None:
+                manifest = view / binding.export_manifest_file
+                if sha256_file(manifest) != binding.export_manifest_sha256:
+                    raise ValueError
+                root = Path(source["path"]).resolve()
+                binding = replace(
+                    binding,
+                    icustays_path=view / binding.icustays_path.relative_to(root),
+                    admissions_path=view / binding.admissions_path.relative_to(root),
+                )
             run = binding.materialize_hospital_mortality_followup
     except (AttributeError, KeyError, TypeError, ValueError, OSError) as err:
         cause = err.code if isinstance(err, authority.RawSourceAuthorityError) else None
