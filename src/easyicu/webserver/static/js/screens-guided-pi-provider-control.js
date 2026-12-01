@@ -14,7 +14,7 @@
     } = options;
 
     const OPENROUTER = Object.freeze({ provider: 'openrouter', base_url: 'https://openrouter.ai/api/v1' });
-    let openrouterReturn = null;
+    let openrouterReturn = null, codexStatusRevision = 0;
     (function landFromOpenRouter() {
       let params;
       try { params = new URLSearchParams(window.location.search || ''); } catch (_) { return; }
@@ -37,10 +37,53 @@
       state.codexPoll = null;
     }
 
+    window.addEventListener?.('easyicu:codex-signout', event => {
+      codexStatusRevision++;
+      state.codexSigningOut = event.detail === true;
+      state.codexAuth = state.codexVerification = null;
+      stopCodexPoll();
+      render();
+    });
+
+    async function refreshStatus({ staticPreview, selectProvider, prepareProject, onSettled }) {
+      const request = state.providerStatusRequest = { pending: true };
+      const current = () => state.providerStatusRequest === request;
+      state.loading = true; state.error = ''; render();
+      try {
+        if (staticPreview) {
+          state.runtime = { status: 'unavailable', blockers: ['static_preview_no_backend'] };
+          state.showSetup = true;
+          return;
+        }
+        const payload = await api().loadPiCopilotStatus();
+        if (!current()) return;
+        state.runtime = payload?.runtime;
+        selectProvider();
+        await loadCodexResearchStatus(false);
+        if (!current()) return;
+        request.pending = false;
+        await prepareProject();
+      } catch (error) {
+        if (!current()) return;
+        if (request.pending) state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
+        state.error = errorText(error);
+      } finally {
+        if (current()) {
+          request.pending = false;
+          if (!staticPreview) onSettled();
+          state.loading = false;
+          state.projectLoading = false;
+          render();
+        }
+      }
+    }
+
     async function loadCodexModels(renderAfter) {
       if (!api().loadPiCopilotCodexModels) return;
+      const auth = state.codexAuth;
       try {
         const payload = await api().loadPiCopilotCodexModels();
+        if (state.codexAuth !== auth) return;
         state.codexModels = Array.isArray(payload && payload.models) ? payload.models : [];
         // The conversation runtime can load only some account models; default to one it can start.
         const usable = state.codexModels.filter(row => row.conversation_supported !== false);
@@ -66,8 +109,10 @@
     async function loadCodexResearchStatus(renderAfter) {
       state.codexVerification = null;
       if (!api().loadPiCopilotCodexStatus) return;
+      const revision = ++codexStatusRevision;
       try {
         const payload = await api().loadPiCopilotCodexStatus();
+        if (revision !== codexStatusRevision || state.codexSigningOut) return;
         const auth = payload?.auth;
         const previousAuth = state.codexAuth;
         const verified = auth?.authentication_verified === true;
@@ -82,7 +127,7 @@
           stopCodexPoll();
           state.codexLogin = null;
           if (wasPending) await loadWorkflow();
-          await loadCodexModels(false);
+          if (revision === codexStatusRevision) await loadCodexModels(false);
         }
       } catch (error) {
         if (renderAfter) state.error = errorText(error);
@@ -120,7 +165,8 @@
     }
 
     async function startCodexLogin(flow, popup) {
-      if (state.codexBusy || !api().startPiCopilotCodexLogin) return;
+      if (state.codexBusy || state.codexSigningOut || !api().startPiCopilotCodexLogin) return;
+      codexStatusRevision++;
       state.codexVerification = null;
       state.codexBusy = true; state.error = ''; render();
       try {
@@ -179,6 +225,7 @@
 
     async function logoutCodex() {
       if (state.codexBusy || !api().logoutPiCopilotCodex) return;
+      codexStatusRevision++;
       state.codexVerification = null;
       state.codexBusy = true; state.error = ''; render();
       try {
@@ -489,6 +536,7 @@
     }
 
     return Object.freeze({
+      refreshStatus,
       stopCodexPoll,
       saveCodexModel,
       loadCodexModels,

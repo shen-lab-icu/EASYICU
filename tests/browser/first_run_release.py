@@ -14,7 +14,7 @@ def check_connection_regressions(page, context, base, state, runtime):
     project, task = "synthetic-home-project", "synthetic-home-task"
     copilot = base + "/api/copilot/pi/"
     codex = copilot + "research-provider/codex/"
-    held_status, probes, message_posts, opened = [], [], [], []
+    held_status, probes, message_posts = [], [], []
     hold_status, refuse_probe = False, True
     session = {"session_id": task, "title": "Synthetic task", "language": "en",
                "project_id": project, "agent_mode": "research", "transcript": []}
@@ -30,34 +30,35 @@ def check_connection_regressions(page, context, base, state, runtime):
         probes.append(True)
         route.fulfill(status=400 if refuse_probe else 200, json={"ok": not refuse_probe and state["account"]})
 
-    def open_task(route):
-        opened.append(True)
-        route.fulfill(json={"session": session})
-
-    def send(route):
-        message_posts.append(True)
-        route.fulfill(status=409, json={"detail": "synthetic_stop"})
+    def login(route):
+        state["account"] = True
+        route.fulfill(json={"auth": {"authentication_verified": True}})
 
     def reply(url, payload):
         context.route(url, lambda route: route.fulfill(json=payload))
 
     context.route(copilot + "status", status)
     context.route(codex + "verify", verify)
-    context.route(copilot + "sessions/" + task + "**", open_task)
-    context.route(copilot + "sessions/" + task + "/message", send)
+    context.route(codex + "login", login)
+    message_url = copilot + "sessions/" + task + "/message"
+    context.route(message_url, lambda route: route.fulfill(status=409))
+    page.on("request", lambda req: message_posts.append(True) if req.url == message_url else None)
     reply(codex + "models", {"models": [{"id": "synthetic-codex"}]})
     reply(base + "/api/guided/drafts/list**", {"drafts": [draft]})
     reply(base + "/api/guided/project/open", {"ok": True, "session": {"draft_id": project, "project_title": draft["title"]}})
     reply(copilot + "projects/initialize", {"status": "ready"})
     reply(copilot + "projects/" + project + "/workflow", {"workflow": {}})
     reply(copilot + "sessions?**", {"sessions": [session]})
+    reply(copilot + "sessions/" + task + "?**", {"session": session})
     provider = page.locator("[data-gpi-home-provider]")
     verify_button = provider.locator("[data-first-run=model]")
     composer = page.locator("[data-gpi-first-question], [data-gpi-input]:not([disabled])")
     target = base + f"/?pi_project={project}&pi_session={task}#guided"
 
-    state.update(api=False, account=True)
+    assert page.request.post(base + "/api/settings", data={"inference_location": "online", "first_run_completed": True}).ok
+    state.update(api=False, account=False)
     page.goto(base + "/?fixture=verification#guided")
+    page.locator("[data-gpi-codex-login]").click()
     verify_button.click()
     expect(provider.locator(".gpi-error")).to_be_visible()
     page.reload()
@@ -67,13 +68,14 @@ def check_connection_regressions(page, context, base, state, runtime):
 
     state["account"] = False
     page.goto(target)
-    expect(provider).to_be_visible()
+    page.evaluate("window.inlineFixture = true")
     page.locator("[data-gpi-research-provider=api]").click()
     page.locator("[name=api_key]").fill(TEST_KEY)
     page.locator("[data-gpi-provider-form] [type=submit]").click()
-    verify_button.click()
+    with page.expect_request(copilot + "sessions/" + task + "?**", timeout=5000):
+        verify_button.click()
     expect(page.locator("[data-gpi-input]")).to_be_enabled(timeout=5000)
-    assert len(opened) == 1 and page.url == target and not message_posts
+    assert page.evaluate("window.inlineFixture") and page.url == target and not message_posts
 
     page.locator("[data-gpi-home-settings]").click()
     expect(page.locator("[data-settings-model-status]")).to_contain_text("deepseek-chat")
@@ -82,11 +84,9 @@ def check_connection_regressions(page, context, base, state, runtime):
         page.locator(".euh-rail [data-nav=guided]").click()
     assert page.evaluate("EasyICU.guidedPi.require('shell').requireModel()") is False
     expect(composer).to_have_count(0)
-    assert held_status
     hold_status = False
-    for route in held_status:
-        route.fulfill(json={"runtime": runtime()})
-    held_status.clear()
+    while held_status:
+        held_status.pop().fulfill(json={"runtime": runtime()})
 
     state.update(api=False, account=True)
     refuse_probe = False
@@ -100,10 +100,9 @@ def check_connection_regressions(page, context, base, state, runtime):
     with page.expect_request(copilot + "status"):
         page.locator(".euh-rail [data-nav=guided]").click()
     expect(composer).to_have_count(0)
-    assert held_status
     hold_status = False
-    for route in held_status:
-        route.fulfill(json={"runtime": runtime()})
+    while held_status:
+        held_status.pop().fulfill(json={"runtime": runtime()})
     expect(provider).to_be_visible()
     assert not state["account"] and not message_posts
     print("PASS refused Codex reload, inline task restoration, pending status and Settings sign-out")

@@ -127,8 +127,8 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     assert "state.showSetup = true" not in create_session
     send_text = owner.split("async function sendText(", 1)[1].split("text = String(text || '').trim();", 1)[0]
     assert "CONNECT.ask('send_message'" in send_text
-    load_status = owner.split("async function loadStatus()", 1)[1].split("async function createSession()", 1)[0]
-    assert load_status.index("FIRST_RUN?.open(") < load_status.index("state.loading = false;", load_status.index("} finally {"))
+    assert "onSettled: () => {\n        if (state.host) FIRST_RUN?.open(" in owner
+    assert "onSettled();\n          state.loading = false;" in _read("js/screens-guided-pi-provider-control.js")
     assert "providerRequired || !projectId() ? projectRequiredPanel()" in owner
     assert "renderSetup(setupOptions())" not in owner
     assert "(setupFocused ? '' : CONNECT.dialogHtml())" in owner
@@ -143,7 +143,6 @@ def test_the_screen_routes_model_steps_through_the_connection_gate() -> None:
     assert "data-gpi-connect-open" in summary
     assert "未连接模型" in summary
     assert "guidedPi.declare('provider', { renderConnectionBody, renderBindingSummary," in provider
-    assert "renderSetup" not in provider and "data-gpi-connect-later" not in provider
     # The protocol note speaks about a saved connection, never before one exists.
     assert "config.connection_verified === true && values.api_transport !== 'openai-completions'" in provider
     assert "!options.apiResearchReady ? `<div class=\"gpi-config-note warn\">" not in provider

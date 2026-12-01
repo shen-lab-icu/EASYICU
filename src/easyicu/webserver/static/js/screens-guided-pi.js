@@ -697,50 +697,18 @@
     });
   }
 
-  window.addEventListener('easyicu:codex-signout', event => {
-    state.codexSigningOut = event.detail === true;
-    state.codexAuth = state.codexVerification = null;
-    stopCodexPoll();
-    render();
-  });
-
   async function loadStatus() {
-    const request = state.providerStatusRequest = { pending: true };
-    state.loading = true; state.error = ''; render();
-    if (isStaticPreview()) {
-      state.runtime = { status: 'unavailable', blockers: ['static_preview_no_backend'] };
-      request.pending = false;
-      state.showSetup = true; state.loading = false; state.projectLoading = false; render(); return;
-    }
-    try {
-      const payload = await api().loadPiCopilotStatus();
-      if (state.providerStatusRequest !== request) return;
-      state.runtime = payload && payload.runtime;
-      restoreConfiguredResearchProvider();
-      await loadCodexResearchStatus(false);
-      if (state.providerStatusRequest !== request) return;
-      request.pending = false;
-      if (projectId()) {
-        try { await prepareProject(); }
-        catch (error) { if (state.providerStatusRequest === request) state.error = errorText(error); }
-      }
-    } catch (error) {
-      if (state.providerStatusRequest === request) {
-        state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
-        state.error = errorText(error);
-      }
-    } finally {
-      if (state.providerStatusRequest === request) {
-        request.pending = false;
+    await PROVIDER_CONTROL.refreshStatus({
+      staticPreview: isStaticPreview(),
+      selectProvider: restoreConfiguredResearchProvider,
+      prepareProject: () => projectId() && prepareProject(),
+      onSettled: () => {
         if (state.host) FIRST_RUN?.open(() => {
           const requested = MODULES.require('project').requestedSessionId(projectId());
           if (requested && requested !== state.session?.session_id) return loadProjectSessions(false);
         });
-        state.loading = false;
-        state.projectLoading = false;
-        render();
-      }
-    }
+      },
+    });
   }
 
   const SESSION_NAVIGATION = MODULES.require('sessionNavigation').create({

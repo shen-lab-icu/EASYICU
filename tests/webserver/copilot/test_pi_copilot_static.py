@@ -450,10 +450,7 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     startup_css = _read("css/guided-startup.css")
     index = _read("index.html")
 
-    assert (
-        "const restoring = state.providerStatusRequest?.pending || state.projectDiscoveryLoading\n"
-        "      || (!state.session && (state.loading || state.projectLoading))"
-    ) in shell
+    assert "const restoring = state.providerStatusRequest?.pending || state.projectDiscoveryLoading\n      || (!state.session && (state.loading || state.projectLoading))" in shell
     assert "restoring\n      ? restoringPanel()" in shell
     assert "正在读取当前项目的对话" in shell
     assert "main.classList.toggle('gpi-workspace', state.shell !== 'legacy')" in shell
@@ -2143,8 +2140,8 @@ def test_activation_initializes_first_use_projects_and_surfaces_failures() -> No
         "if (expectedProjectId !== projectId() || selectionRevision !== state.sessionSelectionRevision) return;"
         in create
     )
-    assert "try { await prepareProject(); }" in load_status
-    assert "catch (error) { state.error = errorText(error); }" in load_status
+    assert "prepareProject: () => projectId() && prepareProject()" in load_status
+    assert "state.error = errorText(error);" in _read("js/screens-guided-pi-provider-control.js").split("async function refreshStatus(", 1)[1].split("async function loadCodexModels(", 1)[0]
     assert "pi_project_study_context_missing" in project_owner
     assert "MODULES.require('errorText')" in owner
     error_text_owner = _read("js/screens-guided-pi-error-text.js")
@@ -4025,7 +4022,7 @@ def test_model_connection_uses_the_home_instead_of_the_project_recovery_layout()
     assert "main.classList.toggle('gpi-setup-focus', setupFocused)" in owner
     assert "!providerRequired && state.projectIssue" in owner
     assert "providerRequired || !projectId() ? projectRequiredPanel()" in owner
-    assert "data-gpi-connection-page" not in provider
+    assert all(marker not in provider for marker in ("renderSetup", "data-gpi-connect-later", "data-gpi-connection-page"))
     assert "Choose a connection" in provider
     assert "Advanced settings" in provider
     assert "Open EasyICU from the local service to configure this connection" in provider
