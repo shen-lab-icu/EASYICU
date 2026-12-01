@@ -151,6 +151,7 @@ class Spec(Idea):
         None, description="Each request needs id (r1-r6), kind, verbatim quote, coverage (plan), concepts?, clauses?.",
     )
     _question_record: dict[str, JsonValue] | None = PrivateAttr(default=None)
+    _handoff_binding: dict[str, str] | None = PrivateAttr(default=None)
     estimand: Estimand | None = None
     index_time: IndexTime | None = None
     endpoints: list[Endpoint] | None = None
@@ -543,7 +544,6 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             payload["_question_record"] = _build_question_record(
                 spec, payload, inputs | described if variables is not None else inputs
             )
-        canonical = canonical_json(payload)
     except (KeyError, TypeError, ValueError) as exc:
         reason = (
             mask(str(exc))
@@ -551,12 +551,15 @@ def _freeze(spec: Spec, ctx: ToolContext) -> ToolResult:
             else "invalid or unsupported value"
         )
         return _spec_error(f"{field}: {reason}")
-    content = canonical.encode()
-    digest = sha256_bytes(content)
     with _workspace_lock(ctx.workspace):
         if spec.idea_id.startswith(handoff.PREFIX):
             if denied := handoff.validate_freeze(ctx, spec):
                 return denied
+            denied, payload["_handoff_binding"] = handoff.freeze_binding(ctx, spec.idea_id)
+            if denied:
+                return denied
+        content = canonical_json(payload).encode()
+        digest = sha256_bytes(content)
         index = assert_plan_lock_byte_identity(ctx, retry=(spec.idea_id, digest))
         if spec.idea_id in index and index[spec.idea_id] != digest:
             return _error("spec_already_frozen", "This idea already has a different frozen spec.")
@@ -620,8 +623,10 @@ def _registered_spec(ctx, idea, receipts):
         raise PlanLockIntegrityError("The frozen spec no longer matches its receipt.")
     payload = json.loads(content)
     record = payload.pop("_question_record", None)
+    binding = payload.pop("_handoff_binding", None)
     spec = Spec.model_validate(payload)
     spec._question_record = record
+    spec._handoff_binding = binding
     return spec, digest, frozen
 
 
@@ -867,6 +872,10 @@ def observe(name, args: Mapping, ctx, dispatch):
             exposure = spec.exposure.key
         project = _projection(ctx, exposure, {"discovery": audit}) if bound else None
         result = dispatch(name, args, ctx, project=project)
+        if spec and spec._handoff_binding and status == "frozen" and result["status"] == "ok":
+            from .discovery_export import record_figures
+
+            record_figures(ctx, spec, digest, name, result)
         if result["status"] == "ok":
             primary, estimate_ref = _primary(result["data"], exposure, ctx)
         else:

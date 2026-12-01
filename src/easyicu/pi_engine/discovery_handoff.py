@@ -130,7 +130,7 @@ def _read(root, path):
     return payload
 
 
-def _load(ctx, idea):
+def _load(ctx, idea, *, binding=None):
     match = _HANDLE.fullmatch(idea)
     if not match or not plan_authority_available(ctx):
         return None, "stale" if match else "invalid"
@@ -151,9 +151,23 @@ def _load(ctx, idea):
         draft["discovery_db"] = _database(draft["discovery_db"])
         if _database(ctx.source["database"]) != draft["discovery_db"]:
             return None, "blocked"
+        if binding is not None:
+            binding.update(
+                idea_id=idea,
+                scope=receipt["scope"],
+                source=receipt["evidence"],
+                source_digest=receipt["sha256"],
+                claim_ceiling="descriptive" if draft["kind"] == "descriptive" else "exploratory",
+            )
     except (OSError, ValueError, TypeError, KeyError, IndexError, RecursionError):
         return None, "stale"
     return {"idea_id": idea, **draft}, None
+
+
+def freeze_binding(ctx, idea):
+    binding = {}
+    _, state = _load(ctx, idea, binding=binding)
+    return (_refuse(state), None) if state else (None, binding)
 
 
 def _refuse(state):
