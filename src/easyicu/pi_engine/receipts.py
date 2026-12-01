@@ -391,6 +391,10 @@ def record_analysis(
                             },
                         }
                     )
+                else:  # Pin later fits to this build, which carries no definitions.
+                    journal.setdefault("builder_definitions", []).append(
+                        {"path": path, "definitions": []}
+                    )
             else:
                 table = journal["tables"].get(typed["table_path"])
                 journal["analyses"].append(

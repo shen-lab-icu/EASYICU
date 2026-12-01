@@ -61,7 +61,9 @@ class _DatabaseResult(BaseModel):
     def supported_effect(self) -> _DatabaseResult:
         fields = self.model_dump(include=set(_Effect.model_fields))
         if self.status == "replicated_estimate":
-            if self.reason in {"absence_semantics_mismatch", "evidence_unavailable"}:
+            diffs = self.definition_differences.values()
+            marked = any("absence_semantics_mismatch" in v for v in diffs)
+            if marked or self.reason in {"absence_semantics_mismatch", "evidence_unavailable"}:
                 raise ValueError("Refused replication cannot carry an estimate.")
             _Effect.model_validate(fields)
         elif not self.reason or any(value is not None for value in fields.values()):

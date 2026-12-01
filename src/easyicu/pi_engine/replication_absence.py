@@ -4,6 +4,13 @@ from .receipts import _ABSENCE_TYPES
 
 _FIELD = "absence_semantics"
 _POLICIES = ("as_recorded", "assessable_negative")
+_UNRECORDED = ("positive_only_event", "missing_is_unknown")
+
+
+def effective(kind, policy):
+    """As recorded, both labels leave an unrecorded value missing."""
+    same = policy == "as_recorded" and kind in _UNRECORDED
+    return ("unrecorded_missing" if same else kind), policy
 
 
 def _evidence(data):
@@ -30,7 +37,7 @@ def _evidence(data):
         return {}
     if any(v != found.get(k, ("",))[0] or not v for k, v in top.items()):
         return {}
-    return found
+    return {key: effective(*value) for key, value in found.items()}
 
 
 def absence_issue(primary, target, keys):

@@ -23,7 +23,7 @@ from .contracts import ToolContext, ToolResult, ToolSpec
 from .discovery_safeguards import latest_protocol
 from .guard import guard_output
 from .receipts import read_analysis, read_builder_definitions
-from .replication_absence import absence_issue
+from .replication_absence import absence_issue, effective
 from .replication_artifacts import ReplicationReport, _Concordance, _DatabaseResult, _DIRECTORY, _Effect, _Pooled, _RATIOS
 from .workspace import atomic_write
 
@@ -40,7 +40,8 @@ def definition_digests(data: dict | None, *, cross_db: bool = False) -> dict:
     out, skip = {}, _COUNTS if cross_db else ()
     for r in defs if isinstance(defs, list) else ():
         if isinstance(r, dict) and isinstance(k := r.get("key"), str):
-            abs_v = (r.get("absence_semantics"), r.get("absence"), top.get(k))
+            raw = r.get("absence_semantics"), r.get("absence")
+            abs_v = (*(effective(*raw) if cross_db else raw), top.get(k))
             v = {f: r.get(f) for f in _FIELDS} | {"absence_semantics": abs_v}
             v["definitions"] = {x: y for x, y in r.items() if x not in skip}
             out[k] = {f: canonical_sha256(y) for f, y in v.items()}
