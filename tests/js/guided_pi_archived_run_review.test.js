@@ -3,12 +3,12 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 require('./guided_pi_module_harness.cjs');
 
-test('an archived run offers review and submits its own fresh digest', async () => {
+test('pending archives each offer review beside the current run and use their own digest', async () => {
   const route = '/api/copilot/pi/engine-runs/archived-run/review?project_id=project';
   const reviewRequired = 'pi_state_upgrade_review_required';
   const digest = 'a'.repeat(64);
   const requests = [];
-  let consent = false, reviewed = false, newerRun = false;
+  let consent = false, reviewed = false, newerRun = false, additionalArchives = [];
   global.window = {
     EU_LANG: 'en',
     EU_HTML: { esc: value => String(value) },
@@ -19,6 +19,7 @@ test('an archived run offers review and submits its own fresh digest', async () 
       else if (url.includes('/engine-runs?')) payload = [
         ...(newerRun ? [{ run_id: 'current-run', status: 'done', started: '2026-02-01' }] : []),
         { run_id: 'archived-run', status: 'done', upgrade_state: reviewed ? undefined : reviewRequired },
+        ...additionalArchives,
       ];
       else if (url.includes('/receipt?')) payload = { tools_called: [], deliverables: [] };
       else {
@@ -51,4 +52,11 @@ test('an archived run offers review and submits its own fresh digest', async () 
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(JSON.parse(requests[2].body), { action: 'confirm', digest });
   assert.doesNotMatch(engine.render(idleProject), /data-gpi-upgrade-review/);
+  additionalArchives = ['first-archive', 'second-archive'].map(run_id => (
+    { run_id, status: 'done', upgrade_state: reviewRequired }
+  ));
+  await engine.load('project');
+  const projectRuns = engine.render(idleProject);
+  assert.match(projectRuns, /data-gpi-upgrade-review="first-archive"/);
+  assert.match(projectRuns, /data-gpi-upgrade-review="second-archive"/);
 });
