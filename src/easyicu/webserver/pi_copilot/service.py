@@ -1748,12 +1748,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
 
     def engine_review(self, run_id, project_id, decision=None):
+        from . import review_recovery
+
         refused = {"error_code": review.REFUSED}
         with self._lock:
             if not (paused := self._engine_reviews.get(run_id)):
-                return refused
+                return review_recovery.interrupted_review(self, run_id, project_id) or refused
             writer, context, digest, live, release = paused
             folder = writer.run.private_dir
+            if project_id == context.session.project_id and review_recovery.in_progress(folder):
+                return dict(review_recovery.UNCERTAIN)
             card = review.pending(folder, after=review.time()) or {}
             if (
                 project_id != context.session.project_id
@@ -1770,8 +1774,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             if decision is None or decision == {"action": "reopen"}:
                 return card
             require_copilot_data_clearance(context)
-            result = review.transact(writer.run, decision=decision)
-            if not review.pending(folder):
+            claimed = []
+            result = review.transact(
+                writer.run, decision=decision,
+                before_dispatch=lambda: review_recovery.claim(folder, claimed),
+            )
+            remaining = review.pending(folder)
+            if not remaining:
                 cancelled = decision["action"] == "cancel"
                 if cancelled:
                     context.invalidate_authority("review_cancelled")
@@ -1780,6 +1789,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     writer.record_tool(card["tool"], result)
                 self._engine_reviews.pop(run_id)
                 release(review.CANCELLED if cancelled else result)
+            elif claimed and (
+                result.get("error_code") != review.REQUIRED
+                or remaining.get("digest") in (None, card["digest"])
+            ):
+                return dict(review_recovery.UNCERTAIN)
+            if claimed:
+                review_recovery.clear(folder)
             return {"error_code": result.get("error_code")}
 
     @staticmethod

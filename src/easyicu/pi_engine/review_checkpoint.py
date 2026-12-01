@@ -154,7 +154,7 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def transact(ctx, tool=None, args=None, *, decision=None):
+def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
     from .discovery_safeguards import assert_plan_lock_byte_identity
     from .receipts import dispatch_unpaused as dispatch
     from .tools_results import _workspace_lock
@@ -211,6 +211,8 @@ def transact(ctx, tool=None, args=None, *, decision=None):
                         STATE, json.dumps(state, allow_nan=False).encode()
                     )
                     raise
+            if action is not None and before_dispatch is not None:
+                before_dispatch()
             approved = item if action == "confirm" else None
             token = active.set((state, approved))
             try:
