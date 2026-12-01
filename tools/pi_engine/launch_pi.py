@@ -17,6 +17,7 @@ from typing import Any
 from deliverables_bridge import bridge_deliverables, scan_deliverables_smalln, write_run_receipt
 from easyicu.pi_engine import sandbox as pi_sandbox
 from easyicu.pi_engine.contracts import EngineConfig
+from easyicu.research_agent.providers.cost import CostMeter
 from gateway_pi import DEFAULT_MODEL, BudgetStopHandler, PiGateway, bound_source
 from provider_budget import ProviderBudgetStop
 from sandbox_pi import REPO_ROOT, TOOLS_DIR, agent_command, compute_leak_probe, import_s2432, leak_probe, node_binary, pi_node_modules, private_root, stop_started, target_paths
@@ -122,6 +123,25 @@ def filter_staged_skills(staged_skills_dir: Path, config: EngineConfig) -> list[
 
 def operational_count(value: int) -> int | None:
     return None if 0 < value < 10 else (value + 5) // 10 * 10
+
+
+def _write_metered_receipt(root, receipt, usage, *, complete):
+    output = usage["output_tokens"]
+    inputs = sum(usage.values()) - output
+    cost = None
+    reason = "price_unavailable" if complete else "usage_unavailable"
+    if complete and not receipt["offline_stub"]:
+        cost = CostMeter().estimate_cost(receipt["model"], inputs, output)
+    receipt["model_usage"] = {
+        "schema_version": "easyicu.pi-run-usage/1",
+        "model": receipt["model"],
+        "input_tokens": inputs,
+        "output_tokens": output,
+        "cached_input_tokens": usage["cache_read_tokens"],
+        "estimated_cost_usd": cost,
+        "cost_reason_code": reason if cost is None else None,
+    }
+    write_run_receipt(root, receipt)
 
 
 def replay_timing(root: Path, trace: list[dict[str, Any]], timing_mod, write_json) -> dict[str, Any]:
@@ -259,6 +279,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
             with gateway.lock:
                 provider_stop = gateway.budget.stop
                 budget_receipt = gateway.budget.receipt()
+                complete = 0 < gateway.model_requests == gateway.events.usage_events
             billable = budget_receipt["billable_equivalent_tokens"]
             rt_stop = provider_stop["reason_code"] if provider_stop else (
                 "wall_clock" if rt_data.get("stop_reason") == "wall_clock" else None
@@ -299,7 +320,7 @@ def run_engine_pi(qid: str, root: Path, *, arm: str = "pi", seed: int = 1, cpus_
                 receipt["scope_refusal"] = gateway.scope_refusal
             if wh := (b := bridge_deliverables(root, stage, receipt)).get("withheld"):
                 receipt.update(withheld=wh, next_action=b["next_action"])
-            write_run_receipt(root, receipt)
+            _write_metered_receipt(root, receipt, budget_receipt["usage"], complete=complete)
             meter_mod.write_json(root / "meter.json", {"arm": arm, "engine": "pi", "offline_stub": stub, "provider": provider, "requested_model": model, "effort": "medium", "registry_mode": "easyicu.pi_engine.registry", "start_utc": started_utc, "end_utc": meter_mod.utc_now(), "elapsed_seconds": elapsed, "exit_code": exit_code, "launch_error": failure, "wall_limit_seconds": wall_seconds, "token_limit": budget_receipt["limit"], "cap_hit": cap_hit, "cap_kind": failure if cap_hit else None, "token_cap_flag_record_only": billable > budget_receipt["limit"], "usage": {k: operational_count(v) for k, v in {**gateway.events.tokens, "total_tokens": gateway.events.total}.items()}, "tokens_billable_equivalent": operational_count(billable), "resolved_models": sorted(gateway.events.resolved_models), "model_receipt": "mismatch" if failure == "resolved_model_mismatch" else ("matched" if gateway.events.resolved_models else "unavailable"), "cpus": cpus, "binary_sha256": node_sha256, "small_cells": scan_deliverables_smalln(root)})
     if not skip_collect:
         collect_mod.collect_run(root)

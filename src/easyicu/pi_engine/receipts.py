@@ -8,6 +8,7 @@ from contextlib import suppress
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
+from sys import float_info
 from tempfile import TemporaryDirectory, gettempdir
 from threading import Lock
 from typing import Any, get_args
@@ -39,6 +40,27 @@ _BUILDER_IDENTITY_FIELDS = (
     "patient_identity_available",
     "n_patients",
 )
+
+
+def project_usage(value: object, model: object) -> dict[str, Any]:
+    model = model.get("id") if isinstance(model, dict) else model
+    model = model if isinstance(model, str) and model else None
+    fields = dict(schema_version="easyicu.pi-run-usage/1", model=model)
+    value = value if isinstance(value, dict) and model else {}
+    if any(value.get(key) != bound for key, bound in fields.items()):
+        value = {}
+    keys = "input_tokens output_tokens cached_input_tokens".split()
+    counts = {key: value.get(key) for key in keys}
+    valid = all(type(n) is int and 0 <= n < 2**53 for n in counts.values())
+    if not valid or counts["cached_input_tokens"] > counts["input_tokens"]:
+        counts, value = dict.fromkeys(counts, 0), {}
+    cost = value.get("estimated_cost_usd")
+    reason = value.get("cost_reason_code", "usage_unavailable")
+    priced = reason is None and type(cost) in (int, float)
+    if not priced or not 0 <= cost <= float_info.max:
+        cost = None
+        reason = reason if reason == "price_unavailable" else "usage_unavailable"
+    return dict(fields, **counts, estimated_cost_usd=cost, cost_reason_code=reason)
 
 
 def _utc_now() -> str:
@@ -309,9 +331,15 @@ class RunReceipt:
             self._receipt["scope_refusal"] = dict(refusal)
             self._write()
 
-    def finish(self, status: str) -> None:
+    def finish(self, status: str, *, model_usage: object = ...) -> None:
         with self._lock:
+            usage = {}
+            if model_usage is not ...:
+                model = self._receipt["model"]
+                usage["model_usage"] = project_usage(model_usage, model)
             if self._receipt["status"] == "cancelled":
+                if usage and "model_usage" not in self._receipt:
+                    self._write(status="cancelled", **usage)
                 return
             if status == "done" and "scope_refusal" in self._receipt:
                 status = "refused"
@@ -320,6 +348,7 @@ class RunReceipt:
                 status="failed"
                 if status == "done" and self._last_tool_failed
                 else status,
+                **usage,
             )
 
 

@@ -21,6 +21,7 @@ test('every retry and reservation has one durable usage row, including failures 
   const attempt = events => ledger.track(() => stream(events), guard.authorize({}), guard.pricing);
   const completed = await attempt([{ type: 'done', message: { usage: { input: 8, output: 2, cacheRead: 3, cacheWrite: 1 } } }]);
   for await (const _ of completed) { /* consume */ }
+  assert.equal(ledger.runUsage('synthetic', guard).estimated_cost_usd, 0.000016);
   const failed = await attempt([{ type: 'error', error: { errorMessage: 'synthetic error' } }]);
   for await (const _ of failed) { /* consume */ }
   await attempt([]); // reserved but not consumed yet
@@ -39,6 +40,19 @@ test('every retry and reservation has one durable usage row, including failures 
   assert.deepEqual(restored.summary(3), usage);
   assert.equal(restored.summary(4).accounting_complete, false);
   assert.equal(JSON.stringify(entries).includes('synthetic error'), false);
+  assert.equal(ledger.runUsage('synthetic', guard).cost_reason_code, 'usage_unavailable');
+  const corrupt = entries.map(entry => entry.data.state !== 'failed' ? entry : ({
+    ...entry, data: { ...entry.data, input_tokens: 3, output_tokens: 1, cached_input_tokens: 1, accounted_tokens: 4 },
+  }));
+  assert.equal(new ShellUsageLedger({ entries: corrupt }).runUsage('synthetic', guard).input_tokens, 12);
+  guard.beginMessage();
+  const next = await ledger.track(() => stream([{ type: 'done', message: { usage: { input: 5, output: 1, cacheRead: 2 } } }]), guard.authorize({}), null);
+  for await (const _ of next) { /* consume */ }
+  assert.deepEqual(ledger.runUsage('synthetic', guard), {
+    schema_version: 'easyicu.pi-run-usage/1', model: 'synthetic',
+    input_tokens: 7, output_tokens: 1, cached_input_tokens: 2,
+    estimated_cost_usd: null, cost_reason_code: 'price_unavailable',
+  });
 });
 
 test('missing pricing and missing usage stay unknown; thrown and abandoned streams retain reservations', async () => {

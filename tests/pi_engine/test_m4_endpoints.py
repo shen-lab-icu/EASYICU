@@ -75,6 +75,24 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
         for address in urls:
             assert client.get(address).json().get("model") == (model if case == "model" else None)
         return
+    if case == "projection":
+        usage = {
+            "schema_version": "easyicu.pi-run-usage/1", "model": model["id"],
+            "input_tokens": 7, "output_tokens": 3, "cached_input_tokens": 2,
+            "estimated_cost_usd": 0.25, "cost_reason_code": None,
+        }
+        receipt_file.write_text(json.dumps(stored | {"model_usage": usage}))
+        assert all(client.get(address).json()["model_usage"] == usage for address in urls)
+        malformed = usage | {"estimated_cost_usd": float("nan"), "extra_text": "synthetic"}
+        receipt_file.write_text(json.dumps(stored | {"model_usage": malformed}))
+        for address in urls:
+            public = client.get(address).json()
+            assert public["model_usage"] == usage | {
+                "estimated_cost_usd": None, "cost_reason_code": "usage_unavailable",
+            }
+            assert public["job_id"] == "test-run"
+            assert "sha256" not in public["deliverables"][0]
+        receipt_file.write_text(json.dumps(stored))
     registered, = stored["deliverables"]
     wrong = registered | {"sha256": "0" * 64}
     url = f"{root}/engine-runs/test-run/files/results/result.json"
@@ -152,3 +170,5 @@ def test_engine_endpoints_project_receipts_and_refuse_private_files(tmp_path, mo
             replace_file(local)
             assert all(client.get(address).json()["deliverables"] == [] for address in urls)
             result.unlink()
+    receipt_file.write_text('{"model_usage":')
+    assert all(client.get(address).status_code == 404 for address in urls)

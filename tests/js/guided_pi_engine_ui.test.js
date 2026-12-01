@@ -114,6 +114,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   let html = engine.render({ projectId: 'piProject' });
   assert.match(html, /data-gpi-engine/);
   assert.match(html, /Research run · Running/);
+  assert.doesNotMatch(html, /Reported model usage/);
   assert.match(html, /stub-model/);
   assert.match(html, /3 tool calls · 1 passed · 1 redacted · 1 blocked/);
   assert.match(html, /<code>pe_methods_cox<\/code><span class="gpi-engine-chip is-redacted">redacted<\/span>/);
@@ -146,6 +147,8 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
     min_cell: 20,
     database_progress: { miiv: 'done', eicu: 'failed' },
     replication: { reports: [REPLICATION], incomplete: true },
+    model_usage: { schema_version: 'easyicu.pi-run-usage/1', model: 'new-model', input_tokens: 7,
+      output_tokens: 3, cached_input_tokens: 2, estimated_cost_usd: 0.00000285, cost_reason_code: null },
     deliverables: [
       { path: 'results/result_tables.json', bytes: 2048, review_state: 'approved', available: true },
       { path: 'manuscript/manuscript.md', bytes: 900, review_state: 'approved', available: true },
@@ -169,6 +172,7 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(html, /Some deliverables could not be read/);
   assert.doesNotMatch(html, /Cohort flow unavailable/);
   assert.ok(!calls.some(call => call.url.includes('/files/results/replication/')));
+  assert.match(html, /7 input · 3 output · 2 cached tokens · Est\. \$0\.00000285/);
   assert.ok(!html.includes('data-gpi-engine-cancel'), 'an ended run offers no Cancel');
   assert.match(html, /href="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/manuscript\/manuscript\.pdf"/);
   assert.match(html, /<p class="gpi-md-heading">Early vasopressin<\/p><p>We studied <strong>60<\/strong> stays\.<\/p>/, 'manuscript markdown is previewed through the markdown owner');
@@ -293,6 +297,14 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(card, /value="survival" >/);
   assert.match(card, /value="raw_tables_mode" checked>/);
 
+  const metered = server.receipts['run-2'].model_usage;
+  server.runs.piProject[1].status = server.receipts['run-2'].status = 'cancelled';
+  delete server.receipts['run-2'].model_usage;
+  await engine.refresh('piProject');
+  assert.match(engine.render({ projectId: 'piProject' }), /Model usage unreported/);
+  server.receipts['run-2'].model_usage = { ...metered, cost_reason_code: 'price_unavailable' };
+  await engine.refresh('piProject');
+  assert.match(engine.render({ projectId: 'piProject' }), /2 cached tokens · Cost unavailable/);
   // 6. Switching the project to legacy hides the conversation view at once.
   settings.toggle('engine', 'legacy', true);
   await settings.save();

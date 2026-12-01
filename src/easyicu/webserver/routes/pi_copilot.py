@@ -33,7 +33,7 @@ from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
 from easyicu.pi_engine.config import available_skills, validate_privacy
 from easyicu.pi_engine.contracts import EngineConfig, GuardStatus
 from easyicu.pi_engine.guard import _safe_files
-from easyicu.pi_engine.receipts import RECEIPT_FILE
+from easyicu.pi_engine.receipts import RECEIPT_FILE, project_usage
 from easyicu.pi_engine.registry import all_tools
 from easyicu.pi_engine.replication_artifacts import replication_run_card
 from easyicu.pi_engine.review_checkpoint import permits
@@ -828,6 +828,8 @@ def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None
                 model["id"] = launch["id"]
             if model:
                 public["model"] = model
+    if "model_usage" in receipt:
+        public["model_usage"] = project_usage(receipt["model_usage"], public.get("model"))
     if "database_progress" in receipt:
         public["database_progress"] = receipt["database_progress"]
     names = {spec.name for spec in all_tools(EngineConfig())} | {"unknown_tool"}

@@ -36,6 +36,7 @@ from easyicu.pi_engine.readiness import READINESS_FILE, is_public_readiness
 from easyicu.pi_engine.receipts import (
     RECEIPT_FILE,
     RunReceipt,
+    project_usage,
     read_receipt,
 )
 from easyicu.pi_engine.sandbox import _scan_text
@@ -1711,8 +1712,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         if project_id is not None:
             project_id = self._assert_project_initialized(project_id)
         runs = list(run_directories(self.workspace_root, project_id, run_id))
-        if len(runs) == 1 and (receipt := read_receipt(runs[0])):
-            return runs[0], receipt
+        with suppress(OSError, ValueError):
+            receipt = read_receipt(runs[0]) if len(runs) == 1 else None
+            if isinstance(receipt, dict) and receipt:
+                if "model_usage" in receipt:
+                    usage = receipt["model_usage"]
+                    receipt["model_usage"] = project_usage(usage, receipt.get("model"))
+                return runs[0], receipt
         raise PiCopilotError(
             "pi_run_not_found", "This PI engine run is unavailable.", status_code=404
         )
@@ -3733,8 +3739,13 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             self._save_record(started)
             revision_receipt = {"submitted": False}
             event_handle = self.replay_store.event_handle(record.session_id)
+            engine_model_usage = None
 
             def emit(event: Dict[str, Any]) -> None:
+                nonlocal engine_model_usage
+                if event.get("type") == "model_usage":
+                    engine_model_usage = event.get("model_usage")
+                    return
                 if job.cancel_requested:
                     return
                 child_job_id = submitted_pi_event_job(event)
@@ -3996,6 +4007,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                     event_sink=emit,
                     tool_context=active_tool_context,
                 )
+                engine_model_usage = state.get("model_usage", engine_model_usage)
                 if not job.cancel_requested:
                     self._finish_quick_reading_repair(
                         active_tool_context, message_job_id=job.id
@@ -4135,7 +4147,8 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if engine_receipt is not None:
                     pi_engine_cancel.clear_run(engine_receipt.run.workspace)
                     engine_receipt.finish(
-                        "cancelled" if job.cancel_requested else engine_turn_status
+                        "cancelled" if job.cancel_requested else engine_turn_status,
+                        model_usage=engine_model_usage,
                     )
 
         try:

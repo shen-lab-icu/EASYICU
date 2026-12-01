@@ -157,6 +157,15 @@
     ? `<span class="gpi-engine-chip is-${status}">${esc(tr(...GUARD[status]))}</span>`
     : `<span class="gpi-engine-chip">${tr('unknown', '未知')}</span>`;
 
+  function modelUsageHtml(usage) {
+    if (usage?.schema_version !== 'easyicu.pi-run-usage/1' || (usage.cost_reason_code === 'usage_unavailable' && usage.input_tokens === 0 && usage.output_tokens === 0)) return `<p class="gpi-trust-usage">${esc(tr('Model usage unreported', '模型用量未报告'))}</p>`;
+    const {input_tokens: input, output_tokens: output, cached_input_tokens: cached, estimated_cost_usd: usd} = usage;
+    if (![input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) return '';
+    const tokens = tr(`${input} input · ${output} output · ${cached} cached tokens`, `输入 ${input} · 输出 ${output} · 缓存 ${cached} 令牌`);
+    const cost = usage.cost_reason_code == null && Number.isFinite(usd) && usd >= 0 ? tr(`Est. $${usd}`, `预估 $${usd}`) : tr('Cost unavailable', '费用未知');
+    return `<p class="gpi-trust-usage">${esc(usage.cost_reason_code === 'usage_unavailable' ? tr('Partial model usage', '部分模型用量') : tr('Reported model usage', '已报告的模型用量'))} · ${esc(tokens)} · ${esc(cost)}</p>`;
+  }
+
   function progressHtml(run, receipt) {
     const status = (receipt && receipt.status) || run.status;
     const label = typeof status === 'string' && Object.hasOwn(STATUS, status) ? tr(...STATUS[status]) : tr('Status unknown', '状态未知');
@@ -177,7 +186,7 @@
     return `<div class="gpi-engine-progress" role="status" aria-live="polite">
       <div class="gpi-engine-head"><strong>${tr('Research run', '研究运行')} · ${esc(label)}</strong>
         <time>${esc(durationText((receipt && receipt.started) || run.started, (receipt && receipt.ended) || run.ended))}</time>
-        ${modelLabel ? `<small>${esc(modelLabel)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}
+        ${modelLabel ? `<small>${esc(modelLabel)}</small>` : ''}${cancel}</div>${modules.optional('runTrust')?.piChipsHtml?.(receipt?.trust) || ''}${modelUsageHtml(receipt?.model_usage)}
       ${table([tr('Database', '数据库'), tr('Status', '状态')], databases, tr('Database progress', '各数据库进度'))}
       <details class="gpi-engine-tools" data-gpi-engine-open="${esc(key)}" ${state.open.has(key) ? 'open' : ''}>
         <summary>${tr(`${tools.length} tool calls`, `${tools.length} 次工具调用`)} · ${counts.map(([name, count]) => `${count} ${esc(tr(...GUARD[name]))}`).join(' · ')}</summary>
