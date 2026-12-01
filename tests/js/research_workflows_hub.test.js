@@ -117,6 +117,7 @@ test('workflow start reaches the removable typed Skill chip without consuming th
   const workspace = modules.studyWorkspace.create({ tr: window.t, esc: window.EU_HTML.esc, iconHtml: () => '' });
   const session = { session_id: 's1', draft_attached_skills: [] };
   workspace.applyHubIntent('p1', session);
+  assert.equal(workspace.takeHubAttachment('p1', { session_id: 'other' }), null);
   assert.match(storage.get('easyicu.skillHub.question'), /^请以「合成流程」流程为研究起点/);
   const intent = workspace.takeHubAttachment('p1', session);
   assert.equal(intent.source, 'builtin');

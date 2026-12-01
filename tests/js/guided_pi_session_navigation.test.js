@@ -289,7 +289,7 @@ test('a new conversation carries the Skill Hub question alongside its method dur
     STUDY_WORKSPACE: workspace });
   await h.nav.createSession();
   events.restoreComposer();
-  assert.equal(pending.get('easyicu.skillHub.question'), question);
+  assert.equal(pending.has('easyicu.skillHub.question'), false);
   h.state.session = { ...h.state.session };
   h.state.startupPromise = null;
   startup.resolve();
@@ -301,6 +301,42 @@ test('a new conversation carries the Skill Hub question alongside its method dur
   input.value = 'Updated draft';
   events.restoreComposer();
   assert.equal(input.value, 'Updated draft');
+});
+
+test('switching conversations during a Skill Hub attachment keeps its question in the new conversation', async () => {
+  const h = harness({ host: null });
+  const input = { value: '' }, host = { closest: () => null, querySelector: () => input };
+  const storage = new Map(), key = 'easyicu.skillHub.question', save = deferred();
+  const writes = [], skill = { source: 'builtin', id: 'synthetic', version: 'v1' };
+  Object.assign(h.context.window, { t: h.context.tr, EU_HTML: { esc: String }, sessionStorage: {
+    getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+  }, EU_API: { loadPiSessionSkills: async () => ({ items: [skill] }),
+    setPiDraftSkills: (id, body) => { writes.push([id, plain(body)]); return save.promise; } } });
+  Object.assign(h.context, { location: {}, FIRST_RUN: null, wire() {}, dismissHeaderOverflow() {},
+    loadStatus: async () => {}, openHostedConversation() {}, createSession: h.nav.createSession });
+  h.context.document.addEventListener = () => {};
+  for (const file of ['guided-pi-study-workspace', 'guided-pi-events', 'guided-pi-skill-attach', 'skills-workflows']) {
+    vm.runInContext(fs.readFileSync(path.join(JS, `screens-${file}.js`), 'utf8'), h.context);
+  }
+  const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String });
+  Object.assign(h.context.STUDY_WORKSPACE, workspace);
+  const events = h.modules.require('events').create({ state: h.state, projectId: h.context.projectId, STUDY_WORKSPACE: workspace });
+  h.context.render = () => { input.value = h.state.draft; events.restoreComposer(); };
+  vm.runInContext(section('  function mount(', '  // A hosted clinician'), h.context);
+  h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
+  const question = storage.get(key), startup = h.context.mount(host);
+  await flush();
+  assert.deepEqual(writes, [['created-a', { project_id: 'project-a', attached_skills: [skill] }]]);
+  const created = h.state.session;
+  await h.context.openSession('other-a');
+  save.resolve({ attached_skills: [skill] });
+  await startup;
+  assert.equal(h.state.session.session_id, 'other-a');
+  assert.equal(input.value, '');
+  h.api.loadPiCopilotSession = async () => ({ session: { ...created } });
+  await h.context.openSession('created-a');
+  assert.equal(input.value, question);
+  assert.match(workspace.renderSkillReference('project-a', h.state.session), /data-gpi-attached-remove="builtin:synthetic"/);
 });
 
 test('new conversation reuses the currently empty draft without creating or opening another', async () => {

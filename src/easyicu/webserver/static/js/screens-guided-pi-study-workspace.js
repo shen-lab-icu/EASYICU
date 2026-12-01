@@ -240,17 +240,19 @@
       const pending = hubAttachment;
       if (!pending || !session || pending.context !== contextKey(projectId, session.session_id)) return null;
       hubAttachment = null;
+      // Claim the staged draft before the attachment request can yield to navigation.
+      try {
+        if (pending.source === 'builtin' && hubQuestion?.context === pending.context
+            && window.sessionStorage.getItem('easyicu.skillHub.question') === hubQuestion.question) {
+          window.sessionStorage.removeItem('easyicu.skillHub.question');
+        }
+      } catch (_) { /* The staged question remains usable without browser storage. */ }
       return { source: pending.source, id: pending.id };
     }
     function takeHubQuestion(projectId, session) {
       if (!hubQuestion || !session || hubQuestion.context !== contextKey(projectId, session.session_id)) return '';
       const { question } = hubQuestion;
       hubQuestion = null;
-      try {
-        if (window.sessionStorage.getItem('easyicu.skillHub.question') === question) {
-          window.sessionStorage.removeItem('easyicu.skillHub.question');
-        }
-      } catch (_) { /* The staged question remains usable without browser storage. */ }
       return question;
     }
     function hasHubIntent() {
