@@ -56,7 +56,7 @@ test('missing draft retries once with no tools and cumulative budget; shared par
 
 test('valid schema, non-revision, cancelled turn, errors and exhausted budget never trigger retry', async () => {
   for (const variant of ['valid', 'other', 'blank', 'missing', 'cancelled', 'error',
-    'exhausted', 'inactive', 'no_prior', 'partial_prior', 'no_user']) {
+    'exhausted', 'inactive', 'no_prior', 'partial_prior', 'no_user', 'negated_en', 'negated_zh']) {
     const f = await fixture({ piEngine: {}, maxCalls: variant === 'exhausted' ? 1 : 4 });
     if (variant === 'valid') f.record.session.messages.push(answer(block(body())));
     if (variant === 'cancelled') f.record.abortRevision = 1;
@@ -65,7 +65,8 @@ test('valid schema, non-revision, cancelled turn, errors and exhausted budget ne
     if (variant === 'no_prior') f.record.session.messages.shift();
     if (variant === 'partial_prior') f.record.session.messages[0] = answer(block({ schema: 'easyicu.research-draft/1' }));
     if (variant === 'no_user') f.record.session.messages.splice(1, 1);
-    const messages = { blank: '  ', missing: null, other: '解释字典' };
+    const messages = { blank: '  ', missing: null, other: '解释字典',
+      negated_en: 'Don’t update the discussion draft.', negated_zh: '不要更新讨论稿。' };
     const message = Object.hasOwn(messages, variant) ? messages[variant] : request;
     const result = await f.repairDraftOnce(f.record, message, 0);
     assert.equal(result, variant === 'exhausted' ? 'budget_unavailable' : 'not_applicable', variant);
@@ -98,13 +99,14 @@ for (const engine of ['legacy', 'pi']) test(`real ${engine} sidecar repairs an o
     { name: toolName, description: 'Read synthetic catalog metadata', parameters: { type: 'object' } },
   ] } } : {};
   const requests = [];
+  let rejectedRepairAt = Infinity;
   const server = http.createServer(async (req, res) => {
     let data = ''; for await (const part of req) data += part;
     const payload = JSON.parse(data); requests.push(payload);
     const text = requests.length === 1 ? block(body({ exposure: '旧的未核验声明' }))
-      : requests.length === 3 || requests.length === 6 || requests.length >= 8
+      : requests.length === 3 || requests.length === 6 || requests.length >= 8 || requests.length === rejectedRepairAt - 1
         ? '字典元数据已核对，但未生成草案。' : block(body({ exposure: '目录声明，待核验' }));
-    const toolCall = requests.length === 2;
+    const toolCall = requests.length === 2 || requests.length === rejectedRepairAt;
     const chunk = (delta, finish_reason) => JSON.stringify({ id: 'synthetic', object: 'chat.completion.chunk', created: 1,
       model: 'draft-test', choices: [{ index: 0, delta, finish_reason }] });
     res.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -184,6 +186,21 @@ for (const engine of ['legacy', 'pi']) test(`real ${engine} sidecar repairs an o
       assert.equal((requests[9].tools || []).length, 0);
       assert.equal(stillMissing.transcript.at(-1).content[0].text, '字典元数据已核对，但未生成草案。');
     }
+
+    const callsBefore = requests.length;
+    const catalogCallsBefore = toolCalls.filter(name => name === toolName).length;
+    rejectedRepairAt = callsBefore + 2;
+    const rejected = await rpc('session.prompt', { session_id: 'draft-test', message: request });
+    assert.equal(requests.length - callsBefore - 1, 1, 'tool use must not trigger a second repair request');
+    assert.deepEqual(requests.at(-1).tools || [], []);
+    assert.equal(rejected.shell_usage.message_provider_calls, 2);
+    assert.equal(toolCalls.filter(name => name === toolName).length, catalogCallsBefore);
+    assert.equal(rejected.transcript.at(-1).stop_reason, 'error');
+    assert.deepEqual(rejected.transcript.at(-1).content, []);
+
+    const next = await rpc('session.prompt', { session_id: 'draft-test', message: '请解释字典。' });
+    assert.equal(next.shell_usage.message_provider_calls, 1);
+    assert.ok(requests.at(-1).tools.some(tool => tool.function.name === toolName));
   } finally {
     if (child.exitCode === null) { const exited = new Promise(resolve => child.once('exit', resolve)); child.stdin.end(); await exited; }
     await new Promise(resolve => server.close(resolve));
