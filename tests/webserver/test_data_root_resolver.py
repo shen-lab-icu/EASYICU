@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -146,7 +147,7 @@ def test_live_scan_uses_configured_precedence(tmp_path, monkeypatch):
     assert client.post("/api/data/scan", json={}).json()["error"] == "data_root_not_configured"
 
 
-@pytest.mark.parametrize("kind", ["convert", "extract"])
+@pytest.mark.parametrize("kind", ["convert", "convert_windows_omission", "extract"])
 def test_live_workers_use_resolved_database_directory(kind, tmp_path, monkeypatch):
     from easyicu import synthetic_sources
     from easyicu.io import data_converter
@@ -168,7 +169,9 @@ def test_live_workers_use_resolved_database_directory(kind, tmp_path, monkeypatc
 
     monkeypatch.setattr(data_converter, "DataConverter", record)
     monkeypatch.setattr(synthetic_sources, "verify_source", record)
-    factory = dataio.make_convert_runner if kind == "convert" else dataio.make_export_runner
+    if kind == "convert_windows_omission":
+        _patch_scandir_without_link_counts(monkeypatch)
+    factory = dataio.make_export_runner if kind == "extract" else dataio.make_convert_runner
     with pytest.raises(DestinationReached):
         factory("", "miiv")(None)
     assert seen == [selected.resolve()]
@@ -415,7 +418,7 @@ def test_resolver_refuses_unsafe_descendants_before_schema_read(tmp_path, monkey
     assert opened == []
 
 
-def _patch_scandir_without_link_counts(monkeypatch, reparse_name=None):
+def _patch_scandir_stat(monkeypatch, os_name, snapshot):
     scandir = os.scandir
 
     class Entry:
@@ -425,18 +428,36 @@ def _patch_scandir_without_link_counts(monkeypatch, reparse_name=None):
 
         def stat(self, *, follow_symlinks):
             info = self._entry.stat(follow_symlinks=follow_symlinks)
-            return SimpleNamespace(
-                st_mode=info.st_mode,
-                st_nlink=0,
-                st_file_attributes=0x400 if self.name == reparse_name else 0,
-            )
+            return snapshot(self.name, info)
 
     @contextmanager
-    def windows_scandir(directory):
+    def scandir_with_snapshots(directory):
         with scandir(directory) as entries:
             yield (Entry(entry) for entry in entries)
 
-    monkeypatch.setattr(os, "scandir", windows_scandir)
+    # Keep pathlib and SecureDirectory on the actual host platform.
+    patched_os = vars(os) | {"name": os_name, "scandir": scandir_with_snapshots}
+    monkeypatch.setattr(data_root, "os", SimpleNamespace(**patched_os))
+
+
+def _stat_snapshot(info, **overrides):
+    fields = dict(
+        st_mode=info.st_mode,
+        st_nlink=info.st_nlink,
+        st_ino=info.st_ino,
+        st_size=info.st_size,
+        st_mtime_ns=info.st_mtime_ns,
+        st_file_attributes=getattr(info, "st_file_attributes", 0),
+    )
+    return SimpleNamespace(**(fields | overrides))
+
+
+def _patch_scandir_without_link_counts(monkeypatch, reparse_name=None):
+    def snapshot(name, info):
+        overrides = {"st_file_attributes": 0x400} if name == reparse_name else {}
+        return _stat_snapshot(info, st_nlink=0, st_ino=0, **overrides)
+
+    _patch_scandir_stat(monkeypatch, "nt", snapshot)
 
 
 def test_resolver_accepts_export_when_scandir_omits_link_counts(tmp_path, monkeypatch):
@@ -448,7 +469,63 @@ def test_resolver_accepts_export_when_scandir_omits_link_counts(tmp_path, monkey
     assert [row["database"] for row in rows] == ["miiv"]
 
 
-@pytest.mark.parametrize("unsafe", ["hardlink", "reparse", "restat_error"])
+@pytest.mark.parametrize(
+    "os_name,nlink,ino",
+    [("posix", 0, 0), ("posix", 2, 0), ("nt", 2, 0), ("nt", 0, 1)],
+    ids=["posix-zero", "posix-hardlink", "windows-hardlink", "windows-known-inode"],
+)
+def test_resolver_refuses_reported_link_counts_without_restat(
+    tmp_path, monkeypatch, os_name, nlink, ino
+):
+    root = _make_synthetic_db(tmp_path / "export", "export_miiv")
+    entry = root / "extra.txt"
+    entry.touch()
+    full_stat = data_root.SecureDirectory.stat
+    restats = []
+
+    def snapshot(name, info):
+        if name == entry.name:
+            return _stat_snapshot(info, st_nlink=nlink, st_ino=ino)
+        return info
+
+    def record_restat(directory, name):
+        if name == entry.name:
+            restats.append(name)
+        return full_stat(directory, name)
+
+    _patch_scandir_stat(monkeypatch, os_name, snapshot)
+    monkeypatch.setattr(data_root.SecureDirectory, "stat", record_restat)
+    with pytest.raises(DataRootError) as caught:
+        require_data_root(root, db="miiv", env={})
+    assert caught.value.code == "data_root_disallowed"
+    assert restats == []
+
+
+@pytest.mark.parametrize("field", ["st_size", "st_mtime_ns", "st_file_attributes"])
+def test_resolver_refuses_changed_file_during_windows_restat(tmp_path, monkeypatch, field):
+    root = _make_synthetic_db(tmp_path / "export", "export_miiv")
+    entry = root / "extra.txt"
+    entry.touch()
+    full_stat = data_root.SecureDirectory.stat
+
+    def changed(directory, name):
+        info = full_stat(directory, name)
+        if name == entry.name:
+            value = getattr(info, field, 0)
+            return _stat_snapshot(info, **{field: value ^ 1})
+        return info
+
+    _patch_scandir_without_link_counts(monkeypatch)
+    monkeypatch.setattr(data_root.SecureDirectory, "stat", changed)
+    with pytest.raises(DataRootError) as caught:
+        require_data_root(root, db="miiv", env={})
+    assert caught.value.code == "data_root_disallowed"
+
+
+@pytest.mark.parametrize(
+    "unsafe",
+    ["hardlink", "reparse", "restat_error", "restat_reparse", "restat_nonregular", "restat_zero"],
+)
 def test_resolver_refuses_unsafe_files_when_scandir_omits_link_counts(tmp_path, monkeypatch, unsafe):
     root = _make_synthetic_db(tmp_path / "export", "export_miiv")
     entry = root / "extra.txt"
@@ -461,15 +538,22 @@ def test_resolver_refuses_unsafe_files_when_scandir_omits_link_counts(tmp_path, 
 
     with monkeypatch.context() as patch:
         _patch_scandir_without_link_counts(patch, entry.name if unsafe == "reparse" else None)
-        if unsafe == "restat_error":
+        if unsafe.startswith("restat_"):
             full_stat = data_root.SecureDirectory.stat
 
-            def unavailable(directory, name):
-                if name == entry.name:
+            def restat(directory, name):
+                if name != entry.name:
+                    return full_stat(directory, name)
+                if unsafe == "restat_error":
                     raise FileNotFoundError
-                return full_stat(directory, name)
+                overrides = {
+                    "restat_reparse": {"st_file_attributes": stat.FILE_ATTRIBUTE_REPARSE_POINT},
+                    "restat_nonregular": {"st_mode": stat.S_IFIFO},
+                    "restat_zero": {"st_nlink": 0},
+                }
+                return _stat_snapshot(full_stat(directory, name), **overrides[unsafe])
 
-            patch.setattr(data_root.SecureDirectory, "stat", unavailable)
+            patch.setattr(data_root.SecureDirectory, "stat", restat)
         with pytest.raises(DataRootError) as caught:
             require_data_root(root, db="miiv", env={})
     expected = "data_root_invalid" if unsafe == "restat_error" else "data_root_disallowed"
