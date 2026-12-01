@@ -297,11 +297,14 @@ def test_dispatch(method, fixture_name, options, request):
     assert prior == before["analyses"]
     assert receipt["tool"] == TOOL
     assert receipt["arguments"] == {"method": key, "params": params}
-    assert receipt["table"] == before["tables"].get(params.get("table_path"))
+    path = params.get("table_path")
     if fixture_name in {"reconciliation_inputs", "workflow_inputs"}:
         audit = result["data"]["time_to_event_reconciliation"]
         assert audit["table_path"] == params["table_path"]
-        assert survival.TABLE not in json.dumps([result, receipt])
+        assert survival.TABLE not in json.dumps(result)
+        path = survival.TABLE
+        assert receipt["effective_arguments"]["params"]["table_path"] == path
+    assert receipt["table"] == before["tables"].get(path)
 
 
 @pytest.mark.parametrize(
@@ -406,7 +409,9 @@ def test_native_builder_safe_names_resolve_by_key(reconciliation_inputs, name):
     result = call(ctx, "event_time_reconciliation", params | {"table_path": key})
     assert (result["status"], result["guard"]) == ("ok", "passed")
     assert result["data"]["time_to_event_reconciliation"]["table_path"] == key
-    assert path not in json.dumps([result, read_analysis(ctx)["analyses"]])
+    assert path not in json.dumps(result)
+    receipt = read_analysis(ctx)["analyses"][-1]
+    assert receipt["effective_arguments"]["params"]["table_path"] == path
 
 
 @pytest.mark.parametrize("journal_name", ["caseid123", "mrnid7"])

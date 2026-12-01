@@ -18,13 +18,15 @@ from pydantic import ValidationError
 from easyicu.pi_engine import reproducible_project as portable
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.guard import scan_text_lines
-from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis
+from easyicu.pi_engine.methods_ext._survival_table_binding import build_table_key
+from easyicu.pi_engine.receipts import dispatch_recorded, read_analysis, record_analysis
 from easyicu.pi_engine.registry import dispatch
 from easyicu.pi_engine.reproducible_project import Refusal, _db, _preflight
 from easyicu.pi_engine.tools_data import input_hashes
 from easyicu.research_agent.acquisition import first_icu_stay
 from easyicu.research_agent.canonical_json import canonical_sha256, sha256_bytes
 from tests.pi_engine.test_w6_tools import ARGS
+from tests.support.pi_plan_locks import freeze_protocol, with_plan_authority
 from test_m1c_results import COMPLETE_MANUSCRIPT
 
 ARCHIVE = "results/reproducible_project.zip"
@@ -44,8 +46,8 @@ CANARIES = (
     "sk-synthetic-sentinel-123456789",
     "synthetic-row-only",
 )
-PRIVATE_NAME = "ABC-7182"
-SECOND_NAME = "SECOND-7182"
+PRIVATE_NAME = "cohort_alpha"
+SECOND_NAME = "cohort_beta"
 PRIVATE_LABEL = "Private synthetic cohort - retrospective review"
 MANUSCRIPT = ("manuscript.md", "manuscript.pdf", "references.bib")
 ICU_UNITS = [
@@ -146,6 +148,7 @@ def native(tmp_path, monkeypatch, request):
         path,
         chart=variant
         in (
+            "extension",
             "trajectory",
             "first_per_hospitalization",
             "aki_any",
@@ -329,14 +332,14 @@ def _json(path):
     return json.loads(path.read_bytes())
 
 
-def _reconciliation(path):
+def _reconciliation(path, time_column="age"):
     return dict(
         method="event_time_reconciliation",
         params=dict(
             table_path=path,
             model=dict(
                 event_column="sex",
-                time_column="age",
+                time_column=time_column,
                 event_levels=["Female", "Male"],
                 censored_level="Female",
             ),
@@ -347,51 +350,150 @@ def _reconciliation(path):
 def test_extension_receipt_binds_canonical_table(native):
     ctx, _ = native
     journal = read_analysis(ctx)
-    canonical, alias = "tables/analysis.parquet", "tables//analysis.parquet"
-    args = _reconciliation(alias)
+    canonical = "tables/analysis.parquet"
+    build = journal["tables"][canonical]
+    for invalid in (canonical, "", build_table_key(build | {"name": "other"})):
+        refused = dispatch_recorded("pe_methods_ext", _reconciliation(invalid), ctx)
+        assert refused["error_code"] == "pe_invalid_arguments"
+        assert read_analysis(ctx)["analyses"] == journal["analyses"]
+    args = _reconciliation(build_table_key(build))
     result = dispatch_recorded("pe_methods_ext", args, ctx)
     assert (result["status"], result["guard"]) == ("ok", "passed")
     receipt = read_analysis(ctx)["analyses"][-1]
     assert receipt["arguments"] == args
     assert receipt["effective_arguments"] == _reconciliation(canonical)
-    assert receipt["table"] == journal["tables"][canonical]
+    assert receipt["table"] == build
 
 
-def test_auxiliary_extension_does_not_break_project(tmp_path, native):
+def test_native_survival_receipt_rejects_key_after_rebuild(native):
+    ctx, _ = native
+    tool = "pe_methods_ext"
+    canonical = "tables/analysis.parquet"
+    build = read_analysis(ctx)["tables"][canonical]
+    args = _reconciliation(build_table_key(build))
+    other = dispatch_recorded("pe_data_build_table", build | {"name": "audit"}, ctx)
+    assert other["status"] == "ok"
+
+    result = dispatch_recorded(tool, args, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert read_analysis(ctx)["analyses"][-1]["table"] == build
+
+    changed = build | {"population": build["population"] | {"age_min": 31}}
+    assert dispatch_recorded("pe_data_build_table", changed, ctx)["status"] == "ok"
+    rebuilt = read_analysis(ctx)
+    with pytest.raises(ValueError, match="Missing canonical survival table"):
+        record_analysis(ctx, tool, args, result)
+    assert read_analysis(ctx) == rebuilt
+
+
+def test_auxiliary_extension_refuses_portable_export(native):
     ctx, _ = native
     args = dict(method="evalue", params=dict(estimate=2, estimate_type="rr"))
     result = dispatch_recorded("pe_methods_ext", args, ctx)
     assert result["status"] == "ok"
     receipt = read_analysis(ctx)["analyses"][-1]
     assert receipt["arguments"] == args and receipt["table"] is None
-    project = _unpack(tmp_path, ctx)
-    recipe = _json(project / "analysis/recipe.json")
-    assert [tool for tool, _ in recipe["calls"]] == [
-        "pe_data_build_table",
-        "pe_methods_describe",
-    ]
+    exported = _export(ctx)
+    assert exported["data"].get("project_error_code") == "project_calls_incomplete"
+    assert ARCHIVE not in exported["files"] and not (ctx.workspace / ARCHIVE).exists()
 
 
+def test_unbound_survival_receipt_with_stale_key_refuses_portable_export(native):
+    ctx, _ = native
+    build = read_analysis(ctx)["tables"]["tables/analysis.parquet"]
+    args = _reconciliation(build_table_key(build))
+    assert dispatch_recorded("pe_methods_ext", args, ctx)["status"] == "ok"
+    journal = read_analysis(ctx)
+    journal["analyses"][-1].update(
+        table=None,
+        effective_arguments=_reconciliation(build_table_key(build | {"name": "other"})),
+    )
+    (ctx.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
+    result = _export(ctx)
+    assert result["data"]["project_error_code"] == "project_calls_incomplete"
+    assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+
+
+def test_bound_survival_receipt_refuses_inconsistent_binding(native):
+    ctx, _ = native
+    build = read_analysis(ctx)["tables"]["tables/analysis.parquet"]
+    args = _reconciliation(build_table_key(build))
+    assert dispatch_recorded("pe_methods_ext", args, ctx)["status"] == "ok"
+    journal = read_analysis(ctx)
+    row = journal["analyses"][-1]
+    for patch in (
+        dict(arguments=_reconciliation(build_table_key(build | {"name": "other"}))),
+        dict(effective_arguments=_reconciliation("tables/other.parquet")),
+        dict(table=build | {"name": "other"}),
+    ):
+        journal["analyses"][-1] = row | patch
+        (ctx.workspace / "receipts/analysis_calls.json").write_text(json.dumps(journal))
+        result = _export(ctx)
+        assert result["data"].get("project_error_code") == "project_calls_incomplete"
+        assert ARCHIVE not in result["files"] and not (ctx.workspace / ARCHIVE).exists()
+
+
+@pytest.mark.parametrize("method", ["evalue", "event_time_reconciliation"])
+def test_analysis_journal_parsing_respects_native_survival_scope(native, method):
+    ctx, _ = native
+    journal = read_analysis(ctx)
+    args = _reconciliation(build_table_key(journal["tables"]["tables/analysis.parquet"]))
+    raw = (path := ctx.workspace / "receipts/analysis_calls.json").read_text()
+    if method == "evalue":
+        path.write_text('{"tables": {}, ' + raw[1:])
+        args = dict(method=method, params=dict(estimate=2, estimate_type="rr"))
+        result = dispatch_recorded("pe_methods_ext", args, ctx)
+        assert (result["status"], result["guard"]) == ("ok", "passed")
+        assert read_analysis(ctx)["analyses"][-1]["arguments"] == args
+        return
+    for invalid in (raw.rstrip()[:-1], "", "null", "{}", '{"tables": {}, ' + raw[1:]):
+        path.write_text(invalid)
+        result = dispatch_recorded("pe_methods_ext", args, ctx)
+        assert result.get("error_code") == "pe_invalid_arguments"
+        assert path.read_text() == invalid
+    result = _export(ctx)
+    assert result["data"].get("project_error_code") == "project_calls_incomplete"
+    assert ARCHIVE not in result["files"]
+
+
+@pytest.mark.parametrize("native", ["extension"], indirect=True)
 def test_project_replays_extension_on_its_bound_build(tmp_path, native):
     ctx, _ = native
     regular = read_analysis(ctx)["analyses"][0]
-    build = regular["table"] | {"name": "audit"}
+    heart_rate = dict(
+        key="hr", window=dict(start_hours=0, end_hours=12), aggregation="mean"
+    )
+    concepts = [*regular["table"]["concepts"], heart_rate]
+    build = regular["table"] | {"name": "audit", "concepts": concepts}
     assert dispatch_recorded("pe_data_build_table", build, ctx)["status"] == "ok"
-    args = _reconciliation("tables//audit.parquet")
+    key = build_table_key(read_analysis(ctx)["tables"]["tables/audit.parquet"])
+    args = _reconciliation(key, "hr")
     assert dispatch_recorded("pe_methods_ext", args, ctx)["status"] == "ok"
     project = _unpack(tmp_path, ctx)
     recipe_path = project / "analysis/recipe.json"
     recipe = _json(recipe_path)
     assert recipe["calls"][-2][0] == "pe_data_build_table"
     assert recipe["calls"][-2][1]["name"] == "t2"
-    assert recipe["calls"][-1] == ["pe_methods_ext", _reconciliation("tables/t2.parquet")]
+    assert recipe["calls"][-1] == [
+        "pe_methods_ext",
+        _reconciliation("tables/t2.parquet", "hr"),
+    ]
+    assert key not in recipe_path.read_text()
     (project / "config.toml").write_text(CONFIG)
     result = _rerun(project)
     assert result.returncode == 0, result.stderr
     assert (project / "aggregate.json").is_file()
 
-    args = recipe["calls"][-1][1]
-    model = args["params"]["model"]
+    params = recipe["calls"][-1][1]["params"]
+    for invalid in ("tables/t3.parquet", key):
+        params["table_path"] = invalid
+        with pytest.raises(KeyError):
+            _preflight(recipe, ctx.config, "miiv")
+    params["table_path"] = "tables/t1.parquet"
+    with pytest.raises(Refusal, match="project_privacy_blocked"):
+        _preflight(recipe, ctx.config, "miiv")
+    params["table_path"] = "tables/t2.parquet"
+    model = params["model"]
     model["time_column"] = None
     with pytest.raises(ValidationError):
         _preflight(recipe, ctx.config, "miiv")
@@ -684,8 +786,7 @@ def test_preflight_rejects_missing_and_unknown_versions_and_order(tmp_path, nati
 def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
     ctx, _ = native
     project = _unpack(tmp_path, ctx)
-    (private := tmp_path / "private").mkdir()
-    ctx = replace(ctx, config=EngineConfig(engine="pi"), private_dir=private)
+    ctx = with_plan_authority(replace(ctx, config=EngineConfig(engine="pi")))
     recipe = _json(project / "analysis/recipe.json")
     tool, arguments = recipe["calls"][-1]
     arguments["table_path"] = "tables/analysis.parquet"
@@ -703,8 +804,7 @@ def test_refuses_frozen_multi_endpoint_amendment(tmp_path, native):
         for name, key in (("mean-age", "age"), ("length of stay", "los_icu"))
     ]
     for args in (spec, spec | {"idea_id": "amended", "amends": "initial"}):
-        frozen = dispatch_recorded("pe_spec_freeze", args, ctx)
-        assert frozen["status"] == "ok", frozen.get("error_code")
+        freeze_protocol(ctx, args)
     result = _export(ctx)
     assert result["status"] == "ok"
     assert result["data"]["project_error_code"] == "project_frozen_protocol"

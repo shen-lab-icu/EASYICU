@@ -287,9 +287,12 @@ _ANALYSIS_FILE = "receipts/analysis_calls.json"
 _ANALYSIS_LOCK = Lock()
 
 
-def read_analysis(ctx: ToolContext) -> dict[str, Any]:
+def read_analysis(ctx: ToolContext, *, strict=False) -> dict[str, Any]:
     path = public_file(ctx.workspace, _ANALYSIS_FILE)
-    return json.loads(path.read_bytes()) if path else {"tables": {}, "analyses": []}
+    if path:
+        hook = _unique_pairs if strict else None
+        return json.loads(path.read_bytes(), object_pairs_hook=hook)
+    return {"tables": {}, "analyses": []}
 
 
 def update_failed_builds(ctx: ToolContext, add=None, drop=None) -> None:
@@ -382,12 +385,14 @@ def record_analysis(
         in {"pe_methods_prediction_validation", "pe_methods_external_validation"}
     ):
         return
+    from .methods_ext import _survival_table_binding as survival
     from .registry import all_tools
 
     labels = endpoint_labels(arguments) if name.startswith("pe_methods_") else {}
+    binds_survival = selector in survival.SURVIVAL_BUILD_KEY_METHODS
 
     with _ANALYSIS_LOCK:
-        journal = read_analysis(ctx)
+        journal = read_analysis(ctx, strict=binds_survival)
         if advisory_method:
             journal["advisory_methods"] = sorted({*journal.get("advisory_methods", ()), name})
             if labels:
@@ -473,8 +478,13 @@ def record_analysis(
                     )
             else:
                 path = typed["params"].get("table_path") if is_ext else typed["table_path"]
-                if is_ext and isinstance(path, str):
-                    path = typed["params"]["table_path"] = Path(path).as_posix()
+                if is_ext:
+                    if binds_survival:
+                        path = survival.resolve_build_table(ctx, path, journal=journal)
+                        if not path:
+                            raise ValueError("Missing canonical survival table")
+                    if isinstance(path, str):
+                        path = typed["params"]["table_path"] = Path(path).as_posix()
                 table = journal["tables"].get(path) if isinstance(path, str) else None
                 if name == "pe_methods_prediction_validation" and (axes := typed["model"]["subgroups"]):
                     subgroups = [{"column": axis["column"]} for axis in axes]
