@@ -7,6 +7,7 @@ import os
 import tomllib
 from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 from zipfile import ZipFile
 
 import pytest
@@ -25,11 +26,10 @@ from test_m1c_results import COMPLETE_MANUSCRIPT  # train41 disclosure checks ne
 BUILD = {"name": "j6", "population": {"adult": True}, "concepts": [{"key": "age"}, {"key": "sex"}]}
 
 
-def _manifest(source):
+def _manifest(source, *, flat=False):
     converter = DataConverter(source, database="miiv", verbose=False)
-    # The supported nested CSV layout yields one candidate per flat output.
-    folder = source / "hosp"
-    folder.mkdir()
+    folder = source if flat else source / "hosp"
+    folder.mkdir(exist_ok=True)
     stubs = [folder / path.with_suffix(".csv").name for path in source.glob("*.parquet")]
     for path in stubs:
         path.touch()
@@ -39,7 +39,8 @@ def _manifest(source):
     )
     for path in stubs:
         path.unlink()
-    folder.rmdir()
+    if not flat:
+        folder.rmdir()
 
 
 @pytest.fixture
@@ -296,10 +297,12 @@ def test_explicit_confirmation_allows_converted_build(env, monkeypatch, confirma
 
 @pytest.mark.parametrize("case", [
     "derived_baseline", "derived_registry", "derived_cached", "input_path", "output_path", "input_escape",
-    "duplicate_entry", "duplicate_table", "duplicate_output", "duplicate_owner",
+    "duplicate_entry", "duplicate_table", "duplicate_output", "duplicate_owner", "flat_duplicate_output",
 ])
 def test_manifest_dependencies_and_ownership_refused_before_build(env, monkeypatch, case):
     root, src, svc = env
+    if case == "flat_duplicate_output":
+        _manifest(src, flat=True)
     manifest = src / DataConverter.CONVERSION_MANIFEST_FILE
     doc = json.loads(manifest.read_text())
     other = root / {"derived_registry": "snapshot", "derived_cached": "upstream"}.get(case, "baseline")
@@ -324,6 +327,8 @@ def test_manifest_dependencies_and_ownership_refused_before_build(env, monkeypat
         tables[1]["table"] = tables[0]["table"].upper()
     elif case == "duplicate_output":
         tables[0]["outputs"].append(tables[0]["outputs"][0])
+    elif case == "flat_duplicate_output":
+        assert len(tables[0]["outputs"]) == 2 and tables[0]["outputs"][0] == tables[0]["outputs"][1]
     else:
         tables[1]["outputs"].append(tables[0]["outputs"][0])
     manifest.write_text(json.dumps(doc))
@@ -343,8 +348,23 @@ def test_manifest_dependencies_and_ownership_refused_before_build(env, monkeypat
     assert not (receipt.run.private_dir / tools_data._LOCAL_BINDING).exists()
 
 
-def test_local_raw_mount_checks_current_commitment(env, monkeypatch):
+def test_local_raw_mount_checks_current_commitment_with_windows_stat(env, monkeypatch):
     _, src, svc = env
+    scandir = os.scandir
+
+    def windows_entry(entry):
+        info = entry.stat(follow_symlinks=False)
+        zero = os.stat_result((info.st_mode, 0, 0, 0, *info[4:]))
+        return SimpleNamespace(name=entry.name, is_dir=entry.is_dir, stat=lambda **_: zero)
+
+    def scan(path):
+        entries = scandir(path)
+        if path not in (src, str(src)):
+            return entries
+        return MagicMock(__next__=lambda _: windows_entry(next(entries)), __exit__=lambda *_: entries.close(),
+                         __enter__=lambda _: map(windows_entry, entries), __iter__=lambda _: map(windows_entry, entries))
+
+    monkeypatch.setattr(os, "scandir", scan)
     receipt, _ = _run(svc, src)
     config = receipt.run.config.model_copy(update={"raw_tables_mode": True})
     ctx = replace(receipt.run, config=config)
@@ -353,8 +373,7 @@ def test_local_raw_mount_checks_current_commitment(env, monkeypatch):
     expected = original.read_bytes()
 
     def capture(argv):
-        target = str(ctx.workspace / "raw_tables")
-        index = argv.index(target)
+        index = argv.index(str(ctx.workspace / "raw_tables"))
         assert argv[index - 2] == "--ro-bind"
         view = Path(argv[index - 1])
         replacement = src / "replacement.parquet"
@@ -369,8 +388,7 @@ def test_local_raw_mount_checks_current_commitment(env, monkeypatch):
     assert dispatch_recorded("pe_sandbox_run_python", args, ctx)["status"] == "ok"
     (src / DataConverter.CONVERSION_MANIFEST_FILE).write_text("{}")
     assert dispatch_recorded("pe_sandbox_run_python", args, ctx)["status"] == "error"
-    (view,) = mounted
-    assert not view.exists()
+    assert len(mounted) == 1 and not mounted[0].exists()
 
 
 def test_local_build_uses_verified_bytes_after_file_swap(env, monkeypatch):
