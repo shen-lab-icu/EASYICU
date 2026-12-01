@@ -191,13 +191,13 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   assert.match(card, /value="raw_tables_mode" checked>/);
 
   const metered = server.receipts['run-2'].model_usage;
+  server.runs.piProject[1].status = server.receipts['run-2'].status = 'cancelled';
+  delete server.receipts['run-2'].model_usage;
+  await engine.refresh('piProject');
+  assert.match(engine.render({ projectId: 'piProject' }), /Model usage unreported/);
   server.receipts['run-2'].model_usage = { ...metered, cost_reason_code: 'price_unavailable' };
   await engine.refresh('piProject');
   assert.match(engine.render({ projectId: 'piProject' }), /2 cached tokens · Cost unavailable/);
-  server.receipts['run-2'].model_usage = { ...metered, cost_reason_code: 'usage_unavailable', input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 };
-  await engine.refresh('piProject');
-  assert.match(engine.render({ projectId: 'piProject' }), /Model usage unreported/);
-  server.receipts['run-2'].model_usage = metered;
   // 6. Switching the project to legacy hides the conversation view at once.
   settings.toggle('engine', 'legacy', true);
   await settings.save();

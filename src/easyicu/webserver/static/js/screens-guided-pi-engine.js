@@ -86,7 +86,7 @@
       const run = latestRun();
       const cached = run && state.receipts.get(run.run_id);
       // A receipt read while the run was running is re-read once it ends.
-      if (run && (running(run) || !cached || cached.status !== run.status)) {
+      if (run && (running(run) || !cached || cached.status !== run.status || (run.status === 'cancelled' && !cached.model_usage))) {
         const receipt = await transport.loadReceipt(run.run_id);
         if (ticket !== state.project) return;
         state.receipts.set(run.run_id, receipt);
@@ -150,8 +150,7 @@
     : `<span class="gpi-engine-chip">${esc(status || tr('unknown', '未知'))}</span>`;
 
   function modelUsageHtml(usage) {
-    if (usage == null || (usage.cost_reason_code === 'usage_unavailable' && usage.input_tokens === 0 && usage.output_tokens === 0)) return `<p class="gpi-trust-usage">${esc(tr('Model usage unreported', '模型用量未报告'))}</p>`;
-    if (usage?.schema_version !== 'easyicu.pi-run-usage/1') return '';
+    if (usage?.schema_version !== 'easyicu.pi-run-usage/1' || (usage.cost_reason_code === 'usage_unavailable' && usage.input_tokens === 0 && usage.output_tokens === 0)) return `<p class="gpi-trust-usage">${esc(tr('Model usage unreported', '模型用量未报告'))}</p>`;
     const {input_tokens: input, output_tokens: output, cached_input_tokens: cached, estimated_cost_usd: usd} = usage;
     if (![input, output, cached].every(n => Number.isSafeInteger(n) && n >= 0) || cached > input) return '';
     const tokens = tr(`${input} input · ${output} output · ${cached} cached tokens`, `输入 ${input} · 输出 ${output} · 缓存 ${cached} 令牌`);
