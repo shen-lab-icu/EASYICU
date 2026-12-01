@@ -40,7 +40,12 @@ from easyicu.pi_engine.receipts import (
 )
 from easyicu.pi_engine.sandbox import _scan_text
 from easyicu.pi_engine.tools_results import _open_artifact
-from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
+from easyicu.pi_engine.workspace import (
+    RUN_ENGINE_FILE,
+    EngineWorkspace,
+    public_file,
+    run_directories,
+)
 from easyicu.research_agent.contracts import product_files
 
 from easyicu.webserver import state_paths
@@ -1713,9 +1718,16 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
 
     def engine_run_file(self, run_id: str, name: str) -> tuple[Path, bytes]:
-        run, receipt = self.engine_run_resource(run_id)
+        try:
+            run, receipt = self.engine_run_resource(run_id)
+            digests = {
+                item["sha256"] for item in receipt["deliverables"] if item["path"] == name
+            }
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            raise PiCopilotError(
+                "pi_run_not_found", "This PI engine run is unavailable.", status_code=404
+            ) from None
         path = public_file(run, name)
-        digests = {item["sha256"] for item in receipt["deliverables"] if item["path"] == name}
         if path and (name == RECEIPT_FILE or digests):
             suffix = path.suffix.lower()
             suffixes = ".json .csv .md .txt .svg .png .pdf .tex .bib .docx .zip".split()
@@ -1746,9 +1758,15 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 if name == READINESS_FILE:
                     if is_public_readiness(body):
                         return path, body
-                elif (name == RECEIPT_FILE or receipt["engine_config"]["engine"] != "pi"
-                      or review.permits(folder, name, digest)):
+                elif name == RECEIPT_FILE or review.permits(folder, name, digest):
                     return path, body
+                else:
+                    # Only a server-written legacy record can waive export review.
+                    legacy = b"legacy"
+                    with suppress(OSError, ValueError):
+                        with _open_artifact(folder, RUN_ENGINE_FILE) as provenance:
+                            if provenance.read(len(legacy) + 1) == legacy:
+                                return path, body
         raise PiCopilotError(
             "pi_run_file_not_found",
             "This PI engine file is unavailable.",

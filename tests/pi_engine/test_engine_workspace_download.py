@@ -5,7 +5,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from easyicu.pi_engine.contracts import EngineConfig
-from easyicu.pi_engine.receipts import RunReceipt
+from easyicu.pi_engine.receipts import RECEIPT_FILE, RunReceipt
 from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from easyicu.webserver.routes import pi_copilot
@@ -20,6 +20,11 @@ from easyicu.webserver.routes import pi_copilot
         ("extension", "summary.html", {}, 422),
         ("filename", "bad name.csv", {}, 422),
         ("digest", "summary.csv", {}, 404),
+        ("receipt-missing", "summary.csv", {}, 404),
+        ("receipt-null", "summary.csv", {}, 404),
+        ("receipt-empty", "summary.csv", {}, 404),
+        ("receipt-truncated", "summary.csv", {}, 404),
+        ("receipt-partial", "summary.csv", {}, 404),
         ("origin", "summary.csv", {"Origin": "https://example.org"}, 403),
         ("navigation", "summary.csv", {"Sec-Fetch-Site": "cross-site"}, 403),
         ("allowed-site", "summary.csv", {"Sec-Fetch-Site": "SaMe-OrIGin"}, 200),
@@ -66,6 +71,17 @@ def test_engine_download(tmp_path, monkeypatch, case, filename, headers, status)
     tool = {"status": "ok", "guard": "passed", "files": [relative]}
     receipt.record_tool("pe_results_write", tool)
     receipt.finish("done")
+    receipt_path = run.workspace / RECEIPT_FILE
+    invalid_receipt = {
+        "receipt-null": b"null",
+        "receipt-empty": b"{}",
+        "receipt-truncated": b"{",
+        "receipt-partial": b'{"deliverables": [{}]}',
+    }
+    if case in invalid_receipt:
+        receipt_path.write_bytes(invalid_receipt[case])
+    if case == "receipt-missing":
+        receipt_path.unlink()
     if case == "digest":
         path.write_bytes(body.replace(b"Control", b"Changed"))
     if case == "snapshot":

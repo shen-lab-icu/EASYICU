@@ -13,6 +13,7 @@ from .contracts import EngineConfig, ToolContext
 _RUN_DIRECTORIES = ("tables", "results", "figures", "manuscript", "code", "receipts")
 _PUBLIC_DIRECTORIES = frozenset({"results", "figures", "manuscript", "receipts"})
 _RUN_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,159}\Z")
+RUN_ENGINE_FILE = "run_engine"
 
 def _coordinate(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -79,6 +80,7 @@ class EngineWorkspace:
                 (run / d).mkdir(mode=0o700)
             private_dir.parent.mkdir(mode=0o700, exist_ok=True)
             private_dir.mkdir(mode=0o700)
+            atomic_write(private_dir / RUN_ENGINE_FILE, config.engine)
         return ToolContext(
             session_id=session_id,
             run_id=run_id,
