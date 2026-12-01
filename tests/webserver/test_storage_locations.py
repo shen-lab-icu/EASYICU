@@ -160,8 +160,9 @@ def test_prepared_legacy_cache_survives_new_default(isolated):
     export = demo_source_storage.current_export_dir(legacy)
     export.mkdir(parents=True)
     (export / "_manifest.json").write_text("{}")
-    paths = demo_source_storage.source_paths(source)
+    paths = demo_source_storage._paths_at(legacy, source)
     demo_source_storage.write_export_marker(paths, source, archive_sha256="synthetic", export={})
+    assert demo_source_storage.source_paths(source).root != legacy
     settings.update_settings({"data_dir": str(isolated / "new-data"), "data_dir_confirmed": True})
     # Incomplete preparation in the new folder must not hide a finished one.
     demo_source_storage.write_marker(isolated / "new-data" / source.id / "raw" / ".easyicu-demo-extracted.json", source)
@@ -215,6 +216,8 @@ def test_reset_keeps_previous_data_readable(isolated):
     paths = demo_source_storage.source_paths(source)
     demo_source_storage.write_marker(paths.extracted_marker, source)
     settings.reset_settings()
+    assert demo_source_storage.source_paths(source).root != paths.root
+    settings.update_settings({"data_dir_confirmed": True})
     assert demo_source_storage.source_paths(source).root == paths.root
 
 

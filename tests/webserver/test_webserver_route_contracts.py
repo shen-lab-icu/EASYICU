@@ -501,6 +501,7 @@ EXPECTED_LOCAL_DATA_ROUTES = [
     ("POST", "/api/fs/mkdir", "fs_mkdir"),
     ("GET", "/api/data/candidates", "data_candidates"),
     ("POST", "/api/data/scan", "data_scan"),
+    ("POST", "/api/data/setup-candidates", "data_setup_candidates"),
     ("POST", "/api/workspace/summary", "workspace_summary"),
 ]
 
