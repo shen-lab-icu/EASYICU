@@ -1919,8 +1919,8 @@ models.export(auc, cal, ledger=<span class="ln-s">"manifest.json"</span>)` },
       draft_id: id,
       context: guidedBackendContext(),
     }).catch(() => null);
-    if (!result || selectedGuidedDraft || expectedGen !== gen) return null;
-    if (!result.ok || result.session?.draft_id !== id) return false;
+    if (selectedGuidedDraft || expectedGen !== gen) return null;
+    if (!result?.ok || result.session?.draft_id !== id) return false;
     selectedGuidedDraft = { ...row, project_dir: result.session.project_dir };
     gen++;
     busy = false;

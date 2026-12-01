@@ -2214,6 +2214,7 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
 @pytest.mark.parametrize("case", [
     "ordinary_restore", "foreign_url_shows_project_list", "refused_local_remembered",
     "refused_hosted_remembered", "refused_hosted_landing", "refused_url_notice",
+    "hosted_remembered_http_error", "hosted_http_error_after_selection",
 ])
 def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) -> None:
     node = shutil.which("node")
@@ -2247,8 +2248,9 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           },
         };
         const controls = { insertAdjacentHTML: (_, html) => { notice = { html, remove: () => { notice = null; } }; } };
-        let finish;
+        let finish, releaseFailedOpen;
         const ready = new Promise(resolve => { finish = resolve; });
+        const pendingOpen = new Promise(resolve => { releaseFailedOpen = resolve; });
         const location = { href: 'https://example.invalid/?ui=idea' + query + '#guided' };
         const context = vm.createContext({
           URL, location, t: (en, zh) => options.zh ? zh : en, icon: noop,
@@ -2258,22 +2260,28 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           EU_GUIDED_EXTRACT: owner, EU_GUIDED_PIPELINE: owner, EU_GUIDED_STARTUP: { finish },
           EU_AGENT_STUDY_CONTEXT: { createRunChannel: () => ({}) },
           document: {
+            readyState: 'loading',
             addEventListener: (key, fn) => listeners.set(key, fn),
             getElementById: id => ({ gdSessions: rail, gdFolderControls: controls, gdRestoreRefused: notice })[id] || null,
             querySelector: selector => ({ '.gd-main': main, '#gdSessions .gd-project-picker': picker })[selector] || null,
             querySelectorAll: () => [],
           },
           setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
-          EU_API: {
-            loadGuidedDrafts: async () => ({ drafts }), createGuidedDraft: noop,
-            openGuidedProject: async body => {
-              requests.push(body);
-              const session = { draft_id: 'inside', project_dir: '/synthetic/workspace/nested/project' };
-              return body.draft_id === 'inside' ? { ok: true, session } : { ok: false, blocked: true };
-            },
+          fetch: async (path, init) => {
+            if (path === '/api/guided/drafts/list') return { ok: true, json: async () => ({ drafts }) };
+            assert.equal(path, '/api/guided/project/open');
+            const body = JSON.parse(init.body);
+            requests.push(body);
+            if (options.httpError && body.draft_id === 'foreign') {
+              if (options.chooseDuringOpen) await pendingOpen;
+              return { ok: false, status: 500, json: async () => ({ detail: 'Unreadable project' }) };
+            }
+            const session = { draft_id: 'inside', project_dir: '/synthetic/workspace/nested/project' };
+            return { ok: true, json: async () => body.draft_id === 'inside' ? { ok: true, session } : { ok: false, blocked: true } };
           },
         });
         context.window = context;
+        vm.runInContext(fs.readFileSync(process.argv[1] + '/api.js', 'utf8'), context);
         const load = name => vm.runInContext(fs.readFileSync(process.argv[1] + '/screens-guided' + name + '.js', 'utf8'), context);
         for (const name of ['-pi-modules', '-pi-project', '-project-continuity', '-pi-hosted', '-projects', '']) load(name);
         const modules = context.EasyICU.guidedPi, project = modules.require('project');
@@ -2285,6 +2293,22 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
           addEventListener: (event, fn) => { if (selector === '.gd-shell' && event === 'click') select = fn; },
         }) });
         assert.deepEqual(binds, []);
+        const chooseInside = () => {
+          const row = { dataset: { localdraft: '1' } };
+          select({ target: { closest: selector => selector === '[data-localdraft]' ? row : null } });
+        };
+        if (options.chooseDuringOpen) {
+          await new Promise(resolve => setImmediate(resolve));
+          assert.deepEqual(requests.map(body => body.draft_id), ['foreign']);
+          chooseInside();
+          releaseFailedOpen();
+          await ready;
+          assert.deepEqual(requests.map(body => body.draft_id), ['foreign', 'inside']);
+          assert.deepEqual([...new Set(binds)], ['inside']);
+          assert.equal(notice, undefined);
+          assert.equal(storage.get(railKey), '1');
+          return;
+        }
         await ready;
         if (refresh) {
           listeners.get('easyicu:guided-projects-refresh')();
@@ -2306,8 +2330,7 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
         }
         if (options.notice) {
           assert.match(notice?.html || '', options.zh ? /无法在已确认的工作区中恢复此项目/ : /could not be restored from the confirmed workspace/);
-          const row = { dataset: { localdraft: '1' } };
-          select({ target: { closest: selector => selector === '[data-localdraft]' ? row : null } });
+          chooseInside();
           assert.equal(notice, null);
           await new Promise(resolve => setImmediate(resolve));
           assert.equal(requests.at(-1).automatic_restore, undefined);
@@ -2326,6 +2349,13 @@ def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) 
             return startup('', 'foreign', ['foreign'], null, false, true, { collapsed: true, notice: true, zh: true });
           case 'refused_hosted_remembered':
             return startup('', 'foreign', ['foreign'], null, true, true, { collapsed: true, newer: true, notice: true });
+          case 'hosted_remembered_http_error':
+            for (const zh of [false, true]) await startup('', 'foreign', ['foreign'], null, true, true,
+              { collapsed: true, newer: true, notice: true, httpError: true, zh });
+            return;
+          case 'hosted_http_error_after_selection':
+            return startup('', 'foreign', [], null, true, false,
+              { collapsed: true, newer: true, httpError: true, chooseDuringOpen: true });
           case 'refused_hosted_landing':
             return startup('', null, ['foreign'], null, true, true, { collapsed: true, notice: true });
           case 'refused_url_notice':
