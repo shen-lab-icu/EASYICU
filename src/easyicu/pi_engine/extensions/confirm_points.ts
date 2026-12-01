@@ -44,7 +44,8 @@ const OPEN_CHOICES = ["definition_scope", "sensitivity_pair", "phenotyping_scope
 type DesignSummary = Record<string, string | string[]>;
 // Control/format/line-separator characters could fake a prompt line; a visible character is required.
 const UNSAFE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, VISIBLE = /[\p{L}\p{N}\p{P}\p{S}]/u;
-const shortStr = (v: unknown): string | null => (typeof v === "string" && v.trim().length <= 200 && !UNSAFE.test(v) && VISIBLE.test(v) ? v.trim() : null);
+const BLANKISH = /[\u115f\u1160\u2800\u3164\uffa0\ufffc]/gu;
+const shortStr = (v: unknown): string | null => (typeof v === "string" && v.trim().length <= 200 && !UNSAFE.test(v) && VISIBLE.test(v.replace(BLANKISH, "")) ? v.trim() : null);
 function cleanSummary(v: unknown): DesignSummary | null {
 	if (!v || typeof v !== "object" || Array.isArray(v) || !Object.keys(v).length || Object.keys(v).some((k) => !DESIGN_FIELDS.includes(k))) return null;
 	const out: DesignSummary = {};
@@ -173,14 +174,16 @@ export default function confirmPointsExtension(pi: ExtensionAPI): void {
 					continue;
 				}
 				const labels = q.options.map((o) => (o.description ? `${o.label} — ${o.description}` : o.label));
-				const picked = await ctx.ui.select(answers.length ? q.prompt : intro + q.prompt, labels);
+				// The selector returns a display string, so number the choices if their labels collide.
+				const choices = new Set(labels).size === labels.length ? labels : labels.map((label, i) => `${i + 1}. ${label}`);
+				const picked = await ctx.ui.select(answers.length ? q.prompt : intro + q.prompt, choices);
 				if (!picked) {
 					return {
 						content: [{ type: "text", text: `User cancelled confirmation (${point}).` }],
 						details: { point, cancelled: true, answers },
 					};
 				}
-				const idx = labels.indexOf(picked);
+				const idx = choices.indexOf(picked);
 				const opt = idx >= 0 ? q.options[idx] : rec;
 				answers.push({ id: q.id, value: opt.value, label: opt.label });
 			}
