@@ -13,7 +13,6 @@ malformed reply) is ``unavailable``, which only a manual check displays.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from http.client import HTTPException
 import ipaddress
 import json
 import logging
@@ -214,12 +213,14 @@ def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | N
         if refreshed or (not refresh and cached is None):
             try:
                 releases = (fetch or fetch_releases)(url)
+                if not isinstance(releases, list):
+                    raise ValueError("feed_not_a_release_list")
                 cached = compare(current, newest_release(releases))
             except Exception as exc:  # offline, proxy, TLS, HTTP or JSON failure: quiet in the UI
                 _log.warning("update check failed: %s", type(exc).__name__)
                 _schedule_retry(current, url, fetch)
-                # Only a transport failure can leave the previous offer active.
-                if cached is not None and isinstance(exc, (OSError, HTTPException)):
+                # A failed same-feed check leaves the previous offer active.
+                if cached is not None:
                     cached = dict(compare(current, None), retained_offer_token=cached.get("offer_token"))
                 else:
                     cached = _cached = None

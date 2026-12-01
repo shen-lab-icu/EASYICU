@@ -515,7 +515,8 @@ def test_actions_require_the_active_offer(update_route, monkeypatch, install):
     assert opened == ([] if install else [PAGE + "v0.2.0"])
 
 
-def test_download_waits_for_refresh_that_withdraws_the_offer(update_route, monkeypatch):
+@pytest.mark.parametrize("remaining_tag", ["v0.1.9", None], ids=["current-release", "empty-feed"])
+def test_download_waits_for_refresh_that_withdraws_the_offer(update_route, monkeypatch, remaining_tag):
     path = "/api/help/update-check"
     refresh_started, finish_refresh = Event(), Event()
     opened = []
@@ -526,7 +527,7 @@ def test_download_waits_for_refresh_that_withdraws_the_offer(update_route, monke
     def withdraw_offer(url):
         refresh_started.set()
         assert finish_refresh.wait(5)
-        return [release("v0.1.9")]
+        return [release(remaining_tag)] if remaining_tag else []
 
     monkeypatch.setattr(update_check, "fetch_releases", withdraw_offer)
     with ThreadPoolExecutor(max_workers=2) as pool:
@@ -538,13 +539,13 @@ def test_download_waits_for_refresh_that_withdraws_the_offer(update_route, monke
                 download.result(timeout=0.5)
         finally:
             finish_refresh.set()
-        assert refresh.result(timeout=5).json()["status"] == "current"
+        assert refresh.result(timeout=5).json()["status"] == ("current" if remaining_tag else "unavailable")
         response = download.result(timeout=5)
     assert (response.status_code, response.json()["detail"], opened) == (409, "offer_changed", [])
 
 
 @pytest.mark.parametrize("failure", [TimeoutError, ConnectionResetError, UnicodeError])
-def test_refresh_failure_keeps_startup_download_only_for_transport(update_route, monkeypatch, failure):
+def test_refresh_failure_keeps_the_checked_startup_download(update_route, monkeypatch, failure):
     path = "/api/help/update-check"
     opened = []
     monkeypatch.setattr(update_check.webbrowser, "open", lambda url: opened.append(url) or True)
@@ -557,9 +558,29 @@ def test_refresh_failure_keeps_startup_download_only_for_transport(update_route,
     monkeypatch.setattr(update_check, "fetch_releases", fail_refresh)
     refresh = update_route.get(path + "?refresh=1").json()
     assert refresh["status"] == "unavailable"
-    retained = failure is not UnicodeError
-    assert refresh.get("retained_offer_token") == (offer["offer_token"] if retained else None)
-    assert update_route.get(path).json()["status"] == ("update_available" if retained else "unavailable")
+    assert refresh.get("retained_offer_token") == offer["offer_token"]
+    assert update_route.get(path).json() == offer
     response = update_route.post(path + "/open", json={"offer_token": offer["offer_token"]})
-    assert response.status_code == (200 if retained else 409)
-    assert opened == ([offer["release_url"]] if retained else [])
+    assert response.status_code == 200
+    assert opened == [offer["release_url"]]
+
+
+@pytest.mark.parametrize("refresh_reply", [None, b"", b"null", b"\xff", b'[{"body":"\\ud800"}]'],
+                         ids=["truncated", "blank", "wrong-shape", "invalid-utf8", "invalid-unicode-field"])
+def test_malformed_refresh_keeps_the_checked_startup_offer(update_route, monkeypatch, refresh_reply):
+    path = "/api/help/update-check"
+    opened = []
+    release_list = json.dumps([release("v0.2.0")]).encode()
+    replies = iter((release_list, release_list[:-2] if refresh_reply is None else refresh_reply))
+    monkeypatch.setattr(update_check, "_opener", lambda: SimpleNamespace(open=lambda *args, **kwargs: BytesIO(next(replies))))
+    monkeypatch.setattr(update_check.webbrowser, "open", lambda url: opened.append(url) or True)
+    offer = update_route.get(path).json()
+    assert offer["status"] == "update_available"
+    refresh = update_route.get(path + "?refresh=1").json()
+    startup = update_route.get(path).json()
+    download = update_route.post(path + "/open", json={"offer_token": offer["offer_token"]})
+    assert (refresh["status"], startup["status"], download.status_code, opened) == (
+        "unavailable", "update_available", 200, [PAGE + "v0.2.0"],
+    )
+    assert refresh["retained_offer_token"] == offer["offer_token"]
+    assert startup == offer
