@@ -41,7 +41,8 @@
         <div class="gpi-home-tabs">${[['demo', 'sampleData'], ['folder', 'ownData'], ['results', 'projectResults']].map(([id, label]) =>
           `<button class="btn sm" type="button" data-gpi-home-tab="${id}">${text(label)}</button>`).join('')}</div>
         <div class="gpi-first-run-content" data-gpi-home-data="demo">
-          ${settings.setupField('data_dir', { data_dir: demoPath })}${sources.demoDataHtml()}
+          ${sources.demoDataHtml()}
+          <details><summary>${text('data_dir')}</summary>${settings.setupField('data_dir', { data_dir: demoPath })}</details>
         </div>
         <div class="gpi-first-run-content" data-gpi-home-data="folder">${sources.dataHtml(sourcePath, false)}
           <button type="button" class="btn sm" data-open="extraction">${tr('Data workspace', '数据工作台')}</button></div>
@@ -73,6 +74,7 @@
 
     function decorateEntry(entry) {
       entry.querySelector('.gpi-entry-title h2').textContent = tr('Hello', '你好');
+      entry.querySelector('.gpi-entry-intro p').textContent = tr('Describe your clinical question to start a research task.', '写下你的临床问题，开始一项研究任务。');
       const composer = entry.querySelector('.gpi-entry-compose');
       composer.insertAdjacentHTML('afterend', `<p class="gpi-home-privacy">${text('homePrivacy')}</p>
         <p class="gpi-home-empty" hidden>${text('noData')} <button type="button" class="gpi-link" data-gpi-choose-data>${text('chooseData')}</button></p>`);
@@ -100,8 +102,10 @@
         const own = category.textContent.endsWith(ownDatabase);
         if (own) category.textContent = category.textContent.slice(0, -(ownDatabase.length + 3));
         const description = card.querySelector('small');
-        description.textContent = card.querySelector('.gpi-starter-gets b').nextSibling.textContent;
-        card.querySelector('.gpi-starter-gets').remove();
+        const outputs = card.querySelector('.gpi-starter-gets');
+        outputs.querySelector('b').remove();
+        description.textContent = outputs.textContent;
+        outputs.remove();
         card.querySelector('.gpi-starter-card-foot').innerHTML =
           `<span>${tr('Start', '开始')} ↗</span><span class="gpi-starter-badge">${tr('Skill', '技能')}</span>` +
           (own ? `<span class="gpi-starter-badge">${ownDatabase}</span>` : '');

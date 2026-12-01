@@ -147,7 +147,7 @@ async function exercise(browser, lang) {
     await button('folder').click();
   } else {
     await data.locator('[data-gpi-home-tab="demo"]').click();
-    await data.locator('summary').click();
+    await data.locator('[data-official-demo-widget] summary').click();
     await page.locator('[data-official-demo="eicu_demo_v2_0_1"]').click();
   }
   await data.getByText(/validated and registered|已验证并登记/).waitFor();

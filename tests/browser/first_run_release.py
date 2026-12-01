@@ -175,7 +175,7 @@ def exercise(browser, base, language, out, token=""):
         "连接模型后继续" if language == "zh" else "Connect a model to continue")
     page.locator("[data-gpi-connect-dismiss]").first.click()
     expect(first).to_have_value(prompt)
-    data.locator("summary").click()
+    data.locator("[data-official-demo-widget] summary").click()
     data.locator(f'[data-official-demo="{MIMIC}"]').click()
     expect(data.locator("[data-official-demo-widget] [role=status]")).to_contain_text(
         "正在下载" if language == "zh" else "Downloading")
