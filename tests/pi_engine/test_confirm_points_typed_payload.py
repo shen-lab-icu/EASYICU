@@ -367,6 +367,12 @@ def test_x216_design_summary_recorded_headless_and_shown_in_ui(tmp_path: Path) -
     ("soft_hyphen", {"summary": {"time_zero": "ad\u00admission"}}),
     ("tag_char", {"summary": {"time_zero": "ICU\U000e0041"}}),
     ("marks_only", {"summary": {"time_zero": "\u0301\ufe0f"}}),
+    ("hangul_initial_filler", {"summary": {"time_zero": "\u115f"}}),
+    ("hangul_medial_filler", {"summary": {"time_zero": "\u1160"}}),
+    ("braille_blank", {"summary": {"time_zero": "\u2800"}}),
+    ("hangul_filler", {"summary": {"time_zero": "\u3164"}}),
+    ("halfwidth_hangul_filler", {"summary": {"time_zero": "\uffa0"}}),
+    ("object_replacement", {"summary": {"time_zero": "\ufffc"}}),
 ])
 def test_x216_invalid_design_summary_refused(tmp_path: Path, case: str, payload: dict) -> None:
     out, receipt = _exec_node(tmp_path / case, {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": payload})
@@ -374,8 +380,16 @@ def test_x216_invalid_design_summary_refused(tmp_path: Path, case: str, payload:
     assert "Expected:" in out["text"] and out["prompts"] == [] and not receipt.exists()
 
 
+def test_x216c_blank_looking_list_item_refused_before_ui(tmp_path: Path) -> None:
+    summary = {"limitations": ["Residual confounding", "\u115f \u2800\ufffc"]}
+    params = {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": {"summary": summary}}
+    out, receipt = _exec_node(tmp_path, params, has_ui=True)
+    assert out["isError"] is True and out["details"]["error"] == "invalid design summary"
+    assert out["prompts"] == [] and not receipt.exists()
+
+
 def test_x216b_summary_accepts_ordinary_unicode(tmp_path: Path) -> None:
-    summary = {"eligibility": "\u226518 y, \u9996\u6b21ICU", "confounders": ["SOFA \u2265 2"]}
+    summary = {"eligibility": "\u226518 y, \u9996\u6b21ICU", "confounders": ["SOFA \u2265 2", "café\u2800au lait"]}
     params = {"confirm_point": "study_design", "questions": [_SCOPE_Q], "payload": {"summary": summary}}
     _, receipt = _exec_node(tmp_path / "u8", params)
     assert json.loads(receipt.read_text(encoding="utf-8"))["confirmations"][-1]["payload"]["summary"] == summary
@@ -404,6 +418,17 @@ def test_x214_open_choices_consolidated_headless_recommended_and_ui(tmp_path: Pa
     assert rec_u["auto_accepted"] is False
     assert {k: v["value"] for k, v in rec_u["payload"]["open_choices"].items()} == {
         "sensitivity_pair": "a", "definition_scope": "b", "phenotyping_scope": "b"}
+
+
+@pytest.mark.parametrize(("pick", "value", "label"), [(1, "b", "Same"), (2, "c", "2. Same")])
+def test_x216c_duplicate_labels_select_original_option(tmp_path: Path, pick: int, value: str, label: str) -> None:
+    choice = _choice("sensitivity_pair", rec="a", values=("a", "b", "c"))
+    for option, display in zip(choice["options"], ("Same", "Same", "2. Same")):
+        option["label"] = display
+    params = {"confirm_point": "study_design", "questions": [_SCOPE_Q, choice]}
+    details, record = _invoke(tmp_path, params, has_ui=True, picks=[0, pick])
+    assert details["answers"][-1] == record["answers"][-1] == {"id": "sensitivity_pair", "value": value, "label": label}
+    assert record["payload"]["open_choices"]["sensitivity_pair"] == {"value": value, "options": ["a", "b", "c"]}
 
 
 @pytest.mark.parametrize("case,choice", [
