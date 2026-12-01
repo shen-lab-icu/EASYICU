@@ -7331,6 +7331,84 @@ def _callback_susp_inf(
         tables, ctx, required,
     )
 
+
+def _callback_mimic_sep3(tables, ctx):
+    disposition = _sepsis_infection_disposition(tables, ctx, ("sofa", "susp_inf"))
+    if disposition is not None:
+        return disposition
+    if "sofa" not in tables or "susp_inf" not in tables:
+        return _infection_empty_result(
+            tables,
+            ctx,
+            reason_code="required_component_missing",
+            evaluation_status="not_evaluable",
+        )
+    id_columns, index_column, converted_tables = _assert_shared_schema(
+        {"sofa": tables["sofa"], "susp_inf": tables["susp_inf"]},
+        ctx=ctx,
+        convert_ids=True,
+    )
+    if "sofa" not in converted_tables or "susp_inf" not in converted_tables:
+        return _evaluated_empty_result(tables, ctx, ("sofa", "susp_inf"))
+    sofa_tbl = converted_tables["sofa"]
+    susp_tbl = converted_tables["susp_inf"]
+    sofa_data = sofa_tbl.data.copy()
+    susp_data = susp_tbl.data.copy()
+    if (
+        sofa_tbl.index_column
+        and sofa_tbl.index_column != index_column
+        and sofa_tbl.index_column in sofa_data.columns
+    ):
+        sofa_data = sofa_data.rename(columns={sofa_tbl.index_column: index_column})
+    if (
+        susp_tbl.index_column
+        and susp_tbl.index_column != index_column
+        and susp_tbl.index_column in susp_data.columns
+    ):
+        susp_data = susp_data.rename(columns={susp_tbl.index_column: index_column})
+    sep3_index = coalesce(sofa_tbl.index_column, susp_tbl.index_column, index_column)
+    kwargs = ctx.kwargs or {}
+    result = sep3_detector(
+        sofa_data,
+        susp_data,
+        list(id_columns),
+        sep3_index,
+        si_window="any",
+        delta_fun=_sep3_declared.delta_zero_baseline,
+        sofa_thresh=_callback_int(
+            kwargs.get("sofa_thresh", kwargs.get("delta_sofa")), 2
+        ),
+        si_lwr=_callback_timedelta(kwargs.get("si_lwr"), pd.Timedelta(hours=48)),
+        si_upr=_callback_timedelta(kwargs.get("si_upr"), pd.Timedelta(hours=24)),
+        keep_components=_callback_bool(kwargs.get("keep_components"), False),
+        event_order=["_si_time", "_sofa_time"],
+        event_columns={"suspected_infection_time": "_si_time"},
+    )
+    return _with_evaluated_empty_receipt(
+        _as_icutbl(
+            result,
+            id_columns=id_columns,
+            index_column=index_column,
+            value_column="sep3",
+        ),
+        tables,
+        ctx,
+        ("sofa", "susp_inf"),
+    )
+
+
+def _callback_mimic_susp_inf(tables, ctx):
+    from ..scores.sepsis_mimic import mimic_suspicion
+
+    ids = _normalize_patient_ids(ctx.patient_ids, "stay_id")
+    result = mimic_suspicion(ctx.data_source, ids)
+    if result is not None:
+        native = _as_icutbl(
+            result, id_columns=["stay_id"], index_column="charttime", value_column="susp_inf"
+        )
+        return _with_evaluated_empty_receipt(native, tables, ctx, ("abx", "samp"))
+    return _callback_susp_inf(tables, ctx)
+
 def _callback_gcs(
     tables: Dict[str, ICUTable],
     ctx: ConceptCallbackContext,
@@ -9635,6 +9713,13 @@ def execute_concept_callback(
     ctx: ConceptCallbackContext,
 ) -> ICUTable:
     """Execute a registered concept callback."""
+
+    pins = (ctx.kwargs or {}).get("_definition_version_pins", ()) if ctx is not None else ()
+    if ("sep3", "sep3@mimic_code_v3_0_1") in pins:
+        if name == "susp_inf":
+            return _callback_mimic_susp_inf(tables, ctx)
+        if name == "sep3":
+            return _callback_mimic_sep3(tables, ctx)
 
     func = CALLBACK_REGISTRY.get(name)
     if func is None:
