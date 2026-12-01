@@ -42,7 +42,8 @@ def _setup_gateway(root, monkeypatch, names, *, relay=None, source=None):
     from gateway_pi import PiGateway
 
     (root / "bridge").mkdir()
-    return PiGateway(
+    (root / "work").mkdir(exist_ok=True)
+    gateway = PiGateway(
         "\0" + uuid4().hex,
         run=root,
         stage={},
@@ -58,6 +59,8 @@ def _setup_gateway(root, monkeypatch, names, *, relay=None, source=None):
         events_cls=lambda: SimpleNamespace(consume=lambda _: None, total=0),
         source_override=source or {},
     )
+    gateway.scope_checked = True  # Exercise provider output on an established turn.
+    return gateway
 
 
 def _request(gateway, tool=None, output=None):

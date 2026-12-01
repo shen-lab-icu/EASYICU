@@ -52,7 +52,7 @@ def held(tmp_path, study_state, monkeypatch):
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
     session_id = service.create_session(project_id="queue-project", external_llm_opt_in=True)["session"]["session_id"]
     allow_unrelated_message_test(service, session_id)
-    first = service.send_message(session_id, project_id="queue-project", message="What is available?", allowed_actions=["run"])
+    first = service.send_message(session_id, project_id="queue-project", message="What is available for the ICU cohort?", allowed_actions=["run"])
     assert gateway.entered.wait(15)
     yield service, gateway, session_id, first
     gateway.release.set()
@@ -60,7 +60,7 @@ def held(tmp_path, study_state, monkeypatch):
     service.close()
 
 
-def enqueue(service, session_id, message="What happened next?"):
+def enqueue(service, session_id, message="What happened next in the ICU cohort?"):
     return service.send_message(session_id, project_id="queue-project", message=message, message_origin="typed", queue_if_busy=True)
 
 
@@ -73,12 +73,12 @@ FIRST_TURN_GRANTS = {"legacy": frozenset({"run"}), "pi": frozenset()}
 def test_queue_dispatches_fifo_with_separate_tool_authority(research_engine, held):
     service, gateway, session_id, first = held
     queued = enqueue(service, session_id)
-    second = enqueue(service, session_id, "Which evidence is available?")
+    second = enqueue(service, session_id, "Which evidence is available for the ICU cohort?")
     assert queued["status"] == "queued"
     assert len(gateway.prompts) == 1
     gateway.release.set()
     wait_until(lambda: len(gateway.prompts) == 3 and session_id not in service._busy_sessions)
-    assert [text for text, _ in gateway.prompts] == ["What is available?", "What happened next?", "Which evidence is available?"]
+    assert [text for text, _ in gateway.prompts] == ["What is available for the ICU cohort?", "What happened next in the ICU cohort?", "Which evidence is available for the ICU cohort?"]
     assert gateway.prompts[0][1].allowed_actions == FIRST_TURN_GRANTS[research_engine]
     assert gateway.prompts[1][1].allowed_actions == frozenset()
     assert gateway.prompts[1][1] is not gateway.prompts[0][1]
@@ -254,7 +254,7 @@ def test_http_queue_roundtrip_and_project_authority(held, monkeypatch):
     app.include_router(routes.router)
     client = TestClient(app)
     endpoint = f"/api/copilot/pi/sessions/{session_id}"
-    body = {"project_id": "queue-project", "message": "Which evidence is available?",
+    body = {"project_id": "queue-project", "message": "Which evidence is available for the ICU cohort?",
             "message_origin": "typed", "queue_if_busy": True}
     response = client.post(endpoint + "/message", json=body)
     assert response.status_code == 200

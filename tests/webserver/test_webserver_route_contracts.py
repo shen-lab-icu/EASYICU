@@ -109,6 +109,26 @@ EXPECTED_COPILOT_ROUTES = [
 ]
 
 EXPECTED_PI_COPILOT_ROUTES = [
+    ("POST", "/api/copilot/pi/multi-database", "propose"),
+    ("POST", "/api/copilot/pi/multi-database/follow-up", "followup"),
+    ("POST", "/api/copilot/pi/multi-database/approve", "approve"),
+    ("POST", "/api/copilot/pi/multi-database/cancel", "cancel"),
+    ("GET", "/api/copilot/pi/multi-database/{batch_id}", "status"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/append-options", "get_append_options"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/follow-ups", "get_result_followups"),
+    ("POST", "/api/copilot/pi/sessions/{session_id}/append-run", "post_append_run"),
+    ("GET", "/api/copilot/pi/sessions/{session_id}/skills", "get_attachable_skills"),
+    ("PUT", "/api/copilot/pi/sessions/{session_id}/draft-skills", "put_draft_skills"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/default-skills", "get_default_skills"),
+    ("PUT", "/api/copilot/pi/projects/{project_id}/default-skills", "put_default_skills"),
+    ("GET", "/api/copilot/pi/sessions/{session_id}/mentions", "search_mentions"),
+    ("POST", "/api/copilot/pi/sessions/{session_id}/mentions/resolve", "resolve_mention"),
+    ("PUT", "/api/copilot/pi/sessions/{session_id}/draft-mentions", "put_draft_mentions"),
+    ("GET", "/api/copilot/pi/preferences", "get_preferences"),
+    ("PATCH", "/api/copilot/pi/preferences", "update_preferences"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/usage", "get_run_usage"),
+    ("GET", "/api/copilot/pi/sessions/{session_id}/usage", "get_conversation_usage"),
+    ("GET", "/api/copilot/pi/projects/{project_id}/runs/{run_id}/scientific-review", "get_run_scientific_review"),
     ("GET", "/api/copilot/pi/status", "get_pi_copilot_status"),
     (
         "GET",
@@ -124,6 +144,8 @@ EXPECTED_PI_COPILOT_ROUTES = [
     ("PUT", "/api/copilot/pi/engine-config", "put_pi_engine_config"),
     ("GET", "/api/copilot/pi/engine-runs", "get_pi_engine_runs"),
     ("GET", "/api/copilot/pi/engine-runs/{run_id}/receipt", "get_pi_engine_receipt"),
+    ("GET", "/api/copilot/pi/engine-runs/{run_id}/review", "engine_review"),
+    ("POST", "/api/copilot/pi/engine-runs/{run_id}/review", "engine_review"),
     (
         "GET",
         "/api/copilot/pi/engine-runs/{run_id}/files/{relative_path:path}",

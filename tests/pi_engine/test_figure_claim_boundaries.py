@@ -125,9 +125,11 @@ def test_failed_boundary_keeps_prior_results(ctx, failure):
     path = ctx.workspace / "results/result_tables.json"
     prior = path.read_bytes()
     if failure == "missing_freeze":
-        (ctx.workspace / "receipts").mkdir(exist_ok=True)
-        (ctx.workspace / "receipts/discovery.jsonl").write_text('{"event":"freeze","idea_id":"gone_idea","sha256":"missing"}\n')
+        call(ctx, "pe_spec_freeze", **_protocol())
+        (ctx.workspace / "results/specs/example.json").unlink()
+        code = "invalid_results_document"
     else:
         (ctx.workspace / AUDIT).mkdir()
+        code = "figure_boundary_write_failed"
     result = dispatch_recorded("pe_results_record", fields | {"figures": ["figures/p.svg"]}, ctx)
-    assert result["status"] == "error" and result["error_code"] == "figure_boundary_write_failed" and path.read_bytes() == prior
+    assert result["status"] == "error" and result["error_code"] == code and path.read_bytes() == prior

@@ -236,7 +236,7 @@ def test_regeneration_restores_the_original_attachment_and_family_choice_state(s
 
 def _send(service, session_id, **kwargs):
     allow_unrelated_message_test(service, session_id)
-    result = service.send_message(session_id, project_id="synthetic-project", message="Explain the synthetic setup.", **kwargs)
+    result = service.send_message(session_id, project_id="synthetic-project", message="Explain the synthetic ICU study setup.", **kwargs)
     deadline = time.monotonic() + 5
     while time.monotonic() < deadline:
         job = jobs.MANAGER.get(result["job_id"])
@@ -276,7 +276,7 @@ def test_attached_user_skill_reaches_one_turn_and_its_receipts(service, registry
     prompt = next(p for m, p, _ in service.gateway.calls if m == "session.prompt")
     assert prompt["attached_skill_context"][0]["instructions"] == "Use concise sentences."
     assert prompt["attached_skill_context"][0]["digest"] == ref["digest"]
-    assert prompt["message"] == "Explain the synthetic setup."
+    assert prompt["message"] == "Explain the synthetic ICU study setup."
     record = service._get_record(session["session_id"])
     assert attachment_payload(record.last_attached_skills) == [ref]
     assert not record.draft_attached_skills

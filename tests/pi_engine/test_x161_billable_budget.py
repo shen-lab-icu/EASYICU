@@ -36,13 +36,17 @@ def _usage(uncached=17_000, reads=32_500, writes=500, output=1_000):
 
 
 def _gateway(engine, tmp_path, monkeypatch, usage, *, stop_handler=None):
+    from sandbox_pi import import_s2432
+
     sink = io.StringIO()
     gateway = engine.PiGateway(
         "", run=tmp_path, stage={}, config=EngineConfig(), allowed_tools=set(), model=MODEL,
         stub=False, relay=None, api_key=None, proxy_env=None, node_bin=None, pi_modules=None,
-        event_sink=sink, guard_sink=sink, events_cls=engine.import_s2432("meter").Events,
+        event_sink=sink, guard_sink=sink, events_cls=import_s2432("meter").Events,
         utc_now_fn=lambda: "synthetic", on_budget_stop=stop_handler,
     )
+
+    gateway.scope_checked = True  # These turns exercise billing after the scope check.
 
     def forward(handler, _payload, selected, _index):
         event = {"type": "response.completed", "response": {"model": MODEL, "usage": usage}}
@@ -253,6 +257,7 @@ def test_unknown_family_has_conservative_discount(engine):
 @pytest.mark.parametrize("payload", [
     b"", b'null', b'{"model":', b'{"stream":true}',
     b'{"model":"gpt-6-luna","model":"gpt-6-luna","stream":true}',
+    b'{"model":"gpt-6-luna","stream":true,"max_output_tokens":NaN}',
     b'{"model":"gpt-6-luna","stream":true,"max_output_tokens":true}',
 ])
 def test_invalid_requests_do_not_reach_the_budget(engine, tmp_path, monkeypatch, payload):

@@ -11,6 +11,7 @@ from easyicu.pi_engine import guard, receipts, tools_data
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.research_agent.acquisition.first_icu_stay import derive_first_icu_stay
 from test_s732_rvx1_defaults import _tbl
+from tests.support.pi_plan_locks import with_plan_authority
 
 
 BASELINE = {"start_hours": 0, "end_hours": 6}
@@ -34,14 +35,14 @@ POPULATION = {
 
 @pytest.fixture
 def synthetic_trial(tmp_path, monkeypatch):
-    ctx = ToolContext(
+    ctx = with_plan_authority(ToolContext(
         "synthetic",
         "synthetic",
         tmp_path,
         {"database": "miiv_demo", "path": str(tmp_path)},
         EngineConfig(engine="pi"),
         tmp_path / "guard.jsonl",
-    )
+    ))
     ids = range(120)
     state = {
         "basis": tools_data.RELATIVE_HOURS,
@@ -425,21 +426,27 @@ def test_recorded_trial_projects_applied_missing_policy(
     assert applied[-1]["missing_policy"] == projected
 
 
-def test_interrupted_freeze_rechecks_a_rebuilt_table(synthetic_trial):
+def test_interrupted_freeze_rechecks_the_trial_table(synthetic_trial, monkeypatch):
     ctx, _ = synthetic_trial
     assert build(ctx)["status"] == "ok"
-    assert freeze(ctx)["status"] == "ok"
+
+    def fail_index(directory, name, payload, **kwargs):
+        if name == "index.json":
+            raise OSError("synthetic interruption")
+        return replace_bytes(directory, name, payload, **kwargs)
+
+    from easyicu.pi_engine.discovery_safeguards import AnchoredDirectory
+
+    replace_bytes = AnchoredDirectory.replace_bytes
+    with monkeypatch.context() as patch:
+        patch.setattr(AnchoredDirectory, "replace_bytes", fail_index)
+        assert freeze(ctx)["status"] == "error"
     events = ctx.workspace / "receipts/discovery.jsonl"
-    lines = events.read_text().splitlines(keepends=True)
-    events.write_text(
-        "".join(line for line in lines if json.loads(line)["event"] != "freeze")
-    )
-    assert (
-        build(ctx, outcomes=[key for key in OUTCOMES if key != "death_time"])["status"]
-        == "ok"
-    )
+    before = events.read_bytes()
+    rebuilt = build(ctx, outcomes=[key for key in OUTCOMES if key != "death_time"])
+    assert rebuilt["error_code"] == "plan_lock_mismatch"
+    table = ctx.workspace / protocol()["method"]["arguments"]["table_path"]
+    pd.read_parquet(table).drop(columns="death_time").to_parquet(table, index=False)
     assert freeze(ctx)["error_code"] == "pe_invalid_arguments"
-    assert all(
-        json.loads(line)["event"] != "freeze"
-        for line in events.read_text().splitlines()
-    )
+    assert events.read_bytes() == before
+    assert not (ctx.private_dir / "plan_locks/index.json").exists()

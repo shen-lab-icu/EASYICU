@@ -66,13 +66,13 @@ _RETIRED_SHARD3_MODULES = frozenset(
     }
 )
 
-_ALLOWED_PREFLIGHT_HELPERS = frozenset(
-    {
-        "_lossy_numeric_coercion_findings",
-        "_scalar_cast_before_reduction_findings",
-        "_single_imputation_findings",
-    }
-)
+_ALLOWED_PREFLIGHT_CALLS = {
+    "src/easyicu/pi_engine/repairs/registry.py:_lossy_numeric_coercion_findings",
+    "src/easyicu/pi_engine/repairs/registry.py:_scalar_cast_before_reduction_findings",
+    "src/easyicu/pi_engine/validators_w2b.py:_lossy_numeric_coercion_findings",
+    "src/easyicu/pi_engine/validators_w2b.py:_scalar_cast_before_reduction_findings",
+    "src/easyicu/pi_engine/validators_w2b.py:_single_imputation_findings",
+}
 
 _STUB_MODEL_JS = """
 const stubChunk = (content) => ({
@@ -343,16 +343,11 @@ def test_s3054_rows_55_to_67_pi_engine_imports_no_retired_plumbing_and_catalog_i
         f"Retired shard-3 modules imported in pi_engine: {retired_imports}"
     )
 
-    # Row 59: preflight.py is accessed ONLY for the 3 extracted scientific checks in validators_w2b
+    # Row 59: preflight is limited to the scientific checks and their repair callers.
     assert preflight_attrs, (
         "expected extracted scientific preflight helpers in validators_w2b.py"
     )
-    unexpected_preflight = {
-        item
-        for item in preflight_attrs
-        if not item.startswith("src/easyicu/pi_engine/validators_w2b.py:")
-        or item.split(":", 1)[1] not in _ALLOWED_PREFLIGHT_HELPERS
-    }
+    unexpected_preflight = preflight_attrs - _ALLOWED_PREFLIGHT_CALLS
     assert not unexpected_preflight, (
         f"Unexpected preflight callers: {unexpected_preflight}"
     )

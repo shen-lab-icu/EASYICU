@@ -5,7 +5,7 @@ from easyicu.pi_engine.registry import dispatch
 from test_g2_endpoint_coverage import freeze as freeze_endpoints
 from test_g9_review import JOURNAL, MANUSCRIPT, RESULTS, codes, freeze, results, write
 from test_g9_review import ctx as ctx
-from test_g9_review import records as records
+from test_g9_review import record_inputs as record_inputs
 
 
 @pytest.mark.parametrize("metrics", [0, 2, None])
@@ -39,8 +39,8 @@ def test_record_calibration_requires_readable_metrics(ctx, metrics):
 @pytest.mark.parametrize(
     "database, matched", [("MIMIC-IV", True), ("mimiciv", True), ("eicu", False)]
 )
-def test_record_sensitivity_matches_database_aliases(ctx, records, database, matched):
-    protocol, journal = records
+def test_record_sensitivity_matches_database_aliases(ctx, record_inputs, database, matched):
+    protocol, journal = record_inputs
     protocol["sensitivity_variants"].pop()
     freeze(ctx, protocol)
     method = protocol["method"]

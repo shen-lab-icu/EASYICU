@@ -85,7 +85,10 @@ def test_catalog_only_shallows_oversized_schemas():
                 idea_id={"type": "string", "description": "Idea name."},
                 spec_hash={"type": "string", "description": "pe_spec_freeze SHA-256."},
             )
-        assert _compact(published[spec.name]) == _compact(full), spec.name
+        if spec.name == "pe_methods_prediction_validation":
+            nested = full["$defs"]["Prediction"]["properties"]["validation"]
+            nested["title"] = "PredictionValidationSpec"
+        assert published[spec.name] == full, spec.name
     assert small and large
 
 

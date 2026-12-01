@@ -1016,7 +1016,7 @@ def test_copilot_message_passes_bounded_idea_source_to_gateway_and_tool_context(
     submitted = service.send_message(
         session["session_id"],
         project_id="project-idea-source",
-        message="请从这篇文章发掘创新方向",
+        message="请从这篇文章发掘重症医学创新方向",
         allowed_actions={"idea", "literature"},
         message_intent="idea_mining_entry",
         idea_source=source,
@@ -3220,7 +3220,7 @@ def test_provider_error_marks_message_job_failed_without_raw_network_detail(
     submitted = service.send_message(
         session_id,
         project_id="project-provider-error",
-        message="Retry the confirmed action.",
+        message="Retry the confirmed ICU study action.",
     )
     deadline = time.monotonic() + 8
     job = None
@@ -3268,7 +3268,7 @@ def test_conversation_prompt_uses_bounded_host_deadline(
     submitted = service.send_message(
         session_id,
         project_id="project-bounded-prompt",
-        message="Confirm the selected source.",
+        message="Confirm the selected ICU data source.",
     )
     deadline = time.monotonic() + 3
     while time.monotonic() < deadline:

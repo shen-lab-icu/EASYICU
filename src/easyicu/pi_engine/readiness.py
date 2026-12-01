@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
 
@@ -182,10 +183,16 @@ def record_readiness(
     if name == _FREEZE and not plan_authority_available(ctx):
         return dispatch()
 
-    with (
-        secure_directory_tree(ctx.workspace, ("receipts",), create=True) as folder,
-        tools._workspace_lock(folder.path),
-    ):
+    with ExitStack() as stack:
+        try:
+            folder = stack.enter_context(
+                secure_directory_tree(ctx.workspace, ("receipts",), create=True)
+            )
+            stack.enter_context(tools._workspace_lock(folder.path))
+        except OSError:
+            return tools._error(
+                "pe_tool_failed", "The workspace receipt directory is unavailable."
+            ).model_dump() | {"guard": "blocked"}
         prior = _load(ctx.workspace)
         reset = (
             _EMPTY if changes_analysis else _AFTER_RENDER if name == _MANUSCRIPT else ()

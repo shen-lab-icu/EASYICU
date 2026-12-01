@@ -12,17 +12,18 @@ from easyicu.pi_engine.contracts import (
     ToolResult,
 )
 from easyicu.pi_engine.registry import dispatch
+from tests.support.pi_plan_locks import with_plan_authority
 
 
 def _context(path, **config):
-    return ToolContext(
+    return with_plan_authority(ToolContext(
         session_id="synthetic",
         run_id="synthetic",
         workspace=path,
         source={"database": "miiv", "path": str(path / "source")},
         config=EngineConfig(engine="pi", **config),
         guard_log=path / "guard.log",
-    )
+    ))
 
 
 @pytest.fixture

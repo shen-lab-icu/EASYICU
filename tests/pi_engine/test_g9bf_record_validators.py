@@ -1,10 +1,11 @@
 import json
-from dataclasses import replace
 
 import pytest
+from easyicu.pi_engine.discovery_safeguards import latest_protocol
 from easyicu.pi_engine.registry import dispatch
 from test_g9_review import JOURNAL, MANUSCRIPT, codes, freeze, results, write
 from test_g9_review import ctx as ctx
+from test_g9_review import record_inputs as record_inputs
 from test_g9_review import records as records
 
 AXES = ("timing", "cohort", "missingness", "functional_form", "outcome_definition")
@@ -12,7 +13,7 @@ AXES = ("timing", "cohort", "missingness", "functional_form", "outcome_definitio
 
 def findings(ctx, tool, code):
     response = dispatch(f"pe_validators_{tool}", {"from_records": True}, ctx)
-    assert response["status"] == "ok"
+    assert response["status"] == "ok", response.get("error_code")
     return [
         row["severity"] for row in response["data"]["findings"] if row["code"] == code
     ]
@@ -20,8 +21,8 @@ def findings(ctx, tool, code):
 
 @pytest.mark.parametrize("axis", AXES)
 @pytest.mark.parametrize("duplicate", [True, False])
-def test_record_independence(ctx, records, axis, duplicate):
-    protocol, journal = records
+def test_record_independence(ctx, record_inputs, axis, duplicate):
+    protocol, journal = record_inputs
     protocol["population"] = {
         "icu_stays": "first",
         "age_min": 40,
@@ -45,15 +46,12 @@ def test_record_independence(ctx, records, axis, duplicate):
             "non_missing": 100 if duplicate else 80,
         }
     if axis == "missingness":
-        ctx = replace(ctx, private_dir=ctx.workspace / "private")
         path = build["path"].rsplit("/", 1)[-1].removesuffix(".parquet")
-        write(
-            ctx,
-            f"private/cohort_flow_{path}.json",
-            dict(
+        (ctx.private_dir / f"cohort_flow_{path}.json").write_text(
+            json.dumps(dict(
                 n_rows=100 if duplicate else 104,
                 non_missing=dict.fromkeys(columns, 100 if duplicate else 96),
-            ),
+            )),
         )
     table = "tables/variant.parquet"
     broader = {"icu_stays": "all", "age_min": 18, "exclude_chronic_dialysis": False}
@@ -85,7 +83,7 @@ def test_record_independence(ctx, records, axis, duplicate):
     if axis == "cohort" and duplicate:
         protocol["population"] = {}
         journal["tables"][table] = {"name": "variant"}
-        freeze(ctx, protocol)
+        freeze(ctx, protocol | {"idea_id": "study_amended", "amends": "study"})
         write(ctx, JOURNAL, json.dumps(journal))
         assert findings(
             ctx, "robustness_independence", "robustness_variant_repeats_primary"
@@ -148,8 +146,8 @@ def test_record_calibration_directions(ctx, prose, values, blocked):
 
 
 @pytest.mark.parametrize("axes", [AXES, *[(axis,) for axis in AXES], ()])
-def test_record_sensitivity_counts(ctx, records, axes):
-    protocol, journal = records
+def test_record_sensitivity_counts(ctx, record_inputs, axes):
+    protocol, journal = record_inputs
     protocol["sensitivity_variants"] = [
         {"id": axis, "axis": axis, "change": "alternative"} for axis in axes
     ]
@@ -202,16 +200,17 @@ def test_blank_axis_total(ctx):
 
 
 @pytest.mark.parametrize("tool", ("sensitivity_counts", "robustness_independence"))
-def test_missing_variants(ctx, records, tool):
-    protocol, _ = records
+def test_missing_variants(ctx, record_inputs, tool):
+    protocol, _ = record_inputs
     del protocol["sensitivity_variants"]
     freeze(ctx, protocol)
     assert findings(ctx, tool, "validator_input_missing") == ["warning"]
 
 
-def test_descriptive_variant(ctx, records):
-    protocol, _ = records
+def test_descriptive_variant(ctx, record_inputs):
+    protocol, _ = record_inputs
     protocol.update(kind="descriptive", exposure=None)
+    protocol["method"]["arguments"]["model"]["covariates"] = ["score"]
     protocol["sensitivity_variants"] = [dict(id="v1", axis="cohort", change="alt")]
     freeze(ctx, protocol)
     assert findings(ctx, "robustness_independence", "validator_input_missing") == [
@@ -220,8 +219,8 @@ def test_descriptive_variant(ctx, records):
 
 
 def test_untagged_outcome_duplicate(ctx, records):
-    protocol, journal = records
-    args = protocol["method"]["arguments"]
+    _, journal = records
+    args = latest_protocol(ctx).method.arguments
     estimate = dict(
         label="signal", measure="OR", estimate=0.8, ci_low=0.6, ci_high=1.1, n=100
     )
@@ -249,8 +248,8 @@ def test_untagged_outcome_duplicate(ctx, records):
         ("rounded", 0.92, []),
     ],
 )
-def test_reviewed_variant_records(ctx, records, scenario, effect, expected):
-    protocol, journal = records
+def test_reviewed_variant_records(ctx, record_inputs, scenario, effect, expected):
+    protocol, journal = record_inputs
     args, variant_path = protocol["method"]["arguments"], "tables/v1.parquet"
     axis, change = {
         "landmark": ("cohort", "landmark 24h"),
@@ -311,8 +310,8 @@ def test_reviewed_variant_records(ctx, records, scenario, effect, expected):
     )
 
 
-def test_record_multi_estimate_sensitivity_count(ctx, records):
-    protocol, journal = records
+def test_record_multi_estimate_sensitivity_count(ctx, record_inputs):
+    protocol, journal = record_inputs
     model = dict(
         duration="elapsed",
         event="endpoint",
