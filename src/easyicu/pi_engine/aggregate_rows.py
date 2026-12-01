@@ -1,5 +1,6 @@
 """Detect ambiguous total rows in typed aggregate results before recording."""
 
+import re
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 
@@ -13,6 +14,7 @@ _LABEL_COLUMNS = (
 _TOTAL_LABELS = {"all", "all_groups", "grand_total", "overall", "total"}
 _GROUP_COLUMNS = {"group", "group_label", "label"}
 _ROLE_LABELS = _TOTAL_LABELS | {"exposure_level", "level"}
+_COUNT_AFFIX = re.compile(r"^((number|no|count|n)_of_|total_|n_)+|(_(count|n|total))+$")
 
 
 def _is_whole_count(value: object) -> bool:
@@ -35,7 +37,11 @@ def has_unlabelled_total(table: ResultTable) -> bool:
     candidates: Counter[int] = Counter()
     evidence: set[tuple[str, tuple[int, ...]]] = set()
     for index, name in enumerate(names):
-        if occurrences[name] != 1 or not _is_count(name):
+        measure = _COUNT_AFFIX.sub("", name)
+        if measure == "event" or measure.endswith("_event"):
+            measure += "s"
+        is_count = _is_count(name) or _is_count(measure) or measure == "deaths"
+        if occurrences[name] != 1 or not is_count:
             continue
         values = [row[index] if index < len(row) else None for row in table.rows]
         if not all(map(_is_whole_count, values)):
@@ -43,10 +49,7 @@ def has_unlabelled_total(table: ResultTable) -> bool:
         counts = tuple(
             int(Decimal(v)) if isinstance(v, str) else int(v) for v in values
         )
-        measure = "n" if name in _DENOMINATORS - {"stays", "patients"} else name
-        event = name.removeprefix("n_").removesuffix("_count").removesuffix("_n")
-        if event in {"event", "events"} or event.endswith(("_event", "_events")):
-            measure = event.removesuffix("s")
+        measure = "n" if name in _DENOMINATORS - {"stays", "patients"} else measure
         key = (measure, counts)
         if key in evidence:
             continue

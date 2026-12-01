@@ -140,6 +140,26 @@ def test_valid_or_inconclusive_aggregate_table_is_recorded(ctx, columns, rows):
     assert _record(ctx, columns, rows)["status"] == "ok"
 
 
+@pytest.mark.parametrize(
+    ("left", "right", "expected"),
+    [
+        ("Events", "Number of Events", "ok"),
+        ("Event Count", "Number of Events", "ok"),
+        ("Events", "No. of events", "ok"),
+        ("Events", "Total events", "ok"),
+        ("Events", "Count of Events", "ok"),
+        ("Events N", "N of Events", "ok"),
+        ("Events", "Deaths", "unlabelled_aggregate_row"),
+        ("Events Total", "Patients", "unlabelled_aggregate_row"),
+    ],
+)
+def test_count_header_measures(ctx, left, right, expected):
+    rows = [["First", 30, 30], ["Second", 40, 40], ["Third", 70, 70]]
+    result = _record(ctx, ["Group", left, right], rows)
+    assert result.get("error_code", result["status"]) == expected
+    assert (ctx.workspace / "results/result_tables.json").exists() == (expected == "ok")
+
+
 def test_refusal_preserves_prior_results(ctx):
     labeled = [*_ROWS[:2], ["Total", 70, 25]]
     assert _record(ctx, _COLUMNS, labeled)["status"] == "ok"
