@@ -1230,6 +1230,8 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         source = {"reproducibility": "engine_identity.json", "literature": _BIB}.get(
             topic, source
         )
+        if topic == "leakage_screen":
+            source = "code/"
         review.comments.append(ReviewComment(**data, evidence_refs=[source]))
         counts[severity] += 1
 
@@ -1266,6 +1268,10 @@ def _advisory_review(document, coverage, ctx, has_bibliography) -> AdvisoryRevie
         add("methodologist", "info", "literature", "Record supporting references.")
     if errors:
         add("methodologist", "major", "scientific_gate", "Resolve validator findings.")
+    from .leakage_advisory import leakage_advisory_message
+
+    if message := leakage_advisory_message(ctx, document, journal, _open_artifact):
+        add("methodologist", "info", "leakage_screen", message)
 
     reviews = list(critiques.values())
     for review in reviews:

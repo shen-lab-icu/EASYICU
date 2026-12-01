@@ -378,7 +378,11 @@ def record_analysis(
                 bindings = journal.setdefault("advisory_bindings", [])
                 bindings.append(dict(tool=name, **labels))
         elif is_sandbox:
-            journal["analyses"].append({"tool": name, **figure_fields})
+            # The sandbox result lists its submitted script before generated artifacts.
+            script = (result.get("files") or [None])[0]
+            journal["analyses"].append(
+                {"tool": name, "sandbox_script": script, **figure_fields}
+            )
         else:
             spec = next(tool for tool in all_tools(ctx.config) if tool.name == name)
             protocol = {}
