@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   existsSync,
   lstatSync,
@@ -697,7 +697,7 @@ const PLAN_LIFECYCLE_WORKFLOW_CODES = new Set([
   "operator_plan_approval_required",
 ]);
 
-import { attachedSkillContext, ATTACHED_SKILL_MARKER, mentionedObjectContext, MENTION_MARKER } from "./attached-skills.mjs";
+import { attachedSkillContext, ATTACHED_SKILL_MARKER, mentionedObjectContext, MENTION_MARKER, piTurnContext } from "./attached-skills.mjs";
 
 function modelPrompt(message, language, ownerContext = [], turnIntent = "", ideaSource = undefined, turnAttachments = "", quickQuestion = "") {
   const explicitChinese = /(?:请|用|改用|使用|以)\s*(?:中文|汉语)(?:回答|回复|说明|输出|翻译)/.test(message)
@@ -1711,7 +1711,7 @@ async function openSession(params, { externalId, agentMode, piEngine, language, 
 }
 
 async function promptSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables"]), "pi_prompt_invalid");
+  assertExactKeys(params, new Set(["session_id", "message", "intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "host_receipt", "quick_question", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables", "turn_context"]), "pi_prompt_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const message = boundedText(params.message, MAX_TEXT_CHARS).trim();
   const intent = boundedText(params.intent, 80).trim();
@@ -1740,6 +1740,7 @@ async function promptSession(requestId, params) {
     throw Object.assign(new Error("Copilot session already has an active prompt"), { code: "pi_session_busy" });
   }
   const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
+  const turnContext = record.piEngine ? piTurnContext(params.turn_context) : "";
   sessionLifecycle.admit({ excludeSessionId: sessionId });
   sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
@@ -1755,7 +1756,7 @@ async function promptSession(requestId, params) {
       record.boundDatabases = boundedText(params.bound_db, 1024).trim();
       record.requestedDeliverables = params.requested_deliverables;
       appendPromptOrigin(record, params.message_origin);
-      await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnAttachments));
+      await record.session.prompt(modelPrompt(message, record.language, [], "", undefined, turnContext));
       if (!intent) await repairDraftOnce(record, message, cancellationRevision);
       return sessionState(record);
     }
@@ -1824,17 +1825,20 @@ function regenerateTarget(record, userEntryId) {
   const raw = Array.isArray(target.message.content)
     ? target.message.content.filter((part) => part?.type === "text").map((part) => part.text || "").join("")
     : String(target.message.content || "");
+  const contextAt = raw.lastIndexOf(ATTACHED_SKILL_MARKER);
   return {
     entryId,
     message: userVisiblePromptText(raw).trim(),
     turnIndex,
     studyContextSnapshot: userPromptStudySnapshot(raw),
+    piTurnContextSha256: record.piEngine && contextAt > raw.lastIndexOf(HOST_LANGUAGE_MARKER)
+      ? createHash("sha256").update(raw.slice(raw.lastIndexOf("\n") + 1)).digest("hex") : undefined,
     messageOrigin: userEntryMessageOrigin(branch, entryId),
   };
 }
 
 async function regenerateSession(requestId, params) {
-  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables"]), "pi_regenerate_invalid");
+  assertExactKeys(params, new Set(["session_id", "user_entry_id", "message", "intent", "turn_intent", "idea_source", "message_origin", "attached_skill_context", "mentioned_objects", "run_pids_file", "run_receipt_path", "bound_db", "requested_deliverables", "turn_context"]), "pi_regenerate_invalid");
   const sessionId = boundedText(params.session_id, 160).trim();
   const record = sessions.get(sessionId);
   if (!record) throw Object.assign(new Error("Copilot session is not open"), { code: "pi_session_not_open" });
@@ -1871,7 +1875,8 @@ async function regenerateSession(requestId, params) {
   if (!supplied || (!editedTurn && supplied !== target.message)) {
     throw Object.assign(new Error("regenerate message does not match the active transcript"), { code: "pi_regenerate_message_mismatch" });
   }
-  const turnAttachments = attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
+  const turnAttachments = record.piEngine ? piTurnContext(params.turn_context)
+    : attachedSkillContext(params.attached_skill_context) + mentionedObjectContext(params.mentioned_objects);
   sessionLifecycle.admit({ excludeSessionId: sessionId });
   sessionLifecycle.touch(sessionId);
   record.budgetGuard.beginMessage();
@@ -2058,6 +2063,7 @@ async function handleRequest(request) {
         message: target.message,
         turn_index: target.turnIndex,
         study_context_snapshot: target.studyContextSnapshot,
+        pi_turn_context_sha256: target.piTurnContextSha256,
         message_origin: target.messageOrigin,
       };
     }
