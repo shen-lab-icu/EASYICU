@@ -40,6 +40,7 @@ from easyicu.pi_engine.receipts import (
 from easyicu.pi_engine.sandbox import _scan_text
 from easyicu.pi_engine.tools_results import _open_artifact
 from easyicu.pi_engine.workspace import EngineWorkspace, public_file, run_directories
+from easyicu.research_agent.contracts import product_files
 
 from easyicu.webserver import state_paths
 from easyicu.webserver.model_recommendation import ModelRecommendation, ModelSelection
@@ -3893,6 +3894,14 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                         engine_receipt.run.workspace / RECEIPT_FILE
                     )
                     params["bound_db"] = engine_receipt.run.source.get("database", "")
+                    keys = {"include": [], "exclude": []}
+                    for kind, verdict in product_files.delivery_requests(text).items():
+                        if verdict is product_files.DeliveryRequest.REQUESTED:
+                            keys["include"].append(kind)
+                        elif verdict is product_files.DeliveryRequest.NOT_REQUESTED:
+                            keys["exclude"].append(kind)
+                    if any(keys.values()):
+                        params["requested_deliverables"] = keys
 
                     def cancel_engine_turn() -> None:
                         active_tool_context.invalidate_authority("pi_message_cancelled")

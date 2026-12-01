@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import shutil
@@ -46,6 +47,10 @@ def offline_sidecar(tmp_path, monkeypatch):
         import { setTimeout as wait } from "node:timers/promises";
 
 let hostedDigest;
+const requestSymbol = Symbol.for("easyicu.pi.requestedDeliverables");
+const ambientRequest = {include: ["references"], exclude: []};
+globalThis[requestSymbol] = ambientRequest;
+let releaseRequestedTurn;
 function questionnaireResponse(body, prompt) {
   const receipt = new URL("./ambient.json", import.meta.url).pathname;
   const ambient = {
@@ -82,6 +87,10 @@ function questionnaireResponse(body, prompt) {
   const value = untracked ? "figure" : prompt.includes("authorized") ? "miiv_demo" : "eicu";
   const args = {confirm_point: untracked ? "export" : "data_source",
     questions: [{id, prompt: "Choose an option.", recommended: value, options: [{value, label: value}]}]};
+  if (prompt.includes("CANARY-X213")) {
+    const options = ["article_preview", "manuscript_pdf", "manuscript_pdf,references", "references"];
+    args.questions[0] = {...args.questions[0], recommended: options[0], options: options.map(value => ({value, label: value}))};
+  }
   if (hostedDigest) args.payload = {plan_digest: hostedDigest};
   const delta = followup ? {content: "Synthetic confirmation turn ended."} : {role: "assistant",
     tool_calls: [{index: 0, id: freeze ? "call_freeze" : "call_questionnaire", type: "function",
@@ -98,6 +107,13 @@ globalThis.fetch = async (input, init) => {
           if (url !== "http://127.0.0.1:1/v1/chat/completions") throw new Error("Unexpected model endpoint");
           const body = JSON.parse(init?.body ?? await input.text());
   const userText = JSON.stringify(body.messages.findLast(message => message.role === "user")?.content);
+  if (userText.includes("CANARY-X213")) {
+    if (globalThis[requestSymbol] !== ambientRequest) throw new Error("Deliverable binding leaked.");
+    if (body.messages.at(-1).role === "user") {
+      if (releaseRequestedTurn) releaseRequestedTurn();
+      else await new Promise(resolve => { releaseRequestedTurn = resolve; });
+    }
+  }
   if (userText.includes("Synthetic questionnaire")) return questionnaireResponse(body, userText);
           const system = body.messages.find(message => message.role === "system")?.content;
           if (typeof system !== "string" || !system.includes("Follow fixture skill.")
@@ -187,7 +203,7 @@ def _send_and_wait(service, session_id, project, message):
     return turn["job_id"]
 
 
-def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
+def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path, monkeypatch):
     from easyicu.pi_engine.contracts import EngineConfig
     from easyicu.research_agent.canonical_json import canonical_sha256, sha256_file
     from tests.support.native_demo_export import _native_demo
@@ -202,7 +218,7 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
     (tmp_path / "node_app/src/freeze.json").write_text(json.dumps(spec))
     opts = {"project_id": project, "external_llm_opt_in": True}
     first, other = (service.create_session(**opts)["session"] for _ in range(2))
-    sid, prefix = first["session_id"], "Synthetic questionnaire hosted"
+    sid, prefix = first["session_id"], "Synthetic questionnaire ICU hosted"
     action = "reuse_project_source"
     service.authorize_data_source(sid, project_id=project, action=action)
     run = _send_and_wait(service, sid, project, f"{prefix} freeze")
@@ -213,6 +229,43 @@ def test_hosted_freeze_authorizes_only_its_turn(offline_sidecar, tmp_path):
     for target in (sid, other["session_id"]):
         run = _send_and_wait(service, target, project, f"{prefix} reuse")
         assert not service.engine_run_resource(run)[1].get("confirmations")
+    other_sid = other["session_id"]
+    service.authorize_data_source(other_sid, project_id=project, action=action)
+    pdf = f"{prefix} freeze CANARY-X213. Provide a PDF."
+    refs = f"{prefix} freeze CANARY-X213. Provide references. Do not include a PDF."
+    include_pdf = {"include": ["manuscript_pdf"], "exclude": []}
+    expected = {pdf: include_pdf, refs: {"include": ["references"], "exclude": ["manuscript_pdf"]}}
+    injected = ...
+    request = service.gateway.request
+
+    def capture(method, params, **kwargs):
+        if method in {"session.prompt", "session.regenerate"}:
+            assert params.get("requested_deliverables") == expected.get(params["message"])
+            assert "CANARY-X213" not in json.dumps({k: v for k, v in params.items() if k != "message"})
+            if injected is not ...:
+                params = {**params, "requested_deliverables": injected}
+        return request(method, params, **kwargs)
+
+    def selected(target, message):
+        run = _send_and_wait(service, target, project, message)
+        (confirmation,) = service.engine_run_resource(run)[1]["confirmations"]
+        return confirmation["payload"]["deliverables"]
+
+    monkeypatch.setattr(service.gateway, "request", capture)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        left = pool.submit(selected, sid, pdf)
+        assert selected(other_sid, refs) == ["references"]
+        assert left.result() == ["manuscript_pdf"]
+    neutral = f"{prefix} freeze CANARY-X213. Use chart review style variables."
+    assert selected(sid, neutral) == ["article_preview"]
+    for injected in (
+        None, [], {}, {"include": [], "exclude": []}, {"include": ["manuscript_pdf"]},
+        {**include_pdf, "text": "CANARY-X213"}, {**include_pdf, "exclude": ["manuscript_pdf"]},
+        {**include_pdf, "include": ["manuscript_pdf", "manuscript_pdf"]},
+        {**include_pdf, "include": ["", "manuscript_pdf"]},
+        {**include_pdf, "include": ["figures", "manuscript_pdf"]}, {**include_pdf, "exclude": ""},
+    ):
+        assert selected(sid, neutral) == ["article_preview"]
 
 
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
@@ -329,7 +382,9 @@ def test_questionnaire_turn_bindings(offline_sidecar, tmp_path, case):
         state = gateway.request("session.prompt", {**params, "run_receipt_path": str(first)})
         params["user_entry_id"] = next(row["entry_id"] for row in state["transcript"] if row["role"] == "user")
         restored.unlink()
-        gateway.request("session.regenerate", params)
+        gateway.request("session.regenerate", {
+            **params, "requested_deliverables": {"exclude": [], "include": ["article_preview"]},
+        })
         assert len(json.loads(first.read_bytes())["confirmations"]) == 1
     else:
         gateway.request("session.prompt", params)
