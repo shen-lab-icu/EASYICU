@@ -514,7 +514,9 @@ def _curated_citations() -> dict[str, CitationRecord]:
     return {record["key"]: CitationRecord.model_validate(record) for record in records}
 
 
-def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
+def _parse_bibtex(
+    text: str, *, starts: set[int] | None = None
+) -> tuple[bool, list[tuple[str, str, dict[str, str]]]]:
     def close(s: str, i: int, ch: str, quote: bool = False) -> int | None:
         d, q, want = 0, False, {"{": "}", "(": ")", '"': '"'}[ch]
         for t in _BIB_DELIM.finditer(s, i):
@@ -582,6 +584,8 @@ def _parse_bibtex(text: str) -> tuple[bool, list[tuple[str, str, dict[str, str]]
                     if not (parsed := value(rest, fm.end())):
                         break
                     fields[fm[1].lower()], fpos = parsed
+                    if starts is not None:
+                        starts.add(end - len(rest) + fm.start(1))
                     if not (tail := rest[fpos:].lstrip()).startswith(","):
                         break
                     fpos = len(rest) - len(tail) + 1
