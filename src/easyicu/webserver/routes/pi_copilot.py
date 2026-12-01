@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from html import escape as html_escape
 import logging
 import json
@@ -20,6 +21,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StringConstraints,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -755,11 +757,22 @@ def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None
 
     resource = get_pi_copilot_service().engine_run_resource
     run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
-    if project_id:
-        receipt["replication"] = replication_run_card(run, receipt)
     public = safe(receipt)
-    if project_id and public != receipt:
-        public["replication"]["incomplete"] = True
+    if project_id:
+        config = public.get("engine_config")
+        projection = {"reports": [], "incomplete": True}
+        # A receipt must carry intact guard settings to authorize a projection.
+        if (
+            isinstance(config, dict)
+            and {"min_cell", "round_to"} <= config.keys()
+            and config == receipt["engine_config"]
+        ):
+            with suppress(ValidationError):
+                projection = replication_run_card(run, public)
+        card = safe(projection)
+        if public != receipt or card != projection:
+            card["incomplete"] = True
+        public["replication"] = card
     return attach_run_trust(run, public)
 
 

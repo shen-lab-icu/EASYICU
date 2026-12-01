@@ -11,11 +11,13 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.testclient import TestClient
 
 from easyicu.pi_engine import receipts, registry, tools_data, tools_methods, tools_replication
 from easyicu.pi_engine.builder_definitions import definition_record
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext, ToolResult
+from easyicu.pi_engine.run_trust import attach_run_trust
 from easyicu.pi_engine.workspace import EngineWorkspace
 from easyicu.webserver import demo_source_storage as storage
 from easyicu.webserver.pi_copilot.service import PiCopilotService
@@ -306,14 +308,33 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             assert public["replication"] == {"reports": reports, "incomplete": incomplete}
         receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
         before = {url: client.get(url) for url in (receipt_url, scoped)}
+        stored = receipts.read_receipt(ctx.workspace)
+        for url, response in before.items():
+            base_receipt = stored | ({"replication": projection} if url == scoped else {})
+            assert response.content == JSONResponse(attach_run_trust(ctx.workspace, base_receipt)).body
+        config = original["engine_config"]
+        malformed = tuple({"engine_config": value} for value in (
+            config | {"min_cell": "invalid"},
+            {key: value for key, value in config.items() if key != "min_cell"},
+            None,
+            {},
+        ))
         invalid_digest = valid_items[0] | {"sha256": "\ud800"}
         corrupt = (
             {"deliverables": [invalid_digest, *valid_items]},
             {"notes": {"": "验证", "\ud800": True, "nested": ["\udfff", r"\ud800"]}},
+            {"engine_config": config | {"\udfff": True}},
+            {"engine_config": config | {"min_cell": "\ud800"}},
+            *malformed,
+            {"replication": {"\ud800": None}},
         )
         repaired = (
             {"deliverables": [invalid_digest | {"sha256": None}, *valid_items]},
             {"notes": {"": "验证", "nested": [None, r"\ud800"]}},
+            {"engine_config": config},
+            {"engine_config": config | {"min_cell": None}},
+            *malformed,
+            {"replication": {}},
         )
         for metadata, replacement in zip(corrupt, repaired):
             receipt_path.write_text(json.dumps(original | {"deliverables": valid_items} | metadata))
@@ -322,7 +343,10 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             for url, response in after.items():
                 expected = before[url].json() | replacement
                 if url == scoped:
-                    expected["replication"]["incomplete"] = True
+                    expected["replication"] = {
+                        "reports": [] if "engine_config" in metadata else projection["reports"],
+                        "incomplete": True,
+                    }
                 assert response.json() == expected
         receipt_path.write_text(json.dumps(original | {"deliverables": valid_items}))
         for url, response in before.items():
