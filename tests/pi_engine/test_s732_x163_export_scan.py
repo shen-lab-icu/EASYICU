@@ -1,8 +1,11 @@
+import hashlib
 import json
 import os
 import signal
 import sys
 from pathlib import Path
+
+from PIL import Image, PngImagePlugin
 
 from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.export_scan import scan_export_workspace
@@ -148,3 +151,66 @@ def test_scan_deliverables_smalln_symlinks(tmp_path: Path):
         elif case == "sym_sub":
             (deliv / "sub").symlink_to(tmp_path, target_is_directory=True)
         assert _timed(lambda r=run: db.scan_deliverables_smalln(r)) == want
+
+
+def _export(ctx: ToolContext) -> tuple[dict, dict]:
+    res = dispatch("pe_export_package", {}, ctx)
+    receipt = ctx.workspace / "receipts/deliverables.json"
+    files = json.loads(receipt.read_bytes())["files"] if receipt.is_file() else []
+    return res, {f["path"]: f["sha256"] for f in files}
+
+
+def test_inventory_figures_scanned_before_writes(tmp_path: Path):
+    for n in (5, 50):
+        ctx = _setup(tmp_path / str(n))
+        (fig := ctx.workspace / "figures/summary.png").parent.mkdir()
+        (info := PngImagePlugin.PngInfo()).add_text("Description", f"Group count: n={n}")
+        Image.new("RGB", (2, 2)).save(fig, pnginfo=info)
+        res, files = _export(ctx)
+        if n == 5:
+            assert res["error_code"] == "export_small_cell_blocked" and not files
+            assert not (ctx.workspace / "deliverables/result_tables.json").exists()
+        else:  # Certified digest is computed from the scanned bytes.
+            assert files["figures/summary.png"] == hashlib.sha256(fig.read_bytes()).hexdigest()
+    ctx = _setup(tmp_path / "parent")
+    (tmp_path / "outside").mkdir()
+    (ctx.workspace / "receipts").symlink_to(tmp_path / "outside", target_is_directory=True)
+    assert dispatch("pe_export_package", {}, ctx)["status"] == "error"
+    assert not (ctx.workspace / "deliverables/result_tables.json").exists()
+
+
+def test_manuscript_inventory_small_cell_and_citation_ids(tmp_path: Path):
+    for case, rel, body, code in (
+        ("prose", "manuscript/manuscript.md", m1.COMPLETE_MANUSCRIPT + "Only 5 patients died.\n", "export_small_cell_blocked"),
+        ("pdf", "manuscript/manuscript.pdf", "% n=5\n", "export_scan_failed"),
+        ("pmid", "manuscript/references.bib", "@article{a, pmid = {26903338}}\n", None),
+    ):
+        ctx = _setup(tmp_path / case)
+        (ctx.workspace / rel).write_text(body)
+        res, files = _export(ctx)
+        assert res.get("error_code") == code and bool(files) == (code is None)
+
+
+def test_linked_jsonl_uses_structured_count_checks(tmp_path: Path):
+    doc = json.dumps({"columns": ["group", "n"], "rows": [["A", 5], ["B", 30]]})
+    lineage = {"tool": "pe_data_extract", "status": "ok", "arguments": {"concepts": [
+        {"key": "lactate", "window": {"start_hours": 0, "end_hours": 24}, "aggregation": "max"}]}}
+    (run := tmp_path / "bridge").mkdir()
+    (run / "guard.jsonl").write_text(json.dumps(lineage) + "\n")
+    assert db._write_lineage(run, run / "none.py", run / "lineage.jsonl")
+    record = (run / "lineage.jsonl").read_text()
+    for case, body, code in (
+        ("json", doc, "export_small_cell_blocked"),
+        ("jsonl", doc + "\n", "export_small_cell_blocked"),
+        ("large", doc.replace("5]", "15]") + "\n" + doc.replace("5]", "45]"), None),
+        ("lineage", record, None),
+        ("lineage_n", record.replace('"status"', '"n": 5, "status"'), "export_scan_failed"),
+        ("lineage_win", record.replace('"end_hours": 24', '"n": 5'), "export_scan_failed"),
+        ("blank", doc.replace("5]", "15]") + "\n\n", "export_scan_failed"),
+    ):
+        ctx = _setup(tmp_path / case)
+        (st := ctx.workspace / "staged").mkdir()
+        (st / f"t.{case[:4] if case == 'json' else 'jsonl'}").write_text(body)
+        _link(ctx.workspace, st, True)
+        res, files = _export(ctx)
+        assert res.get("error_code") == code and bool(files) == (code is None), case

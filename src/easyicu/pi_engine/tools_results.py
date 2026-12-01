@@ -1559,11 +1559,11 @@ def _empty_bibliography(root: Path) -> bool:
 
 
 def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
-    from .export_scan import scan_export_workspace
     from .validators import _finding
     from .validators_w2b import _Checklist, _Completeness, _checklist, _completeness
 
     with _workspace_lock(ctx.workspace):
+        from .export_scan import _MSG, scan_export_bytes, scan_export_workspace
         if ref := scan_export_workspace(ctx.workspace, ctx.config.min_cell):
             return _error(*ref)
         try:
@@ -1580,13 +1580,14 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
             ):
                 try:
                     with _open_artifact(ctx.workspace, relative) as handle:
-                        digest = hashlib.file_digest(handle, "sha256").hexdigest()
-                        size = os.fstat(handle.fileno()).st_size
+                        payload = handle.read()
                 except FileNotFoundError:
                     if relative in _OPTIONAL_DELIVERABLES:
                         continue
                     raise
-                entries.append({"path": relative, "sha256": digest, "size_bytes": size})
+                if code := scan_export_bytes(payload, ctx.config.min_cell, relative):
+                    return _error(code, _MSG)
+                entries.append(_file_entry(relative, payload))
             missing_bibliography = _empty_bibliography(ctx.workspace)
             with _open_artifact(ctx.workspace, _MARKDOWN) as handle:
                 markdown = handle.read().decode("utf-8")
