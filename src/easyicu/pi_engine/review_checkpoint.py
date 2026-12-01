@@ -173,25 +173,65 @@ def _artifact_digest(workspace, path):
         return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
-def _analysis_handoff(ctx, state, args):
-    path = args.get("table_path") if isinstance(args, Mapping) else None
-    if not isinstance(path, str):
-        return
-    path = PurePosixPath(path).as_posix()
-    latest_files = (state["cohort"] or {}).get("files", {})
-    if path not in state["memberships"] and path not in latest_files:
-        return
+def _extension_table_paths(ctx, args):
+    from pydantic import ValidationError
+
+    from .methods_ext import registry
+    from .methods_ext._survival_table_binding import resolve_build_table
+
     try:
-        approval = state["memberships"][path]
-        membership = approval["membership"]
-        if (
-            membership["path"] == path
-            and membership["selector"]
-            and membership["digest"]
-            and approval["artifact"]
-            and approval["context"] == _scope(ctx)
-            and approval["artifact"] == _artifact_digest(ctx.workspace, path)
-        ):
+        call = registry._Params.model_validate(args)
+        if call.introspection:
+            return
+        methods, _ = registry.discover()
+        if (method := methods.get(call.method)) is None:
+            return
+        params = method.params_model.model_validate(
+            call.params, context={"min_cell": ctx.config.min_cell}
+        )
+    except ValidationError:
+        return  # Dispatch reports the schema error.
+    for field in (
+        "table_path", "training_table_path", "frozen_path", "trajectory_path", "followup_path"
+    ):
+        if isinstance(path := getattr(params, field, None), str):
+            if field == "table_path" and path.startswith("build-"):
+                path = resolve_build_table(ctx, path)
+            if path:
+                yield path
+
+
+def _analysis_handoff(ctx, state, tool, args):
+    latest_files = (state["cohort"] or {}).get("files", {})
+    approvals = state["memberships"]
+    if not (approvals or latest_files) or not isinstance(args, Mapping):
+        return
+    paths = (
+        _extension_table_paths(ctx, args)
+        if tool == "pe_methods_ext"
+        else (args.get("table_path"),)
+    )
+    scope = None
+    try:
+        for path in {PurePosixPath(path).as_posix() for path in paths if isinstance(path, str)}:
+            if path not in approvals and path not in latest_files:
+                continue
+            approval = approvals[path]
+            membership = approval["membership"]
+            if not (
+                membership["path"] == path
+                and membership["selector"]
+                and membership["digest"]
+                and approval["artifact"]
+            ):
+                break
+            scope = scope or _scope(ctx)
+            if (
+                approval["context"] != scope
+                or approval["artifact"] != _artifact_digest(ctx.workspace, path)
+            ):
+                break
+        else:
             return
     except _INVALID:
         pass
@@ -258,7 +298,7 @@ def transact(ctx, tool=None, args=None, *, decision=None, before_dispatch=None):
                     _result(REQUIRED if item else REFUSED).model_dump(), guard="passed"
                 )
             if isinstance(tool, str) and tool.startswith("pe_methods_") and (
-                refusal := _analysis_handoff(ctx, state, args)
+                refusal := _analysis_handoff(ctx, state, tool, args)
             ):
                 return refusal
             if tool == "pe_export_package" and action != "cancel":
