@@ -316,6 +316,7 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
         malformed = tuple({"engine_config": value} for value in (
             config | {"min_cell": "invalid"},
             {key: value for key, value in config.items() if key != "min_cell"},
+            {key: value for key, value in config.items() if key != "round_to"},
             None,
             {},
         ))
@@ -342,9 +343,9 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             assert [response.status_code for response in after.values()] == [200, 200]
             for url, response in after.items():
                 expected = before[url].json() | replacement
-                if url == scoped:
+                if url == scoped or metadata.keys() & {"engine_config", "replication"}:
                     expected["replication"] = {
-                        "reports": [] if "engine_config" in metadata else projection["reports"],
+                        "reports": projection["reports"] if url == scoped and "engine_config" not in metadata else [],
                         "incomplete": True,
                     }
                 assert response.json() == expected
@@ -363,6 +364,29 @@ const engine = window.EasyICU.guidedPi.require('piEngine');
             path.write_text(json.dumps(artifact | change))
             writer.record_tool(RUN, answer)
             assert client.get(scoped).json()["replication"] == {"reports": [], "incomplete": True}
+
+        synthetic_flow = [{"step": "source_icu_stays", "n": 43}]
+        path.write_text(json.dumps(artifact | {"primary_cohort_flow": synthetic_flow}))
+        writer.record_tool(RUN, answer)
+        stored = json.loads(receipt_path.read_bytes())
+        healthy = client.get(scoped).json()["replication"]
+        assert healthy["reports"][0]["source_a"][0]["n"] == 40
+        for settings in ({"round_to": 1}, {"min_cell": 9}, {"engine": "legacy", "round_to": 1}):
+            corrupt = stored | {"engine_config": config | settings}
+            receipt_path.write_text(json.dumps(corrupt))
+            for url in (scoped, receipt_url):
+                response = client.get(url)
+                assert response.status_code == 200
+                assert response.json()["replication"] == {"reports": [], "incomplete": True}
+
+        deep = '{"nested":[' * 300 + 'null' + ']}' * 300
+        receipt_path.write_text(json.dumps(stored)[:-1] + ',"replication":' + deep + '}')
+        for url in (scoped, receipt_url):
+            response = client.get(url)
+            assert response.status_code == 200
+            assert response.json()["replication"] == {
+                "reports": healthy["reports"] if url == scoped else [], "incomplete": True,
+            }
 
 
 def test_progress_ignores_invalid_or_untrusted_sidecar(run):

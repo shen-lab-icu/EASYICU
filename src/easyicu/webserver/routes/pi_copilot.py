@@ -21,14 +21,13 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StringConstraints,
-    ValidationError,
     field_validator,
     model_validator,
 )
 
 from easyicu.databases.profiles import iter_database_profiles
 from easyicu.extensions.skill_attachments import AttachedSkills, Mentions
-from easyicu.pi_engine.config import available_skills
+from easyicu.pi_engine.config import available_skills, validate_privacy
 from easyicu.pi_engine.contracts import EngineConfig
 from easyicu.pi_engine.replication_artifacts import replication_run_card
 from easyicu.pi_engine.run_trust import attach_run_trust
@@ -746,11 +745,14 @@ def get_pi_engine_runs(project_id: ShortText) -> list[dict]:
 
 @router.get("/api/copilot/pi/engine-runs/{run_id}/receipt")
 def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None) -> dict:
-    def safe(value):
+    def safe(value, remaining=64):
+        if not remaining:
+            return None
         if isinstance(value, dict):
-            return {key: safe(item) for key, item in value.items() if safe(key) == key}
+            items = ((key, item) for key, item in value.items() if safe(key) == key)
+            return {key: safe(item, remaining - 1) for key, item in items}
         if isinstance(value, list):
-            return list(map(safe, value))
+            return [safe(item, remaining - 1) for item in value]
         if isinstance(value, str) and value.encode(errors="ignore").decode() != value:
             return None
         return value
@@ -758,17 +760,18 @@ def get_pi_engine_receipt(run_id: ShortText, project_id: ShortText | None = None
     resource = get_pi_copilot_service().engine_run_resource
     run, receipt = _call_pi_engine(lambda: resource(run_id, project_id))
     public = safe(receipt)
-    if project_id:
-        config = public.get("engine_config")
+    config = public.get("engine_config")
+    valid = False
+    with suppress(ValueError):
+        settings = EngineConfig.model_validate(config)
+        validate_privacy(settings.model_copy(update={"engine": "pi"}))
+        required = {"min_cell", "round_to"}
+        valid = required <= config.keys() and config == receipt["engine_config"]
+    replication_changed = public.get("replication") != receipt.get("replication")
+    if project_id or not valid or replication_changed:
         projection = {"reports": [], "incomplete": True}
-        # A receipt must carry intact guard settings to authorize a projection.
-        if (
-            isinstance(config, dict)
-            and {"min_cell", "round_to"} <= config.keys()
-            and config == receipt["engine_config"]
-        ):
-            with suppress(ValidationError):
-                projection = replication_run_card(run, public)
+        if project_id and valid:
+            projection = replication_run_card(run, public)
         card = safe(projection)
         if public != receipt or card != projection:
             card["incomplete"] = True
