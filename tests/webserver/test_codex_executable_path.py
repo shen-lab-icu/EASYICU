@@ -188,6 +188,25 @@ def test_settings_keeps_unavailable_codex_path_visible(picker, tmp_path, monkeyp
     assert picker.get(SAVE).json() == {"path": str(path), "source": "unavailable"}
 
 
+@POSIX
+def test_clear_removes_only_the_saved_codex_path_and_its_test(picker, tmp_path, monkeypatch):
+    path = executable(tmp_path / "chosen" / "codex")
+    monkeypatch.setenv(CODEX_APP_SERVER_EXECUTABLE_ENV, str(executable(tmp_path / "override" / "codex")))
+    rejected(picker.post(TEST, json={"clear": True}), "invalid_request")
+    assert select(picker, TEST, path).status_code == select(picker, SAVE, path).status_code == 200
+    before = settings.update_settings({"density": "compact"})
+    for body in (b"", b'{"clear":null}', b'{"clear":false}', b'{"clear":1}', b'{"clear":true', b'{"clear":true,"clear":true}', b'{"clear":true,"path":""}'):
+        rejected(picker.post(SAVE, content=body), "invalid_request")
+    with monkeypatch.context() as hosted:
+        hosted.setenv("EASYICU_HOSTED", "1")
+        assert picker.post(SAVE, json={"clear": True}).json()["detail"]["error"] == "unavailable_when_hosted"
+    assert settings.load_settings() == before
+    assert picker.post(SAVE, json={"clear": True}).json() == {"code": "ok", "version": None}
+    assert settings.load_settings() == {**before, "codex_executable_path": None}
+    assert picker.get(SAVE).json() == {"path": None, "source": "environment"}
+    rejected(select(picker, SAVE, path), "test_required")
+
+
 @pytest.fixture
 def login_shell_install(picker, tmp_path, monkeypatch):
     import pwd

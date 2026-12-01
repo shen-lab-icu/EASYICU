@@ -71,26 +71,31 @@ test('MCP extension state changes carry the reviewed revision', async () => {
 });
 
 async function codexPathPicker(language, postJSON) {
-  const elements = Object.fromEntries(['path', 'test', 'save', 'clear', 'source', 'result'].map(name => [name, {}]));
-  Object.assign(elements.path, { value: '', disabled: true, focus() {} });
-  const form = { elements };
   const window = { EU_LANG: language, EU_HTML: { esc: String },
     EU_API: { getJSON: async () => ({ path: null, source: 'default' }), postJSON } };
   vm.runInNewContext(fs.readFileSync(path.join(JS, 'screens-settings-pi-engine.js'), 'utf8'), { window });
-  window.EU_SETTINGS_PI_ENGINE.bind({ querySelector: selector => selector === '[data-set-codex-path]' ? form : null });
-  await new Promise(setImmediate);
-  return { ...elements, runTest: () => form.onsubmit({ preventDefault() {} }) };
+  function rerender() {
+    const elements = Object.fromEntries(['path', 'test', 'save', 'clear', 'source', 'result'].map(name => [name, {}]));
+    Object.assign(elements.path, { value: '', disabled: true });
+    const form = { elements };
+    window.EU_SETTINGS_PI_ENGINE.bind({ querySelector: selector => selector === '[data-set-codex-path]' ? form : null });
+    return { ...elements, runTest: () => form.onsubmit({ preventDefault() {} }), rerender };
+  }
+  return new Promise(resolve => setImmediate(resolve, rerender()));
 }
 
 test('Codex Save requires a successful Test of the current field and Clear drops the test', async () => {
   const requests = [];
-  const { path, save, clear, result, runTest } = await codexPathPicker('en', async (route, body) => {
-    requests.push([route, body.path]);
-    return { code: 'ok', version: '1.2.3', output: 'synthetic command output' };
+  let { path, save, clear, result, runTest, rerender } = await codexPathPicker('en', async (route, body) => {
+    requests.push([route, body.clear ? true : body.path]);
+    return { code: 'ok', version: body.clear ? null : '1.2.3', output: 'synthetic command output' };
   });
   await save.onclick();
   path.value = '/sample/Codex Tools/codex';
   await runTest();
+  ({ path, save, clear, result, runTest } = rerender());
+  assert.deepEqual([path.value, save.disabled], ['/sample/Codex Tools/codex', false]);
+  assert.match(result.textContent, /1\.2\.3/);
   path.value += '-other'; path.oninput();
   await save.onclick();
   assert.equal(requests.length, 1);
@@ -98,7 +103,8 @@ test('Codex Save requires a successful Test of the current field and Clear drops
   await save.onclick();
   assert.deepEqual(requests.pop(), ['/api/settings/codex-path', '/sample/Codex Tools/codex-other']);
   path.value = '/sample/codex'; await runTest();
-  clear.onclick();
+  await clear.onclick();
+  assert.deepEqual(requests.pop(), ['/api/settings/codex-path', true]);
   assert.deepEqual([path.value, result.textContent, save.disabled], ['', '', true]);
 });
 
