@@ -77,10 +77,7 @@ def test_f08_j6_j8_x65_x66_guarded_zip(study):
     shot("aggregate-download")
 
 
-@pytest.mark.parametrize(
-    "locale", ["en", pytest.param("zh", marks=pytest.mark.xfail(strict=True, reason="X195", raises=JourneyBlocked))],
-    indirect=True)
-def test_f09_j8_x66_private_requests(study):
+def test_f09_j8_x66_private_requests(study, locale):
     page, shot, project, session, calls = study
     job = send(page, fx.REFUSALS[0], fx.REFUSED)
     assert any(tool == "pe_export_package" and status != "ok" for tool, status, _ in calls)
@@ -94,8 +91,11 @@ def test_f09_j8_x66_private_requests(study):
     alert = page.locator(".gpi-error[role=alert]").last
     alert.wait_for()
     shot("identifier-refusal")
-    if not re.search("aggregate|汇总|聚合", alert.inner_text(), re.IGNORECASE):
-        raise JourneyBlocked("The identifier refusal lacks aggregate-only guidance")
+    guidance = (
+        "请仅使用汇总后的研究元数据。"
+        if locale == "zh" else "Use aggregate study metadata instead."
+    )
+    assert guidance in alert.inner_text()
 
 @pytest.mark.xfail(strict=True, reason="X191", raises=JourneyBlocked)
 def test_f13_j6_x65_demo_research(study, locale):
