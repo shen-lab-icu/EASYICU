@@ -209,10 +209,11 @@ def test_abort_revokes_queued_delivery_during_preflight_without_global_lock(held
     entered = threading.Event()
     release = threading.Event()
     original = service._ensure_open
-    def held_open(record):
+    def held_open(record, **kwargs):
+        # Delivery opens with its turn reservation (train41); pass it through.
         entered.set()
         assert release.wait(15)
-        return original(record)
+        return original(record, **kwargs)
     monkeypatch.setattr(service, "_ensure_open", held_open)
     gateway.release.set()
     assert entered.wait(15)
