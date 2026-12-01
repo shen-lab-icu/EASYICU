@@ -48,7 +48,7 @@ from .contracts import (
     ToolSpec,
 )
 from .receipts import read_analysis
-from .receipts import read_builder_definitions
+from .receipts import read_receipt
 from .validator_rules import read_rule
 from .validators import (
     _RESULTS,
@@ -275,25 +275,38 @@ def _window_issues(window: _Window, time_zero: str, pointer: str) -> Iterator[_F
 def _timing_records(ctx: ToolContext):
     from .discovery_safeguards import latest_protocol
 
-    protocol = latest_protocol(ctx)
-    calls = read_analysis(ctx).get("analyses", ())
+    journal = read_analysis(ctx)
+    calls = journal.get("analyses", ())
     args = [c.get("effective_arguments") or c.get("arguments", {}) for c in calls]
-    paths = (a.get("table_path") for a in reversed(args))
-    target = protocol.method.arguments.get("table_path") if protocol else None
-    path = next(filter(None, paths), target)
-    builds = read_builder_definitions(ctx)
+    pairs = list(zip(calls, args))
+    with_table = ((c, a) for c, a in reversed(pairs) if a.get("table_path"))
+    call, active = next(with_table, ({}, {}))
+    path = active.get("table_path")
+    protocol = latest_protocol(ctx, path=path, call=call)
+    path = protocol.method.arguments["table_path"] if protocol else path
+    count = call.get("builder_definition_count")
+    builds = (journal.get("builder_definitions") or ())[:count]
     build = next((b for b in reversed(builds) if path in (None, b.get("path"))), {})
-    build = build or (builds[-1] if builds else {})
+    if not build:
+        lifecycle = (read_receipt(ctx.workspace) or {}).get("tools_called", ())
+        recorded_at = call.get("recorded_at") or "\uffff"
+        for row in reversed(lifecycle):
+            if not isinstance(row, dict) or row.get("tool") != "pe_data_build_table":
+                continue
+            if "definitions" not in row or path not in (None, row.get("path")):
+                continue
+            if (row.get("ts") or "") <= recorded_at:
+                build = row
+                break
     rows = [build, *build.get("definitions", ())]
     rules = next(filter(None, (d.get("population_rules") for d in rows)), {})
-    index = protocol.index_time if protocol else None
-    planned_hours = index.landmark_hours if index else None
-    hours = (rules.get("landmark") or {}).get("hours") if build else planned_hours
-    return index, build, rules, zip(calls, args), hours
+    hours = (rules.get("landmark") or {}).get("hours")
+    return protocol, build, rules, pairs, hours
 
 
 def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolContext):
-    index, build, rules, args, hours = _timing_records(ctx)
+    protocol, build, rules, args, hours = _timing_records(ctx)
+    index = protocol.index_time if protocol else None
     risk_set = "landmark" if hours is not None else "admission"
     loc = "receipts/analysis_calls.json"
     issue = partial(_finding, fix_hint="Align T0.", location=loc, severity="warning")
@@ -314,6 +327,9 @@ def _recorded_timing(doc: ResultsDocument, params: _TimingParams, ctx: ToolConte
         if anchor not in (None, risk_set) or landmark not in (None, hours):
             yield issue("time_anchor_mismatch", "Method and build time origins differ.")
             break
+    from .validators_cohort_window import cohort_window_issues
+
+    yield from cohort_window_issues(build, rules, protocol)
     cutoff = hours or 0
     criteria = (rules.get("criteria") or {}).values()
     ends = [(c.get("window") or {}).get("end_hours", 0) for c in criteria]

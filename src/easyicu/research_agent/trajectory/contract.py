@@ -28,9 +28,10 @@ from ..schema import (
     ValidationFinding,
 )
 
+_WINDOW_BOUND = r"[+-]?\d+(?:p\d+)?(?:[eE][+-]?\d+)?"
 _FIXED_WINDOW_COLUMN = re.compile(
-    r"^(?P<family>[A-Za-z][A-Za-z0-9_]*)_h"
-    r"(?P<start>\d+(?:p\d+)?)_(?P<end>\d+(?:p\d+)?)$"
+    rf"^(?P<family>[A-Za-z][A-Za-z0-9_]*)_h"
+    rf"(?P<start>{_WINDOW_BOUND})_(?P<end>{_WINDOW_BOUND})$"
 )
 TRAJECTORY_PHENOTYPING_REQUIRED_OUTPUTS = (
     "manifest:trajectory_missingness_policy",
@@ -113,7 +114,7 @@ def infer_fixed_window_trajectory_metadata(
         return None
     start = _window_number(match.group("start"))
     end = _window_number(match.group("end"))
-    if end <= start:
+    if not math.isfinite(end - start) or end <= start:
         return None
 
     numeric = pd.to_numeric(values, errors="coerce").dropna()
