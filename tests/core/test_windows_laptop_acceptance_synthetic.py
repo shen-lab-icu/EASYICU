@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -85,12 +86,20 @@ def test_synthetic_conversion_export_and_read_owners(tmp_path: Path, monkeypatch
 
 def test_sparse_synthetic_run_registers_complete_exports_and_keeps_receipts_private(tmp_path: Path, monkeypatch) -> None:
     from easyicu.webserver import sources
+    from easyicu.webserver.demo_source_contracts import SOURCES
 
     work = tmp_path / "EasyICU 数据"
+    cache = work / "cache"
+    # The read guard treats official MIMIC-III paths with MetaVision table
+    # names as clinical input. Give these generated sources their own cache IDs.
+    synthetic_sources = tuple(replace(source, id=f"synthetic_{source.database}") for source in SOURCES)
+    monkeypatch.setattr(acceptance, "acceptance_sources", lambda _: synthetic_sources)
     monkeypatch.setattr(sources, "_CONFIG_PATH", work / "home" / "sources.json")
+
     def complete_exports(_work, exports, metrics):
         assert len(exports) == 3
         assert all((path / "_manifest.json").is_file() for path in exports)
+        assert {path.relative_to(cache).parts[0] for path in exports} == {source.id for source in synthetic_sources}
         metrics["export_count"] = len(exports)
 
     monkeypatch.setattr(acceptance, "probe_web", complete_exports)
@@ -98,7 +107,7 @@ def test_sparse_synthetic_run_registers_complete_exports_and_keeps_receipts_priv
         "reason_code": "docker_executable_missing", "deterministic_analysis_without_docker": "no",
         "local_preflight_without_docker": "yes",
     })
-    report = acceptance.run_acceptance(work, work / "cache", tmp_path / "receipts", memory_pressure_gb=0, fetch=synthetic_demo_download)
+    report = acceptance.run_acceptance(work, cache, tmp_path / "receipts", memory_pressure_gb=0, fetch=synthetic_demo_download)
     assert report["status"] == "passed"
     assert report["failures"] == []
     assert report["web"]["export_count"] == 3
