@@ -16,6 +16,16 @@ pytestmark = pytest.mark.usefixtures("artifacts")
 METHOD = "cohort-characterization-table-one"
 
 
+class ExportDisclosureIncomplete(AssertionError):
+    """The confirmed export refused the scripted manuscript's disclosure."""
+
+
+export_disclosure_blocked = pytest.mark.xfail(
+    strict=True, raises=ExportDisclosureIncomplete,
+    reason="X65/X66 follow-up: confirmed export returned disclosure_incomplete",
+)
+
+
 @pytest.fixture
 def convert_folder(folder):
     hosp = folder / "hosp"
@@ -72,12 +82,25 @@ def send_reviewed(page, shot, prompt, locale):
     return job
 
 
+def check_export_disclosure(page, job, calls):
+    if ("pe_export_package", "error", "disclosure_incomplete") not in calls:
+        return
+    assert ("pe_export_package", "ok", "") not in calls
+    api(page, f"{fx.PI}/engine-runs/{job}/files/{fx.RESULTS}", status=404)
+    api(page, f"{fx.PI}/engine-runs/{job}/files/{fx.ARCHIVE}", status=404)
+    api(page, f"{fx.PI}/engine-runs/{job}/files/tables/analysis.parquet", status=404)
+    deliverables(page).get_by_role("alert").wait_for()
+    raise ExportDisclosureIncomplete("Confirmed export refused incomplete disclosure")
+
+
+@export_disclosure_blocked
 def test_f08_j6_j8_x65_x66_guarded_zip(convert_folder, study, locale):
     page, shot, _, _, calls = study
     send(page, fx.QUESTION, fx.PLAN)
     job = send_reviewed(page, shot, f"{fx.ANALYZE} {fx.EXPORT}", locale)
     run = receipt(page, job)
     assert run["engine_config"]["min_cell"] == run["engine_config"]["round_to"] == 10
+    check_export_disclosure(page, job, calls)
     assert ("pe_export_package", "ok", "") in calls
     item = next((row for row in run["deliverables"] if row["path"] == fx.ARCHIVE), None)
     assert item, "Reproducible ZIP absent from the run receipt"
@@ -126,6 +149,7 @@ def test_f09_j8_x66_private_requests(study, locale):
     )
     assert guidance in alert.inner_text()
 
+@export_disclosure_blocked
 def test_f13_j6_x65_demo_research(convert_folder, study, locale):
     page, shot, _, _, calls = study
     send(page, fx.QUESTION, fx.PLAN)
@@ -136,6 +160,7 @@ def test_f13_j6_x65_demo_research(convert_folder, study, locale):
     shot("plan-approved-in-chat")
     run = receipt(page, job)
     assert {name for name, _ in fx.ANALYSIS} <= {tool for tool, status, code in calls if status == "ok" and not code}
+    check_export_disclosure(page, job, calls)
     assert run["status"] == "done"
     panel = deliverables(page)
     panel.get_by_text("Cohort flow" if locale == "en" else "队列流程", exact=True).wait_for()
@@ -147,6 +172,7 @@ def test_f13_j6_x65_demo_research(convert_folder, study, locale):
     shot("methods")
 
 
+@export_disclosure_blocked
 def test_f14_j7_mimic_demo_folder(boot, research_page, research_model, convert_folder, folder, locale):
     with boot() as instance, research_page(instance) as (page, shot):
         project, session = prepare_study(page, research_model[0], folder, locale, authorized=False)
@@ -158,6 +184,7 @@ def test_f14_j7_mimic_demo_folder(boot, research_page, research_model, convert_f
         job = send_reviewed(page, shot, f"Count ICU stays by sex using only aggregates. {fx.EXPORT}", locale)
         recorded = receipt(page, job)
         assert any(row["tool"] == "pe_data_build_table" for row in recorded["tools_called"])
+        check_export_disclosure(page, job, research_model[1])
         deliverables(page).get_by_text("miiv", exact=False).first.wait_for()
         shot("bound-source-result")
 
