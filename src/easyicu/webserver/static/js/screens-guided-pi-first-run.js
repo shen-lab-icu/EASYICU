@@ -1,4 +1,4 @@
-/* Guided first-run setup. Model and source authority stay with their existing owners. */
+/* First-run model connection and shared local data controls. */
 (function () {
   'use strict';
   const modules = window.EasyICU.guidedPi;
@@ -70,18 +70,17 @@
   const providerState = (state, config) =>
     !state.apiDraft && !config.credential_present && window.EU_SETTINGS?.inference_location === 'local'
       ? { ...state, apiDraft: { preset: 'ollama' } } : state;
-  const fields = [[], ['project_dir'], ['data_dir'], ['language', 'export_dir', 'inference_location', 'discover_legacy_exports']];
   const button = (action, label, disabled = false, style = '') =>
     `<button type="button" class="btn ${style}" data-first-run="${action}" ${disabled ? 'disabled' : ''}>${t(label)}</button>`;
   const demoDataHtml = () => `<div data-official-demo-widget>${demoChoices('data-official-demo', dataBusy)}<p role="status">${dataNotice ? esc(t(dataNotice)) : ''}</p></div>`;
-  const dataHtml = (sourcePath = '') => `<div data-setup-data class="gpi-first-run-content">
+  const dataHtml = (sourcePath = '', includeDemo = true) => `<div data-setup-data class="gpi-first-run-content">
     <label class="gpi-model-field">${t('sourceFolder')}<input class="input mono" data-setup-source aria-label="${t('sourceFolder')}" value="${esc(sourcePath)}" autocomplete="off"></label>
     <button type="button" class="btn sm" data-setup-browse="source">${window.t('Browse folders', '浏览文件夹')}</button>
     ${button('detect', 'detect')}<div data-setup-candidates aria-live="polite"></div>
     ${button('folder', 'validate')}<p data-setup-data-status role="status"></p>
-    <button type="button" class="btn" data-first-run="extract" hidden>${t('extract')}</button>${demoDataHtml()}</div>`;
+    <button type="button" class="btn" data-first-run="extract" hidden>${t('extract')}</button>${includeDemo ? demoDataHtml() : ''}</div>`;
 
-  function bindData(root, repaint) {
+  function bindData(root, repaint, onRegistered) {
     const input = () => root.querySelector('[data-setup-source]');
     bindDemoData(root, repaint, () => root.querySelector('[data-setup-key="data_dir"]')?.value.trim());
     root.addEventListener('click', async event => {
@@ -115,6 +114,7 @@
         extract.dataset.path = found.path;
         extract.hidden = found.source === 'module';
         status.textContent = t(extract.hidden ? 'dataReady' : 'raw');
+        if (extract.hidden) onRegistered?.();
       } catch (_) {
         status.setAttribute('role', 'alert');
         status.textContent = t('dataError');
@@ -122,91 +122,49 @@
     });
   }
 
-  function create({ state, api, render, configured, ready, verify, connectionBody, projectId, isStaticPreview, ask }) {
-    let step = 0, busy = false, notice = '', draft = {}, sourcePath = '';
-    const values = () => ({ ...window.EU_SETTINGS, ...draft });
+  function create({ state, api, render, configured, verify, connectionBody, isStaticPreview }) {
+    let pending = false, busy = false, notice = '';
     async function open(host) {
       if (isStaticPreview() || modules.optional('hosted')?.active() || state.connectPrompt) return;
       const settings = window.EU_SETTINGS || await api().hydrateSettings().catch(() => null);
-      if (state.host === host && settings?.first_run_completed === false && !step) step = 1;
-    }
-    function summary() {
-      const settings = values();
-      const model = state.researchProvider === 'codex' ? state.researchModel : state.runtime?.configuration?.model;
-      return `<div>${[t('modelSection'), t('project_dir'), t('data_dir'), t('language'), t('export_dir'), t('inference')].map((label, i) =>
-        `<p><strong>${label}</strong> · ${esc([ready() ? model : t('disconnected'), settings.project_dir, settings.data_dir,
-          settings.language === 'zh' ? '中文' : 'English', settings.export_dir || t('skip'), t(settings.inference_location === 'local' ? 'local' : 'online')][i] || '')}</p>`).join('')}
-        ${settings.discover_legacy_exports ? t('discover') : ''}</div>`;
+      if (state.host === host) {
+        pending = settings?.first_run_completed === false;
+        notice = '';
+      }
     }
     function html() {
-      if (!step || state.connectPrompt) return '';
+      if (!pending || state.connectPrompt) return '';
       const locked = busy || state.setupSaving || state.codexBusy || state.modelDiscovering;
-      const body = step === 1 ? connectionBody() : step === 5 ? summary()
-        : fields[step - 1].map(key => settingsUi().setupField(key, values())).join('') + (step === 3 ? dataHtml(sourcePath) : '');
-      return `<div class="gpi-connect-backdrop" data-gpi-connection-page><section class="gpi-provider-shell gpi-connect-dialog" data-gpi-connect-dialog data-first-run-step="${step}" role="dialog" aria-modal="true" aria-labelledby="gpi-first-run-title" tabindex="-1">
-        <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title">${step} / 5 · ${t(['model', 'workspace', 'data', 'defaults', 'review'][step - 1])}</h2>
-          ${step === 1 ? `<p>${t('modelHint')}</p>` : ''}</div><button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${window.t('Switch language', '切换语言')}">${window.EU_LANG === 'zh' ? 'EN' : '中'}</button></header>
-        ${step === 1 ? body : `<div class="gpi-provider-section gpi-first-run-content" style="overflow-wrap:anywhere">${body}${notice ? `<p role="alert">${t(notice)}</p>` : ''}</div>`}
-        ${state.firstQuestionDraft ? `<label class="gpi-model-field">${t('draft')}<textarea data-first-run-question rows="2" maxlength="12000">${esc(state.firstQuestionDraft)}</textarea></label>` : ''}
+      return `<div class="gpi-setup-wrap gpi-provider-setup" data-gpi-connection-page><section class="gpi-provider-shell" data-first-run-step="1" aria-labelledby="gpi-first-run-title">
+        <header class="gpi-connect-head"><div><h2 id="gpi-first-run-title">${t('model')}</h2><p>${t('modelHint')}</p></div>
+          <button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${window.t('Switch language', '切换语言')}">${window.EU_LANG === 'zh' ? 'EN' : '中'}</button></header>
+        ${connectionBody()}
+        ${notice ? `<p class="gpi-error inline" role="alert">${t(notice)}</p>` : ''}
         <div class="gpi-setup-actions">
-          ${step > 1 ? button('back', 'back', locked) : ''}
-          ${step < 5 ? button(step === 1 ? 'skip-model' : 'skip', 'skip', locked) : ''}
-          ${step === 1 ? (configured() ? button('model', state.setupSaving ? 'verifying' : 'verify', locked, 'primary') : '')
-            : button('next', step === 5 ? 'save' : 'next', locked, 'primary')}
+          ${button('skip-model', 'skipSetup', locked)}
+          ${configured() ? button('model', state.setupSaving ? 'verifying' : 'verify', locked, 'primary') : ''}
         </div>
-        ${modules.require('starters').homeGallery(window.t)}
       </section></div>`;
     }
-    async function act(action, dialog) {
-      if (!step || busy || dataBusy || state.setupSaving || state.codexBusy || state.modelDiscovering || !dialog) return;
-      notice = '';
-      if (action === 'back') step--;
-      else if (action.startsWith('skip')) {
-        for (const key of fields[step - 1]) delete draft[key];
-        step++;
-      } else if (action === 'model') {
-        if (!await verify(true)) return;
-        step++;
-      } else if (step < 5) {
-        for (const input of dialog.querySelectorAll('[data-setup-key]')) draft[input.dataset.setupKey] = settingsUi().setupValue(input);
-        step++;
-      } else {
-        busy = true; render();
-        try {
-          if (draft.data_dir === window.EU_SETTINGS?.data_dir) delete draft.data_dir;
-          const saved = await api().saveSettings({ ...draft, ...(draft.data_dir ? { data_dir_confirmed: true } : {}), first_run_completed: true });
-          if (saved?.first_run_completed !== true) throw new Error('first_run_completion_not_saved');
-          window.applySettingsState?.(saved, { syncStorage: true });
-          step = 0; draft = {}; sourcePath = '';
-          void api().hydrateWorkspaceRegistry().then(() => render()).catch(() => {});
-        } catch (_) { notice = 'saveError'; }
-        finally { busy = false; }
-      }
-      render();
+    async function complete(action) {
+      if (!pending || busy || state.setupSaving || state.codexBusy || state.modelDiscovering) return;
+      if (action !== 'model' && action !== 'skip-model') return;
+      busy = true; notice = '';
+      try {
+        if (action === 'model' && !await verify(true)) return;
+        render();
+        const saved = await api().saveSettings({ first_run_completed: true });
+        if (saved?.first_run_completed !== true) throw new Error('first_run_completion_not_saved');
+        window.applySettingsState?.(saved, { syncStorage: true });
+        pending = false;
+        state.showSetup = false;
+      } catch (_) { notice = 'saveError'; }
+      finally { busy = false; render(); }
     }
     function bind(host) {
-      settingsUi().bindSetupFolders(host);
-      bindData(host, render);
       host.addEventListener('click', event => {
-        const trigger = event.target.closest('[data-first-run]');
-        if (trigger && !trigger.closest('[data-setup-data]')) {
-          void act(trigger.dataset.firstRun, trigger.closest('[data-first-run-step]'));
-          return;
-        }
-        const card = event.target.closest('[data-gpi-starter-example]');
-        if (busy || !card || (projectId() && !card.closest('[data-first-run-step]'))) return;
-        state.firstQuestionDraft = card.dataset.gpiStarterCompose;
-        const input = host.querySelector('[data-gpi-first-question]');
-        if (input) input.value = state.firstQuestionDraft;
-        if (!ready() && !step) { ask(); return; }
-        if (!ready()) step = 1;
-        render();
-        host.querySelector('[data-gpi-connect-dialog], [data-gpi-first-question]')?.focus();
-      });
-      host.addEventListener('input', event => {
-        if (event.target.matches('[data-gpi-first-question], [data-first-run-question]')) state.firstQuestionDraft = event.target.value;
-        if (event.target.matches('[data-setup-source]')) sourcePath = event.target.value;
-        if (event.target.dataset.setupKey) draft[event.target.dataset.setupKey] = settingsUi().setupValue(event.target);
+        const trigger = event.target.closest('[data-first-run-step] [data-first-run]');
+        if (trigger) void complete(trigger.dataset.firstRun);
       });
     }
     return { open, html, bind };

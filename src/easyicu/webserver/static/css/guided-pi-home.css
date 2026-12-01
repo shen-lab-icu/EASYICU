@@ -1,0 +1,42 @@
+/* Research home uses the shared workbench rails, composer and starter cards. */
+.gpi-provider-setup>[data-first-run-step]{
+  width:min(620px,calc(100% - 32px));margin:clamp(24px,8vh,84px) auto;flex:none
+}
+.gpi-entry-home:has(.gpi-home-privacy){padding-top:clamp(36px,9vh,92px)}
+.gpi-home-privacy,.gpi-home-empty{margin:9px 0 0;color:var(--ink-3);font-size:11px;line-height:1.5}
+.gpi-home-empty{margin:13px 0 0;font-size:13px}
+.gpi-home-empty button{font-size:inherit}
+.gpi-home-gallery .gpi-capability-head{margin-top:24px}
+.gpi-entry-home .gpi-home-gallery .gpi-starter-examples{grid-template-columns:repeat(3,minmax(0,1fr))}
+.gpi-entry-home .gpi-home-gallery .gpi-starter-card{min-width:0;min-height:152px;overflow-wrap:anywhere}
+.gpi-home-gallery .gpi-starter-card>small{-webkit-line-clamp:1}
+.gpi-home-gallery .gpi-starter-card-foot{width:100%;flex-wrap:wrap;gap:4px}
+.gpi-home-gallery .gpi-starter-badge{font-size:10px}
+.gpi-home-gallery .gpi-starter-scope{display:none}
+.gpi-home-nav [data-open="extraction"],.gpi-home-nav [data-open="settings"]{display:none}
+.gpi-home-task-search{
+  display:flex;align-items:center;gap:8px;min-height:34px;margin:9px 12px;padding:0 9px;
+  border:1px solid var(--hair);border-radius:7px;background:var(--surface-2);color:var(--ink-2);
+  font:inherit;text-align:start;cursor:pointer
+}
+.gpi-home-task-search kbd{margin-inline-start:auto;font:11px var(--mono);color:var(--ink-3)}
+.gpi-home-task-search:hover,.gpi-home-task-search:focus-visible{border-color:var(--accent-ink)}
+.gpi-home-data{
+  flex:0 0 44%;min-height:160px;min-width:0;overflow:auto;padding:0 10px 12px;
+  border-top:1px solid var(--hair-2);overflow-wrap:anywhere
+}
+.gpi-home-data>.gpi-conversations-heading{border-bottom:1px solid var(--hair);margin-bottom:8px}
+.gpi-home-tabs{display:flex;flex-wrap:wrap;gap:4px;margin:0 0 10px}
+.gpi-home-tabs .btn{white-space:normal}
+.gpi-home-tabs [aria-pressed="true"]{border-color:var(--accent-border);background:var(--accent-soft);color:var(--accent-ink)}
+.gpi-home-data .gpi-first-run-content{gap:7px}
+.gpi-home-data .gpi-model-field{gap:4px;font-size:12px}
+.gpi-home-data :is(input,button,summary){max-width:100%;min-width:0}
+.gpi-home-data :is(button,summary){white-space:normal;text-align:start}
+.gpi-home-data details button{margin-top:5px}
+.gpi-home-data .gpi-project-materials{padding:0;border:0}
+.gpi-home-data .gpi-project-materials .gpi-conversations-heading strong{visibility:hidden}
+.gpi-home-data [role="status"]:empty,.gpi-home-data [data-setup-candidates]:empty{display:none}
+@media(max-width:900px){
+  .gpi-entry-home .gpi-home-gallery .gpi-starter-examples{grid-template-columns:minmax(0,1fr)}
+}

@@ -210,8 +210,9 @@
   const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
   const FIRST_RUN = MODULES.optional('firstRun')?.create({
     state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
-    projectId, isStaticPreview, ask: () => CONNECT.ask('manual'),
+    isStaticPreview,
   });
+  const HOME = MODULES.optional('home')?.create({ state, tr, esc, iconHtml });
   const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
     wizard: FIRST_RUN, body: connectionBody });
   const RUN_OUTCOME = MODULES.require('runOutcome').create({
@@ -611,6 +612,8 @@
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
       && (wizard || CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
+    const homeData = HOME && !restoring && !setupFocused && state.shell !== 'legacy'
+      && !state.demoMode && !MODULES.optional('hosted')?.active();
     const emptySessionFocused = !restoring && !setupFocused && state.shell !== 'legacy'
       && !state.demoMode && (!projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
       && !state.taskDraft
@@ -655,13 +658,14 @@
       });
     }
     syncProjectWorkflowAside();
-    STUDY_WORKSPACE.syncNavigation({ projectId: projectId(), sessions: state.sessions.filter(sessionMatchesUiLanguage), otherLanguageSessions: state.sessions.filter(row => !sessionMatchesUiLanguage(row)).length, switchLanguage: () => window.setLang && window.setLang(uiLanguage() === 'zh' ? 'en' : 'zh'),
+    STUDY_WORKSPACE.syncNavigation({ homeData, projectId: projectId(), sessions: state.sessions.filter(sessionMatchesUiLanguage), otherLanguageSessions: state.sessions.filter(row => !sessionMatchesUiLanguage(row)).length, switchLanguage: () => window.setLang && window.setLang(uiLanguage() === 'zh' ? 'en' : 'zh'),
       selectedId: state.session && state.session.session_id, loading: restoring, disabled: state.busy || Boolean(state.childJobId) || state.projectLoading,
       visible: state.shell !== 'legacy', title: navigationSessionTitle, status: STUDY_WORKSPACE.sessionStatusLabel,
       time: STUDY_WORKSPACE.compactSessionTime, open: id => (TASKS ? TASKS.openSession(id) : openSession(id)), create: () => (TASKS ? TASKS.startEntry() : startEntry()), search: openSearch, openAll: TASKS ? TASKS.show : undefined,
       resources: RUN_OUTCOME.collection(state.latestRun, state.workflow), openResource: EVENTS.openResource,
       materialsInteractive: !emptySessionFocused, rename: renameSession, remove: removeSession,
       mark: id => { const attention = MODULES.optional('attention'); return attention ? attention.conversationMarkHtml(projectId(), id) : ''; } });
+    HOME?.sync(state.host, homeData);
     const attention = MODULES.optional('attention');
     if (attention) void attention.seen();
     DATA_BINDING.resumeWaiting();
@@ -1751,6 +1755,7 @@
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
     FIRST_RUN?.bind(host);
+    HOME?.bind(host);
     // Plans to review and finished runs, marked on their rows (owner: attention).
     const attention = MODULES.optional('attention');
     if (attention) attention.bind({

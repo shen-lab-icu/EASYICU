@@ -228,6 +228,17 @@
   };
 
   const firstRun = {
+    skipSetup: ['Skip setup', '跳过设置'],
+    dataNav: ['Project data', '项目数据'],
+    sampleData: ['Sample data', '示例数据'],
+    ownData: ['My database folder', '我的数据库文件夹'],
+    projectResults: ['Project results', '项目结果'],
+    explore: ['Explore capabilities', '探索能力'],
+    browseCapabilities: ['Browse all capabilities', '浏览全部能力'],
+    noData: ['No data selected for research yet.', '尚未选择研究数据。'],
+    chooseData: ['Choose data', '选择数据'],
+    // Shared wording from Help’s local data and provider notice.
+    homePrivacy: ['Extraction, review, and analysis run on your machine. If you enable model calls, your messages, analysis plans and code, variable names, error details, and summary statistics with very small counts hidden may be sent to the configured model. The data tools block patient-level rows from model requests. Do not paste patient records into messages.', '抽取、审阅和分析在本机运行。开启模型调用后，你的消息、分析计划及代码、变量名称、错误详情，以及隐藏了极小计数的汇总统计可能发送给已配置的模型。数据工具会阻止患者逐行记录进入模型请求；请勿在消息中粘贴患者记录。'],
     model: ['Connect a model', '连接模型'],
     modelHint: ['Sign in with your OpenAI account or enter an API key. EasyICU sends a short test prompt to check the connection.', '登录 OpenAI 账户或输入 API 密钥。EasyICU 会发送一条简短的测试消息来检查连接。'],
     modelError: ['The model check failed. Check the connection and try again.', '模型检查失败。请检查连接后重试。'],
