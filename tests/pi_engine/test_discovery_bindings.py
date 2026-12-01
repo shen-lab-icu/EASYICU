@@ -15,7 +15,6 @@ from test_discovery_handoff import FREEZE, ctx as ctx, generate, register, spec
 from test_m1c_results import COMPLETE_MANUSCRIPT
 
 BUILD = "pe_data_build_table"
-METHOD = "pe_methods_linear"
 EXPORT = "pe_export_package"
 RECEIPT = "receipts/deliverables.json"
 
@@ -36,13 +35,16 @@ def builder(monkeypatch):
         rng = np.random.default_rng(14)
         data = {key: rng.normal(size=80) for key in ("age", "hr", "temp")}
         data["height"] = 170 + data["age"] + rng.normal(size=80)
+        data["sex"] = rng.integers(0, 2, size=80)
         names = tools_data._output_names(params.concepts)
-        pd.DataFrame(
+        frame = pd.DataFrame(
             {
                 name: data[column.key]
                 for name, column in zip(names, params.concepts, strict=True)
             }
-        ).to_parquet(path)
+        )
+        with tools_data._stage_table(frame, path, landmark_hours=params.landmark_hours):
+            pass
         return ToolResult(
             status="ok", summary="Synthetic table built.", files=[relative]
         )
@@ -67,6 +69,7 @@ def build(ctx, design, **changes):
         "name": directory.removeprefix("tables/").removesuffix(".parquet"),
         "population": design["population"],
         "concepts": columns,
+        "landmark_hours": design.get("index_time", {}).get("landmark_hours"),
     }
     return call(ctx, BUILD, **(arguments | changes))
 
@@ -76,7 +79,7 @@ def fit(ctx, design, digest, **changes):
         "idea_id": design["idea_id"],
         "spec_hash": digest,
     }
-    return dispatch_recorded(METHOD, args | changes, ctx)
+    return dispatch_recorded(design["method"]["tool"], args | changes, ctx)
 
 
 def freeze_handoff(ctx, request, table):
@@ -339,3 +342,39 @@ def test_required_and_optional_covariates_reach_the_frozen_fit(
     fitted = {row["label"] for row in result["data"]["estimates"]}
     assert "hr" in fitted
     assert ("temp" in fitted) is include_optional
+
+
+@pytest.mark.parametrize(
+    ("native_origin", "table_hours", "expected"),
+    [
+        ("admission", None, "adjustment_risk_set_mismatch"),
+        ("admission", 6, "adjustment_risk_set_mismatch"),
+        ("landmark", 8, "adjustment_risk_set_mismatch"),
+        ("landmark", 6, None),
+        ("landmark", "unreadable", "adjustment_metadata_missing"),
+    ],
+)
+def test_adjusted_fit_requires_agreement_on_the_risk_set_origin(
+    ctx, builder, native_origin, table_hours, expected
+):
+    design = adjusted()
+    design["outcome"] = {"key": "sex"}
+    design["method"]["tool"] = "pe_methods_logistic"
+    design["method"]["arguments"]["model"].update(outcome="sex", risk_set=native_origin)
+    digest = call(ctx, FREEZE, **design)["data"]["sha256"]
+    if table_hours == "unreadable":
+        build(ctx, design)
+        path = ctx.workspace / design["method"]["arguments"]["table_path"]
+        path.write_bytes(b"incomplete Parquet")
+    else:
+        build(ctx, design, landmark_hours=table_hours)
+
+    result = fit(ctx, design, digest)
+    assert result["guard"] == "passed"
+    if expected:
+        assert result["status"] == "error" and result["error_code"] == expected
+        assert not read_analysis(ctx)["analyses"]
+        assert not list((ctx.workspace / "figures").glob("*.png"))
+    else:
+        assert result["status"] == "ok"
+        assert result["data"]["discovery"]["status"] == "frozen"

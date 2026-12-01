@@ -32,9 +32,16 @@ def roster(spec):
     }
 
 
-def check(spec, terms, model, columns):
+def check(spec, terms, model, columns, *, origin=None):
     if not isinstance(model, Mapping) or not isinstance(columns, Mapping):
         return "metadata_missing"
+    baseline = (spec.index_time.landmark_hours if spec.index_time else None) or 0
+    if origin is not None and (
+        origin != baseline
+        or model.get("risk_set") not in (None, "landmark" if origin else "admission")
+        or model.get("landmark_hours") not in (None, origin or None)
+    ):
+        return "risk_set_mismatch"
     used = dict.fromkeys(terms)
     for role in ("covariates", "baseline", "confounder_history"):
         names = model.get(role) or ()
@@ -55,7 +62,6 @@ def check(spec, terms, model, columns):
         for name, column in terms.items()
     ):
         return "required_missing"
-    baseline = (spec.index_time.landmark_hours if spec.index_time else None) or 0
     for name, column in terms.items():
         if not used[name]:
             continue

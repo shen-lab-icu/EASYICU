@@ -39,9 +39,9 @@ from .review_checkpoint import PlanLockIntegrityError
 from .tools_data import _run_build_table
 from .receipts import _utc_now
 from .restricted_clearance import _MORTALITY_COLUMNS, method_clearance, refusal
-from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours
+from .tools_data import BuildTableParams, ConceptColumn, Population, LandmarkHours, LANDMARK_HOURS_METADATA
 from .tools_data import _output_names
-from .tools_results import _open_artifact, _workspace_lock, _write_artifact
+from .tools_results import _IO_ERRORS, _open_artifact, _workspace_lock, _write_artifact
 from .validators import _read
 from .validators_discovery import Disclosure, disclosure_check
 
@@ -705,7 +705,20 @@ def _adjustment_reason(ctx, spec, args, receipts):
                   if row["event"] == "build" and row["path"] == _table_key(path)), {})
     if not build.get("completed") or build.get("database") != spec.discovery_db:
         return "metadata_missing"
-    return adjustment.check(spec, terms, args.get("model"), (build.get("design") or {}).get("columns"))
+    from pyarrow.parquet import ParquetFile
+
+    try:
+        with _open_artifact(ctx.workspace, path) as table:
+            metadata = ParquetFile(table).schema_arrow.metadata or {}
+        raw_hours = metadata.get(LANDMARK_HOURS_METADATA)
+        origin = float(raw_hours) if raw_hours is not None else 0
+    except (*_IO_ERRORS, ValueError):
+        return "metadata_missing"
+    if raw_hours is not None and not origin > 0:
+        return "risk_set_mismatch"
+    return adjustment.check(
+        spec, terms, args.get("model"), (build.get("design") or {}).get("columns"), origin=origin
+    )
 
 
 def _classify(ctx, name, args, claimed_hash, spec, digest, frozen, receipts):
