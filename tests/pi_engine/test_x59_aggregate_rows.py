@@ -1,0 +1,92 @@
+"""Synthetic checks at the Pi results recording boundary."""
+
+import pytest
+
+from easyicu.pi_engine.contracts import EngineConfig, ToolContext
+from easyicu.pi_engine.registry import dispatch
+
+_COLUMNS = ["Group", "Sample Size", "Event Count"]
+_ROWS = [["First", 30, 12], ["Second", 40, 13], ["Combined", 70, 25]]
+
+
+@pytest.fixture
+def ctx(tmp_path):
+    return ToolContext(
+        "synthetic-session",
+        "synthetic-run",
+        tmp_path,
+        {},
+        EngineConfig(engine="pi"),
+        tmp_path / "guard.jsonl",
+    )
+
+
+def _record(ctx, columns, rows, **options):
+    return dispatch(
+        "pe_results_record",
+        {
+            "question": "Describe aggregate group sizes",
+            "database": "synthetic",
+            "tables": [
+                {
+                    "id": "groups",
+                    "title": "Group totals",
+                    "columns": columns,
+                    "rows": rows,
+                }
+            ],
+            **options,
+        },
+        ctx,
+    )
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows"),
+    [
+        (_COLUMNS, _ROWS),
+        (_COLUMNS, [_ROWS[2], *_ROWS[:2]]),
+        (_COLUMNS, [*_ROWS[:2], ["Combined", 70.0, 25.0]]),
+        ([*_COLUMNS, "Row-role"], [[*row, " "] for row in _ROWS]),
+    ],
+)
+def test_unlabelled_total_is_refused_before_recording(ctx, columns, rows):
+    result = _record(ctx, columns, rows)
+    assert result["status"] == "error"
+    assert result["error_code"] == "unlabelled_aggregate_row"
+    assert not (ctx.workspace / "results" / "result_tables.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("columns", "rows"),
+    [
+        (_COLUMNS, [*_ROWS[:2], ["Grand total", 70, 25]]),
+        (
+            [*_COLUMNS, "Row-role"],
+            [[*row, "level"] for row in _ROWS[:2]] + [[*_ROWS[2], "Overall"]],
+        ),
+        (
+            ["Group", "Sample Size", "Sample-Size"],
+            [["First", 30, 30], ["Second", 40, 40], ["Combined", 70, 70]],
+        ),
+        (_COLUMNS, [["First", 30, 12], ["Empty", 0, 0], ["Another", 30, 12]]),
+        (_COLUMNS, [*_ROWS[:2], ["Combined", 70, None]]),
+        (_COLUMNS, [*_ROWS[:2], ["Combined", 70, True]]),
+        (_COLUMNS, [*_ROWS[:2], ["Combined", 70]]),
+        (_COLUMNS, []),
+    ],
+)
+def test_valid_or_inconclusive_aggregate_table_is_recorded(ctx, columns, rows):
+    assert _record(ctx, columns, rows)["status"] == "ok"
+
+
+def test_refusal_preserves_prior_results(ctx):
+    labeled = [*_ROWS[:2], ["Total", 70, 25]]
+    assert _record(ctx, _COLUMNS, labeled)["status"] == "ok"
+    path = ctx.workspace / "results" / "result_tables.json"
+    saved = path.read_bytes()
+    assert (
+        _record(ctx, _COLUMNS, _ROWS, mode="replace")["error_code"]
+        == "unlabelled_aggregate_row"
+    )
+    assert path.read_bytes() == saved

@@ -65,6 +65,7 @@ from easyicu.runtime.platform_compat import (
     secure_directory_tree,
 )
 
+from .aggregate_rows import has_unlabelled_total
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import (
     Definition,
@@ -424,6 +425,11 @@ def _write_figure_boundaries(document: ResultsDocument, ctx: ToolContext) -> Non
 
 
 def _record(params: RecordResultsParams, ctx: ToolContext) -> ToolResult:
+    if any(map(has_unlabelled_total, params.tables)):
+        return _error(
+            "unlabelled_aggregate_row",
+            "Mark the total row as overall or give it an explicit total label.",
+        )
     with _workspace_lock(ctx.workspace):
         try:
             prior = _read_results(ctx).model_dump()
