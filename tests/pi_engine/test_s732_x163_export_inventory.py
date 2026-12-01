@@ -156,3 +156,82 @@ def test_numeric_lineage_labels_are_refused(tmp_path):
     record["concept"] = [f"{80 + i}.{i}" for i in range(40)]
     with pytest.raises(ValueError):
         scan_export_bytes(json.dumps(record).encode(), 10, output.name)
+
+
+def _orientation(layout, columns, rows):
+    index = list(map(str, range(len(rows))))
+    records = [dict(zip(columns, row, strict=True)) for row in rows]
+    if layout == "records":
+        return records
+    if layout == "index":
+        return dict(zip(index, records, strict=True))
+    if layout == "split":
+        return {"columns": columns, "index": index, "data": rows}
+    if layout == "matrix":
+        return [columns, *rows]
+    if layout == "rows":
+        return {"columns": columns, "rows": rows}
+    vectors = {
+        name: list(values) for name, values in zip(columns, zip(*rows), strict=True)
+    }
+    if layout == "columns":
+        return {
+            name: dict(zip(index, values, strict=True))
+            for name, values in vectors.items()
+        }
+    return vectors
+
+
+@pytest.mark.parametrize(
+    "layout", ["records", "columns", "index", "split", "matrix", "vectors", "rows"]
+)
+@pytest.mark.parametrize("case", ["safe", "small", "typed_alias", "measurement"])
+def test_export_json_table_layout(tmp_path, layout, case):
+    columns, rows = {
+        "safe": (
+            ["Risk group", "N"],
+            [["Low-risk group", 10], ["High-risk group", 30]],
+        ),
+        "small": (["group", "n"], [["A", 5], ["B", 30]]),
+        "typed_alias": (
+            ["group", "n", "events_treated", "Count eligible"],
+            [["A", 20, 10, 5], ["B", 30, 5, 10]],
+        ),
+        "measurement": (["x", "y"], [[88, 65.2], [92, 70.4]]),
+    }[case]
+    raw = json.dumps(_orientation(layout, columns, rows)).encode()
+    if case in {"small", "typed_alias"}:
+        with pytest.raises(ValueError, match="^small_cell$"):
+            scan_export_bytes(raw, 10, REP)
+    ctx = _setup(tmp_path)
+    artifact = tmp_path / REP
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(raw)
+    result, files = _export(ctx)
+    if case == "safe":
+        assert result["status"] == "ok" and REP in files
+    else:
+        assert result["status"] == "error" and not files
+        assert not (tmp_path / "deliverables/result_tables.json").exists()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"group": {"0": "A"}, "n": {"1": 30}},
+        {"columns": ["group", "n"], "data": [["A", 30]], "index": []},
+        {"columns": ["group", "n"], "data": [["group", "n"], ["A", 30]]},
+        [["group", "n"], ["A"]],
+        [["group", "n", "n"], ["A", 30, 30]],
+        [["group", "n"], ["A", True]],
+        [["group", "n"], ["A", 30.0]],
+        b"",
+    ],
+)
+def test_malformed_json_table_refused(body):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    try:
+        error = scan_export_bytes(raw, 10, REP)
+    except ValueError:
+        error = "export_scan_failed"
+    assert error

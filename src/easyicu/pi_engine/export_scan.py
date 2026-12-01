@@ -42,21 +42,49 @@ def _mask_citations(text, ext):
     return _BIB_ID.sub("", text) if valid else text
 
 
-def _json_lines(data, floor, times):
-    if isinstance(data, dict):
-        if "columns" not in data and all(isinstance(v, list) for v in data.values()):
-            vectors = (col for k, col in data.items() if k not in guard._INTERVALS)
-            if any(guard._number(v) for col in vectors for v in col):
-                data = dict(columns=[*data], rows=[*zip(*data.values(), strict=True)])
-        if data.get("rows") and sandbox._scan_text(json.dumps(data), ".json", floor):
+def _named_rows(columns, rows):
+    return [guard._unique_pairs(zip(columns, row, strict=True)) for row in rows]
+
+
+def _json_table(data):
+    match data:
+        case [list(cols), *rows]:
+            return _named_rows(cols, rows)
+        case {"columns": list(cols), "index": list(index), "data": list(rows)}:
+            if len(index) != len(rows):
+                raise ValueError("row_like")
+            return data | {"data": _named_rows(cols, rows)}
+        case {"columns": list(cols), "rows": list(rows)}:
+            return data | {"rows": _named_rows(cols, rows)}
+        case {"columns": _, "data": _} | {"columns": _, "rows": _}:
             raise ValueError("row_like")
+        case dict() if data and all(isinstance(v, dict) for v in data.values()):
+            keys = next(iter(data.values())).keys()
+            rectangular = all(v.keys() == keys for v in data.values())
+            if all(map(str.isdecimal, keys)) or any(map(guard._is_count, data)):
+                if not rectangular:
+                    raise ValueError("row_like")
+                rows = [{c: v[k] for c, v in data.items()} for k in keys]
+                return {"index": list(keys), "rows": rows}
+            if (len(data) > 1 and rectangular) or all(map(str.isdecimal, data)):
+                return {"index": list(data), "rows": list(data.values())}
+        case dict() if all(isinstance(v, list) for v in data.values()):
+            vectors = (col for k, col in data.items() if k not in guard._INTERVALS)
+            if any(
+                guard._NUMERIC_FIELDS.fullmatch(str(v)) for col in vectors for v in col
+            ):
+                return _named_rows(data, zip(*data.values(), strict=True))
+    return data
+
+
+def _json_lines(data, floor, times):
+    data = _json_table(data)
+    if isinstance(data, dict):
         for key, item in data.items():
-            if key == "rows" and "columns" in data and isinstance(item, list):
-                continue  # The strict scan used the column names.
             if key in times and (item is None or guard._DC_RE.fullmatch(str(item))):
                 continue
             name = guard._normalize(key)
-            count = guard._is_count(name) or name in {"deaths", "events_treated"}
+            count = guard._is_count(name) or re.match(r"events_|count_|deaths$", name)
             if count and guard._count(item, floor, 1) != item:
                 raise ValueError("small_cell")
             yield f"{'timestamp' if name in _RUN_TIMES else name}="
@@ -66,10 +94,10 @@ def _json_lines(data, floor, times):
         shaped = any(isinstance(item, (dict, list)) for item in data)
         metadata = all(isinstance(r, dict) and set(times).issuperset(r) for r in data)
         metadata |= all(map(guard.is_definition_record, data))
-        if shaped and not metadata and guard._project(data, floor, 1) != data:
-            raise ValueError("row_like")
         for item in data:
             yield from _json_lines(item, floor, ("ts",) if "ts" in times else ())
+        if shaped and not metadata and guard._project(data, floor, 1) != data:
+            raise ValueError("row_like")
     else:
         yield from str(data).splitlines()
 
@@ -113,7 +141,7 @@ def scan_export_bytes(raw: bytes, min_cell: int, *names: str) -> str | None:
                 hits = scan(text, ext, min_cell)
             if hits:
                 return "export_small_cell_blocked"
-    except (CSVError, IndexError, RecursionError):
+    except (CSVError, IndexError, RecursionError, TypeError):
         return "export_scan_failed"
     return None
 
