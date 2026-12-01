@@ -291,10 +291,9 @@ def project_run_review_report(
         guarded, status = {"data": dict.fromkeys(clinical, [])}, "redacted"
         guarded["data"]["cohort_status"] = "missing"
     evidence = guarded["data"]
-    sections = ("cohort_flow", "estimates", "subgroups")
     comp = {  # cells the guard hid as complements
         (id(r), k)
-        for s in sections
+        for s in ("cohort_flow", "estimates", "subgroups")
         for r in evidence[s]
         for k, x in r.items()
         if x == "suppressed"
@@ -336,10 +335,8 @@ def project_run_review_report(
     for _, row, key in cells:
         if type(row[key]) is int and row[key] in hidden_rounded:
             row[key], status = "suppressed", "redacted"
-    # Fixpoint: no protected count (raw, rounded +/- a step) and no chained cell is a
-    # partition sum/difference. Protected: upstream privacy_suppressed cells; when
-    # round_to < min_cell also every other hidden cell except guard complements (a
-    # sum of cells rounded to >= min_cell cannot narrow a '<min_cell' count).
+    # Fixpoint: no protected count (raw, rounded +/- step) or chained cell is a sum;
+    # protected: privacy_suppressed (all but complements if round_to < min_cell).
     hid, work = set(), 0
     for v, row, k in cells:
         cell = (id(row), k)
