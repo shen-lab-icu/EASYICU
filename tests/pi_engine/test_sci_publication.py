@@ -498,6 +498,26 @@ def test_rendered_reference_with_line_end_hyphenation(native, artifacts, tmp_pat
     _checked(result, ctx, "aggregate_disclosure")
 
 
+@pytest.mark.parametrize(("tex_dash", "pdf_dash"), [("---", "—"), ("--", "–")])
+def test_reference_requires_the_visible_dash_at_a_pdf_wrap(
+    native, artifacts, tmp_path, tex_dash, pdf_dash
+):
+    ctx, run = native
+    doc = run()
+    tex = (
+        r"\begin{thebibliography}{99}\bibitem{synthetic} Methods"
+        + tex_dash
+        + r"\linebreak Group. 2016. PMID:26903338.\end{thebibliography}"
+    )
+    bib = b"@article{synthetic,\n  title = {{MethodsGroup}},\n  year = {2016},\n  note = {PMID:26903338},\n}\n"
+    staged = {**artifacts, _PDF: _pdf(tmp_path, tex), _BIB: bib}
+    assert f"Methods{pdf_dash}\n    Group" in validators._pdf_text(staged[_PDF])
+    result = review_manuscript(ctx, doc, _MARKDOWN, staged)
+    _checked(result, ctx, "aggregate_disclosure")
+    staged[_BIB] = bib.replace(b"MethodsGroup", f"Methods{pdf_dash}Group".encode())
+    assert isinstance(review_manuscript(ctx, doc, _MARKDOWN, staged), bytes)
+
+
 def test_bindings_fail_closed_on_missing_partial_and_malformed_receipts(native):
     ctx, run = native
     doc = run()

@@ -37,15 +37,20 @@ def _citation_lines(text: str, kind: str, bib: bytes) -> Iterator[str]:
         # Keep the identifier literal while reconciling renderer typography.
         identifier = identifier_end.search(body)
         prose = body[: identifier.start()] if identifier else body
+        ident = identifier[0].strip() if identifier else ""
+        if pdf:
+            parts = re.split(r"(?<=[^\W\d_])(---?|[-‐‑‒–—―−])\n +(?=[^\W\d_])", prose)
+            parts[::2] = [re.escape(canonical_prose(part)) for part in parts[::2]]
+            parts[1::2] = ["-?" if dash in "-‐" else "- ?" for dash in parts[1::2]]
+            return "".join(parts), ident
+        return canonical_prose(prose), ident
+
+    def canonical_prose(prose: str) -> str:
         prose = re.sub(r"---?", "-", prose)
         prose = prose.replace("``", '"').replace("''", '"')
         prose = prose.translate(str.maketrans("`‘’“”‐‑‒–—―−", "'''\"\"-------"))
         prose = re.sub(r"[ﬀ-ﬆ]", lambda m: normalize("NFKC", m[0]), prose)
-        ident = identifier[0].strip() if identifier else ""
-        if pdf:
-            parts = re.split(r"(?<=[^\W\d_])-\n +(?=[^\W\d_])", prose)
-            return "-?".join(re.escape(" ".join(part.split())) for part in parts), ident
-        return " ".join(prose.split()), ident
+        return " ".join(prose.split())
 
     bibliography, starts = False, set()
     bib_ok = kind == "bibtex" and _parse_bibtex(text, starts=starts)[0]
