@@ -140,7 +140,7 @@ def _scan(tmp_path: Path, area: str, name: str, body: bytes) -> str | None:
         ("results", "dur.json", b'{"time_hours_n":20}', None),
         ("results", "mix1.csv", b"time_hours_events_count,mean\n25,1.2\n", None),
         ("results", "mix2.csv", b"time_hours_records_n,mean\n25,1.2\n", None),
-        ("figures", "mk.svg", SVG.format('<use xlink:href="#m0123456789"/><text>Summary</text>').encode(), None),
+        ("figures", "mk.svg", SVG.format('<use xlink:href="#m012345678a"/><text>Summary</text>').encode(), None),
         ("figures", "miss.svg", SVG.format('<g data-missing="0" data-n="20"/>').encode(), None),
         ("figures", "nsq1.svg", SVG.format("<g xmlns:q=\"urn:a'b deaths n=3\"/>").encode(), "small_cell"),
         ("figures", "nsq2.svg", SVG.format("<g xmlns:q='urn:a\"b deaths n=3'/>").encode(), "small_cell"),
@@ -164,6 +164,31 @@ def test_publication_probe(tmp_path, area, name, body, rule):
     assert _scan(tmp_path, area, name, body) == rule
 
 
+def test_xmp_packet_framing(tmp_path):
+    begin, xml, end = re.split(r"(?<=\?>)(?=<x)|(?=<\?xpacket end)", XMP.format(""))
+    for packet in (
+        begin.replace("''", "'n=3'") * 3 + xml + end,
+        begin.replace("''", "'n 0'") + xml + end,
+        begin * 2 + xml + end,
+        begin + xml + end * 2,
+        end + xml + begin,
+        begin + xml,
+        xml + end,
+    ):
+        pdf = _pdf("n=20", xmp=packet)
+        assert _scan(tmp_path, "figures", "packet.pdf", pdf) == "unsafe_artifact"
+    pdf = _pdf("n=20", xmp=XMP.format("").replace("''", "'\ufeff'"))
+    assert _scan(tmp_path, "figures", "bom.pdf", pdf) is None
+
+
+@pytest.mark.parametrize("prefix", ["h", "m", "p", "C0_0_", "image"])
+def test_decimal_svg_tail_is_scanned(tmp_path, prefix):
+    token = prefix + "0030001234"
+    for attr in (f'id="{token}"', f'xlink:href="#{token}"', f'filter="url(#{token})"'):
+        svg = SVG.format(f"<g {attr}/>").encode()
+        assert _scan(tmp_path, "figures", "tail.svg", svg) == "identifier_key"
+
+
 def test_embedded_png_needs_the_file_checks(tmp_path):
     import base64
     import io
@@ -181,7 +206,10 @@ def test_embedded_png_needs_the_file_checks(tmp_path):
 def test_matplotlib_random_ids_publish(tmp_path, kind):
     kind, _, fmt = kind.partition(".")
     for i in range(20):
-        assert _scan(tmp_path / str(i), "figures", f"{kind}.{fmt or 'svg'}", _imshow(kind, fmt or "svg")) is None
+        figure = _imshow(kind, fmt or "svg")
+        decimal_id = not fmt and re.search(rb'id="(?:[mph]|image|C\w+_)\d{10}"', figure)
+        actual = _scan(tmp_path / str(i), "figures", f"{kind}.{fmt or 'svg'}", figure)
+        assert actual == ("identifier_key" if decimal_id else None)
 
 
 def test_structural_refusal_keeps_opaque_token(tmp_path):

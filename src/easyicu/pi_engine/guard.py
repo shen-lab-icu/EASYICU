@@ -986,8 +986,12 @@ def _nt(e, d):
     return ("" if k else e.text or "") + "".join(_nt(c, d) + (c.tail or "") for c in e)
 
 
-_MPL_ID = r"(?:[mph]|image|C[0-9a-f]{1,4}_[0-9a-f]{1,4}_)[0-9a-f]{10}"  # matplotlib clip/marker/hatch/image/collection ids
+_MPL_ID = r"(?:[mph]|image|C[0-9a-f]{1,4}_[0-9a-f]{1,4}_)(?![0-9]{10})[0-9a-f]{10}"  # matplotlib hex ids
 _SVG_REFS = re.compile(rf"#(?:{_MPL_ID}|[0-9a-fA-F]{{3,8}})\b")  # ids and colours
+_XMP_PACKET = (
+    r"""\A\ufeff?\s*<\?xpacket begin=(["'])\ufeff?\1 id=(["'])W5M0MpCehiHzreSzNTczkc9d\2\?>"""
+    r"""(?P<body>.*)<\?xpacket end=(["'])[rw]\4\?>\s*\Z"""
+)
 _SVG_DOCTYPE = '<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">'
 _SVG_NS = {"http://www.w3.org/2000/svg", "http://www.w3.org/1999/xlink", "http://purl.org/dc/elements/1.1/",
            "http://creativecommons.org/ns#", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"}
@@ -1006,8 +1010,8 @@ def _png_lines(raw: bytes) -> list[str]:
 def _svg_lines(txt: str, *, svg: bool = True) -> list[str]:
     decl = [" ".join(d.split()) for d in re.findall(r"<!(?!--|\[CDATA\[)[^>]*>", txt)]
     ns = [u for _, (_, u) in ET.iterparse(BytesIO(txt.encode()), events=("start-ns",))]
-    xp = "" if svg else r"|xpacket (?:begin=[\"'][^\"'?]{0,3}[\"'] id=[\"']W5M0MpCehiHzreSzNTczkc9d[\"']|end=[\"'][rw][\"'])\?>"
-    if decl not in ([], [_SVG_DOCTYPE] * svg) or re.search(rf"<\?(?!xml\s{xp})", txt):
+    body = txt if svg else re.sub(_XMP_PACKET, r"\g<body>", txt, flags=re.S)
+    if decl not in ([], [_SVG_DOCTYPE] * svg) or re.search(r"<\?(?!xml\s)", body):
         raise ValueError  # declarations, instructions and namespace URIs are not scanned content
     if len(re.findall(r"<\?xml\s", txt, re.I)) > 1:
         raise ValueError
