@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(process.argv[2], 'utf8');
 const apiSource = fs.readFileSync(process.argv[3], 'utf8');
 
-function setup() {
+function setup(startup) {
   const marks = [];
   const rendered = [];
   const focused = [];
@@ -74,6 +74,7 @@ function setup() {
     addEventListener(type, callback) { listeners[type] = callback; },
     matchMedia(query) { return { matches: query.includes('min-width') && allowedMotion }; },
     EU_BOOT: { mark: (name) => marks.push(name) },
+    EU_GUIDED_STARTUP: startup,
   };
   const context = vm.createContext({
     document, window, location, requestAnimationFrame: (callback) => callback(),
@@ -97,6 +98,17 @@ function setup() {
 }
 
 async function main() {
+  let restoring = false;
+  const restore = setup({ isActive: () => restoring });
+  restore.go('guided');
+  restoring = true;
+  assert.equal(restore.rendered.at(-1), 'guided', 'outgoing page is gone before the restore cover is removed');
+  assert.equal(restore.transitions.length, 0, 'no old-page snapshot can outlive the cover');
+  restore.go('patient');
+  restoring = false;
+  assert.deepEqual(restore.rendered, ['cohort', 'guided', 'patient']);
+  assert.equal(restore.transitions.length, 0);
+
   const stalled = setup();
   assert.deepEqual(stalled.rendered, ['cohort']);
   stalled.go('patient');
