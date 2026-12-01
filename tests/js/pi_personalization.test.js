@@ -41,6 +41,10 @@ test('every retry and reservation has one durable usage row, including failures 
   assert.equal(restored.summary(4).accounting_complete, false);
   assert.equal(JSON.stringify(entries).includes('synthetic error'), false);
   assert.equal(ledger.runUsage('synthetic', guard).cost_reason_code, 'usage_unavailable');
+  const corrupt = entries.map(entry => entry.data.state !== 'failed' ? entry : ({
+    ...entry, data: { ...entry.data, input_tokens: 3, output_tokens: 1, cached_input_tokens: 1, accounted_tokens: 4 },
+  }));
+  assert.equal(new ShellUsageLedger({ entries: corrupt }).runUsage('synthetic', guard).input_tokens, 12);
   guard.beginMessage();
   const next = await ledger.track(() => stream([{ type: 'done', message: { usage: { input: 5, output: 1, cacheRead: 2 } } }]), guard.authorize({}), null);
   for await (const _ of next) { /* consume */ }

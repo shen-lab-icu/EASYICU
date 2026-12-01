@@ -139,6 +139,20 @@ const flush = async () => { for (let i = 0; i < 10; i += 1) await new Promise(re
   html = engine.render({ projectId: 'piProject' });
   assert.match(html, /Research run · Complete/);
   assert.match(html, /7 input · 3 output · 2 cached tokens · Est\. \$0\.00000285/);
+  const metered = server.receipts['run-2'].model_usage;
+  for (const [usage, expected] of [
+    [{ ...metered, cost_reason_code: 'price_unavailable' }, /2 cached tokens · Cost unavailable/],
+    [{ ...metered, cost_reason_code: 'usage_unavailable' }, /Partial model usage/],
+    [{ ...metered, cost_reason_code: 'usage_unavailable', input_tokens: 0, output_tokens: 0, cached_input_tokens: 0 }, /Model usage unreported/],
+    [undefined, /Model usage unreported/],
+  ]) {
+    server.receipts['run-2'].model_usage = usage;
+    await engine.refresh('piProject');
+    const updated = engine.render({ projectId: 'piProject' });
+    assert.match(updated, expected);
+    assert.doesNotMatch(updated, /Est\. \$|0 input · 0 output/);
+  }
+  server.receipts['run-2'].model_usage = metered;
   assert.ok(!html.includes('data-gpi-engine-cancel'), 'an ended run offers no Cancel');
   assert.match(html, /href="\/api\/copilot\/pi\/engine-runs\/run-2\/files\/manuscript\/manuscript\.pdf"/);
   assert.match(html, /<p class="gpi-md-heading">Early vasopressin<\/p><p>We studied <strong>60<\/strong> stays\.<\/p>/, 'manuscript markdown is previewed through the markdown owner');
