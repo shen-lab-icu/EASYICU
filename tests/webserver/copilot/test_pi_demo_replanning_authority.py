@@ -1,5 +1,6 @@
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -10,6 +11,7 @@ from easyicu.pi_engine.receipts import dispatch_recorded
 from easyicu.webserver import study_contexts
 from easyicu.webserver.pi_copilot import demo_planning_authority
 from easyicu.webserver.pi_copilot.contracts import PiCopilotError
+from easyicu.webserver.pi_copilot.service import PiCopilotService
 from tests.support.official_demo_choice import choice as choice
 from tests.support.official_demo_raw import official_raw as official_raw
 
@@ -202,3 +204,51 @@ def test_build_rechecks_export_after_clinician_review(native, empty_cohort):
     assert result["guard"] == "passed"
     assert empty_cohort == [True]
     assert not list((run.workspace / "tables").iterdir())
+
+
+def test_restarted_review_cancels_and_refuses_confirmation_after_export_changes(
+    native, empty_cohort, tmp_path, monkeypatch
+):
+    writer = launch(native, review_mode="interactive")
+    run = writer.run
+    result = dispatch_recorded("pe_data_build_table", _ARGS, run)
+    assert result["error_code"] == review_checkpoint.REQUIRED
+    card = review_checkpoint.pending(run.private_dir)
+    assert card["kind"] == "cohort"
+    assert review_checkpoint.save_provider_context(
+        run.private_dir, [{"review_binding": {}}], "synthetic-build",
+    )
+    writer.finish("paused")
+    released = []
+
+    def record_review_delivery(method, params, **_):
+        if method == "session.review" and "result" in params:
+            released.append(params["result"])
+        return {}
+
+    gateway = SimpleNamespace(declared_cwd=native.service.workspace_root, request=record_review_delivery)
+    store_path = tmp_path / "copilot.json"
+    host = PiCopilotService(gateway=gateway, store_path=store_path)
+    record = native.record
+    project = record.project_id
+    record.last_message_job_id = record.active_message_job_id = run.run_id
+    host.project_store.bind(project, record.binding.study_context_id)
+    host._save_record(record)
+
+    restarted = PiCopilotService(gateway=gateway, store_path=store_path)
+    monkeypatch.setattr(restarted, "_provider_gate", lambda **_: {})
+    changed_asset(native, "export")
+    reopened = restarted.engine_review(run.run_id, project)
+    cancel = {"action": "cancel", "digest": card["digest"]}
+    wrong_project = restarted.engine_review(run.run_id, "other-project", cancel)
+    wrong_digest = restarted.engine_review(run.run_id, project, cancel | {"digest": ""})
+    confirm = restarted.engine_review(run.run_id, project, cancel | {"action": "confirm"})
+    pending = review_checkpoint.pending(run.private_dir)
+    assert restarted.engine_review(run.run_id, project, cancel) == {"error_code": None}
+    assert wrong_project == wrong_digest == {"error_code": review_checkpoint.REFUSED}
+    assert confirm == {"error_code": _ERROR}
+    assert reopened == card
+    assert pending == card
+    assert review_checkpoint.pending(run.private_dir) is None
+    assert released == [review_checkpoint.CANCELLED]
+    assert empty_cohort == [True]

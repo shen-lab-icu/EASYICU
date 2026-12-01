@@ -1749,6 +1749,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         )
 
     def engine_review(self, run_id, project_id, decision=None, *, restored=None):
+        from . import demo_planning_authority as demo_choice
         from . import review_recovery
 
         refused = {"error_code": review.REFUSED}
@@ -1778,10 +1779,19 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 return card
             require_copilot_data_clearance(context)
             claimed = []
-            result = review.transact(
-                writer.run, decision=decision,
-                before_dispatch=lambda: review_recovery.claim(folder, claimed),
-            )
+            choice_refusal = None
+
+            def claim_dispatch():
+                nonlocal choice_refusal
+                if decision["action"] != "cancel":
+                    study = self._bound_study_context(context.session) or {}
+                    if choice_refusal := demo_choice.pi_choice_refusal(study):
+                        raise ValueError(choice_refusal)
+                review_recovery.claim(folder, claimed)
+
+            result = review.transact(writer.run, decision=decision, before_dispatch=claim_dispatch)
+            if choice_refusal:
+                return {"error_code": demo_choice.PI_CHOICE_ERROR}
             remaining = review.pending(folder)
             if not remaining and claimed:
                 cancelled = decision["action"] == "cancel"
@@ -1843,7 +1853,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             record.binding.study_context_id or "",
         )
         study = self._bound_study_context(record) or {}
-        if cause := demo_choice.pi_choice_refusal(study):
+        if not reopen and (cause := demo_choice.pi_choice_refusal(study)):
             raise PiCopilotError(
                 demo_choice.PI_CHOICE_ERROR,
                 demo_choice.PI_CHOICE_MESSAGE,
