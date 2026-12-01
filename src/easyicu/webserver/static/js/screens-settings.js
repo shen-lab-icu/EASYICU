@@ -86,9 +86,8 @@
     return `<div class="sec-stack" id="set-keys"><h2>${T('Model credentials', '模型密钥')}</h2></div><div class="card pad">${settingsKeys.length ? settingsKeys.map(item => row(h(item.provider), h(item.base_url), `<span>${T('Key remembered', '已记住密钥')} · <button type="button" class="btn sm" data-forget-key="${h(item.id)}">${T('Delete', '删除')}</button></span>`)).join('') : settingsKeysError ? '' : `<p>${T('No remembered keys.', '尚未记住密钥。')}</p>`}${settingsKeysError ? `<p class="settings-key-error" role="alert">${h(settingsKeysError)}</p>` : ''}</div>`;
   }
 
-  function sw(on, extra = '', settingKey = '') {
-    const ds = settingKey ? ` data-setting="${settingKey}"` : '';
-    return `<span class="switch ${on ? 'on' : ''} ${extra}" role="switch" aria-checked="${on}" tabindex="0"${ds}></span>`;
+  function sw(on, settingKey, label) {
+    return `<span class="switch ${on ? 'on' : ''}" role="switch" aria-label="${h(label)}" aria-checked="${on}" tabindex="0" data-setting="${settingKey}"></span>`;
   }
 
   // Bound segmented control: options = [[value, label], ...]; current = persisted value.
@@ -300,7 +299,7 @@
   function capRow(key, title, desc, fallback) {
     const on = settingOn(key, fallback);
     const active = key.startsWith('nature_') ? settingOn('science_skills_enabled', true) && on : on;
-    return row(title, desc, `<div class="settings-cap-control">${capStatus(active)}${sw(on, '', key)}</div>`);
+    return row(title, desc, `<div class="settings-cap-control">${capStatus(active)}${sw(on, key, title)}</div>`);
   }
 
   function capabilityTabs() {
@@ -592,6 +591,7 @@
   }
 
   function languageSection() {
+    const reduceMotion = T('Reduce motion', '减少动画');
     return `
       <div class="sec-stack" id="set-language"><div class="lbl">${T('Language', '语言')}</div><h2>${T('Language & display', '语言与显示')}</h2></div>
       <div class="card pad">
@@ -599,7 +599,7 @@
           : ['language', 'inference_location', 'discover_legacy_exports'].map(key => setupField(key, S0())).join('')}
         ${row(T('Density', '界面密度'), T('Comfortable adds breathing room; compact maximises rows on screen.', '舒适模式增加留白；紧凑模式在屏幕中显示更多行。'),
           segBound('density', [['comfortable', T('Comfortable', '舒适')], ['compact', T('Compact', '紧凑')]], S0().density || 'comfortable'))}
-        ${row(T('Reduce motion', '减少动画'), T('Disable shimmer and progress animations.', '关闭闪烁和进度动画。'), sw(!!S0().reduce_motion, '', 'reduce_motion'))}
+        ${row(reduceMotion, T('Disable shimmer and progress animations.', '关闭闪烁和进度动画。'), sw(!!S0().reduce_motion, 'reduce_motion', reduceMotion))}
       </div>
 
 `;
@@ -668,7 +668,11 @@
   S.settings = {
     section: 'settings', nav: 'settings', setupField, setupValue, bindSetupFolders,
     get crumbs() { return [T('Home', '首页'), T('Settings', '设置')]; },
-    get actionHtml() { return hostedInstance() ? '' : `<button class="btn" data-settings-reset>${icon('refresh', 13)} ${T('Reset to defaults', '恢复默认设置')}</button> <button class="btn" data-setup-reset>${T('Run setup again', '重新运行设置向导')}</button>`; },
+    get actionHtml() {
+      return hostedInstance() ? '' : `
+        <button type="button" class="btn" data-settings-reset>${icon('refresh', 13)} ${T('Reset to defaults', '恢复默认设置')}</button>
+        <button type="button" class="btn" data-setup-reset>${T('Run setup again', '重新运行设置向导')}</button>`;
+    },
     rail() {
       if (hostedInstance()) return hostedRail();
       return `
@@ -705,11 +709,17 @@
         }
         if (requestedTab) window.sessionStorage.removeItem('easyicu.settings.openCapabilityTab');
       } catch (_) {}
+      const outboundModelCalls = T('Allow outbound model calls', '允许外部模型调用');
       return `
       <div class="settings-page">
       <div class="page-head" style="margin-bottom:18px;">
-        <div class="eyebrow">${T('Workspace · Settings', '工作区 · 设置')}</div>
-        <h1 style="margin-top:6px;">${T('Settings', '设置')}</h1>
+        <div class="settings-heading">
+          <div>
+            <div class="eyebrow">${T('Workspace · Settings', '工作区 · 设置')}</div>
+            <h1 style="margin-top:6px;">${T('Settings', '设置')}</h1>
+          </div>
+          <div class="settings-heading-actions"></div>
+        </div>
         <p class="lead">${T('Configure how EasyICU reads data, runs the agent, and presents the workspace. Everything is local and reversible.', '配置 EasyICU 如何读取数据、运行研究代理并呈现工作区。所有设置都保存在本地，且可以撤销。')}</p>
       </div>
       ${settingsNotice ? `<div class="note ok mt-12" data-settings-notice><div class="ico">${icon('check', 14)}</div><div class="body"><div class="t">${T('Settings updated', '设置已更新')}</div><div class="d">${h(settingsNotice)}</div></div></div>` : ''}
@@ -726,7 +736,7 @@
       <div class="sec-stack" id="set-privacy"><div class="lbl">${T('Privacy', '隐私')}</div><h2>${T('Local-first guarantees', '本地优先保障')}</h2></div>
       <div class="card pad">
         ${localAccessRow()}
-        ${row(T('Allow outbound model calls', '允许外部模型调用'), T('Off by default. When enabled, your messages, analysis plans and code, variable names, error details, and summary statistics with very small counts hidden may reach the configured model. The data tools block patient-level rows; do not paste patient records into messages.', '默认关闭。开启后，你的消息、分析计划及代码、变量名称、错误详情，以及隐藏了极小计数的汇总统计可能发送给已配置的模型。数据工具会阻止患者逐行记录进入模型请求；请勿在消息中粘贴患者记录。'), sw(!!S0().ai_enabled, '', 'ai_enabled'))}
+        ${row(outboundModelCalls, T('Off by default. When enabled, your messages, analysis plans and code, variable names, error details, and summary statistics with very small counts hidden may reach the configured model. The data tools block patient-level rows; do not paste patient records into messages.', '默认关闭。开启后，你的消息、分析计划及代码、变量名称、错误详情，以及隐藏了极小计数的汇总统计可能发送给已配置的模型。数据工具会阻止患者逐行记录进入模型请求；请勿在消息中粘贴患者记录。'), sw(!!S0().ai_enabled, 'ai_enabled', outboundModelCalls))}
       </div>
 
       <div class="sec-stack" id="set-research-agent"><div class="lbl">${T('Research Agent', '研究代理')}</div><h2>${T('Run behavior', '运行行为')}</h2></div>
@@ -745,6 +755,9 @@
       </div>`;
     },
     afterRender(root) {
+      const shellActions = root.querySelector('.euh-settings-actions');
+      const headingActions = root.querySelector('.settings-heading-actions');
+      if (shellActions && headingActions) headingActions.append(...shellActions.childNodes);
       void readModelConnection(root);
       const rerender = () => { if (typeof window.__euRender === 'function') window.__euRender(); };
       const setNotice = msg => { settingsNotice = msg || ''; rerender(); };

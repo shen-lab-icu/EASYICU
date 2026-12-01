@@ -24,11 +24,10 @@
 }
 .settings-cap-tabs{
   display:flex;
+  flex-wrap:wrap;
   gap:6px;
   padding:10px 12px;
   border-bottom:1px solid var(--hair);
-  overflow-x:auto;
-  scrollbar-width:thin;
 }
 .settings-cap-tab{
   flex:0 0 auto;
@@ -253,8 +252,19 @@
   }
 }
 
-@media(max-width:700px){
-  .euh-settings-shell .euh-settings-actions{ margin-bottom:14px; }
+.euh-settings-shell .euh-settings-actions:empty{ display:none; }
+.settings-heading{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:flex-start;
+  justify-content:space-between;
+  gap:12px;
+}
+.settings-heading .eyebrow{ color:var(--ink-3); }
+.settings-heading-actions{
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
 }
 
 /* Was injected from screens-settings.js alongside the shared picker CSS; it
