@@ -46,11 +46,19 @@ def _missing_stat(row, minimum, overall, count_range):
         pct = row.get("missing pct", row.get("missing percent", row.get("missing %")))
         if isinstance(pct, str) and re.fullmatch(r"\s*\d{1,3}(?:\.\d+)?\s*%\s*", pct):
             pct = float(pct.strip()[:-1])
-        denominator = row.get("n", row.get("total n"))
+        denominator = row.get("total n", row.get("n"))
+        n = row.get("n", denominator)
+        if type(n) is not int or n != denominator:
+            return None
         if type(pct) in (int, float) and 20 < pct < 100 and type(denominator) is int:
-            share = pct / (100 - pct) if "n" in row else min(pct, 100 - pct) / 100
-            if count_range(denominator)[0] >= max(minimum, minimum / share):
-                return pct, 100, pct - 20
+            low, observed_high = count_range(denominator)
+            share = pct / (100 - pct)
+            if "total n" in row:
+                share = min(pct, 100 - pct) / 100
+                num, den = (100 - pct).as_integer_ratio()
+                observed_high = observed_high * num // (100 * den)
+            if low >= max(minimum, minimum / share):
+                return pct, 100, pct - 20, observed_high
     if type(missing) is not int:
         return None
     observed = row.get("n")
@@ -62,8 +70,10 @@ def _missing_stat(row, minimum, overall, count_range):
     if all(n == 0 or n >= minimum for n in (missing, observed)):
         low = count_range(missing)[0]  # Test the lower bound against one fifth.
         if "total n" in row:
-            return missing, total, 5 * low - count_range(total)[1]
-        return missing, missing + observed, 4 * low - count_range(observed)[1]
+            high = count_range(total)[1]
+            return missing, total, 5 * low - high, high - low
+        high = count_range(observed)[1]
+        return missing, missing + observed, 4 * low - high, high
 
 
 def _missing_rates(table, minimum, count_range):
@@ -89,9 +99,11 @@ def _missing_rates(table, minimum, count_range):
             continue
         selected = [groups[""]] if "" in groups else groups.values()
         if all(len(group) == 1 and None not in group for group in selected):
-            missing, total, margin = map(sum, zip(*(next(iter(g)) for g in selected)))
+            missing, total, margin, observed_high = map(
+                sum, zip(*(next(iter(g)) for g in selected))
+            )
             if margin > 0:
-                yield (model, term), 100 * missing / total
+                yield (model, term), 100 * missing / total, observed_high
 
 
 def complete_case_missingness_findings(document, ctx, count_range):
@@ -102,12 +114,13 @@ def complete_case_missingness_findings(document, ctx, count_range):
         term_id = estimate.id.removeprefix(f"{estimate.model_id}_")
         if estimate.supported and complete and not re.search(_IMPUTED, method):
             if re.fullmatch(_TERM_ID, term_id) and (term := _normalize(estimate.label)):
-                remaining[estimate.model_id or estimate.id, term] = estimate.label
+                fit_low = count_range(estimate.n)[0] if estimate.n is not None else 0
+                remaining[estimate.model_id or estimate.id, term] = estimate.label, fit_low
     minimum = max(document.min_cell, ctx.config.min_cell)
     for i, table in enumerate(document.tables if remaining else ()):
-        for term, rate in _missing_rates(table, minimum, count_range):
-            if term in remaining:
-                label = _label(remaining.pop(term))
+        for term, rate, observed_high in _missing_rates(table, minimum, count_range):
+            if term in remaining and remaining[term][1] <= observed_high:
+                label = _label(remaining.pop(term)[0])
                 yield _finding(
                     "complete_case_high_missingness",
                     f"Covariate '{label}' exceeds 20% missingness (rounded {rate:.0f}%) under complete-case analysis.",

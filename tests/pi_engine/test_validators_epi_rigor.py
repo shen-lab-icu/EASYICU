@@ -320,3 +320,36 @@ def test_prediction_without_an_exposure_has_no_post_treatment_warning(run):
 )
 def test_explicit_assumption_disclosures_are_recognized(run, text):
     assert not _causal(run, "IPTW", text)
+
+
+@pytest.mark.parametrize(
+    "n,total,pct,warns",
+    [
+        (100, 100, 95, False),
+        (100, 200, 35, False),
+        (100, 100, 35, True),
+        (40, 40, 25, False),
+        (105, 105, 90, True),
+    ],
+)
+def test_percentage_total_protects_both_cells(run, n, total, pct, warns):
+    tables = _table([*RATE_COLUMNS, "total n"], [["baseline_score", pct, n, total]])
+    assert bool(_only(run("validity", tables=tables), MISSING)) is warns
+
+
+@pytest.mark.parametrize(
+    "columns,cells,fit_n,warns",
+    [
+        (RATE_COLUMNS[1:], [35, 80], 150, False),
+        (RATE_COLUMNS[1:], [35, 80], 80, True),
+        (["missing pct", "total n"], [35, 100], 80, False),
+        (["missing pct", "total n"], [35, 100], 70, True),
+        (["missing n", "total n"], [30, 100], 90, False),
+        (["missing n", "total n"], [30, 100], 80, True),
+    ],
+)
+def test_missingness_bounds_must_allow_the_fitted_sample(run, columns, cells, fit_n, warns):
+    tables = _table(["variable", *columns], [["baseline_score", *cells]])
+    estimates = [_term("baseline_score", "model_demo", n=fit_n, estimate=1.2)]
+    findings = run("validity", estimates=estimates, tables=tables)
+    assert bool(_only(findings, MISSING)) is warns
