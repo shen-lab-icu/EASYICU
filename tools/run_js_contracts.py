@@ -45,6 +45,7 @@ CONTRACTS: dict[str, list[str]] = {
     "storage_and_remembered_keys.test.js": [],
     "ui_codes_read_in_the_ui_language.test.js": [],
     "data_preparation_plan.test.js": [],
+    "pi_account_model_runtime.test.js": [],
     "pi_action_authorization_receipts.test.js": [],
     "pi_endpoint_nudge.test.js": [],
     "pi_runner_endpoint_completion.test.js": [],
