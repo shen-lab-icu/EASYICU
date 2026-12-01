@@ -776,6 +776,25 @@ def test_public_session_allowlists_transcript_and_page(tmp_path, include_replay)
     assert raw not in json.dumps(public)
 
 
+def test_public_transcript_entry_ids_follow_pi_session_manager_format(tmp_path):
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=_Gateway(tmp_path))
+    record = PiSessionRecord(session_id="pi-demo", project_id="project-demo")
+    valid = ("1a2b3c4d", "c73e3e47-b533-477d-ae45-3d74e2054f84")
+    malformed = (
+        "a" * 64, "opaque_synthetic_call_fixture", "", " ", "deadbee", "deadbeef\n",
+        "c73e3e47-b533-777d-ae45-3d74e2054f84", "c73e3e47-b533-477d-0e45-3d74e2054f84",
+        None, [], 12345678,
+    )
+    row = {"role": "assistant", "content": [{"type": "text", "text": "A synthetic reply."}]}
+    rows = [dict(row, entry_id=value) for value in (*valid, *malformed)]
+    public = service._public_session(record, gateway_state={
+        "transcript": rows, "transcript_page": {"items": rows, "total": len(rows)},
+    })
+    expected = [dict(row, entry_id=value) for value in valid] + [row] * len(malformed)
+    assert public["transcript"] == expected
+    assert public["transcript_page"] == {"items": expected, "total": len(rows)}
+
+
 def test_failed_job_display_overlay_is_project_bound_and_does_not_change_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
