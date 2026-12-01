@@ -2317,7 +2317,7 @@ def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:
     assert "anthropic-messages" in provider_owner
     assert "google-generative-ai" in provider_owner
     assert "data-ag-" not in provider_owner
-    assert "static_preview_no_backend" in pi_owner
+    assert "static_preview_no_backend" in provider_control
     assert "http://127.0.0.1:8765/#guided" in _read("js/screens-guided-pi-error-text.js")
     assert "data-gpi-provider-rediscover" in provider_owner
     assert "discoverPiCopilotProviderModels" in provider_control

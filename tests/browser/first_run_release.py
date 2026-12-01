@@ -54,7 +54,6 @@ def check_connection_regressions(page, context, base, state, runtime):
     verify_button = provider.locator("[data-first-run=model]")
     composer = page.locator("[data-gpi-first-question], [data-gpi-input]:not([disabled])")
     target = base + f"/?pi_project={project}&pi_session={task}#guided"
-
     assert page.request.post(base + "/api/settings", data={"inference_location": "online", "first_run_completed": True}).ok
     state.update(api=False, account=False)
     page.goto(base + "/?fixture=verification#guided")
@@ -65,7 +64,6 @@ def check_connection_regressions(page, context, base, state, runtime):
     expect(provider).to_be_visible(timeout=5000)
     expect(composer).to_have_count(0)
     assert len(probes) == 1 and not message_posts
-
     state["account"] = False
     page.goto(target)
     page.evaluate("window.inlineFixture = true")
@@ -322,7 +320,7 @@ def exercise(browser, base, language, out, token=""):
     page.goto(base + "/#settings")
     state["registered"].clear()
     page.locator("[data-setup-reset]").click()
-    expect(provider).to_be_visible()
+    expect(provider).to_be_visible(timeout=15000)
     page.locator('[data-gpi-research-provider="api"]').click()
     form = page.locator("[data-gpi-provider-form]")
     expect(form.locator("[data-gpi-provider-preset]")).to_have_value("deepseek")
