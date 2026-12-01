@@ -5,7 +5,7 @@
   const { esc } = window.EU_HTML;
   const workflows = () => window.EU_SKILL_WORKFLOWS;
   const implementation = () => window.EU_SKILL_IMPLEMENTATION;
-  const ui = { catalogMode: workflows() ? 'workflows' : 'skills', source: 'all', category: 'all', query: '', hideDisabled: false,
+  const ui = { catalogMode: 'skills', source: 'all', category: 'all', query: '', hideDisabled: false,
     selected: '', tab: 'overview', install: false, editing: '', draft: '', stages: ['conversation'],
     installEnabled: false, detail: null, loadingDetail: false, packageDetail: null,
     packageFile: '', implementationEntry: null, loadingPackage: false, busy: false, error: '', notice: '', catalogWarning: '',
@@ -326,6 +326,7 @@
       <div class="eusk-install-foot"><button type="button" data-sk-cancel>${tr('Cancel', '取消')}</button><button type="button" class="eusk-new" data-sk-install ${ui.busy ? 'disabled' : ''}>${ui.busy ? tr('Saving…', '保存中…') : ui.editing ? tr('Save skill', '保存技能') : tr('Install skill', '安装技能')}</button></div></div>`;
   }
   function renderContent() {
+    syncCatalogAddress();
     const content = `
       ${ui.catalogWarning ? `<div class="eusk-message error" role="alert">${esc(ui.catalogWarning)} <button type="button" data-sk-retry>${tr('Retry', '重试')}</button></div>` : ''}
       ${ui.error ? `<div class="eusk-message error" role="alert">${esc(ui.error)}</div>` : ''}
@@ -357,31 +358,47 @@
       if (input) { input.focus(); input.setSelectionRange(ui.query.length, ui.query.length); }
     });
   }
-  // Each skill is addressable: #skills/<encoded id> opens it, Back returns to
-  // the catalogue, and a pasted link lands on the detail.
+  const catalogAddresses = new Map([
+    ['skills', '#skills'], ['workflows', '#skills/catalog/workflows'], ['methods', '#skills/catalog/methods'],
+  ]);
+  let lastAddress = '';
+  function syncCatalogAddress() {
+    const address = String(location.hash || '');
+    if (address === lastAddress) return;
+    lastAddress = address;
+    const mode = [...catalogAddresses].find(([, hash]) => hash === address)?.[0];
+    if (!mode) return;
+    if (ui.catalogMode !== mode) resetCatalogFilters(mode);
+    ui.selected = ''; ui.detail = null; ui.packageDetail = null;
+    ui.install = false; ui.editing = ''; ui.error = '';
+  }
+
   function skillIdFromHash() {
-    const match = /^#skills\/(.+)$/.exec(String(location.hash || ''));
+    const match = /^#skills\/([^/]+)$/.exec(String(location.hash || ''));
     if (!match) return '';
     try { return decodeURIComponent(match[1]); } catch (_) { return ''; }
   }
   function writeSkillHash(id) {
     if (typeof history === 'undefined' || !history || typeof history.pushState !== 'function') return;
-    const next = `${location.pathname || ''}${location.search || ''}#skills${id ? `/${encodeURIComponent(id)}` : ''}`;
+    const address = id ? `#skills/${encodeURIComponent(id)}` : catalogAddresses.get(ui.catalogMode);
+    const next = `${location.pathname || ''}${location.search || ''}${address}`;
+    lastAddress = address;
     if (`${location.pathname || ''}${location.search || ''}${location.hash || ''}` !== next) history.pushState(null, '', next);
   }
   function syncSelectionFromHash() {
-    if (!/^#skills(\/|$)/.test(String(location.hash || ''))) return;
     const id = skillIdFromHash();
     // Defer past the render that called us; the catalogue may not be loaded yet.
-    if (id && id !== ui.selected && allSkills().some(item => item.id === id)) { setTimeout(() => { void openSkill(id, { fromHash: true }); }, 0); return; }
-    if (!id && ui.selected) { ui.selected = ''; ui.detail = null; ui.packageDetail = null; setTimeout(rerender, 0); }
+    if (id && id !== ui.selected && allSkills().some(item => item.id === id)) {
+      setTimeout(() => { if (skillIdFromHash() === id && ui.selected !== id) void openSkill(id, { fromHash: true }); }, 0);
+    }
   }
-  // Back/forward move between a skill and the catalogue; hosts without a
-  // history API (tests, embedded previews) simply do not follow them.
-  if (typeof window.addEventListener === 'function') window.addEventListener('popstate', syncSelectionFromHash);
+  if (typeof window.addEventListener === 'function') window.addEventListener('hashchange', event => {
+    if (!/^#skills(?:\/|$)/.test(location.hash)) { lastAddress = ''; return; }
+    if (/#skills(?:\/|$)/.test(event.oldURL || '') && lastAddress !== location.hash) rerender();
+  });
   async function openSkill(id, options) {
     if (!(options && options.fromHash)) writeSkillHash(id);
-    ui.selected = id; ui.tab = 'overview'; ui.detail = null; ui.packageDetail = null;
+    ui.selected = id; ui.install = false; ui.tab = 'overview'; ui.detail = null; ui.packageDetail = null;
     ui.packageFile = ''; ui.implementationEntry = null; ui.loadingPackage = false; ui.error = ''; rerender();
     const skill = selectedSkill();
     if (skill && ['method', 'method_component'].includes(skill.kind)) {
@@ -475,6 +492,7 @@
       if (target.dataset.skSource) { ui.source = target.dataset.skSource; rerender(); return; }
       if (target.dataset.skOpen) { void openSkill(target.dataset.skOpen); return; }
       if (target.dataset.skBack !== undefined || target.dataset.skCancel !== undefined) {
+        if (selectedSkill()?.kind === 'method_component') ui.catalogMode = 'methods';
         ui.selected = ''; ui.install = false; ui.editing = ''; ui.error = ''; writeSkillHash(''); rerender(); return;
       }
       if (target.dataset.skTab) {
@@ -657,8 +675,13 @@
     } catch (error) { ui.error = String(error && error.message || error); }
     finally { ui.busy = false; rerender(); }
   }
+  function resetCatalogFilters(mode) {
+    ui.catalogMode = mode; ui.source = 'all'; ui.category = 'all'; ui.query = '';
+  }
   function selectTab(mode) {
-    ui.catalogMode = mode; ui.selected = ''; ui.source = 'all'; ui.category = 'all'; ui.query = '';
+    if (!catalogAddresses.has(mode)) return;
+    resetCatalogFilters(mode);
+    ui.selected = ''; ui.install = false; ui.editing = '';
     writeSkillHash(''); rerender();
   }
   S.skills = { section: 'skills', full: true, selectTab, activeTab: () => ui.catalogMode,
