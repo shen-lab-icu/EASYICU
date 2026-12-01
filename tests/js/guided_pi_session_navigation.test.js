@@ -304,14 +304,14 @@ test('a new conversation carries the Skill Hub question alongside its method dur
   assert.equal(input.value, 'Updated draft');
 });
 
-async function startHubAttachment() {
+async function startHubAttachment({ storage = new Map(), hostDraft = {}, launch = true } = {}) {
   const h = harness({ host: null });
-  const input = { value: '' }, storage = new Map(), save = deferred();
+  const input = { value: '', focus() {}, matches: selector => selector === '[data-gpi-input]' };
+  const listeners = new Map(), save = deferred();
   const key = 'easyicu.skillHub.question', writes = [], skill = { source: 'builtin', id: 'synthetic', version: 'v1' };
   const saving = deferred();
-  let savedSkills;
   h.api.loadPiCopilotSession = async (id, project) => ({ session: row(id, id === 'created-a' && project === 'project-a'
-    ? { draft_attached_skills: savedSkills } : {}) });
+    ? { draft_attached_skills: hostDraft.skills } : {}) });
   Object.assign(h.context.window, { t: h.context.tr, EU_HTML: { esc: String }, sessionStorage: {
     getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
   }, EU_API: { loadPiSessionSkills: async () => ({ items: [skill] }),
@@ -319,18 +319,22 @@ async function startHubAttachment() {
       writes.push([id, plain(body)]);
       saving.resolve();
       const payload = await save.promise;
-      savedSkills = plain(payload.attached_skills);
+      hostDraft.skills = plain(payload.attached_skills);
       return payload;
     } } });
   Object.assign(h.context, { location: {}, FIRST_RUN: null, document: { addEventListener() {} },
-    wire() {}, dismissHeaderOverflow() {}, loadStatus: async () => {}, openHostedConversation() {}, createSession: h.nav.createSession });
+    IDEA_SOURCE: null, loadStatus: async () => {}, openHostedConversation() {}, createSession: h.nav.createSession });
+  h.context.HOST_JOBS.stopAll = () => {};
   for (const file of ['guided-pi-study-workspace', 'guided-pi-events', 'guided-pi-skill-attach', 'skills-workflows']) {
     vm.runInContext(fs.readFileSync(path.join(JS, `screens-${file}.js`), 'utf8'), h.context);
   }
   const workspace = h.modules.require('studyWorkspace').create({ tr: h.context.tr, esc: String });
   Object.assign(h.context.STUDY_WORKSPACE, workspace);
   const events = h.modules.require('events').create({ state: h.state, projectId: h.context.projectId,
+    COHORT_ELIGIBILITY: { actionFromEvent: () => null }, MESSAGE_ACTIONS: { handleClick: () => false },
     STUDY_WORKSPACE: workspace, render: () => h.context.render() });
+  h.context.wire = events.wire;
+  h.context.dismissHeaderOverflow = events.dismissHeaderOverflow;
   h.context.render = () => {
     events.captureComposer();
     input.value = h.state.draft;
@@ -338,11 +342,17 @@ async function startHubAttachment() {
     events.restoreComposer();
   };
   vm.runInContext(section('  function mount(', '  // A hosted clinician'), h.context);
-  h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
-  const question = storage.get(key), startup = h.context.mount({ closest: () => null, querySelector: () => input });
-  await saving.promise;
-  assert.deepEqual(writes, [['created-a', { project_id: 'project-a', attached_skills: [skill] }]]);
-  return { ...h, input, question, startup, save, skill, workspace };
+  vm.runInContext(section('  function bindProject(', '  function setProjectDiscoveryLoading('), h.context);
+  if (launch) h.context.window.EU_SKILL_WORKFLOWS.start({ name: 'synthetic', title: 'Synthetic workflow' });
+  const question = storage.get(key), startup = h.context.mount({ closest: () => null,
+    querySelector: selector => selector === '[data-gpi-input]' && h.state.session ? input : null,
+    addEventListener: (name, listener) => listeners.set(name, listener),
+  });
+  if (launch) {
+    await saving.promise;
+    assert.deepEqual(writes, [['created-a', { project_id: 'project-a', attached_skills: [skill] }]]);
+  } else await startup;
+  return { ...h, input, question, startup, save, skill, workspace, listeners, storage, hostDraft };
 }
 
 test('switching conversations during a Skill Hub attachment keeps its question in the new conversation', async () => {
@@ -386,6 +396,49 @@ test('returning before a Hub save completes restores the matching composer on sa
   assert.equal(h.input.value, h.question, 'the question must appear without reopening again');
   assert.match(h.input.chips, /data-gpi-attached-remove="builtin:synthetic"/);
 });
+
+for (const kind of ['Hub', 'ordinary', 'empty']) {
+  for (const transition of ['round trip', 'pending attachment', 'reload', 'project switch']) {
+    test(`scoped composer matrix: ${kind} / ${transition}`, async () => {
+      let h = await startHubAttachment();
+      const ordinary = 'Synthetic ordinary composer text';
+      const question = h.question;
+      const ids = { Hub: 'created-a', ordinary: 'other-a', empty: 'session-a' };
+      const open = name => h.context.openSession(ids[name]);
+      const check = (name, pending = false) => {
+        const attached = name === 'Hub' && !pending;
+        assert.equal(h.input.value, attached ? question : name === 'ordinary' ? ordinary : '');
+        assert.equal(h.state.draft, h.input.value);
+        assert.equal(h.input.chips.includes('data-gpi-attached-remove="builtin:synthetic"'), attached);
+      };
+      const finish = async () => { h.save.resolve({ attached_skills: [h.skill] }); await h.startup; };
+      const pending = transition === 'pending attachment';
+      const other = kind === 'ordinary' ? 'Hub' : 'ordinary';
+      await open('ordinary');
+      if (!pending) { await finish(); await open('Hub'); check('Hub'); await open('ordinary'); }
+      if (transition === 'round trip') {
+        h.listeners.get('click')({ target: { closest: selector => selector === '[data-gpi-composer-prefill]'
+          ? { dataset: { gpiComposerPrefill: ordinary } } : null } });
+      } else {
+        h.input.value = ordinary;
+        h.listeners.get('input')({ target: h.input });
+      }
+      if (pending) {
+        await open(kind); check(kind, true);
+        await finish(); check(kind);
+      }
+      if (transition === 'reload') h = await startHubAttachment({ storage: h.storage, hostDraft: h.hostDraft, launch: false });
+      if (transition === 'project switch') {
+        await h.context.bindProject({ id: 'project-b' });
+        await open(kind);
+        assert.equal(h.input.value, '');
+        assert.equal(h.input.chips, '');
+        await h.context.bindProject({ id: 'project-a' });
+      }
+      for (const name of [kind, other, kind]) { await open(name); check(name); }
+    });
+  }
+}
 
 test('new conversation reuses the currently empty draft without creating or opening another', async () => {
   const h = harness();

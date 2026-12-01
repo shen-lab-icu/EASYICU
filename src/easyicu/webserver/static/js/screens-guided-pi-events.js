@@ -24,9 +24,9 @@
       ACCESS, turnGrants, authorizeCandidatePlan,
     } = options;
     const slash = window.EasyICU.guidedPi.optional('slashMenu')?.create({ state, projectId, render });
-    const hubDrafts = new Map();
-    const composerKey = () => JSON.stringify([projectId(), state.session?.session_id]);
-    let activeComposer;
+    const drafts = new Map();
+    const composerKey = () => state.session?.session_id && `easyicu.pi.draft:${JSON.stringify([projectId(), state.session.session_id])}`;
+    let activeComposer, composerInput, transientDraft, workspacePrefill;
 
     // Outside presses, Escape, and opening another menu are handled for every
     // floating menu by popover-menus.js; this only closes a menu when an
@@ -436,11 +436,13 @@
         const modeSwitch = event.target.closest('[data-gpi-mode-switch]');
         if (event.target.closest('[data-gpi-new-workspace]')) {
           if (state.creating || state.projectLoading || state.busy || state.session?.streaming) return;
+          workspacePrefill = true;
           void switchMode('workspace', { newSession: true, draft: String(state.draft || state.taskDraft || '') });
           return;
         }
         if (event.target.closest('[data-gpi-task-workspace]')) {
           const task = window.EasyICU.guidedPi.optional('taskScope')?.current(state);
+          workspacePrefill = Boolean(task?.kind && !state.busy);
           if (task && task.kind) switchMode('workspace', { newSession: true, draft: task.text });
           return;
         }
@@ -653,6 +655,7 @@
           // A′: a request the researcher reviews and sends; nothing is sent here.
           const input = state.host.querySelector('[data-gpi-input]');
           state.draft = String(prefill.dataset.gpiComposerPrefill || '');
+          saveDraft(activeComposer, state.followUpDraft ? '' : state.draft);
           if (input) { input.value = state.draft; input.focus(); }
           return;
         }
@@ -744,9 +747,9 @@
         }
         if (event.target.matches('[data-gpi-input]')) {
           // A manual edit in this conversation supersedes its pending suggestion.
-          STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
+          if (activeComposer === composerKey()) STUDY_WORKSPACE?.takeHubQuestion?.(projectId(), state.session);
           state.draft = event.target.value;
-          if (hubDrafts.has(activeComposer)) hubDrafts.set(activeComposer, state.draft);
+          saveDraft(activeComposer, state.followUpDraft ? '' : state.draft);
           if (state.composerErrorSessionId && String(state.draft || '').trim()) {
             state.composerErrorSessionId = '';
             const hint = state.host.querySelector('[data-gpi-composer-error]');
@@ -844,20 +847,32 @@
       });
     }
 
+    function saveDraft(key, text) {
+      if (!key || typeof text !== 'string' || drafts.get(key) === text) return;
+      drafts.set(key, text);
+      try { window.sessionStorage.setItem(key, text); } catch (_) {}
+    }
+
     function captureComposer() {
       slash?.capture();
       const next = composerKey();
-      if (next === activeComposer && hubDrafts.has(next)) hubDrafts.set(next, state.draft);
-      if (next === activeComposer) return;
-      if (state.draft === hubDrafts.get(activeComposer)) state.draft = '';
-      state.draft = hubDrafts.get(next) ?? state.draft;
-      activeComposer = next;
+      if (next !== activeComposer) {
+        const outgoing = composerInput?.value ?? drafts.get(activeComposer);
+        if (!transientDraft) saveDraft(activeComposer, outgoing);
+        if (activeComposer && (next || !workspacePrefill) && state.draft === outgoing) state.draft = '';
+        try { state.draft ||= drafts.get(next) ?? (next && window.sessionStorage.getItem(next)) ?? ''; } catch (_) {}
+        activeComposer = next;
+      }
+      workspacePrefill = false;
+      transientDraft = Boolean(state.followUpDraft);
+      saveDraft(next, transientDraft ? '' : state.draft);
     }
 
     function restoreComposer() {
       slash?.restore();
-      const sessionId = state.session?.session_id;
-      if (!sessionId || !state.host?.querySelector('[data-gpi-input]')) return;
+      const sessionId = state.session?.session_id, startup = state.startupPromise;
+      composerInput = state.host?.querySelector('[data-gpi-input]');
+      if (!sessionId || !composerInput) return;
       const project = projectId(), revision = state.sessionSelectionRevision;
       const restore = () => {
         if (project !== projectId() || revision !== state.sessionSelectionRevision
@@ -865,8 +880,8 @@
         const input = state.host?.querySelector('[data-gpi-input]');
         const skills = state.session.draft_attached_skills;
         const question = input && STUDY_WORKSPACE?.takeHubQuestion?.(project, state.session, true);
-        if (!question) return;
-        hubDrafts.set(composerKey(), question);
+        if (!question) { if (startup && input && !state.draft) state.draft = input.value; return; }
+        saveDraft(composerKey(), question);
         state.draft = question;
         state.focusComposerUntil = Date.now() + 3000;
         input.value = question;
