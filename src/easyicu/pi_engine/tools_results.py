@@ -66,6 +66,7 @@ from easyicu.runtime.platform_compat import (
 )
 
 from .aggregate_rows import has_unlabelled_total
+from .article_displays import is_supplementary_figure
 from .builder_definitions import _display, render_cohort, render_definitions
 from .contracts import (
     Definition,
@@ -911,11 +912,16 @@ def _markdown_exhibits(
                     ]
                 )
             )
-    if figures:
-        exhibits.append("## Main figures")
-        exhibits.extend(
+    for supplementary, heading in (
+        (False, "Main figures"),
+        (True, "Supplementary figures"),
+    ):
+        links = [
             f"![{figure.stem}](../{quote(figure.as_posix())})" for figure in figures
-        )
+            if is_supplementary_figure(figure) == supplementary
+        ]
+        if links:
+            exhibits.extend((f"## {heading}", *links))
     return "\n\n".join(exhibits)
 
 
@@ -1340,15 +1346,18 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     prefix=".render-", dir=directory.path
                 ) as temporary:
                     stage = Path(temporary)
-                    pdf_figures = []
+                    pdf_figures, pdf_supplement = [], []
                     for index, figure in enumerate(figure_paths, start=1):
                         with _open_artifact(ctx.workspace, figure.as_posix()) as source:
                             if figure.suffix.lower() in _PDF_FIGURES:
                                 name = f"figure-{index}{figure.suffix.lower()}"
                                 (stage / name).write_bytes(source.read())
-                                pdf_figures.append(
-                                    (figure.stem.replace("_", " "), name)
+                                group = (
+                                    pdf_supplement
+                                    if is_supplementary_figure(figure)
+                                    else pdf_figures
                                 )
+                                group.append((figure.stem.replace("_", " "), name))
                     tex_path = stage / "manuscript.tex"
                     pdf_md = _CLOSED_FENCE.sub(
                         lambda block: block[0].replace("\n#", "\n #"), markdown
@@ -1356,6 +1365,7 @@ def _write_manuscript(params: WriteManuscriptParams, ctx: ToolContext) -> ToolRe
                     tex_path.write_text(scaffold_to_latex(
                         markdown=pdf_md, title=title, authors=params.authors,
                         bibliography=bibliography, inline_bibliography=True, tables=tables,
+                        supplementary_figure_paths=pdf_supplement,
                         figure_paths=pdf_figures, draft_watermark=True, language=params.language, source_database=bound_source_info(ctx.source)[1] or document.database,
                     ), encoding="utf-8")
                     rendered = render_pdf_for_run(tex_path=tex_path)
