@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from io import BytesIO
 from typing import Annotated, Literal
 
@@ -109,6 +110,13 @@ def _pool(
     return pooled
 
 
+# matplotlib names markers/clip paths with 10 hash hex digits; the figure scan refuses
+# an all-digit one as a possible identifier, so give those ids a letter (same id everywhere).
+_MPL_DIGIT_ID = re.compile(
+    rb"(?<![0-9A-Za-z])((?:[mph]|image)[0-9])([0-9]{9})(?![0-9A-Za-z])"
+)
+
+
 def _forest(included: list[dict], pooled: dict, unit: str, log_scale: bool) -> bytes:
     from matplotlib.figure import Figure
 
@@ -133,7 +141,7 @@ def _forest(included: list[dict], pooled: dict, unit: str, log_scale: bool) -> b
     ax.set(xlabel=unit.replace("_", " "), title="Pooled observational estimate")
     with BytesIO() as buffer:
         fig.savefig(buffer, format="svg", metadata={"Date": None})
-        return buffer.getvalue()
+        return _MPL_DIGIT_ID.sub(lambda m: m[1][:-1] + b"a" + m[2], buffer.getvalue())
 
 
 def _error(code: str, **data) -> ToolResult:

@@ -534,8 +534,8 @@ def _guard_pdf(raw: bytes, page: str, digest: str) -> bytes | None:
         if clean != _typeset_pdf(page):
             return None
         with pymupdf.open(stream=clean, filetype="pdf") as doc:
-            text = "\n".join(guard._pdf_lines(doc))
-            lines = re.sub(rf"\b{digest}\b", "digest", text).splitlines()
+            text = "\n".join(guard._pdf_lines(doc, pymupdf.INFINITE_RECT()))
+            lines = text.replace(digest, "digest").splitlines()
             return None if guard.scan_text_lines(lines) else clean
     except Exception:
         return None  # An uninspectable PDF is unavailable.

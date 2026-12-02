@@ -11,6 +11,7 @@ from easyicu.pi_engine import guard
 from easyicu.pi_engine import tools_results as results
 from easyicu.pi_engine.registry import _guard_result, dispatch
 from tests.support.cohort_membership_support import COMPLETE_MANUSCRIPT, _PROSE
+from PIL import Image
 
 
 def test_dictionary_disclosure_quotes_metadata():
@@ -93,7 +94,7 @@ def test_workspace_exhibits(ctx, stub_pdf):  # noqa: F811
     record(ctx)
     (tmp_path / "figures/nested").mkdir(parents=True)
     png = tmp_path / "figures/nested/observed.png"
-    png.write_bytes(b"synthetic PNG")
+    Image.new("RGB", (1, 1)).save(png, format="PNG")  # a real image: the figure scan refuses unparsable PNGs
     (tmp_path / "figures/link.png").symlink_to(png)
     table = {
         "id": "table_one",

@@ -1644,7 +1644,7 @@ def _export(params: ExportPackageParams, ctx: ToolContext) -> ToolResult:
                     raise
                 if code := scan_export_bytes(payload, ctx.config.min_cell, relative):
                     return _error(code, _MESSAGES.get(code, _MSG))
-                if Path(relative).suffix.lower() in _PDF_FIGURES | {".svg"}:
+                if relative not in _MANUSCRIPT and Path(relative).suffix.lower() in _PDF_FIGURES | {".svg"}:
                     if scan_figure_file(relative, min_cell=ctx.config.min_cell, payload=payload):
                         raise ValueError("unsafe_artifact")
                 entries.append(_file_entry(relative, payload))
