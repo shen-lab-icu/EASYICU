@@ -153,8 +153,12 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
         assert codex.resolve_codex_app_server_executable({CODEX_APP_SERVER_EXECUTABLE_ENV: str(override)}) == str(override)
     settings._CONFIG_PATH.write_text(json.dumps({"codex_executable_path": str(user)}) + "trailing")
     assert codex.resolve_codex_app_server_executable(env) == str(user)
+    assert picker.get(SAVE).json() == {"path": str(user), "source": "setting"}
     monkeypatch.setattr(codex, "bundled_codex_executable", lambda: bundled)
     assert codex.resolve_codex_app_server_executable(env) == str(bundled)
+    assert picker.get(SAVE).json() == {"path": str(user), "source": "default"}
+    monkeypatch.setenv(CODEX_APP_SERVER_EXECUTABLE_ENV, str(override))
+    assert picker.get(SAVE).json() == {"path": str(user), "source": "environment"}
     with monkeypatch.context() as hosted:
         hosted.setenv("EASYICU_HOSTED", "1")
         assert codex.resolve_codex_app_server_executable(env) == str(bundled)
@@ -162,6 +166,7 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
         for route in (TEST, SAVE):
             assert select(picker, route, user).json()["detail"]["error"] == "unavailable_when_hosted"
         assert "codex_executable_path" not in picker.get("/api/settings").json()
+        assert picker.get(SAVE).status_code == 403
     shutdowns = []
     monkeypatch.setattr(codex_account_sessions, "shutdown_all", lambda: shutdowns.append(True))
     assert picker.post("/api/settings/reset").status_code == 200
@@ -170,6 +175,36 @@ def test_saved_recovery_and_resolution_order(picker, tmp_path, monkeypatch):
     assert codex.resolve_codex_app_server_executable(env) == str(bundled)
     monkeypatch.setattr(codex, "bundled_codex_executable", lambda: None)
     assert codex.resolve_codex_app_server_executable(env) == str(on_path)
+
+
+@POSIX
+def test_settings_keeps_unavailable_codex_path_visible(picker, tmp_path, monkeypatch):
+    monkeypatch.delenv(CODEX_APP_SERVER_EXECUTABLE_ENV, raising=False)
+    path = executable(tmp_path / "codex")
+    assert select(picker, TEST, path).status_code == select(picker, SAVE, path).status_code == 200
+    path.chmod(0o600)
+    assert picker.get(SAVE).json() == {"path": str(path), "source": "unavailable"}
+    path.unlink()
+    assert picker.get(SAVE).json() == {"path": str(path), "source": "unavailable"}
+
+
+@POSIX
+def test_clear_removes_only_the_saved_codex_path_and_its_test(picker, tmp_path, monkeypatch):
+    path = executable(tmp_path / "chosen" / "codex")
+    monkeypatch.setenv(CODEX_APP_SERVER_EXECUTABLE_ENV, str(executable(tmp_path / "override" / "codex")))
+    rejected(picker.post(TEST, json={"clear": True}), "invalid_request")
+    assert select(picker, TEST, path).status_code == select(picker, SAVE, path).status_code == 200
+    before = settings.update_settings({"density": "compact"})
+    for body in (b"", b'{"clear":null}', b'{"clear":false}', b'{"clear":1}', b'{"clear":true', b'{"clear":true,"clear":true}', b'{"clear":true,"path":""}'):
+        rejected(picker.post(SAVE, content=body), "invalid_request")
+    with monkeypatch.context() as hosted:
+        hosted.setenv("EASYICU_HOSTED", "1")
+        assert picker.post(SAVE, json={"clear": True}).json()["detail"]["error"] == "unavailable_when_hosted"
+    assert settings.load_settings() == before
+    assert picker.post(SAVE, json={"clear": True}).json() == {"code": "ok", "version": None}
+    assert settings.load_settings() == {**before, "codex_executable_path": None}
+    assert picker.get(SAVE).json() == {"path": None, "source": "environment"}
+    rejected(select(picker, SAVE, path), "test_required")
 
 
 @pytest.fixture

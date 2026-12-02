@@ -24,13 +24,20 @@ Test checks the candidate's version and returns
 send it in the existing Save request when the user chooses to activate it.
 
 Read the saved path as `codex_executable_path` from `GET /api/settings`.
+`GET /api/settings/codex-path` returns the saved `path` (or `null`) and
+the `source` in effect (`environment`, `setting`, `default`, or
+`unavailable`). If discovery reaches an invalid saved path, the response
+retains the path for correction and reports `unavailable`.
+`POST /api/settings/codex-path` with exactly `{"clear":true}` clears only the saved
+Codex path and its Test result, and returns `{"code":"ok","version":null}`.
+Clear uses the same 400 error envelope as Save.
 `POST /api/settings/reset` clears it along with the other local preferences.
-Generic settings writes reject `codex_executable_path`. Save and reset stop
+Generic settings writes reject `codex_executable_path`. Save, Clear and reset stop
 cached App Server runtimes when the stored path changes.
 
 The administrator's `EASYICU_CODEX_EXECUTABLE` override takes priority.
 Automatic discovery checks bundled Codex, then the saved path, then PATH.
 An invalid saved path raises `codex_auth_executable_setting_invalid` when
 discovery reaches it. When discovery finds nothing, it reports the existing
-Codex-not-found error. Hosted instances refuse Test, Find and Save with HTTP 403
+Codex-not-found error. Hosted instances refuse picker reads and writes with HTTP 403
 and exclude the local setting from both the settings response and resolution.
