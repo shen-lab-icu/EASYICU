@@ -224,11 +224,14 @@ global.window = {
     support_contact: '信息科 <王老师>', about: { version: '9.0', python: '3.11', config_path: '/home/zhuhb/easyicu/settings.json' },
   },
 };
-global.t = (en, zh) => zh;
 global.icon = () => '';
-global.document = { getElementById: () => null };
-// index.html loads the database-name owner ahead of every screen.
-require(process.argv[1].replace(/[^/]+$/, 'database-names.js'));
+global.document = {
+  documentElement: { getAttribute: () => 'zh' }, addEventListener() {}, getElementById: () => null,
+};
+const jsDir = require('node:path').dirname(process.argv[1]);
+require(`${jsDir}/i18n.js`);
+global.t = window.t;
+require(`${jsDir}/database-names.js`);
 require(process.argv[1]);
 require(process.argv[2]);
 const page = window.SCREENS.settings;

@@ -140,18 +140,20 @@ def test_the_session_owner_loads_before_the_transport_and_has_its_style() -> Non
 _SETTINGS = r"""
 const hosted = process.argv[3] === 'hosted';
 global.window = {
-  EU_LANG: 'zh', t: (en, zh) => zh,
   EU_HTML: { esc: value => String(value) },
   EU_SETTINGS: { language: 'zh', about: { version: '1.0.0' } },
   EU_CAPABILITIES: { deployment: { hosted } },
   EasyICU: { guidedPi: { optional: name => (name === 'hosted' ? { active: () => hosted, supportContact: () => '信息科' } : null) } },
   SCREENS: {},
 };
-global.t = window.t;
 global.icon = () => '';
-global.document = { readyState: 'complete', addEventListener() {}, querySelector() { return null; } };
-// index.html loads the database-name owner ahead of every screen.
-require(process.argv[1].replace(/[^/]+$/, 'database-names.js'));
+global.document = {
+  documentElement: { getAttribute: () => 'zh' }, readyState: 'complete', addEventListener() {}, querySelector: () => null,
+};
+const jsDir = require('node:path').dirname(process.argv[1]);
+require(`${jsDir}/i18n.js`);
+global.t = window.t;
+require(`${jsDir}/database-names.js`);
 require(process.argv[1]);
 require(process.argv[2]);
 const page = window.SCREENS.settings;

@@ -1,5 +1,6 @@
 """Hosted filesystem refusals, using empty synthetic directories only."""
 
+import json
 import os
 from pathlib import Path
 
@@ -216,7 +217,8 @@ def test_diagnostic_responses_hide_instance_paths_only_when_hosted(isolated, mon
     monkeypatch.setenv("EASYICU_HOSTED", "1" if hosted else "0")
     monkeypatch.setattr(capabilities, "_AUDIT_PATH", home / "capability_tool_audit.jsonl")
     monkeypatch.setattr(PiProviderConfigStore, "public_status", lambda self: {"connection_verified": False})
-    settings.update_settings({"export_dir": str(home / "exports")})
+    home.mkdir()
+    settings._CONFIG_PATH.write_text(json.dumps({"export_dir": str(home / "exports")}), encoding="utf-8")
     response = TestClient(app).get(route)
     assert response.status_code == 200
     paths = _server_paths(response.json(), (home, root))

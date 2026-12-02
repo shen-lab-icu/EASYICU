@@ -292,7 +292,7 @@ def test_default_extraction_writes_and_registers_in_instance_home(boundary, monk
     root, home = boundary
     monkeypatch.setenv("EASYICU_HOSTED", "1" if enabled else "0")
     # A stale desktop preference must not send a hosted omitted out_dir to shared data.
-    settings.update_settings({"export_dir": str(root / "desktop-results")})
+    settings._CONFIG_PATH.write_text(json.dumps({"export_dir": str(root / "desktop-results")}), encoding="utf-8")
     loaded = []
     def load_concepts(concepts, **kwargs):
         loaded.append(concepts)

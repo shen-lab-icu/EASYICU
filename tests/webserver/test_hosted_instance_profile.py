@@ -1,5 +1,6 @@
 """Hosted defaults, administrator boundaries, and gateway origin contract."""
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -46,7 +47,7 @@ def test_hosted_defaults_only_apply_to_explicit_flag(monkeypatch, hosted):
 def test_settings_about_keeps_host_details_on_desktop_only(monkeypatch, hosted, method):
     monkeypatch.setenv("EASYICU_HOSTED", "1" if hosted else "0")
     export_dir = str(settings._CONFIG_DIR / "exports")
-    settings.update_settings({"export_dir": export_dir})
+    settings._CONFIG_PATH.write_text(json.dumps({"export_dir": export_dir}), encoding="utf-8")
     response = TestClient(app).request(
         method, "/api/settings", **({"json": {"language": "zh"}} if method == "POST" else {}),
     )
