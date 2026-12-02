@@ -13,13 +13,17 @@ const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
 const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise(resolve => setImmediate(resolve)); };
 test('one Attention request per tick and query, including after a fast response', async () => {
   const window = {}, requests = [], expirations = [];
+  const feed = { items: [] };
+  let now = 0;
   const document = { readyState: 'loading', querySelector: () => null, addEventListener() {} };
   vm.runInNewContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), {
     window, document, URLSearchParams, setTimeout: expire => expirations.push(expire),
-    fetch: async path => { requests.push(path); return { ok: true, json: async () => ({ items: [] }) }; },
+    performance: { now: () => now },
+    fetch: async path => { requests.push(path); return { ok: true, json: async () => feed }; },
   });
   const { loadAttention } = window.EU_API, params = { client_id: 'synthetic', after: 0 };
-  await Promise.all([loadAttention(params), loadAttention(params)]);
+  const results = await Promise.all(Array.from({ length: 4 }, () => loadAttention(params)));
+  results.forEach(result => assert.equal(result, feed));
   await loadAttention(params);
   await loadAttention(params);
   assert.equal(requests.length, 1);
@@ -28,6 +32,31 @@ test('one Attention request per tick and query, including after a fast response'
   expirations.forEach(expire => expire());
   await loadAttention(params);
   assert.equal(requests.length, 3);
+  now = 250;
+  await loadAttention(params);
+  assert.equal(requests.length, 4, 'the reuse window ends even before timer cleanup runs');
+});
+
+test('a failed Attention read reaches every waiter and the next read retries', async () => {
+  const window = {};
+  const feed = { items: [] };
+  let reads = 0;
+  const document = { readyState: 'loading', querySelector: () => null, addEventListener() {} };
+  vm.runInNewContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), {
+    window, document, URLSearchParams, performance, setTimeout: () => {},
+    fetch: async () => {
+      if (++reads === 1) return { ok: false, status: 503, json: async () => ({}) };
+      return { ok: true, json: async () => feed };
+    },
+  });
+  const { loadAttention } = window.EU_API, params = { client_id: 'synthetic' };
+  const results = await Promise.allSettled([loadAttention(params), loadAttention(params)]);
+  assert.equal(reads, 1);
+  results.forEach(result => assert.equal(result.status, 'rejected'));
+  assert.equal(results[0].reason.status, 503);
+  assert.equal(results[1].reason, results[0].reason);
+  assert.equal(await loadAttention(params), feed);
+  assert.equal(reads, 2);
 });
 
 const ITEMS = [
@@ -73,7 +102,7 @@ function harness({ visible = true, bridge = null, rail = [], transport = null } 
     querySelectorAll: selector => selector === '.gd-sess[data-project-id]' ? rail : [],
   };
   const intervals = [];
-  const context = vm.createContext({ window, document, URLSearchParams, ...transport, setInterval: fn => { intervals.push(fn); return 1; } });
+  const context = vm.createContext({ window, document, URLSearchParams, performance, ...transport, setInterval: fn => { intervals.push(fn); return 1; } });
   if (transport) vm.runInContext(fs.readFileSync(path.join(JS, 'api.js'), 'utf8'), context);
   for (const file of ['html-escape.js', 'screens-guided-pi-attention.js']) {
     vm.runInContext(fs.readFileSync(path.join(JS, file), 'utf8'), context, { filename: file });
