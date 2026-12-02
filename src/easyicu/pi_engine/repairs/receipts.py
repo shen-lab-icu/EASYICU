@@ -7,7 +7,7 @@ from dataclasses import asdict
 from .records import Attempt
 from .workspace import open_directory
 
-_NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+_NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 
 
 def write(directory, attempts: list[Attempt], *, root=None):
