@@ -184,23 +184,6 @@ const stepPayloads = {
     assert.equal(plans[2].execution, 'generated');
     assert.equal(activity.stepLabel(baseline), tr('Build the baseline characteristics table by exposure group', '生成基线特征表（按暴露分组）'));
     assert.equal(activity.stepLabel(plans[2]), tr('Summarize the outcome distribution', '汇总结局分布'));
-    const stepDetail = window.EasyICU.guidedPi.require('stepDetail');
-    const baselinePayload = stepPayloads.baseline_table;
-    const checklistDetail = stepDetail.validDetail({ ...baselinePayload, outputs: baselinePayload.outputs.concat([
-      { name: 'unregistered.png', kind: 'figure' },
-      { name: 'unexpected.png', kind: 'table', thumbnail: PNG },
-      { name: 'malformed.png', kind: 'figure', thumbnail: 'data:image/png;base64,!!' },
-      { name: 'figure.png', kind: 'figure', thumbnail: PNG },
-    ]) });
-    assert.equal(stepDetail.checklistOutputs(checklistDetail), 'figure.png · table_one.csv');
-    assert.equal(stepDetail.checklistOutputs(null), tr('No registered outputs to display.', '没有可展示的已登记输出。'));
-    const producer = window.EasyICU.guidedPi.require('activity').checklistProducer;
-    const producerButton = { dataset: { gpiChecklistStage: 'analysis',
-      gpiOperation: encodeURIComponent(JSON.stringify({ id: 'step-2', kind: 'pipeline', status: 'complete', run: RUN, step: 'baseline_table' })),
-    }, closest: () => ({ dataset: { gpiTraceKey: 'completed-turn' } }) };
-    assert.equal(producer(producerButton, RUN).step.step, 'baseline_table');
-    assert.equal(producer(producerButton, 'run_other'), null);
-    assert.equal(producer(producerButton, ''), null);
     // With the run's reader names on its trace events, a grouped step names
     // its grouping and its outcome; without them it stays generic.
     const GROUP = { zh: '血糖分组', en: 'Glucose groups' }, OUTCOME = { zh: '院内死亡', en: 'In-hospital mortality' };
