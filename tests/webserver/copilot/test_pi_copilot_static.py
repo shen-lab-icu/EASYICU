@@ -94,11 +94,11 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
         in index
     )
     assert "js/screens-guided-pi-provider-control.js?v=20261130-s3059c" in index
-    assert "js/screens-guided-pi-connect.js?v=20261201-s3162" in index
+    assert "js/screens-guided-pi-connect.js?v=20261130-firstrun3c" in index
     assert index.index("js/screens-guided-pi-provider-control.js") < index.index(
         "js/screens-guided-pi-connect.js"
-    ) < index.index("js/screens-guided-pi-first-run.js?v=20261201-s3162") < index.index("js/screens-guided-pi.js")
-    assert "js/screens-guided-pi-study-workspace.js?v=20261201-s3162" in index
+    ) < index.index("js/screens-guided-pi-first-run.js?v=20261130-firstrun3c") < index.index("js/screens-guided-pi.js")
+    assert "js/screens-guided-pi-study-workspace.js?v=20261102-ui1" in index
     assert "js/screens-guided-pi-events.js?v=20261130-s3059c" in index
     assert "js/screens-guided-pi-project.js?v=20261026-projects1" in index
     assert "js/screens-guided-pi-data-consent.js?v=20261102-demo2" in index
@@ -141,7 +141,7 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     assert "js/screens-guided-pi-quick-answers.js?v=20261119-m6" in index
     assert "js/screens-guided-pi-childjob.js?v=20261026-recovered1" in index
     assert "js/screens-guided-pi-error-text.js?v=20261119-b9c" in index
-    assert "js/screens-guided-pi.js?v=20261201-s3162" in index
+    assert "js/screens-guided-pi.js?v=20261130-s3079" in index
     assert "js/screens-guided.js?v=20261130-s3056" in index
     assert (
         "js/screens-guided-project-continuity.js?v=20260813-project-continuity1"
@@ -450,7 +450,10 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     startup_css = _read("css/guided-startup.css")
     index = _read("index.html")
 
-    assert "const restoring = state.providerStatusRequest?.pending || state.projectDiscoveryLoading\n      || (!state.session && (state.loading || state.projectLoading))" in shell
+    assert (
+        "const restoring = !state.session && (state.loading || state.projectLoading || "
+        "state.projectDiscoveryLoading)"
+    ) in shell
     assert "restoring\n      ? restoringPanel()" in shell
     assert "正在读取当前项目的对话" in shell
     assert "main.classList.toggle('gpi-workspace', state.shell !== 'legacy')" in shell
@@ -2140,8 +2143,8 @@ def test_activation_initializes_first_use_projects_and_surfaces_failures() -> No
         "if (expectedProjectId !== projectId() || selectionRevision !== state.sessionSelectionRevision) return;"
         in create
     )
-    assert "prepareProject: () => projectId() && prepareProject()" in load_status
-    assert "state.error = errorText(error);" in _read("js/screens-guided-pi-provider-control.js").split("async function refreshStatus(", 1)[1].split("async function loadCodexModels(", 1)[0]
+    assert "try { await prepareProject(); }" in load_status
+    assert "catch (error) { state.error = errorText(error); }" in load_status
     assert "pi_project_study_context_missing" in project_owner
     assert "MODULES.require('errorText')" in owner
     error_text_owner = _read("js/screens-guided-pi-error-text.js")
@@ -2165,10 +2168,10 @@ def test_activation_initializes_first_use_projects_and_surfaces_failures() -> No
     render = owner.split("function render(preserveScroll)", 1)[1].split(
         "async function loadStatus()", 1
     )[0]
-    panel_selection = render.split("const markup = (restoring", 1)[1]
+    panel_selection = render.split("const markup = wizard || ((restoring", 1)[1]
     assert panel_selection.index(
         "state.projectIssue === 'pi_project_study_context_missing'"
-    ) < panel_selection.index("TASKS && TASKS.shown() ? TASKS.panel()")
+    ) < (panel_selection.index("CONNECT.pageRequired() ? setupPanel()"))
 
 
 def test_get_requests_preserve_typed_backend_error_codes() -> None:
@@ -2317,7 +2320,7 @@ def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:
     assert "anthropic-messages" in provider_owner
     assert "google-generative-ai" in provider_owner
     assert "data-ag-" not in provider_owner
-    assert "static_preview_no_backend" in provider_control
+    assert "static_preview_no_backend" in pi_owner
     assert "http://127.0.0.1:8765/#guided" in _read("js/screens-guided-pi-error-text.js")
     assert "data-gpi-provider-rediscover" in provider_owner
     assert "discoverPiCopilotProviderModels" in provider_control
@@ -4014,15 +4017,17 @@ def test_guided_shell_readability_changes_stay_with_their_css_owners() -> None:
         assert selector not in catch_all
 
 
-def test_model_connection_uses_the_home_instead_of_the_project_recovery_layout() -> None:
+def test_model_connection_setup_owns_the_temporary_focus_layout() -> None:
     owner = _read("js/screens-guided-pi.js")
     provider = _read("js/screens-guided-pi-provider.js")
     projects_css = _read("css/guided-projects.css")
 
     assert "main.classList.toggle('gpi-setup-focus', setupFocused)" in owner
-    assert "!providerRequired && state.projectIssue" in owner
-    assert "providerRequired || !projectId() ? projectRequiredPanel()" in owner
-    assert all(marker not in provider for marker in ("renderSetup", "data-gpi-connect-later", "data-gpi-connection-page"))
+    assert "CONNECT.pageRequired() || state.projectIssue" in owner
+    assert "CONNECT.pageRequired() ? setupPanel()" in owner
+    assert "Enter research workspace" in provider
+    assert "进入研究工作区" in provider
+    assert "data-gpi-connection-page" in provider
     assert "Choose a connection" in provider
     assert "Advanced settings" in provider
     assert "Open EasyICU from the local service to configure this connection" in provider
@@ -4030,7 +4035,7 @@ def test_model_connection_uses_the_home_instead_of_the_project_recovery_layout()
     assert "Local-first research workspace" not in provider
     # Runtime readiness codes are not listed on the connection page.
     assert "gpi-blocker" not in provider
-    assert "HOME?.sync(state.host, homeData, providerRequired ? FIRST_RUN.html() : null)" in owner
+    assert "previousConnectionTop === null ? 0 : previousConnectionTop" in owner
     assert "gpi-setup-focus" not in projects_css
 
 
@@ -6668,7 +6673,7 @@ def test_latest_idea_exploration_turn_hides_project_results_but_keeps_current_de
     assert "return { transcriptMessages, latestTurnCompletedIdeaExploration," in transcript
     index = _read("index.html")
     assert "screens-guided-pi-transcript.js?v=20261030-preparation1" in index
-    assert "screens-guided-pi.js?v=20261201-s3162" in index
+    assert "screens-guided-pi.js?v=20261130-s3079" in index
 
 
 def test_idea_mining_receipt_is_presented_in_the_conversation_without_a_card() -> None:

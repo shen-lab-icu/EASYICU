@@ -30,8 +30,8 @@
   --skin-primary-soft:rgba(var(--skin-primary-rgb),.35);
   --skin-primary-tint:rgba(var(--skin-primary-rgb),.1);
   --skin-shadow:0 10px 15px -3px rgba(0,0,0,.1),0 4px 6px -4px rgba(0,0,0,.1);
-  --skin-font:"Inter","IBM Plex Sans",-apple-system,BlinkMacSystemFont,system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
-  --skin-serif:Georgia,"Times New Roman","Songti SC","Noto Serif CJK SC",serif;
+  --skin-font:"DieGrotesk","Inter","IBM Plex Sans",-apple-system,BlinkMacSystemFont,system-ui,"PingFang SC","Hiragino Sans GB","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
+  --skin-serif:"Signifier",Georgia,"Times New Roman","Songti SC",serif;
   --skin-mono:ui-monospace,"SF Mono",Menlo,Consolas,"Liberation Mono","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",monospace;
 }
 
@@ -92,8 +92,8 @@
 .gd-main.gpi-workspace .gd-project-picker>summary{border:1px solid transparent;border-radius:6px;background:transparent;color:var(--skin-ink)}
 .gd-main.gpi-workspace .gd-project-picker>summary:hover,.gd-main.gpi-workspace .gd-project-picker[open]>summary{border-color:var(--skin-line);background:var(--skin-sunken)}
 .gd-main.gpi-workspace .gd-project-picker>summary:focus-visible{outline:2px solid var(--skin-ink);outline-offset:1px}
-.gd-main.gpi-workspace .gd-project-picker>summary small{color:var(--skin-muted);font:500 10px/15px var(--skin-mono);letter-spacing:.1em;text-transform:uppercase}
-.gd-main.gpi-workspace .gd-project-picker>summary span{font:500 20px/24px var(--skin-serif)}
+.gd-main.gpi-workspace .gd-project-picker>summary small{color:var(--skin-muted);font:500 10px/15px var(--skin-font);letter-spacing:.5px;text-transform:uppercase}
+.gd-main.gpi-workspace .gd-project-picker>summary span{font:500 16px/22px var(--skin-font)}
 .gd-main.gpi-workspace .gd-project-picker>summary i{color:var(--skin-muted)}
 .gd-main.gpi-workspace .gd-project-picker[open]>.gd-project-picker-list{border:1px solid var(--skin-border);border-radius:8px;background:var(--skin-paper);box-shadow:var(--skin-shadow)}
 .gd-main.gpi-workspace .gd-project-heading{color:var(--skin-ink);font:500 13px/20px var(--skin-font)}
@@ -468,7 +468,7 @@
 }
 
 /* —— Entry canvas: serif greeting, ink-bordered cards, accent details —— */
-.gpi-entry-home .gpi-entry-title h2{font-family:var(--skin-serif);font-size:30px;font-weight:500;letter-spacing:0}
+.gpi-entry-home .gpi-entry-title h2{font-family:var(--skin-serif);font-size:30px;font-weight:700;letter-spacing:0}
 .gpi-entry-home .gpi-entry-intro p{color:var(--skin-muted);font-size:16px;line-height:24px}
 .gpi-entry-home .gpi-capability-head strong{color:var(--skin-muted);font:400 11px/16px var(--skin-font);letter-spacing:.1em;text-transform:uppercase}
 .gpi-entry-home .gpi-capability-head strong::before{content:'— '}

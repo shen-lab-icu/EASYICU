@@ -59,8 +59,7 @@
   function apiResearchReady() {
     const runtime = state.runtime || {};
     const config = runtime.configuration || {};
-    return runtimeReady() && config.connection_verified === true && config.credential_present === true
-      && (config.api_transport || runtime.api_transport) === 'openai-completions';
+    return runtimeReady() && (config.api_transport || runtime.api_transport) === 'openai-completions';
   }
   function restoreConfiguredResearchProvider() {
     const runtime = state.runtime || {};
@@ -74,23 +73,19 @@
       state.researchProvider = 'api';
     }
   }
-  const connectionTarget = () => MODULES.require('providerControl').connectionTarget(state);
-  function connectionConfigured({ provider, model } = connectionTarget()) {
-    if (state.providerStatusRequest?.pending || typeof model !== 'string' || !model.trim()) return false;
-    if (provider === 'openai') return apiResearchReady() && model === state.runtime?.configuration?.model;
+  function connectionConfigured() {
+    if (state.researchProvider !== 'codex') return apiResearchReady();
     return !!(
-      provider === 'codex' && !state.codexSigningOut && state.runtime && state.runtime.status !== 'unavailable'
-      && state.codexAuth?.authentication_verified === true
+      state.runtime && state.runtime.status !== 'unavailable'
+      && state.codexAuth && state.codexAuth.authentication_verified
+      && state.researchModel
     );
   }
-  function connectionVerification() {
-    const target = connectionTarget();
-    if (!connectionConfigured(target)) return null;
-    if (target.provider === 'openai') return state.runtime;
-    const proof = state.codexVerification;
-    return shellReady() && proof?.auth === state.codexAuth && proof.model === target.model ? proof : null;
+  function connectionReady() {
+    return state.researchProvider === 'codex'
+      ? connectionConfigured() && shellReady() && state.codexProbeFailedModel !== state.researchModel
+      : apiResearchReady();
   }
-  function connectionReady() { return Boolean(connectionVerification()); }
   function projectId() { return String((state.project && state.project.id) || '').trim(); }
   async function recordHostAction(actionCode, actionKey, childJobId) {
     const sessionId = String((state.session && state.session.session_id) || '').trim();
@@ -217,11 +212,9 @@
   const connectionBody = () => MODULES.require('provider').renderConnectionBody({ ...setupOptions(), neutral: Boolean(FIRST_RUN) });
   const FIRST_RUN = MODULES.optional('firstRun')?.create({
     state, api, render, configured: connectionConfigured, ready: connectionReady, verify: finishProviderSetup, connectionBody,
+    projectId, isStaticPreview, ask: () => CONNECT.ask('manual'),
   });
-  const HOME = MODULES.optional('home')?.create({ state, tr, esc, iconHtml, ask: () => CONNECT.ask('manual') });
-  const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionConfigured,
-    connectionReady: () => connectionReady() && !FIRST_RUN?.required(),
-    finishProviderSetup: verify => FIRST_RUN?.required() ? FIRST_RUN.complete() : finishProviderSetup(verify),
+  const CONNECT = MODULES.require('connect').create({ state, tr, esc, render, connectionReady, connectionConfigured, finishProviderSetup,
     wizard: FIRST_RUN, body: connectionBody });
   const RUN_OUTCOME = MODULES.require('runOutcome').create({
     tr, esc, iconHtml, resourceButton, api, projectId, host: () => state.host, session: () => state.session,
@@ -554,6 +547,11 @@
       staticPreview: isStaticPreview(),
     };
   }
+  function setupPanel() {
+    const owner = MODULES.require('provider');
+    return owner && typeof owner.renderSetup === 'function' ? owner.renderSetup(setupOptions()) : '';
+  }
+
   function providerBindingSummary() {
     const owner = MODULES.require('provider');
     return owner && typeof owner.renderBindingSummary === 'function'
@@ -607,17 +605,16 @@
     EVENTS.captureComposer(); STUDY_WORKSPACE.capture(state.host); PROVIDER_CONTROL.captureForm(state.host);
     const previousLog = preserveScroll && state.host.querySelector('[data-gpi-log]');
     const previousTop = previousLog ? previousLog.scrollTop : null;
+    const previousConnection = state.host.querySelector('[data-gpi-connection-page]');
+    const previousConnectionTop = previousConnection ? previousConnection.scrollTop : null;
     if (!state.demoMode) RUN_FILES.sync();
-    const restoring = state.providerStatusRequest?.pending || state.projectDiscoveryLoading
-      || (!state.session && (state.loading || state.projectLoading));
-    const providerRequired = !restoring && state.shell !== 'legacy' && !state.demoMode && FIRST_RUN?.required();
+    const restoring = !state.session && (state.loading || state.projectLoading || state.projectDiscoveryLoading);
+    const wizard = state.shell !== 'legacy' && !state.demoMode ? FIRST_RUN?.html() || '' : '';
     const setupFocused = !restoring && state.shell !== 'legacy'
       && !state.demoMode
-      && !providerRequired && state.projectIssue === 'pi_project_study_context_missing';
-    const homeData = HOME && !restoring && !setupFocused && state.shell !== 'legacy'
-      && !state.demoMode && !MODULES.optional('hosted')?.active();
+      && (wizard || CONNECT.pageRequired() || state.projectIssue === 'pi_project_study_context_missing');
     const emptySessionFocused = !restoring && !setupFocused && state.shell !== 'legacy'
-      && !state.demoMode && (providerRequired || !projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
+      && !state.demoMode && (!projectId() || (Boolean(state.session) && agentMode() !== 'workspace'
       && !state.taskDraft
       && state.messages.length === 0 && state.workflowReceipts.length === 0));
     const main = state.host.closest('.gd-main');
@@ -625,7 +622,6 @@
       main.classList.toggle('gpi-workspace', state.shell !== 'legacy');
       main.classList.toggle('gpi-setup-focus', setupFocused);
       main.classList.toggle('gpi-empty-session-focus', emptySessionFocused);
-      main.classList.toggle('gpi-home-layout', Boolean(homeData && (providerRequired || !projectId())));
     }
     const desktopShell = window.EU_DESKTOP_MODULE_SHELL;
     if (desktopShell && desktopShell.rememberContext && projectId()) {
@@ -637,22 +633,19 @@
       });
     }
     state.host.hidden = false;
-    const markup = (restoring
+    const markup = wizard || ((restoring
       ? restoringPanel()
       : state.shell === 'legacy'
       ? statusBanner()
-      : state.demoMode ? demoPanel()
-      : providerRequired || !projectId() ? projectRequiredPanel()
-      : state.projectIssue === 'pi_project_study_context_missing'
+      : (state.demoMode ? demoPanel() : (state.projectIssue === 'pi_project_study_context_missing'
         ? activatePanel()
-        : TASKS && TASKS.shown() ? TASKS.panel()
-        : state.session ? sessionPanel() : activatePanel()) + (setupFocused ? '' : CONNECT.dialogHtml());
+        : (CONNECT.pageRequired() ? setupPanel() : (!projectId() ? projectRequiredPanel() : (TASKS && TASKS.shown() ? TASKS.panel() : (state.session ? sessionPanel() : activatePanel()))))))) + (setupFocused ? '' : CONNECT.dialogHtml()));
     // A menu the researcher has open (layout, more, composer) survives the
     // repaint that every progress event of a running job triggers.
     const menus = window.EU_POPOVER_MENUS;
     if (menus && menus.keepOpen) menus.keepOpen(state.host, () => { state.host.innerHTML = markup; });
     else state.host.innerHTML = markup;
-    EVENTS.restoreComposer();
+    EVENTS.restoreComposer(); PROVIDER_CONTROL.restoreForm(state.host);
     const preview = MODULES.optional('preview');
     if (preview && preview.setWorkflowContext) {
       preview.setWorkflowContext(previewWorkflowContext());
@@ -664,15 +657,13 @@
       });
     }
     syncProjectWorkflowAside();
-    STUDY_WORKSPACE.syncNavigation({ homeData, projectId: projectId(), sessions: state.sessions.filter(sessionMatchesUiLanguage), otherLanguageSessions: state.sessions.filter(row => !sessionMatchesUiLanguage(row)).length, switchLanguage: () => window.setLang && window.setLang(uiLanguage() === 'zh' ? 'en' : 'zh'),
+    STUDY_WORKSPACE.syncNavigation({ projectId: projectId(), sessions: state.sessions.filter(sessionMatchesUiLanguage), otherLanguageSessions: state.sessions.filter(row => !sessionMatchesUiLanguage(row)).length, switchLanguage: () => window.setLang && window.setLang(uiLanguage() === 'zh' ? 'en' : 'zh'),
       selectedId: state.session && state.session.session_id, loading: restoring, disabled: state.busy || Boolean(state.childJobId) || state.projectLoading,
       visible: state.shell !== 'legacy', title: navigationSessionTitle, status: STUDY_WORKSPACE.sessionStatusLabel,
       time: STUDY_WORKSPACE.compactSessionTime, open: id => (TASKS ? TASKS.openSession(id) : openSession(id)), create: () => (TASKS ? TASKS.startEntry() : startEntry()), search: openSearch, openAll: TASKS ? TASKS.show : undefined,
       resources: RUN_OUTCOME.collection(state.latestRun, state.workflow), openResource: EVENTS.openResource,
       materialsInteractive: !emptySessionFocused, rename: SESSION_NAVIGATION.renameSession, remove: SESSION_NAVIGATION.removeSession,
       mark: id => { const attention = MODULES.optional('attention'); return attention ? attention.conversationMarkHtml(projectId(), id) : ''; } });
-    HOME?.sync(state.host, homeData, providerRequired ? FIRST_RUN.html() : null);
-    PROVIDER_CONTROL.restoreForm(state.host);
     const attention = MODULES.optional('attention');
     if (attention) void attention.seen();
     DATA_BINDING.resumeWaiting();
@@ -698,25 +689,38 @@
           : state.demoScrollTopPending || log.classList.contains('gpi-log-start') ? 0 : log.scrollHeight;
         state.demoScrollTopPending = false;
       }
+      const connectionPage = state.host && state.host.querySelector('[data-gpi-connection-page]');
+      if (connectionPage) connectionPage.scrollTop = previousConnectionTop === null ? 0 : previousConnectionTop;
       ACTIVITY.syncLiveClock(state.host, state.busy || Boolean(state.childJobId));
       MESSAGE_QUEUE.sync();
     });
   }
 
   async function loadStatus() {
-    await PROVIDER_CONTROL.refreshStatus({
-      staticPreview: isStaticPreview(),
-      selectProvider: restoreConfiguredResearchProvider,
-      prepareProject: () => projectId() && prepareProject(),
-      onSettled: () => {
-        if (state.host) FIRST_RUN?.open(() => {
-          const requested = MODULES.require('project').requestedSessionId(projectId());
-          if (projectId() && (!state.session || (requested && requested !== state.session.session_id))) {
-            return loadProjectSessions(false);
-          }
-        });
-      },
-    });
+    state.loading = true; state.error = ''; render();
+    if (isStaticPreview()) {
+      state.runtime = { status: 'unavailable', blockers: ['static_preview_no_backend'] };
+      state.showSetup = true; state.loading = false; state.projectLoading = false; render(); return;
+    }
+    try {
+      const payload = await api().loadPiCopilotStatus();
+      state.runtime = payload && payload.runtime;
+      restoreConfiguredResearchProvider();
+      await loadCodexResearchStatus(false);
+      if (projectId()) {
+        try { await prepareProject(); }
+        catch (error) { state.error = errorText(error); }
+      }
+      if (!FIRST_RUN && !connectionReady() && !state.connectionDeferred) state.showSetup = true;
+    } catch (error) {
+      state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
+      state.error = errorText(error);
+    } finally {
+      if (state.host) await FIRST_RUN?.open(state.host);
+      state.loading = false;
+      state.projectLoading = false;
+      render();
+    }
   }
 
   const SESSION_NAVIGATION = MODULES.require('sessionNavigation').create({
@@ -1344,7 +1348,6 @@
   }
   async function sendText(text, grantsOverride, turnIntent, visibleUserMessage = true, messageOrigin = 'host_prompt', openingQuestion = '') {
     if (!state.session || state.projectLoading || state.busy || state.childJobId || sessionIsStale()) return;
-    if (FIRST_RUN?.required() && !connectionReady()) { render(); return; }
     if (!CONNECT.ask('send_message', () => sendText(text, grantsOverride, turnIntent, visibleUserMessage, messageOrigin, openingQuestion))) return;
     if (!sessionMatchesUiLanguage(state.session)) {
       handleLanguageChange();
@@ -1355,8 +1358,6 @@
     const expectedSessionId = state.session.session_id;
     const expectedProjectId = projectId();
     const selectionRevision = state.sessionSelectionRevision;
-    const verification = connectionVerification();
-    if (!verification) return;
     const isCurrent = () => state.session && state.session.session_id === expectedSessionId
       && projectId() === expectedProjectId && state.sessionSelectionRevision === selectionRevision;
     let ideaSource = null;
@@ -1368,8 +1369,7 @@
       if (!isCurrent()) return;
       state.error = errorText(error); render(); return;
     }
-    if (!isCurrent() || state.busy || state.childJobId || FIRST_RUN?.required()
-      || verification !== connectionVerification()) return;
+    if (!isCurrent() || state.busy || state.childJobId) return;
     state.editingMessageId = '';
     const grants = Array.isArray(grantsOverride) ? grantsOverride : turnGrants();
     const submittedAt = Date.now();
@@ -1756,7 +1756,6 @@
     if (state.conv) state.conv.classList.add('pi-active');
     wire(); document.addEventListener('click', dismissHeaderOverflow, true);
     FIRST_RUN?.bind(host);
-    HOME?.bind(host);
     // Plans to review and finished runs, marked on their rows (owner: attention).
     const attention = MODULES.optional('attention');
     if (attention) attention.bind({

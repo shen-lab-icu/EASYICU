@@ -37,8 +37,6 @@ global.document = { activeElement: null, getElementById: id => (hosts[id] || (ho
 require(process.argv[1]);
 require(process.argv[2]);
 require(process.argv[3]);
-window.EU_HTML = {};
-require(process.argv[4]);
 const tr = (en, zh) => zh;
 const esc = value => String(value).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const hosted = window.EasyICU.guidedPi.require('hosted');
@@ -84,8 +82,7 @@ const gate = window.EasyICU.guidedPi.require('connect').create({
   finishProviderSetup: async () => {},
   body: () => '<form data-gpi-provider-form>ChatGPT / Codex</form>',
 });
-const firstRun = window.EasyICU.guidedPi.require('firstRun').create({ state, ready: () => false });
-out.hostedPage = firstRun.required();
+out.hostedPage = gate.pageRequired();
 out.hostedAsk = gate.ask('start_conversation');
 const dialog = gate.dialogHtml();
 out.hostedDialog = {
@@ -117,7 +114,7 @@ out.hostedProjects = {
 
 window.EU_CAPABILITIES = { deployment: { hosted: false } };
 state.showSetup = false;
-out.localPage = firstRun.required();
+out.localPage = gate.pageRequired();
 gate.ask('start_conversation');
 out.localDialogForm = gate.dialogHtml().includes('data-gpi-provider-form');
 projects.renderFolderControls(ctx);
@@ -141,7 +138,6 @@ def _run() -> dict:
         str(STATIC / "js" / "screens-guided-pi-hosted.js"),
         str(STATIC / "js" / "screens-guided-pi-connect.js"),
         str(STATIC / "js" / "screens-guided-projects.js"),
-        str(STATIC / "js" / "screens-guided-pi-first-run.js"),
         check=True,
     )
     return json.loads(completed.stdout)

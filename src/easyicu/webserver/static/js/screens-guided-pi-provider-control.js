@@ -7,14 +7,6 @@
 (function () {
   'use strict';
 
-  function connectionTarget(state) {
-    const { session, researchProvider, researchModel, runtime } = state;
-    if (session?.model_connection != null) return session.model_connection;
-    if (session?.model_connection === null || session?.model?.id) return { provider: 'openai', model: session.model?.id };
-    return researchProvider === 'codex' ? { provider: 'codex', model: researchModel }
-      : { provider: 'openai', model: runtime?.configuration?.model };
-  }
-
   function create(options) {
     const {
       state, api, tr, render, runtimeReady, shellReady,
@@ -22,7 +14,7 @@
     } = options;
 
     const OPENROUTER = Object.freeze({ provider: 'openrouter', base_url: 'https://openrouter.ai/api/v1' });
-    let openrouterReturn = null, codexStatusRevision = 0;
+    let openrouterReturn = null;
     (function landFromOpenRouter() {
       let params;
       try { params = new URLSearchParams(window.location.search || ''); } catch (_) { return; }
@@ -45,53 +37,10 @@
       state.codexPoll = null;
     }
 
-    window.addEventListener?.('easyicu:codex-signout', event => {
-      codexStatusRevision++;
-      state.codexSigningOut = event.detail === true;
-      state.codexAuth = state.codexVerification = null;
-      stopCodexPoll();
-      render();
-    });
-
-    async function refreshStatus({ staticPreview, selectProvider, prepareProject, onSettled }) {
-      const request = state.providerStatusRequest = { pending: true };
-      const current = () => state.providerStatusRequest === request;
-      state.loading = true; state.error = ''; render();
-      try {
-        if (staticPreview) {
-          state.runtime = { status: 'unavailable', blockers: ['static_preview_no_backend'] };
-          state.showSetup = true;
-          return;
-        }
-        const payload = await api().loadPiCopilotStatus();
-        if (!current()) return;
-        state.runtime = payload?.runtime;
-        selectProvider();
-        await loadCodexResearchStatus(false);
-        if (!current()) return;
-        request.pending = false;
-        await prepareProject();
-      } catch (error) {
-        if (!current()) return;
-        if (request.pending) state.runtime = { status: 'unavailable', blockers: ['status_request_failed'] };
-        state.error = errorText(error);
-      } finally {
-        if (current()) {
-          request.pending = false;
-          if (!staticPreview) onSettled();
-          state.loading = false;
-          state.projectLoading = false;
-          render();
-        }
-      }
-    }
-
     async function loadCodexModels(renderAfter) {
       if (!api().loadPiCopilotCodexModels) return;
-      const auth = state.codexAuth;
       try {
         const payload = await api().loadPiCopilotCodexModels();
-        if (state.codexAuth !== auth) return;
         state.codexModels = Array.isArray(payload && payload.models) ? payload.models : [];
         // The conversation runtime can load only some account models; default to one it can start.
         const usable = state.codexModels.filter(row => row.conversation_supported !== false);
@@ -115,12 +64,9 @@
     }
 
     async function loadCodexResearchStatus(renderAfter) {
-      state.codexVerification = null;
       if (!api().loadPiCopilotCodexStatus) return;
-      const revision = ++codexStatusRevision;
       try {
         const payload = await api().loadPiCopilotCodexStatus();
-        if (revision !== codexStatusRevision || state.codexSigningOut) return;
         const auth = payload?.auth;
         const previousAuth = state.codexAuth;
         const verified = auth?.authentication_verified === true;
@@ -135,7 +81,7 @@
           stopCodexPoll();
           state.codexLogin = null;
           if (wasPending) await loadWorkflow();
-          if (revision === codexStatusRevision) await loadCodexModels(false);
+          await loadCodexModels(false);
         }
       } catch (error) {
         if (renderAfter) state.error = errorText(error);
@@ -173,9 +119,7 @@
     const openAuthorizationPopup = url => window.open(url, '_blank', 'noopener,noreferrer');
 
     async function startCodexLogin(flow, openPopup = openAuthorizationPopup) {
-      if (state.codexBusy || state.codexSigningOut || !api().startPiCopilotCodexLogin) return;
-      codexStatusRevision++;
-      state.codexVerification = null;
+      if (state.codexBusy || !api().startPiCopilotCodexLogin) return;
       state.codexBusy = true; state.error = ''; render();
       try {
         if (api().saveSetting) await api().saveSetting('ai_enabled', true);
@@ -214,8 +158,6 @@
 
     async function logoutCodex() {
       if (state.codexBusy || !api().logoutPiCopilotCodex) return;
-      codexStatusRevision++;
-      state.codexVerification = null;
       state.codexBusy = true; state.error = ''; render();
       try {
         const payload = await api().logoutPiCopilotCodex();
@@ -351,11 +293,6 @@
       if (keyInput) keyInput.value = '';
     }
 
-    function forgetRefusedCredential(form) {
-      forgetCredential(form);
-      forgetCredential(providerForm(state.host));
-    }
-
     // A changed service clears the credential (it was typed for the other
     // service) and the model list; a changed address or protocol clears
     // only the list, which then belongs to another endpoint.
@@ -427,7 +364,6 @@
         if (error && error.code === 'pi_provider_model_list_unavailable' && values.api_transport === 'openai-completions') {
           state.modelCatalog = { signature: signature(values), models: [], recommended: '', manual: true };
         } else {
-          forgetRefusedCredential(form);
           forgetFailedLogin(error);
           state.error = errorText(error);
         }
@@ -466,7 +402,6 @@
         }
         state.error = '';
       } catch (error) {
-        forgetRefusedCredential(form);
         const reported = error && error.details && error.details.available_models;
         if (Array.isArray(reported) && state.modelCatalog) state.modelCatalog = { ...state.modelCatalog, models: reported.map(String) };
         forgetFailedLogin(error);
@@ -478,22 +413,16 @@
 
     async function finishProviderSetup(verify = false) {
       if (!connectionConfigured() || state.setupSaving) return false;
-      const { provider, model } = connectionTarget(state);
-      const selectionRevision = state.sessionSelectionRevision;
-      if (provider === 'codex') state.codexVerification = null;
       state.setupSaving = true; state.error = ''; render();
       try {
-        if (provider === 'codex') {
-          const auth = state.codexAuth;
+        if (verify && state.researchProvider === 'codex') {
+          const model = state.researchModel;
+          state.codexProbeFailedModel = model;
           const result = await api().verifyPiCopilotCodexModel(model);
-          const current = connectionTarget(state);
-          if (result?.ok !== true || auth !== state.codexAuth || model !== current.model
-            || provider !== current.provider || selectionRevision !== state.sessionSelectionRevision || !connectionConfigured()) {
+          if (result?.ok !== true || model !== state.researchModel || state.researchProvider !== 'codex') {
             throw new Error('codex_model_probe_failed');
           }
-          // The status API exposes a masked account label. Bind this proof to
-          // the current auth snapshot and require a new probe after a refresh.
-          state.codexVerification = { auth, model };
+          state.codexProbeFailedModel = '';
         }
         if (!shellReady() && api().saveSetting) {
           await api().saveSetting('ai_enabled', true);
@@ -528,7 +457,6 @@
     }
 
     return Object.freeze({
-      refreshStatus,
       stopCodexPoll,
       saveCodexModel,
       loadCodexModels,
@@ -546,5 +474,5 @@
     });
   }
 
-  window.EasyICU.guidedPi.declare('providerControl', { create, connectionTarget });
+  window.EasyICU.guidedPi.declare('providerControl', { create });
 })();

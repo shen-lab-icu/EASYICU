@@ -25,7 +25,7 @@ _S = ("empty", "loaded", "error", "loading")
 _N = ("loaded", "long_text", "error", "loading")
 _T = ("loaded", "error", "loading")
 SCREEN_SPECS = (
-    (audit_routes.SESSION_ROUTE, "/#guided", (*_A, "home", "first_run"), "**/api/guided/drafts/list*"),
+    (audit_routes.SESSION_ROUTE, "/#guided", _A, "**/api/guided/drafts/list*"),
     ("dictionary", _R["dictionary"], _A, "**/api/catalog*"),
     ("dictionary/studies", _R["dictionary/studies"], _S, "**/api/data-map*"),
     ("dictionary/tables", _R["dictionary/tables"], _S, "**/api/catalog/source-map/*"),
@@ -122,22 +122,6 @@ def _prepare(
 ) -> None:
     url, _, stubs, _ = cfg
     sid, path, _, glob = spec
-    if sid == "guided" and state in ("home", "first_run"):
-        page.route("**/*", lambda r: r.fallback() if r.request.url.startswith(url + "/") else r.abort())
-        _jroute(page, "**/api/workspaces/registry*", {"sources": []})
-        _jroute(page, "**/api/copilot/pi/research-provider/codex/status*", {"auth": {}})
-        runtime = {"status": "setup_required"}
-        if state == "home":
-            runtime = {"status": "ready", "shell_ready": True, "configuration": {
-                "credential_present": True, "connection_verified": True, "provider": "deepseek",
-                "api_transport": "openai-completions", "model": "synthetic-model",
-            }}
-        _jroute(page, "**/api/copilot/pi/status*", {"runtime": runtime})
-        page.goto(f"{url}{path}", wait_until="domcontentloaded")
-        marker = "[data-gpi-first-question]" if state == "home" else "[data-gpi-home-provider]"
-        page.locator(f".gpi-entry-compose {marker}").wait_for()
-        page.locator("[data-guided-startup-shield]").wait_for(state="hidden")
-        return
     if state == "error":
         inj.add(glob.replace("**", "").rstrip("*"))
         _jroute(page, glob, {"detail": "synthetic_sweep_500"}, 500)

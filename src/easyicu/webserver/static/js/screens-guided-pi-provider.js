@@ -201,6 +201,35 @@
       ${state.error ? `<div class="gpi-error inline">${esc(state.error)}</div>` : ''}`;
   }
 
+  function renderSetup(options) {
+    const { tr } = options;
+    const canCancel = options.connectionConfigured;
+    const languageLabel = window.EU_LANG === 'zh' ? 'EN' : '中';
+    return `
+      <div class="gpi-setup-wrap gpi-provider-setup" data-gpi-connection-page>
+        <header class="gpi-connection-topbar">
+          <div class="gpi-connection-brand" aria-label="EasyICU">
+            <span class="gpi-connection-mark" aria-hidden="true">✦</span>
+            <strong>EasyICU</strong>
+          </div>
+          <button class="gpi-connection-language" type="button" data-lang-toggle aria-label="${languageLabel} — ${tr('switch to Chinese', '切换到英文')}">${languageLabel}</button>
+        </header>
+        <section class="gpi-connection-stage" aria-labelledby="gpi-connection-title">
+          <div class="gpi-connection-intro">
+            <h2 id="gpi-connection-title">${tr('Connect EasyICU', '连接 EasyICU')}</h2>
+          </div>
+          <div class="gpi-setup gpi-provider-shell">
+            ${renderConnectionBody(options)}
+            ${canCancel ? `<div class="gpi-setup-actions"><button class="btn primary" type="button" data-gpi-provider-done>${tr('Enter research workspace', '进入研究工作区')}</button></div>` : `
+            <div class="gpi-setup-actions gpi-setup-actions-later">
+              <button class="btn gpi-connect-later" type="button" data-gpi-connect-later>${tr('Explore first — connect when a step needs a model', '先进去看看，用到模型时再连接')}</button>
+              <button class="gpi-link" type="button" data-gpi-demo>${tr('View the workflow demo first (no connection needed)', '先看流程演示（无需连接）')}</button>
+            </div>`}
+          </div>
+        </section>
+      </div>`;
+  }
+
   function renderBindingSummary(options) {
     const { state, tr, esc } = options;
     const hosted = window.EasyICU.guidedPi.optional('hosted');
@@ -221,5 +250,5 @@
     return `<div class="gpi-provider-summary ${ready ? 'ready' : 'warn'}"><span class="gpi-dot"></span><div><strong>${tr('Copilot + Research Agent', 'Copilot + Research Agent')}</strong><small>${esc(label)}</small></div><button class="gpi-link" type="button" data-gpi-config>${tr('Change', '更改')}</button></div>`;
   }
 
-  window.EasyICU.guidedPi.declare('provider', { renderConnectionBody, renderBindingSummary, PRESETS, PRESET_GROUPS, DEFAULT_PRESET, connectionSignature });
+  window.EasyICU.guidedPi.declare('provider', { renderSetup, renderConnectionBody, renderBindingSummary, PRESETS, PRESET_GROUPS, DEFAULT_PRESET, connectionSignature });
 })();

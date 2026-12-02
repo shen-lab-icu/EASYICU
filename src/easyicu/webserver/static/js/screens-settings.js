@@ -138,9 +138,7 @@
       control.onclick = async () => {
         relogin.disabled = logout.disabled = true;
         try {
-          window.dispatchEvent(new CustomEvent('easyicu:codex-signout', { detail: true }));
-          try { await api.logoutPiCopilotCodex(); }
-          finally { window.dispatchEvent(new CustomEvent('easyicu:codex-signout', { detail: false })); }
+          await api.logoutPiCopilotCodex();
           if (control === relogin) open('codex');
           if (root.contains(status)) await readModelConnection(root);
         } catch (_) { status.textContent = text('unavailable'); }
