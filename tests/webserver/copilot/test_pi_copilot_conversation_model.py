@@ -16,7 +16,7 @@ from easyicu.webserver.pi_copilot.contracts import PiCopilotError, ResearchProvi
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from easyicu.webserver.routes import pi_copilot as routes
 from tests.webserver.copilot.pi_copilot_contract_fixtures import (
-    FakeGateway, study_state,  # noqa: F401
+    FakeGateway, seal_synthetic_session, study_state,  # noqa: F401
 )
 
 
@@ -66,6 +66,7 @@ def model_session(tmp_path, monkeypatch, request):
         api_key="synthetic-key", api_transport="openai-completions", verifier=transport,
     )
     gateway = ModelGateway()
+    gateway.session_dir = tmp_path / "sessions"
     gateway.environ = config.as_environment()
     gateway.verification_calls = calls
     service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway, provider_store=store)
@@ -73,6 +74,9 @@ def model_session(tmp_path, monkeypatch, request):
         project_id="project-model", external_llm_opt_in=True,
         research_provider=service.verified_api_research_provider_binding(),
     )["session"]
+    record = service._get_record(session["session_id"])
+    record = seal_synthetic_session(monkeypatch, record, gateway.session_dir / "conversation.jsonl")
+    service._save_record(record)
     monkeypatch.setattr(routes, "get_pi_copilot_service", lambda: service)
     return TestClient(app, base_url="http://127.0.0.1:8765"), service, gateway, store, session, current_study
 

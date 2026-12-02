@@ -297,6 +297,24 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     staged_app = tmp_path / "node_app/src"
     (staged_app / "freeze.json").write_text(json.dumps(spec))
     sid = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
+    record = service._get_record(sid)
+    journal = Path(record.pi_session_file)
+    outside = tmp_path / journal.name
+    outside.write_bytes(journal.read_bytes())
+    linked = journal.with_name("linked.jsonl")
+    linked.symlink_to(journal)
+    alias = tmp_path / "sessions-alias"
+    alias.symlink_to(journal.parent, target_is_directory=True)
+    sidecar = service.gateway._process
+    sidecar.kill()
+    sidecar.wait(timeout=5)
+    for refused_path in (outside, linked):
+        saved_elsewhere = record.model_copy(update={"pi_session_file": str(refused_path)})
+        with pytest.raises(PiCopilotError) as refused:
+            service._ensure_open(saved_elsewhere)
+        assert refused.value.code == "pi_session_resume_invalid"
+    record.pi_session_file = str(alias / journal.name)
+    assert service._ensure_open(record)["session_file"] == str(journal)
     service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
     run_id = _send_and_wait(service, sid, project, "Synthetic questionnaire hosted freeze for ICU")
     baseline = service.get_session(sid, project_id=project)["session"]["transcript"]

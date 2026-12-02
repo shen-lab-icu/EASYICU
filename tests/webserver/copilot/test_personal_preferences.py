@@ -4,18 +4,20 @@ from copy import deepcopy
 import pytest
 
 from easyicu.webserver.pi_copilot.service import PiCopilotService
-from tests.webserver.copilot.pi_copilot_contract_fixtures import FakeGateway, study_state  # noqa: F401
+from tests.webserver.copilot.pi_copilot_contract_fixtures import FakeGateway, seal_synthetic_session, study_state  # noqa: F401
 
 
 def test_preferences_freeze_at_creation_and_reopen(tmp_path, monkeypatch, request):
     request.getfixturevalue("study_state")["data_source"] = {}
-    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=FakeGateway())
+    gateway = FakeGateway(session_dir=tmp_path / "sessions")
+    service = PiCopilotService(store_path=tmp_path / "sessions.json", gateway=gateway)
     assert hasattr(service, "preferences"), "A conversation needs a persistent preferences owner"
     service.preferences.update({"instructions": "Use concise prose.", "interface_language": "zh"})
     first = service.create_session(project_id="project-a", external_llm_opt_in=True)["session"]
     service.preferences.update({"instructions": "Use full explanations.", "interface_language": "en"})
     second = service.create_session(project_id="project-a", external_llm_opt_in=True)["session"]
     saved = service._get_record(first["session_id"])
+    saved = seal_synthetic_session(monkeypatch, saved, gateway.session_dir / "preferences.jsonl")
     assert saved.preferences.instructions == "Use concise prose."
     assert first["language"] == "zh" and second["language"] == "en"
     assert first["preferences"]["instructions"] == "Use concise prose."

@@ -2102,6 +2102,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 pi_engine_config.save_config(
                     engine_workspace.session_settings(session_id), engine_config
                 )
+            from .session_storage import seal_journal
+
+            seal_journal(conversation_gateway, record, initial=True)
             self._save_record(record)
         except Exception:
             if session_created:
