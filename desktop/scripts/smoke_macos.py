@@ -179,7 +179,9 @@ def main(argv: list[str] | None = None) -> int:
             launch_failure = _ready(process, port, token)
             if launch_failure is None:
                 launch_failure = engine_catalog_failure(_get_json(port, token, "/api/copilot/pi/status"))
-            if launch_failure is None:
+            if launch_failure is None and os.environ.get("EASYICU_SMOKE_SKIP_UPDATE_FEED") == "1":
+                print("trial build: release-feed readiness check skipped (EASYICU_SMOKE_SKIP_UPDATE_FEED)")
+            elif launch_failure is None:
                 answers = []
                 for attempt in range(3):  # anonymous GitHub API: allow a rate-limit blip
                     answers.append(_get_json(port, token, "/api/help/update-check"))

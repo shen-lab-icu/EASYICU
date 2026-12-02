@@ -9,6 +9,10 @@ on:
         description: Optional reviewed public-demo cassette for Windows acceptance
         type: string
         default: ""
+      trial_skip_update_feed:
+        description: Trial build only - skip the macOS release-feed readiness check (never applies to tag builds)
+        type: boolean
+        default: false
   push:
     tags: ['v*']
 
@@ -150,6 +154,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
         run: python desktop/scripts/build_macos.py
       - name: Prove frozen durable startup and readiness from the installed DMG
+        env:
+          EASYICU_SMOKE_SKIP_UPDATE_FEED: ${{ github.event_name == 'workflow_dispatch' && inputs.trial_skip_update_feed && '1' || '' }}
         run: |
           shopt -s nullglob
           dmgs=("$CARGO_TARGET_DIR"/release/bundle/dmg/*.dmg)
