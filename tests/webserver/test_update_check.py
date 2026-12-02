@@ -1,8 +1,11 @@
 """The desktop new-version check: which release counts, and quiet failure."""
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+from io import BytesIO
 import json
 import socket
+from threading import Event
 from types import SimpleNamespace
 import urllib.error
 
@@ -10,6 +13,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
+import easyicu
 from easyicu.webserver import update_check
 from easyicu.webserver.routes import trust_help
 
@@ -152,17 +156,18 @@ def test_a_damaged_snooze_record_is_ignored(tmp_path):
     assert update_check.update_status(current="0.1.0", fetch=feed([release("v0.2.0")]))["status"] == "update_available"
 
 
-def test_download_opens_only_the_checked_release_page():
+def test_download_opens_only_the_checked_release_page(monkeypatch):
     opened = []
     with pytest.raises(PermissionError):
         update_check.open_release_page(opener=opened.append)
-    update_check.update_status(current="0.1.0", fetch=feed([release("v0.2.0")]))
-    assert update_check.open_release_page(opener=lambda url: opened.append(url) or True)["opened"] is True
+    monkeypatch.setattr(easyicu, "__version__", "0.1.0")
+    offer = update_check.update_status(current="0.1.0", fetch=feed([release("v0.2.0")]))
+    assert update_check.open_release_page(offer["offer_token"], opener=lambda url: opened.append(url) or True)["opened"] is True
     assert opened == [PAGE + "v0.2.0"]
 
     def broken(url):
         raise OSError("no browser")
-    assert update_check.open_release_page(opener=broken) == {
+    assert update_check.open_release_page(offer["offer_token"], opener=broken) == {
         "schema_version": update_check.SCHEMA, "opened": False, "release_url": PAGE + "v0.2.0"}
 
 
@@ -379,3 +384,203 @@ def test_manual_check_shows_a_snoozed_update_and_keeps_the_record():
         assert update_check.update_status(**kwargs, refresh=True)["status"] == "update_available"
     assert update_check.update_status(**kwargs)["status"] == "snoozed"
     assert record.read_bytes() == before
+
+
+@pytest.fixture
+def update_route(monkeypatch):
+    monkeypatch.setattr(easyicu, "__version__", "0.1.9")
+    app = FastAPI()
+    app.include_router(trust_help.router)
+    return TestClient(app)
+
+
+@pytest.mark.parametrize(("setting", "tag", "status"), [
+    (None, "v0.1.9", "current"), (None, "v0.2.0", "update_available"),
+    (None, None, "unavailable"), ("hosted", "v0.2.0", "not_desktop"),
+    ("0", "v0.2.0", "disabled"), (" 0", None, "disabled"), ("False", None, "disabled"),
+    ("OFF", None, "disabled"), ("no", None, "disabled"),
+])
+def test_manual_check_returns_the_typed_result(update_route, monkeypatch, setting, tag, status):
+    mirror = "https://updates.example/releases.json"
+    monkeypatch.setenv(update_check.FEED_ENV, mirror)
+    if setting:
+        monkeypatch.setenv("EASYICU_HOSTED" if setting == "hosted" else update_check.SWITCH_ENV,
+                           "1" if setting == "hosted" else setting)
+    calls = []
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release(tag)] if tag else None, calls))
+    answer = update_route.get("/api/help/update-check?refresh=1")
+    assert answer.status_code == 200 and answer.headers["cache-control"] == "no-store"
+    assert (answer.json()["status"], answer.json()["current_version"]) == (status, "0.1.9")
+    assert calls == ([mirror] if setting is None else [])
+
+
+@pytest.mark.parametrize(("url", "body"), [
+    ("https://releases.example/v0.2.0", ""), (update_check.REPOSITORY_RELEASES + "../outside", ""),
+    (update_check.REPOSITORY_RELEASES + "%2e%2e/outside", ""),
+    (update_check.REPOSITORY_RELEASES + "%252e%252e/outside", ""),
+    (update_check.REPOSITORY_RELEASES + "..\\outside", ""), (update_check.REPOSITORY_RELEASES + ".. ", ""),
+    (PAGE + "v0.2.0?note=\ud800", ""), (PAGE + "v0.2.0", "- \ud800"),
+])
+def test_only_serializable_trusted_releases_can_be_offered_or_opened(update_route, monkeypatch, url, body):
+    monkeypatch.setenv(update_check.FEED_ENV, "https://updates.example/releases.json")
+    monkeypatch.setattr(update_check, "fetch_releases", feed([dict(release("v0.2.0", url=url), body=body)]))
+    path = "/api/help/update-check"
+    assert update_route.get(path + "?refresh=1").json()["status"] == "unavailable"
+    assert update_route.post(path + "/open").status_code == 409
+
+
+@pytest.mark.parametrize("same_mirror", [True, False])
+def test_a_waiting_check_observes_opt_out_before_cache_or_fetch(monkeypatch, same_mirror):
+    calls = []
+    fetch = feed([release("v0.2.0")], calls)
+    update_check.update_status(fetch=fetch)
+    if not same_mirror:
+        monkeypatch.setenv(update_check.FEED_ENV, "https://updates.example/releases.json")
+    queued = Event()
+    effective_feed = update_check.feed_url
+
+    def read_feed():
+        url = effective_feed()
+        queued.set()
+        return url
+
+    monkeypatch.setattr(update_check, "feed_url", read_feed)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with update_check._lock:
+            answer = pool.submit(update_check.update_status, fetch=fetch)
+            assert queued.wait(5)
+            monkeypatch.setenv(update_check.SWITCH_ENV, "0")
+        assert answer.result(timeout=5)["status"] == "disabled"
+    assert calls == [update_check.DEFAULT_FEED]
+
+
+def test_manual_failure_on_a_new_mirror_replaces_the_previous_offer(update_route, monkeypatch):
+    calls = []
+    trusted_url = PAGE + "%E6%96%B0?note=%25#summary"
+    def fetch(url):
+        calls.append(url)
+        if url != update_check.DEFAULT_FEED:
+            raise json.JSONDecodeError("partial response", "[", 1)
+        return [release("v0.2.0", url=trusted_url)]
+
+    monkeypatch.setattr(update_check, "fetch_releases", fetch)
+    path = "/api/help/update-check"
+    offer = update_route.get(path + "?refresh=1").json()
+    assert offer["release_url"] == trusted_url
+    assert update_check.open_release_page(offer["offer_token"], opener=lambda url: url == trusted_url)["opened"]
+    mirror = "https://updates.example/releases.json"
+    monkeypatch.setenv(update_check.FEED_ENV, mirror)
+    assert update_route.post(path + "/open").status_code == 409
+    for _ in range(2):
+        assert update_route.get(path + "?refresh=1").json()["status"] == "unavailable"
+    assert calls == [update_check.DEFAULT_FEED, mirror]
+
+
+@pytest.mark.parametrize("field", ["encoding", "body", "html_url"])
+def test_invalid_unicode_leaves_no_cached_answer(update_route, monkeypatch, field):
+    values = {"encoding": {"name": "\ud800"}, "body": {"body": "Intro \ud800\n- New"},
+              "html_url": {"html_url": PAGE + "v0.3.0?note=\ud800"}}
+    older = [release("v0.2.0")]
+    invalid = json.dumps(older + [dict(release("v0.3.0"), **values[field])]).encode()
+    bad_reply = invalid.replace(b"\\ud800", b"\xed\xa0\x80") if field == "encoding" else invalid
+    replies = iter((bad_reply, json.dumps(older).encode()))
+    monkeypatch.setattr(update_check, "_opener", lambda: SimpleNamespace(open=lambda *args, **kwargs: BytesIO(next(replies))))
+    assert update_route.get("/api/help/update-check").json()["status"] == "unavailable"
+    assert update_route.get("/api/help/update-check").json()["latest_version"] == "0.2.0"
+
+
+@pytest.mark.parametrize("install", ["", "?install=1"])
+def test_actions_require_the_active_offer(update_route, monkeypatch, install):
+    path = "/api/help/update-check"
+    opened = []
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release("v0.2.0")]))
+    monkeypatch.setattr(update_check.webbrowser, "open", lambda url: opened.append(url) or True)
+    action = path + "/open" + install
+    token = {"offer_token": update_route.get(path).json()["offer_token"]}
+    answer = update_route.post(action, json=token)
+    assert answer.status_code == 200
+    assert not install or answer.json() == {"version": "0.2.0"}
+    for invalid in (None, "", "different-offer", {"version": "0.2.0"}):
+        assert update_route.post(action, json={"offer_token": invalid}).json() == {"detail": "offer_changed"}
+    for setting, value in ((update_check.SWITCH_ENV, "off"), (update_check.FEED_ENV, "https://mirror.example/feed"),
+                           ("EASYICU_HOSTED", "1"), ("version", "0.1.8")):
+        with monkeypatch.context() as changed:
+            if setting == "version":
+                changed.setattr(easyicu, "__version__", value)
+            else:
+                changed.setenv(setting, value)
+            assert update_route.post(action, json=token).status_code == 409
+    update_route.get(path + "?refresh=1")
+    assert update_route.post(action, json=token).status_code == 409
+    assert opened == ([] if install else [PAGE + "v0.2.0"])
+
+
+@pytest.mark.parametrize("remaining_tag", ["v0.1.9", None], ids=["current-release", "empty-feed"])
+def test_download_waits_for_refresh_that_withdraws_the_offer(update_route, monkeypatch, remaining_tag):
+    path = "/api/help/update-check"
+    refresh_started, finish_refresh = Event(), Event()
+    opened = []
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release("v0.2.0")]))
+    monkeypatch.setattr(update_check.webbrowser, "open", opened.append)
+    token = {"offer_token": update_route.get(path).json()["offer_token"]}
+
+    def withdraw_offer(url):
+        refresh_started.set()
+        assert finish_refresh.wait(5)
+        return [release(remaining_tag)] if remaining_tag else []
+
+    monkeypatch.setattr(update_check, "fetch_releases", withdraw_offer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        refresh = pool.submit(update_route.get, path + "?refresh=1")
+        try:
+            assert refresh_started.wait(5)
+            download = pool.submit(update_route.post, path + "/open", json=token)
+            with pytest.raises(TimeoutError):
+                download.result(timeout=0.5)
+        finally:
+            finish_refresh.set()
+        assert refresh.result(timeout=5).json()["status"] == ("current" if remaining_tag else "unavailable")
+        response = download.result(timeout=5)
+    assert (response.status_code, response.json()["detail"], opened) == (409, "offer_changed", [])
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionResetError, UnicodeError])
+def test_refresh_failure_keeps_the_checked_startup_download(update_route, monkeypatch, failure):
+    path = "/api/help/update-check"
+    opened = []
+    monkeypatch.setattr(update_check.webbrowser, "open", lambda url: opened.append(url) or True)
+    monkeypatch.setattr(update_check, "fetch_releases", feed([release("v0.2.0")]))
+    offer = update_route.get(path).json()
+
+    def fail_refresh(url):
+        raise failure()
+
+    monkeypatch.setattr(update_check, "fetch_releases", fail_refresh)
+    refresh = update_route.get(path + "?refresh=1").json()
+    assert refresh["status"] == "unavailable"
+    assert refresh.get("retained_offer_token") == offer["offer_token"]
+    assert update_route.get(path).json() == offer
+    response = update_route.post(path + "/open", json={"offer_token": offer["offer_token"]})
+    assert response.status_code == 200
+    assert opened == [offer["release_url"]]
+
+
+@pytest.mark.parametrize("refresh_reply", [None, b"", b"null", b"\xff", b'[{"body":"\\ud800"}]'],
+                         ids=["truncated", "blank", "wrong-shape", "invalid-utf8", "invalid-unicode-field"])
+def test_malformed_refresh_keeps_the_checked_startup_offer(update_route, monkeypatch, refresh_reply):
+    path = "/api/help/update-check"
+    opened = []
+    release_list = json.dumps([release("v0.2.0")]).encode()
+    replies = iter((release_list, release_list[:-2] if refresh_reply is None else refresh_reply))
+    monkeypatch.setattr(update_check, "_opener", lambda: SimpleNamespace(open=lambda *args, **kwargs: BytesIO(next(replies))))
+    monkeypatch.setattr(update_check.webbrowser, "open", lambda url: opened.append(url) or True)
+    offer = update_route.get(path).json()
+    assert offer["status"] == "update_available"
+    refresh = update_route.get(path + "?refresh=1").json()
+    startup = update_route.get(path).json()
+    download = update_route.post(path + "/open", json={"offer_token": offer["offer_token"]})
+    assert (refresh["status"], startup["status"], download.status_code, opened) == (
+        "unavailable", "update_available", 200, [PAGE + "v0.2.0"],
+    )
+    assert refresh["retained_offer_token"] == offer["offer_token"]
+    assert startup == offer

@@ -11,7 +11,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const JS = path.resolve(__dirname, '../../src/easyicu/webserver/static/js');
-const UPDATE = { status: 'update_available', latest_version: '0.2.0', release_url: 'https://github.com/shen-lab-icu/EASYICU/releases/tag/v0.2.0' };
+const UPDATE = { offer_token: 'shown-offer', status: 'update_available', latest_version: '0.2.0', release_url: 'https://github.com/shen-lab-icu/EASYICU/releases/tag/v0.2.0' };
 
 function element(html) {
   const listeners = {};
@@ -35,7 +35,7 @@ function harness(load, opened = true) {
     EU_API: {
       loadUpdateCheck: async () => { calls.push('load'); return load(); },
       snoozeUpdate: async version => { calls.push(`snooze:${version}`); return { status: 'snoozed' }; },
-      openUpdatePage: async () => { calls.push('open'); return { opened }; },
+      openUpdatePage: async token => { assert.equal(token, UPDATE.offer_token); calls.push('open'); return { opened }; },
     },
     addEventListener() {},
   };
@@ -128,7 +128,7 @@ function dialogHarness(load, { opened = true, modalOpen = () => false, lang = 'z
     EU_API: {
       loadUpdateCheck: async (refresh) => { calls.push(refresh ? 'refresh' : 'load'); return load(refresh); },
       snoozeUpdate: async version => { calls.push(`snooze:${version}`); return { status: 'snoozed' }; },
-      openUpdatePage: async () => { calls.push('open'); return { opened }; },
+      openUpdatePage: async (token, install) => { assert.equal(token, UPDATE.offer_token); if (install) return { version: UPDATE.latest_version }; calls.push('open'); return { opened }; },
     },
     addEventListener() {},
   };
@@ -216,6 +216,7 @@ test('remind me later closes the dialog and snoozes that version', async () => {
 test('download opens the release page and closes; a browser that will not open shows the address', async () => {
   const ok = dialogHarness(async () => WITH_NOTES);
   await ok.notice.check();
+  ok.appended[0].press('download');
   ok.appended[0].press('download');
   await settle(); await settle();
   assert.deepEqual(ok.calls, ['load', 'open']);
@@ -347,7 +348,7 @@ test('manual update button shows pending and current states', async () => {
 
 test('manual update button reopens the launch dialog and populates the rail', async () => {
   const slot = element();
-  const { notice, appended } = dialogHarness(async () => UPDATE, { slots: [slot] });
+  const { notice, appended, window } = dialogHarness(async () => UPDATE, { slots: [slot] });
   await notice.check();
   assert.equal(appended.length, 1);
   await appended[0].press('later');
@@ -360,6 +361,13 @@ test('manual update button reopens the launch dialog and populates the rail', as
   assert.equal(appended.length, 1);
   assert.equal(appended[0].className, 'eu-update-dialog');
   assert.match(slot.innerHTML, /eu-update-panel/);
+  appended[0].escape();
+  assert.match(status.textContent, /0\.2\.0 可以更新了/);
+  window.EU_API.openUpdatePage = async () => { throw { status: 409 }; };
+  await press();
+  appended[0].press('download');
+  await settle();
+  assert.match(appended[0].innerHTML, /更新信息已变化，请重新检查.*data-update-dialog="check"/);
 });
 
 test('manual update button recovers from unavailable, incomplete, or rejected responses', async () => {
@@ -436,3 +444,21 @@ test('a language rerender preserves a pending check and its translated result', 
   window.EU_LANG = 'zh';
   assert.equal(manualButton(notice).status.textContent, '已是最新版本 0.1.9');
 });
+
+for (const [lang, messages] of [
+  ['en', ['Update checks are disabled.', 'Update checks are available in the desktop app.',
+    "Couldn't check for updates. Check your connection and try again.", 'EasyICU 0.2.0 is available']],
+  ['zh', ['已关闭更新检查。', '请在桌面应用中检查更新。', '暂时无法检查更新，请检查网络后重试', 'EasyICU 0.2.0 可以更新了']],
+]) {
+  test(`Help reports every manual outcome while another dialog is open (${lang})`, async () => {
+    const answers = [{ status: 'disabled' }, { status: 'not_desktop' }, { status: 'unavailable' }, UPDATE];
+    const { notice, appended, calls } = dialogHarness(async () => answers.shift(), { lang, modalOpen: () => true });
+    const { press, status } = manualButton(notice);
+    for (const message of messages) {
+      await press();
+      assert.equal(status.textContent, message);
+    }
+    assert.equal(appended.length, 0);
+    assert.deepEqual(calls, Array(4).fill('refresh'));
+  });
+}

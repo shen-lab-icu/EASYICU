@@ -7,7 +7,7 @@ listed to anonymous readers, so a version appears once the maintainer
 publishes it. The request is one anonymous GET of public JSON: no cookies,
 tokens, project, data or machine identifiers. It is not a model call, so the
 provider gate does not apply. Any failure (offline, proxy, rate limit,
-malformed reply) is ``unavailable``, which the UI renders as nothing.
+malformed reply) is ``unavailable``, which only a manual check displays.
 """
 
 from __future__ import annotations
@@ -18,14 +18,16 @@ import json
 import logging
 import os
 import re
+import secrets
 import ssl
 import threading
 import time
 from typing import Any, Callable
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 import urllib.request
 import webbrowser
 
+import easyicu
 from easyicu import state_paths
 from easyicu.webserver.hosted import deployment_kind
 
@@ -44,9 +46,9 @@ SUMMARY_CHARS = 160
 _TAG = re.compile(r"v((?:0|[1-9][0-9]{0,5})(?:\.(?:0|[1-9][0-9]{0,5})){2})")
 
 _lock = threading.Lock()
-_cached: dict[str, Any] | None = None
+_cached: tuple[tuple[str, str], dict[str, Any]] | None = None
 _retry: threading.Timer | None = None
-_last_refresh_at: float | None = None
+_last_refresh: tuple[tuple[str, str] | None, float] = (None, 0.0)
 _log = logging.getLogger(__name__)
 
 
@@ -57,23 +59,39 @@ def parse_version(value: Any) -> tuple[int, int, int] | None:
     return tuple(map(int, text.split(".")))  # type: ignore[return-value]
 
 
-def newest_release(releases: Any, *, link_prefix: str | None = REPOSITORY_RELEASES) -> dict[str, Any] | None:
+def _is_release_link(link: str) -> bool:
+    # The exact prefix pins the HTTPS origin and the start of the path.
+    if not link.startswith(REPOSITORY_RELEASES) or link != link.strip() or re.search(r"[\x00-\x1f\x7f]", link):
+        return False
+    try:
+        link.encode("utf-8")
+        path = unquote(urlsplit(link).path, errors="strict")
+    except ValueError:
+        return False
+    return not re.search(r"[%\\\x00-\x1f\x7f]", path) and ".." not in path.split("/")
+
+
+def newest_release(releases: Any) -> dict[str, Any] | None:
     """The highest published ``vX.Y.Z`` app release; other tags are not app versions."""
     if not isinstance(releases, list):
         return None
     best = None
     for row in releases:
+        if isinstance(row, dict):
+            str(row.get("html_url") or "").encode("utf-8")
+            str(row.get("body") or "").encode("utf-8")
         if not isinstance(row, dict) or row.get("draft") is not False:
             continue
         match = _TAG.fullmatch(str(row.get("tag_name") or ""))
         link = str(row.get("html_url") or "")
-        if not match or not link.startswith(link_prefix or "https://"):
+        if not match or not _is_release_link(link):
             continue
         version = parse_version(match.group(1))
         if best is None or version > best[0]:
+            summary = release_summary(row.get("body"))
             best = (version, {"version": match.group(1), "release_url": link,
                               "prerelease": row.get("prerelease") is True,
-                              "summary": release_summary(row.get("body"))})
+                              "summary": summary})
     return best[1] if best else None
 
 
@@ -111,17 +129,19 @@ def compare(current: str, latest: dict[str, Any] | None) -> dict[str, Any]:
 
 def feed_url() -> str | None:
     """HTTPS, or HTTP only to a loopback host; anything else turns the check off."""
+    if os.environ.get(SWITCH_ENV, "").strip().lower() in {"0", "false", "off", "no"}:
+        return None
     raw = str(os.environ.get(FEED_ENV) or "").strip()
     if not raw:
         return DEFAULT_FEED
-    parts = urlsplit(raw)
-    if parts.scheme == "https" and parts.hostname:
-        return raw
     try:
+        parts = urlsplit(raw)
+        if parts.scheme == "https" and parts.hostname:
+            return raw
         loopback = parts.hostname is not None and (
             parts.hostname == "localhost" or ipaddress.ip_address(parts.hostname).is_loopback)
     except ValueError:
-        loopback = False
+        return None
     return raw if parts.scheme == "http" and loopback else None
 
 
@@ -149,7 +169,7 @@ def fetch_releases(url: str) -> Any:
         body = response.read(MAX_BYTES + 1)
     if len(body) > MAX_BYTES:
         raise ValueError("feed_too_large")
-    return json.loads(body)
+    return json.loads(body.decode("utf-8"))
 
 
 def _snooze_path():
@@ -169,32 +189,45 @@ def update_status(*, current: str | None = None, fetch: Callable[[str], Any] | N
                   now: datetime | None = None, refresh: bool = False) -> dict[str, Any]:
     """One answered check per backend process; a failed one is asked again on the
     next page load. Snoozing is read on every call."""
-    global _cached, _last_refresh_at
+    global _cached, _last_refresh
     if current is None:
         from easyicu import __version__ as current
     if deployment_kind() != "desktop":
         return {"schema_version": SCHEMA, "status": "not_desktop", "current_version": current}
-    url = feed_url()
-    if os.environ.get(SWITCH_ENV) == "0" or url is None:
-        return {"schema_version": SCHEMA, "status": "disabled", "current_version": current}
+    disabled = dict(compare(current, None), status="disabled")
+    if feed_url() is None:
+        return disabled
     with _lock:
+        url = feed_url()
+        if url is None:
+            return disabled
+        key = (current, url)
         refreshed = False
         if refresh:
             checked_at = time.monotonic()
-            refreshed = _last_refresh_at is None or checked_at - _last_refresh_at >= REFRESH_SECONDS
+            last_key, last_at = _last_refresh
+            refreshed = last_key != key or checked_at - last_at >= REFRESH_SECONDS
             if refreshed:
-                _last_refresh_at = checked_at
-        cached = _cached if _cached and _cached.get("current_version") == current else None
+                _last_refresh = key, checked_at
+        cached = _cached[1] if _cached and _cached[0] == key else None
         if refreshed or (not refresh and cached is None):
             try:
                 releases = (fetch or fetch_releases)(url)
+                if not isinstance(releases, list):
+                    raise ValueError("feed_not_a_release_list")
+                cached = compare(current, newest_release(releases))
             except Exception as exc:  # offline, proxy, TLS, HTTP or JSON failure: quiet in the UI
                 _log.warning("update check failed: %s", type(exc).__name__)
                 _schedule_retry(current, url, fetch)
-                cached = None
+                # A failed same-feed check leaves the previous offer active.
+                if cached is not None:
+                    cached = dict(compare(current, None), retained_offer_token=cached.get("offer_token"))
+                else:
+                    cached = _cached = None
             else:
-                cached = _cached = compare(current, newest_release(
-                    releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
+                if cached["status"] == "update_available":
+                    cached["offer_token"] = secrets.token_urlsafe()
+                _cached = key, cached
         payload = dict(cached) if cached is not None else compare(current, None)
     if refresh:
         payload["refreshed"] = refreshed
@@ -211,18 +244,10 @@ def _schedule_retry(current: str, url: str, fetch: Callable[[str], Any] | None) 
         return
 
     def again() -> None:
-        global _cached
-        try:
-            releases = (fetch or fetch_releases)(url)
-        except Exception as exc:
-            _log.warning("update check retry failed: %s", type(exc).__name__)
-            return
-        with _lock:
-            if _cached is None:
-                _cached = compare(current, newest_release(
-                    releases, link_prefix=REPOSITORY_RELEASES if url == DEFAULT_FEED else None))
+        if _retry is timer and feed_url() == url:
+            update_status(current=current, fetch=fetch)
 
-    _retry = threading.Timer(RETRY_SECONDS, again)
+    timer = _retry = threading.Timer(RETRY_SECONDS, again)
     _retry.daemon = True
     _retry.start()
 
@@ -241,12 +266,21 @@ def snooze(version: str, *, now: datetime | None = None) -> dict[str, Any]:
     return {"schema_version": SCHEMA, "status": "snoozed", "latest_version": version, "until": until.isoformat()}
 
 
-def open_release_page(*, opener: Callable[[str], bool] = webbrowser.open) -> dict[str, Any]:
-    """Open the checked release page in the system browser; never a client URL."""
-    with _lock:
-        cached = dict(_cached or {})
-    if deployment_kind() != "desktop" or cached.get("status") != "update_available":
-        raise PermissionError("no_update")
+def open_release_page(
+    token: str | None = None, *, opener: Callable[[str], bool] | None = webbrowser.open
+) -> dict[str, Any]:
+    """Use the active offer for Download or return its pinned updater version."""
+    if not _lock.acquire(timeout=TIMEOUT_SECONDS):
+        raise PermissionError("offer_changed")
+    try:
+        key, cached = _cached or (None, {})
+        active = key == (easyicu.__version__, feed_url()) and deployment_kind() == "desktop"
+        if not active or not token or token != cached.get("offer_token"):
+            raise PermissionError("offer_changed")
+    finally:
+        _lock.release()
+    if opener is None:
+        return {"version": cached["latest_version"]}
     url = cached["release_url"]
     try:
         opened = bool(opener(url))
@@ -256,10 +290,10 @@ def open_release_page(*, opener: Callable[[str], bool] = webbrowser.open) -> dic
 
 
 def reset_cache() -> None:
-    global _cached, _retry, _last_refresh_at
+    global _cached, _retry, _last_refresh
     with _lock:
         _cached = None
-        _last_refresh_at = None
+        _last_refresh = (None, 0.0)
         if _retry is not None:
             _retry.cancel()
         _retry = None

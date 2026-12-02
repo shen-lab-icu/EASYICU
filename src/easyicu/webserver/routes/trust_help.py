@@ -67,11 +67,13 @@ def snooze_update(body: dict) -> JSONResponse:
 
 
 @router.post("/api/help/update-check/open")
-def open_update_page() -> JSONResponse:
+def open_update_page(body: dict | None = None, install: bool = False) -> JSONResponse:
+    token = (body or {}).get("offer_token")
+    opener = None if install else update_check.webbrowser.open
     try:
-        payload = update_check.open_release_page()
+        payload = update_check.open_release_page(token, opener=opener)
     except PermissionError as exc:
-        raise HTTPException(status_code=409, detail="no_update") from exc
+        raise HTTPException(409, "offer_changed", headers=_PRIVATE) from exc
     return JSONResponse(payload, headers=_PRIVATE)
 
 

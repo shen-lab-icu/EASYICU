@@ -648,7 +648,7 @@
   // Desktop only: whether a newer release is published; failures read as 'unavailable'.
   function loadUpdateCheck(refresh = false) { return getJSON('/api/help/update-check' + (refresh ? '?refresh=1' : '')); }
   function snoozeUpdate(version) { return postJSON('/api/help/update-check/snooze', { version }); }
-  function openUpdatePage() { return postJSON('/api/help/update-check/open', {}); }
+  function openUpdatePage(offer_token, install = false) { return postJSON('/api/help/update-check/open' + (install ? '?install=1' : ''), { offer_token }); }
   // A local diagnostic zip of one run's states and reason codes; nothing is uploaded.
   async function downloadProblemBundle(runRef) {
     const path = '/api/help/runs/' + encodeURIComponent(runRef) + '/problem-bundle';
