@@ -411,9 +411,6 @@ def seal_journal(gateway, record, *, initial=False):
     root = Path(root)
     try:
         path = _journal_path(root, file)
-    except (OSError, ValueError):
-        return
-    try:
         session_seal.seal(record.session_id, root, path.name, initial=initial)
     except (OSError, ValueError) as exc:
         if not initial:  # A turn the seal cannot cover fails, typed.
