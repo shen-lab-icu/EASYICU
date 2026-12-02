@@ -152,9 +152,13 @@
     const reg = window.EU_SOURCES && window.EU_SOURCES.registry
       ? window.EU_SOURCES.registry()
       : (window.EU_WORKSPACE_REGISTRY || {});
-    return Array.isArray(reg.crossdb_paths)
-      ? Array.from(new Set(reg.crossdb_paths.map(path => String(path || '').trim()).filter(Boolean)))
-      : registryCrossdbPaths();
+    if (!Array.isArray(reg.crossdb_paths)) return defaultCrossdbPaths();
+    const available = new Set(registrySources().map(source => source.path));
+    return reconcileCrossdbPaths(reg.crossdb_paths, available);
+  }
+  function reconcileCrossdbPaths(paths, available) {
+    const normalized = paths.filter(path => typeof path === 'string').map(path => path.trim());
+    return Array.from(new Set(normalized.filter(path => available.has(path))));
   }
   function defaultExportPath() {
     if (window.EU_LAST_EXPORT && window.EU_LAST_EXPORT.out_dir) return window.EU_LAST_EXPORT.out_dir;
@@ -173,12 +177,13 @@
       const raw = localStorage.getItem('easyicu_crossdb_export_dirs');
       if (raw) {
         const parsed = raw.trim().startsWith('[') ? JSON.parse(raw) : raw.split(/[,\n;]/);
-        if (Array.isArray(parsed)) parsed.forEach(p => { if (p) paths.push(String(p)); });
+        if (Array.isArray(parsed)) paths.push(...parsed);
       }
     } catch (e) {}
     const last = defaultExportPath();
     if (last) paths.push(last);
-    return Array.from(new Set(paths.map(p => p.trim()).filter(Boolean)));
+    const confirmed = new Set(registrySources().filter(source => source.registration_nonce).map(source => source.path));
+    return reconcileCrossdbPaths(paths, confirmed);
   }
   function registeredSelectionIdentity(paths) {
     const selected = new Set((paths || []).map(path => String(path || '').trim()).filter(Boolean));
@@ -682,7 +687,7 @@
     const registeredPathOverride = !!(opts && Array.isArray(opts.registeredPaths));
     const paths = registeredPathOverride
       ? Array.from(new Set(opts.registeredPaths.map(path => String(path || '').trim()).filter(Boolean)))
-      : defaultCrossdbPaths();
+      : (requestedRawRoot ? [] : explicitRegistryCrossdbPaths());
     const jobContinuity = window.EU_CROSSDB_JOB_CONTINUITY;
     if (!requestedRawRoot && paths.length >= 2 && window.EU_API && window.EU_API.startCrossdbReviewSummaryJob
         && jobContinuity && typeof jobContinuity.start === 'function' && window.EventSource) {

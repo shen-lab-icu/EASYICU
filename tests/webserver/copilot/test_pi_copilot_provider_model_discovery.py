@@ -15,6 +15,7 @@ from easyicu.webserver.pi_copilot import provider_config
 from easyicu.webserver.pi_copilot.service import PiCopilotService
 from easyicu.webserver.routes import pi_copilot as routes
 from tests.support.node import run_node
+from tests.webserver.copilot.pi_copilot_contract_fixtures import FakeGateway
 
 ENDPOINT = "/api/copilot/pi/provider-config/models"
 KEY = "synthetic-discovery-private-key"
@@ -33,7 +34,7 @@ def discovery(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     )
     service = PiCopilotService(
         store_path=tmp_path / "sessions.json",
-        gateway=object(),  # type: ignore[arg-type]
+        gateway=FakeGateway(),
         provider_store=store,
     )
     monkeypatch.setattr(routes, "get_pi_copilot_service", lambda: service)
@@ -322,6 +323,29 @@ def test_invalid_json_never_echoes_private_inputs(discovery):
     )
     assert response.status_code == 422
     assert response.json()["detail"]["error"] == "pi_provider_request_invalid"
+    assert KEY not in response.text
+
+
+@pytest.mark.parametrize("mode", ["setup", "discovery"])
+@pytest.mark.parametrize(
+    "endpoint", [{}, {"base_url": " \t "}, {"base_url": None}, {"base_url": []}],
+    ids=["omitted", "blank", "null", "wrong-type"],
+)
+def test_provider_http_requires_explicit_endpoint(discovery, mode, endpoint):
+    client, store, calls = discovery
+    body = _body(provider="custom-openai")
+    del body["base_url"]
+    if mode == "setup":
+        body["model"] = "alpha-model"
+    url = ENDPOINT.removesuffix("/models") if mode == "setup" else ENDPOINT
+    response = client.post(url, json={**body, **endpoint})
+    if calls:
+        pytest.fail("verification ran without a valid explicit endpoint")
+    assert response.status_code == 422
+    assert response.json()["detail"]["error"] == "pi_provider_request_invalid"
+    assert not settings._CONFIG_PATH.exists()
+    assert not store.config_path.exists()
+    assert not store.receipt_path.exists()
     assert KEY not in response.text
     assert calls == []
 

@@ -347,7 +347,9 @@ def test_the_old_connection_route_cannot_bypass_the_declaration_record(monkeypat
             pytest.fail("a declaration reached the connection writer")
 
     monkeypatch.setattr(routes, "get_pi_copilot_service", ForbiddenService)
-    body = routes.PiProviderConfigRequest(api_key="synthetic", data_handling="on_device")
+    body = routes.PiProviderConfigRequest(
+        api_key="synthetic", base_url="http://127.0.0.1:8317/v1", data_handling="on_device",
+    )
     with pytest.raises(HTTPException) as error:
         routes.post_pi_copilot_provider_config(
             body, Request({"type": "http", "headers": []}), Response(),

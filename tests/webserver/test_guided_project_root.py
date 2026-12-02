@@ -1,8 +1,10 @@
 """New local projects go to a visible Documents/EasyICU folder, named after them."""
 
-from pathlib import Path
+import json
+import os
 import shutil
 import subprocess
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -158,6 +160,76 @@ def test_hosted_projects_keep_the_instance_projects_root(isolated_projects, monk
     project = _create("Synthetic hosted study")
 
     assert project.parent == state_paths.projects_root()
+
+
+def test_automatic_project_restore_uses_the_confirmed_real_workspace(tmp_path, monkeypatch):
+    monkeypatch.setenv("EASYICU_HOME", str(tmp_path))
+    monkeypatch.delenv("EASYICU_HOSTED", raising=False)
+    monkeypatch.setattr(settings, "_CONFIG_PATH", tmp_path / "settings.json")
+    monkeypatch.setattr(guided_sessions, "_CONFIG_DIR", tmp_path)
+    registry = tmp_path / "guided.json"
+    monkeypatch.setattr(guided_sessions, "_CONFIG_PATH", registry)
+    workspace, outside = tmp_path / "workspace", tmp_path / "workspace-other"
+    settings.update_settings({"project_dir": str(workspace), "first_run_completed": True})
+    outside.mkdir()
+    client = TestClient(app)
+    local, foreign = [
+        client.post("/api/guided/drafts", json={"title": title, "parent_dir": str(parent)}).json()["draft"]
+        for title, parent in (("Nested study", workspace), ("Foreign study", outside))
+    ]
+    project = Path(local["project_dir"])
+    endpoint = "/api/guided/project/open"
+    def restore(draft_id=local["id"], **extra):
+        return client.post(endpoint, json={"automatic_restore": True, "draft_id": draft_id, **extra}).json()
+    blocked = {"ok": False, "blocked": True, "error": "guided_project_restore_unavailable", "storage": "metadata_only"}
+    before = registry.read_bytes()
+    assert client.post(endpoint, json={"automatic_restore": False, "draft_id": foreign["id"]}).json() == blocked
+    assert not (Path(foreign["project_dir"]) / "guided_copilot_session.json").exists()
+    for bad_id in (None, "", "bad/path", foreign["id"]):
+        assert restore(bad_id, project_dir=str(project)) == blocked
+    assert restore(automatic_restore="true", project_dir=str(project)) == blocked
+    target = Path(shutil.move(project, outside))
+    assert restore() == blocked
+    project.symlink_to(target, target_is_directory=True)
+    assert restore() == blocked
+    project.unlink()
+    workspace.rmdir()
+    workspace.symlink_to(outside, target_is_directory=True)
+    assert restore() == blocked
+    assert registry.read_bytes() == before
+    assert not (target / "guided_copilot_session.json").exists()
+    assert client.post(endpoint, json={"project_dir": str(project)}).json()["ok"]
+    settings.update_settings({"project_dir": str(workspace), "first_run_completed": False})
+    assert restore(foreign["id"]) == blocked
+    settings.update_settings({"first_run_completed": True})
+    restored = restore(foreign["id"])
+    assert restored["opened"] and restored["session"]["draft_id"] == foreign["id"]
+    restored = restore()
+    assert restored["opened"] and restored["session"]["project_dir"] == str(target)
+    assert restored["session"]["draft_id"] == local["id"]
+    session_file = target / "guided_copilot_session.json"
+    session_file.write_bytes(b"\xff")
+    assert restore()["session"]["id"] == restored["session"]["id"]
+    session_file.write_text("{", encoding="utf-8")
+    assert restore()["session"]["id"] == restored["session"]["id"]
+
+    marker = target / "guided_draft.json"
+    marker.unlink()
+    assert restore() == blocked
+    marker.write_text("{", encoding="utf-8")
+    assert restore() == blocked
+    marker.unlink()
+    marker.symlink_to(session_file)
+    assert restore() == blocked
+    marker.unlink()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(marker)
+        assert restore() == blocked
+        marker.unlink()
+    os.link(session_file, marker)
+    assert restore() == blocked
+    registry.write_text(json.dumps({"drafts": [local, local]}), encoding="utf-8")
+    assert restore() == blocked
 
 
 def test_guided_create_refuses_absent_real_home_parent(isolated_projects):

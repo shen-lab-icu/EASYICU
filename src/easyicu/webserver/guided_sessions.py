@@ -13,6 +13,7 @@ import hashlib
 import json
 import re
 import secrets
+import stat
 import threading
 import unicodedata
 import uuid
@@ -46,6 +47,13 @@ _VALID_DEPTHS = {"extract", "review", "full"}
 _VALID_DATA_MODES = {"demo", "real", "unbound"}
 _ROW_LEVEL_KEYS = {"tableRows", "series", "patient", "stay_id", "subject_id", "hadm_id"}
 _MAX_DRAFTS = 80
+_PROJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,159}")
+_RESTORE_UNAVAILABLE = {
+    "ok": False,
+    "blocked": True,
+    "error": "guided_project_restore_unavailable",
+    "storage": "metadata_only",
+}
 # Free-text project notes live as one Markdown file in the project folder.
 _NOTES_FILE = "project_notes.md"
 _MAX_NOTES_CHARS = 20000
@@ -650,6 +658,43 @@ def default_project_parent() -> Path:
     return project_directory()
 
 
+def _automatic_project_dir(draft_id: Any) -> Path | None:
+    from easyicu.webserver.settings import load_settings
+
+    if not isinstance(draft_id, str) or not _PROJECT_ID.fullmatch(draft_id):
+        return None
+    try:
+        drafts = _read_raw().get("drafts", [])
+        (draft,) = (row for row in drafts if isinstance(row, dict) and row.get("id") == draft_id)
+        if draft.get("surface_visibility", "product") != "product":
+            return None
+        settings = None if is_hosted() else load_settings()
+        if settings is not None and settings.get("first_run_completed") is not True:
+            return None
+        workspace = _PROJECTS_ROOT if settings is None else Path(settings["project_dir"])
+        candidate = Path(draft["project_dir"]).expanduser()
+        if not candidate.is_absolute() or not workspace.is_absolute():
+            return None
+        candidate = candidate.resolve(strict=True)
+        resolved_workspace = workspace.resolve(strict=True)
+        # Local Settings stores the canonical directory when it is confirmed.
+        if settings is not None and resolved_workspace != workspace:
+            return None
+        if resolved_workspace not in candidate.parents or not candidate.is_dir():
+            return None
+        require_instance_path(candidate)
+        for name in ("guided_draft.json", "guided_copilot_session.json"):
+            try:
+                info = (candidate / name).lstat()
+            except FileNotFoundError:
+                continue
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                return None
+        return candidate
+    except (KeyError, OSError, RuntimeError, TypeError, ValueError):
+        return None
+
+
 def _safe_project_parent_dir(value: Any) -> Path | None:
     text = str(value or "").strip()
     default_parent = default_project_parent()
@@ -693,7 +738,7 @@ def _read_project_session(project_dir: Path) -> Dict[str, Any] | None:
     path = _session_file(project_dir)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
         return None
     return data if isinstance(data, dict) and data.get("id") else None
 
@@ -1021,7 +1066,14 @@ def create_guided_session(body: Dict[str, Any]) -> Dict[str, Any]:
 def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
     payload = body if isinstance(body, dict) else {}
     lookup_id = payload.get("draft_id")
-    if "project_dir" not in payload and isinstance(lookup_id, str) and lookup_id:
+    automatic = "automatic_restore" in payload
+    if automatic:
+        project_dir = (
+            _automatic_project_dir(lookup_id) if payload["automatic_restore"] is True else None
+        )
+        if project_dir is None:
+            return dict(_RESTORE_UNAVAILABLE)
+    elif "project_dir" not in payload and isinstance(lookup_id, str) and lookup_id:
         try:
             registry = json.loads(_CONFIG_PATH.read_bytes())
         except FileNotFoundError:
@@ -1043,9 +1095,10 @@ def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
         if not draft or draft.get("surface_visibility", "product") != "product":
             return {"ok": False, "error": "invalid_guided_registry"}
         payload = {**payload, "project_dir": draft.get("project_dir")}
-    project_dir = _safe_project_dir(
-        payload.get("project_dir"), allow_marked_external=True
-    )
+    if not automatic:
+        project_dir = _safe_project_dir(
+            payload.get("project_dir"), allow_marked_external=True
+        )
     if project_dir is None:
         return {
             "ok": False,
@@ -1073,13 +1126,20 @@ def open_guided_project(body: Dict[str, Any]) -> Dict[str, Any]:
         if isinstance(draft, dict):
             title = _clean_text(draft.get("title"), title, max_len=90)
             draft_id = _clean_text(draft.get("id"), draft_id, max_len=80)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except (FileNotFoundError, json.JSONDecodeError, UnicodeDecodeError):
         draft = None
+    if automatic:
+        if not isinstance(draft, dict) or draft.get("id") != lookup_id:
+            return dict(_RESTORE_UNAVAILABLE)
+        draft_id = lookup_id
 
     with _LOCK:
         session = _read_project_session(project_dir) or _find_session_by_project_dir(
             project_dir
         )
+        saved_draft_id = session and session.get("draft_id")
+        if automatic and saved_draft_id and saved_draft_id != lookup_id:
+            return dict(_RESTORE_UNAVAILABLE)
         now = _now()
         if session is None:
             session = {

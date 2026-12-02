@@ -705,7 +705,7 @@ class PiProviderConfigStore:
             config = self.make_config(
                 provider=str(values.get("EASYICU_PI_PROVIDER") or DEFAULT_PROVIDER),
                 api_key=api_key,
-                base_url=str(values.get("EASYICU_PI_BASE_URL") or DEFAULT_BASE_URL),
+                base_url=str(values.get("EASYICU_PI_BASE_URL") or ""),
                 model=str(values.get("EASYICU_PI_MODEL") or ("catalog-discovery" if allow_unset_model else DEFAULT_MODEL)),
                 api_transport=str(
                     values.get("EASYICU_PI_API") or DEFAULT_API_TRANSPORT

@@ -8,16 +8,18 @@
   const PROJECT_QUERY_KEY = 'pi_project';
   const SESSION_QUERY_KEY = 'pi_session';
 
-  function queryValue(key) {
+  function queryValue(key, single = false) {
     try {
-      return new URL(window.location.href).searchParams.get(key) || '';
+      const values = new URL(window.location.href).searchParams.getAll(key);
+      if (single && (values.length > 1 || values[0] === '')) return null;
+      return values[0] || '';
     } catch (error) {
       return '';
     }
   }
 
   function requestedProjectId() {
-    return queryValue(PROJECT_QUERY_KEY);
+    return queryValue(PROJECT_QUERY_KEY, true);
   }
 
   function requestedSessionId(projectId) {

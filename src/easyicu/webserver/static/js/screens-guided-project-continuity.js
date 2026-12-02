@@ -9,7 +9,7 @@
   const PROJECT_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 
   function clean(value) {
-    const id = String(value || '').trim();
+    const id = typeof value === 'string' ? value.trim() : '';
     return PROJECT_ID.test(id) ? id : '';
   }
 
@@ -26,7 +26,10 @@
 
   function remembered() {
     try {
-      return clean(localStorage.getItem(STORAGE_KEY));
+      const stored = localStorage.getItem(STORAGE_KEY);
+      const id = clean(stored);
+      if (stored != null && !id) localStorage.removeItem(STORAGE_KEY);
+      return id;
     } catch (error) {
       return '';
     }

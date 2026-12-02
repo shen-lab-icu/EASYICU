@@ -100,7 +100,7 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     ) < index.index("js/screens-guided-pi-first-run.js?v=20261130-firstrun3c") < index.index("js/screens-guided-pi.js")
     assert "js/screens-guided-pi-study-workspace.js?v=20261102-ui1" in index
     assert "js/screens-guided-pi-events.js?v=20261130-s3059c" in index
-    assert "js/screens-guided-pi-project.js?v=20261026-projects1" in index
+    assert "js/screens-guided-pi-project.js?v=20261201-8d56ff92393a" in index
     assert "js/screens-guided-pi-data-consent.js?v=20261102-demo2" in index
     assert "js/screens-guided-pi-data-binding.js?v=20261029-journey3" in index
     assert "js/screens-guided-pi-session-navigation.js?v=20261119-firstq2" in index
@@ -142,12 +142,12 @@ def test_pi_shell_assets_are_explicitly_wired_before_guided_owner() -> None:
     assert "js/screens-guided-pi-childjob.js?v=20261026-recovered1" in index
     assert "js/screens-guided-pi-error-text.js?v=20261119-b9c" in index
     assert "js/screens-guided-pi.js?v=20261130-s3079" in index
-    assert "js/screens-guided.js?v=20261130-s3056" in index
+    assert "js/screens-guided.js?v=20261201-699f6189c9a1" in index
     assert (
-        "js/screens-guided-project-continuity.js?v=20260813-project-continuity1"
+        "js/screens-guided-project-continuity.js?v=20261201-d9573a81b000"
         in index
     )
-    assert "js/api.js?v=20261201-59c0191e3ce6" in index
+    assert "js/api.js?v=20261201-d54bf2d3ebaf" in index
     assert index.index("css/guided.css") < index.index("css/guided-pi.css")
     assert index.index("js/screens-guided-pi-literature.js") < index.index(
         "js/screens-guided-pi-markdown.js"
@@ -462,8 +462,9 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "state.projectLoading = !!next" in shell
     assert "state.projectLoading = false" in shell
     assert "function setProjectDiscoveryLoading(active)" in shell
-    assert "return window.EU_API.loadGuidedDrafts" in guided
-    assert "await window.EU_API.openGuidedProject({ draft_id: rememberedId" in guided
+    assert "guidedDraftsRequest = window.EU_API.loadGuidedDrafts" in guided and "return guidedDraftsRequest;" in guided
+    assert "await restoreGuidedProject" in guided
+    assert "automatic_restore: true, draft_id: id" in guided
     assert "const draftsReady = loadGuidedDrafts()" in guided
     assert "Promise.allSettled([Promise.resolve(draftsReady), piReady]).then(() => openHostedLandingProject(piOwner)).finally" in guided
     assert guided.index("piOwner.mount(root.querySelector('#gdPiShell'))") < guided.index(
@@ -477,12 +478,32 @@ def test_refresh_hides_intermediate_provider_project_and_activation_panels() -> 
     assert "return state.startupPromise || Promise.resolve();" in shell
     assert "window.EU_GUIDED_STARTUP" in startup
     assert "data-guided-startup-shield" in startup
-    assert ".gd-main.gd-startup-active" in startup_css
+    assert ".gd-main:has(> .gd-startup-shield)" in startup_css
     assert ".gd-startup-shield" in startup_css
-    assert "css/guided-startup.css?v=20261117-boot1" in index
-    assert "js/screens-guided-startup.js?v=20261117-startup1" in index
+    assert "css/guided-startup.css?v=20261201-e786232743f5" in index
+    assert "js/screens-guided-startup.js?v=20261201-9299a8995a8c" in index
     assert index.index("js/screens-guided-startup.js") < index.index("js/screens-guided.js")
     assert "gd-startup" not in _read("css/guided-projects.css")
+
+
+@pytest.mark.parametrize("action", ["retry", "choose"])
+def test_guided_failure_survives_remount_until_recovery_action(action: str) -> None:
+    run_node(shutil.which("node") or "node", r"""
+      const assert = require('node:assert/strict');
+      const events = {}, recovery = [];
+      global.document = { addEventListener: (name, handle) => { events[name] = handle; }, querySelectorAll: () => [] };
+      global.window = { location: { reload: () => recovery.push('retry') },
+        EU_GUIDED_PROJECTS: { showProjects: () => recovery.push('choose') } };
+      require(process.argv[1] + '/html-escape.js');
+      require(process.argv[1] + '/screens-guided-startup.js');
+      const startup = window.EU_GUIDED_STARTUP, t = en => en, action = process.argv[2];
+      startup.begin();
+      startup.fail('guided_startup_request_failed', new Error());
+      assert.match(startup.markup(t), /data-guided-startup-failed="guided_startup_request_failed"/);
+      events.click({ target: { closest: () => ({ dataset: { guidedStartupAction: action } }) } });
+      assert.deepEqual(recovery, [action]);
+      assert.equal(startup.markup(t), '');
+    """, str(STATIC / "js"), action, check=True)
 
 
 def test_new_research_conversation_keeps_chat_open_until_data_is_needed() -> None:
@@ -2207,10 +2228,210 @@ def test_guided_project_refresh_continuity_has_a_small_dedicated_owner() -> None
     assert "easyicu_guided_active_project:v1" in continuity
     assert "window.EU_GUIDED_PROJECT_CONTINUITY" in continuity
     assert "project_dir" not in continuity
+    assert "localStorage.setItem(STORAGE_KEY, id)" in continuity
     assert "EU_GUIDED_PROJECT_CONTINUITY.remember" in guided
-    assert "continuity.remembered()" in guided
-    assert "result.session?.draft_id !== rememberedId" in guided
-    assert "err.status !== 404 || err.code !== 'guided_draft_not_found'" in guided
+    assert "continuity?.remembered()" in guided and "await restoreGuidedProject(projectId)" in guided
+    assert "result.session.draft_id !== id" in guided
+    assert "[403, 404].includes(failure?.status)" in guided
+
+
+@pytest.mark.parametrize("case", [
+    "ordinary_restore", "foreign_url_shows_project_list", "refused_local_remembered",
+    "refused_hosted_remembered", "refused_hosted_landing", "refused_url_notice",
+    "hosted_remembered_workspace_refused", "hosted_open_failure_preserves_selection",
+    "off_page_project_uses_workspace_authorization", "transient_open_keeps_pointer", "unregistered_url_opens_picker",
+    "hosted_first_open_refusal_leaves_project_unbound", "hosted_first_open_retry_leaves_project_unbound",
+    "hosted_rerender_waits_for_remembered_open",
+])
+def test_guided_project_browser_restore_stays_in_confirmed_workspace(case: str) -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node is required for the project continuity contract")
+    result = run_node(node, r"""
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const vm = require('node:vm');
+      const key = 'easyicu_guided_active_project:v1';
+      const railKey = 'easyicu.guided.projectRailCollapsed.v1';
+      const noop = () => {};
+      const owner = { init: noop, restoreSlot: noop, handleClick: noop };
+      async function startup(query, pointer, checked, opened, hosted = false, refresh = false, options = {}) {
+        const drafts = [{ id: 'foreign' }, { id: 'inside', project_dir: '/synthetic/workspace/nested/project' }];
+        if (options.firstProject) drafts.length = 0;
+        if (options.offPage) drafts.pop();
+        if (hosted && (query || options.newer)) drafts[1].updated_at = '2026-11-30';
+        const storage = new Map(pointer ? [[key, pointer]] : []);
+        if (options.collapsed) storage.set(railKey, '1');
+        const requests = [], binds = [], failures = [];
+        const listeners = new Map();
+        let picker, markup, notice, select;
+        let collapsed = !!options.collapsed;
+        const main = { classList: { contains: () => collapsed, remove: () => { collapsed = false; } } };
+        const rail = {
+          querySelector: selector => selector === '.gd-project-picker' ? picker : null,
+          get innerHTML() { return markup; },
+          set innerHTML(html) {
+            markup = html;
+            const match = html.match(/<details[^>]*data-project-id="([^"]*)"([^>]*)>/);
+            picker = { open: /\bopen\b/.test(match[2]), dataset: { projectId: match[1] } };
+          },
+        };
+        const controls = { insertAdjacentHTML: (_, html) => { notice = { html, remove: () => { notice = null; } }; } };
+        let finish, releaseFailedOpen;
+        const ready = new Promise(resolve => { finish = resolve; });
+        const pendingOpen = new Promise(resolve => { releaseFailedOpen = resolve; });
+        const location = { href: 'https://example.invalid/?ui=idea' + query + '#guided' };
+        const context = vm.createContext({
+          URL, location, t: (en, zh) => options.zh ? zh : en, icon: noop,
+          history: { replaceState: (_, __, url) => { location.href = new URL(url, location.href).href; } },
+          localStorage: { getItem: k => storage.get(k), setItem: (k, v) => storage.set(k, v), removeItem: k => storage.delete(k) },
+          EU_HTML: { esc: String }, EU_GUIDED_CONTRACTS: { fmtRunTime: () => '' }, EU_GUIDED_IDEA: owner, EU_GUIDED_REVIEW: owner,
+          EU_GUIDED_EXTRACT: owner, EU_GUIDED_PIPELINE: owner,
+          EU_GUIDED_STARTUP: { finish, isActive: () => true, fail: code => failures.push(code) },
+          EU_AGENT_STUDY_CONTEXT: { createRunChannel: () => ({}) },
+          document: {
+            readyState: 'loading',
+            addEventListener: (key, fn) => listeners.set(key, fn),
+            getElementById: id => ({ gdSessions: rail, gdRestoreRefused: notice })[id] || null,
+            querySelector: selector => ({ '.gd-main': main, '#gdSessions .gd-project-picker': picker, '#gdResearchProjectRail .gd-rail-top': controls })[selector] || null,
+            querySelectorAll: () => [],
+          },
+          setTimeout: noop, EU_CAPABILITIES: { deployment: { hosted } },
+          fetch: async (path, init) => {
+            if (path === '/api/guided/drafts/list') return { ok: true, json: async () => ({ drafts }) };
+            if (path === '/api/guided/drafts' && options.firstProject) return {
+              ok: true, json: async () => ({ ok: true, draft: { id: 'foreign', project_dir: '/synthetic/workspace/first' } }),
+            };
+            assert.equal(path, '/api/guided/project/open');
+            const body = JSON.parse(init.body);
+            requests.push(body);
+            if (options.networkError) throw new TypeError('Network unavailable');
+            if (options.openStatus && body.draft_id !== 'inside') {
+              if (options.chooseDuringOpen || options.rerenderDuringOpen) await pendingOpen;
+              return { ok: false, status: options.openStatus, json: async () => ({ detail: 'Unavailable project' }) };
+            }
+            const session = { draft_id: 'inside', project_dir: '/synthetic/workspace/nested/project' };
+            return { ok: true, json: async () => body.draft_id === 'inside' || options.differentDraft && body.automatic_restore
+              ? { ok: true, session } : { ok: false, blocked: true, error: 'guided_project_restore_unavailable' } };
+          },
+        });
+        context.window = context;
+        vm.runInContext(fs.readFileSync(process.argv[1] + '/api.js', 'utf8'), context);
+        const load = name => vm.runInContext(fs.readFileSync(process.argv[1] + '/screens-guided' + name + '.js', 'utf8'), context);
+        for (const name of ['-pi-modules', '-pi-project', '-project-continuity', '-pi-hosted', '-projects', '']) load(name);
+        const modules = context.EasyICU.guidedPi, project = modules.require('project');
+        modules.declare('shell', { mount: noop, isActive: () => true, bindProject: ({ id }) => {
+          binds.push(id);
+          project.syncLocation(id, project.requestedSessionId(id));
+        } });
+        const renderGuided = () => context.SCREENS.guided.afterRender({ querySelector: selector => ({
+          addEventListener: (event, fn) => { if (selector === '.gd-shell' && event === 'click') select = fn; },
+        }) });
+        renderGuided();
+        assert.deepEqual(binds, []);
+        const chooseInside = () => {
+          const row = { dataset: { localdraft: '1' } };
+          select({ target: { closest: selector => selector === '[data-localdraft]' ? row : null } });
+        };
+        if (options.rerenderDuringOpen) {
+          await new Promise(resolve => setImmediate(resolve));
+          renderGuided();
+          await new Promise(resolve => setImmediate(resolve));
+          assert.deepEqual(requests.map(body => body.draft_id), ['foreign']);
+          releaseFailedOpen();
+        }
+        if (options.chooseDuringOpen) {
+          await new Promise(resolve => setImmediate(resolve));
+          assert.deepEqual(requests.map(body => body.draft_id), ['foreign']);
+          chooseInside();
+          releaseFailedOpen();
+          await ready;
+          assert.deepEqual(requests.map(body => body.draft_id), ['foreign', 'inside']);
+          assert.deepEqual([...new Set(binds)], ['inside']);
+          assert.equal(notice, undefined);
+          assert.equal(storage.get(railKey), '1');
+          return;
+        }
+        await ready;
+        if (refresh) {
+          listeners.get('easyicu:guided-projects-refresh')();
+          await new Promise(resolve => setImmediate(resolve));
+        }
+        const params = new URL(location.href).searchParams;
+        assert.equal(params.get('pi_project'), opened || null);
+        assert.equal(params.get('pi_session'), query === '&pi_project=inside&pi_session=last' ? 'last' : null);
+        assert.deepEqual(requests.map(body => body.draft_id), checked);
+        assert.ok(requests.every(body => body.automatic_restore === true && !('project_dir' in body)));
+        assert.deepEqual([...new Set(binds)], opened ? [opened] : []);
+        assert.deepEqual(failures, options.transient ? ['guided_startup_request_failed'] : []);
+        if (options.collapsed) assert.equal(storage.get(railKey), '0');
+        const remembered = [...storage].filter(([name]) => name !== railKey);
+        assert.deepEqual(remembered, opened ? [[key, opened]] : pointer && (pointer === 'inside' || options.transient) ? [[key, pointer]] : []);
+        if (process.argv[2] === 'foreign_url_shows_project_list' || options.collapsed) {
+          assert.match(rail.innerHTML, /data-project-id="inside"/);
+          assert.equal(picker.open, true);
+          assert.equal(collapsed, false);
+        }
+        if (options.notice) {
+          assert.match(notice?.html || '', options.zh ? /无法在已确认的工作区中恢复此项目/ : /could not be restored from the confirmed workspace/);
+          chooseInside();
+          assert.equal(notice, null);
+          await new Promise(resolve => setImmediate(resolve));
+          assert.equal(requests.at(-1).automatic_restore, undefined);
+          assert.equal(binds.at(-1), 'inside');
+        }
+      }
+      (async () => {
+        if (process.argv[2] === 'foreign_url_shows_project_list') {
+          await startup('&pi_project=foreign&pi_session=last', 'inside', ['foreign'], null, false, true);
+          await startup('&pi_project=foreign&pi_session=last', null, ['foreign'], null, true);
+          await startup('&pi_project=foreign%2Fpath', 'inside', [], null);
+          return;
+        }
+        switch (process.argv[2]) {
+          case 'refused_local_remembered':
+            return startup('', 'foreign', ['foreign'], null, false, true, { collapsed: true, notice: true, zh: true });
+          case 'refused_hosted_remembered':
+            return startup('', 'foreign', ['foreign'], null, true, true, { collapsed: true, newer: true, notice: true });
+          case 'hosted_remembered_workspace_refused':
+            for (const zh of [false, true]) await startup('', 'foreign', ['foreign'], null, true, true,
+              { collapsed: true, newer: true, notice: true, openStatus: 403, zh });
+            return;
+          case 'hosted_open_failure_preserves_selection':
+            return startup('', 'foreign', [], null, true, false,
+              { collapsed: true, newer: true, openStatus: 500, chooseDuringOpen: true });
+          case 'hosted_first_open_refusal_leaves_project_unbound':
+            return startup('', null, ['foreign'], null, true, false, { firstProject: true, openStatus: 403 });
+          case 'hosted_first_open_retry_leaves_project_unbound':
+            return startup('', null, ['foreign'], null, true, false, { firstProject: true, openStatus: 503, transient: true });
+          case 'hosted_rerender_waits_for_remembered_open':
+            return startup('', 'foreign', ['foreign'], null, true, false,
+              { newer: true, openStatus: 503, transient: true, rerenderDuringOpen: true });
+          case 'refused_hosted_landing':
+            return startup('', null, ['foreign'], null, true, true, { collapsed: true, notice: true });
+          case 'refused_url_notice':
+            for (const zh of [false, true]) await startup('&pi_project=foreign&pi_session=last', 'inside', ['foreign'], null, false, true, { notice: true, differentDraft: true, zh });
+            return;
+          case 'off_page_project_uses_workspace_authorization':
+            return startup('', 'inside', ['inside'], 'inside', false, false, { offPage: true });
+          case 'transient_open_keeps_pointer':
+            for (const failure of [{ openStatus: 503 }, { networkError: true }])
+              await startup('', 'foreign', ['foreign'], null, true, false, { ...failure, transient: true, newer: true });
+            return;
+          case 'unregistered_url_opens_picker':
+            for (const zh of [false, true]) await startup('&pi_project=unregistered&pi_session=last', null, ['unregistered'], null, false, true, { openStatus: 404, notice: true, zh });
+            return;
+        }
+        await startup('&pi_project=foreign&pi_session=last', 'foreign', ['foreign'], null);
+        await startup('&pi_project=inside&pi_session=last', null, ['inside'], 'inside');
+        await startup('&pi_project=', 'inside', ['inside'], 'inside');
+        await startup('&pi_project=inside&pi_project=foreign', null, [], null);
+        await startup('', 'foreign', ['foreign'], null);
+        await startup('', null, ['foreign'], null, true);
+      })().then(() => console.log('startup cases completed')).catch(error => { console.error(error); process.exitCode = 1; });
+    """, str(STATIC / "js"), case, timeout=15)
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == "startup cases completed"
 
 
 def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:
@@ -2314,6 +2535,7 @@ def test_pi_owner_mounts_without_moving_scientific_workflow_logic() -> None:
     assert '<form class="gpi-provider-section"' not in pi_owner
     assert "guidedPi.declare('provider'" in provider_owner
     assert "CLIProxyAPI / Local proxy" in provider_owner
+    assert "provider: 'easyicu-local', base_url: 'http://127.0.0.1:8317/v1'" in provider_owner
     # Models are never preset: the service lists them after connecting.
     assert "gpt-5.6-luna" not in provider_owner
     assert "gpt5.6 luna" not in provider_owner
