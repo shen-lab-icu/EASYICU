@@ -451,18 +451,29 @@ def _adjustment(
             "/definitions",
         )
     covs, parts = [t.key for t in covariates or ()], set()
+    variants = [
+        (d.key, d.variant)
+        for d in document.definitions
+        if d.role == "covariate" and d.key in covs and d.variant
+    ]
+    candidates = [*covs, *(variant for _, variant in variants)]
     for i, item in enumerate(document.definitions):
         if item.role != "exposure":
             continue
         exps = [k for k in dict.fromkeys((item.key, item.variant)) if k]
-        hits = {c for k in exps for c in icu_rules.detect_overadjustment(k, covs)}
+        hits = {c for k in exps for c in icu_rules.detect_overadjustment(k, candidates)}
         if hits:
-            parts.update(hits)
+            parts.update(hits.intersection(covs))
+            parts.update(key for key, variant in variants if variant in hits)
         elif not params.exposure_components and any(
             icu_rules.overadjustment_caution(k, covs) for k in exps
         ):
-            msg = "Composite exposure constituents could not be verified."
-            yield _issue("composite_exposure_unverified", msg, msg, f"/definitions/{i}")
+            yield _issue(
+                "composite_exposure_unverified",
+                "Composite exposure constituents could not be verified.",
+                "Record the exposure constituents and compare them with the adjustment terms.",
+                f"/definitions/{i}",
+            )
     for term in covariates or ():
         pointer = definitions.get(term.key, "/definitions")
         if term.key in outcome_keys:

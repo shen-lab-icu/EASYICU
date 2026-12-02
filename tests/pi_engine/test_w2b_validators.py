@@ -13,7 +13,7 @@ from easyicu.pi_engine.contracts import EngineConfig, ToolContext
 from easyicu.pi_engine.registry import dispatch
 from easyicu.research_agent.audits import manuscript_claims, nominal_groups, validators
 from easyicu.research_agent.contracts.exposure_group_rules import EXPOSURE_GROUP_TRANSFORM_ID
-from easyicu.research_agent.gates import interval_method, method_compatibility, preflight
+from easyicu.research_agent.gates import concept, interval_method, method_compatibility, preflight
 from easyicu.research_agent.planning import population_compile, robustness_independence, target_trial_compile
 from easyicu.research_agent.planning.population_spec import PopulationSpec
 from easyicu.research_agent.planning.robustness_contract import RobustnessSpec
@@ -113,6 +113,75 @@ def test_typed_script_owner(ctx, tool, code, variable, bad, good):
 
     assert owner(bad)
     assert not owner(good)
+
+
+@pytest.mark.parametrize("incompatible,compatible,variable", [
+    ('pearsonr(data["lactate"], other)', 'spearmanr(data["lactate"], other)', {"name": "lactate", "role": "lab"}),
+    ('data[["lactate"]].corr(min_periods=20)', 'data[["lactate"]].corr(method="spearman")', {"name": "lactate", "role": "lab"}),
+    ('data[["lactate"]].corr("pearson")', 'data[["lactate"]].corr("kendall")', {"name": "lactate", "role": "lab"}),
+    ('KMeans().fit(data[["grade"]])', 'KMeans().fit(data[["marker"]])', {"name": "grade", "is_ordinal": True}),
+    ('euclidean_distances(data[["grade"]])', 'euclidean_distances(data[["marker"]])', {"name": "grade", "is_ordinal": True}),
+    ('silhouette_score(x, labels)', 'silhouette_score(x, labels, sample_size=5000, random_state=0)', {"name": "marker"}),
+], ids=["pearson", "default-pearson", "explicit-pearson", "ordinal-kmeans", "ordinal-distance", "bounded-silhouette"])
+def test_estimators_respect_variable_scale_and_cohort_size(ctx, incompatible, compatible, variable):
+    context = _context(variable, cohort={"n_stays": 10_001})
+    _note(ctx, "method_compatibility", "variable_method_mismatch",
+          lambda: _code(ctx, incompatible, context), lambda: _code(ctx, compatible, context))
+
+
+@pytest.mark.parametrize(
+    "script,expected",
+    [
+        pytest.param('data[["lactate", "marker"]].corr(method="spearman").to_numpy()', [],
+                     id="spearman-matrix-converts-to-array"),
+        pytest.param('data[["lactate", "marker"]].rank().corr()', [],
+                     id="ranked-columns-support-correlation"),
+        pytest.param(
+            'from scipy.spatial import distance\n'
+            'lower = data.loc[data["grade"] == 1, "marker"]\n'
+            'upper = data.loc[data["grade"] == 2, "marker"]\n'
+            'distance.euclidean(lower, upper)\n', [], id="ordinal-filter-keeps-continuous-distance",
+        ),
+        pytest.param('distance.euclidean(data.loc[mask, "grade"], upper)',
+                     ["variable_method_mismatch"], id="ordinal-values-still-trigger-distance-finding"),
+    ],
+)
+def test_estimator_findings_follow_the_invoking_call(ctx, script, expected):
+    context = _context({"name": "lactate", "role": "lab"}, {"name": "grade", "is_ordinal": True})
+    result = dispatch("pe_validators_method_compatibility", _code(ctx, script, context), ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert [item["code"] for item in result["data"]["findings"]] == expected
+    findings = concept.deterministic_code_gate_findings(context=context, step=_STEP, script_text=script)
+    assert [item.severity for item in findings if item.validator == "method_compatibility"] == (
+        ["error"] if expected else []
+    )
+
+
+@pytest.mark.parametrize("role,method,aggregate,flagged", [
+    *(("sensitivity", f"{fill}_imputation", fill, False) for fill in ("mean", "median", "mode")),
+    ("sensitivity", "mean_imputation", "median", True),
+    ("primary", "median_imputation", "median", True),
+    ("sensitivity", "quantile_imputation", "quantile", True),
+])
+def test_aggregate_fill_requires_matching_declared_sensitivity(ctx, role, method, aggregate, flagged):
+    step = AnalysisStep(step_id="fit", intent="Fit a model", planned_analysis_role=role, method=method)
+    args = dict(_code(ctx, f"x.fillna(x.{aggregate}())"), step=step.model_dump(mode="json"))
+    result = dispatch("pe_validators_single_imputation", args, ctx)
+    assert (result["status"], result["guard"]) == ("ok", "passed")
+    assert [item["code"] for item in result["data"]["findings"]] == (
+        ["single_imputation_aggregate_fill"] if flagged else []
+    )
+
+
+@pytest.mark.parametrize("count,expected", [("<10", ["event_timing_indeterminate"]), (0, []), ("<invalid", [])])
+def test_draft_event_timing_suppression(ctx, count, expected):
+    args = {"summary": {"observation_semantics_audit": {"marker": {"event_time_before_origin_n": count}}}}
+    response = dispatch("pe_validators_event_semantics", args, ctx)
+    assert (response["status"], response["guard"]) == ("ok", "passed")
+    assert [(item["code"], item["severity"]) for item in response["data"]["findings"]] == [
+        (code, "warning") for code in expected
+    ]
+    assert response["data"]["review_status"] == "pass"
 
 
 @pytest.mark.parametrize(("field", "code"), [
@@ -330,6 +399,22 @@ def test_reporting_checklist(ctx):
         assert (report.items[0].status == "addressed") is addressed
 
 
+@pytest.mark.parametrize("item,selector,alias,prose", [
+    ("tripod_ai/1", {"task_kind": "prediction"}, "manuscript_scaffold_bound", "We developed a prediction model."),
+    ("record/1.1", {"database": "miiv"}, "manuscript_scaffold_bound", "We used a registry database."),
+    ("target/T2", {"task_kind": "target_trial"}, "target_trial_protocol", "We determined trial eligibility using a prespecified protocol."),
+    ("internal_phenotype/P1", {"task_kind": "subphenotype_clustering"}, "analysis_plan", "The cluster profiles were hypothesis-generating."),
+])
+def test_checklist_extensions(ctx, item, selector, alias, prose):
+    record = dict(evidence_id=alias, relative_path="evidence/design.json",
+                  kind="log", description="Recorded design", sha256="a" * 64)
+    text = f"## Abstract\n\n{prose}"
+    findings = _note(ctx, "reporting_checklist", "reporting_checklist_item_open",
+                     lambda: _manuscript(ctx, text, items=[item], **selector),
+                     lambda: _manuscript(ctx, text, items=[item], evidence_records=[record], **selector))
+    assert {row["location"] for row in findings} == {f"manuscript/manuscript.md#{item}"}
+
+
 @pytest.mark.parametrize(("column", "unsafe"), [
     ("n", 3), ("group", "2025-04-12T14:55:03"), ("stay_id", "sample"),
 ], ids=["small-cell", "timestamp", "identifier"])
@@ -479,6 +564,14 @@ def test_replication_claims(ctx):
     assert not PublicationClaimAuditor().audit(manuscript_text=good, deviation_report=report)
 
 
+def test_original_figure_attribution(ctx):
+    text = "## Results\n\nThis EasyICU replication compared profiles.\n\nFigure A shows what the original paper {}."
+    findings = _note(ctx, "replication_claims", "replication_disclosure_issue",
+                     lambda: _manuscript(ctx, text.format("measured"), deviations={}),
+                     lambda: _manuscript(ctx, text.format("reported"), deviations={}))
+    assert [item["severity"] for item in findings] == ["warning"]
+
+
 def test_dictionary_drift(ctx):
     from easyicu.research_agent.concept_dict_audit import compute_concept_dict_fingerprint, verify_recorded_dict_match
 
@@ -538,6 +631,29 @@ def test_reader_display_labels(ctx):
             text, labels, tables=[table], figure_captions=[f"Distribution of {label}"],
         )
         assert bool(owner) is expected
+
+
+def test_reader_language_and_undefined_category(ctx):
+    context = _context({"name": "grade", "observed_domain": {"levels": [0, 1]}})
+    args = {"language": "en", "context": context.model_dump(mode="json")}
+    text = "## Results\n\nWe compared the observed groups."
+    for caption in ("分组", "Grade 1"):
+        findings = _note(ctx, "reader_labels", "reader_display_label_issue",
+                         lambda: _manuscript(ctx, text, figure_captions=[caption], **args),
+                         lambda: _manuscript(ctx, text, figure_captions=["High grade"], labels={"grade=1": "High grade"}, **args))
+        assert [item["location"] for item in findings] == ["figures/"]
+
+
+def test_manuscript_internal_phrase_and_empty_adjustment(ctx):
+    text = ("## Methods\n\nThe model was adjusted for none. "
+            "We compared the prespecified groups.\n\n## Results\n\n"
+            "After adjustment for age and sex, the contrast was similar.")
+    bad = text.replace("prespecified groups", "locked specification grid")
+    _note(ctx, "reader_labels", "reader_display_label_issue",
+          lambda: _manuscript(ctx, bad), lambda: _manuscript(ctx, text))
+    report = manuscript_quality.audit_manuscript_quality(bad)
+    assert "MANUSCRIPT_INTERNAL_TERM_EXPOSED" in {item.code for item in report.findings}
+    assert report.adjustment_sets == {"Results": ("age", "sex")}
 
 
 def test_figure_svg_numeric_annotations(ctx):
