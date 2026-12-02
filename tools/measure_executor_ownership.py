@@ -51,7 +51,7 @@ Usage::
     python tools/measure_executor_ownership.py                       # summary
     python tools/measure_executor_ownership.py --json ledger.json
     python tools/measure_executor_ownership.py --root research_output \
-        --root /Volumes/外置硬盘/easyicu_data/canonical9_runs
+        --root "<runs-root>"
 """
 
 from __future__ import annotations

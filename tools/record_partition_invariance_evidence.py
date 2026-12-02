@@ -8,7 +8,7 @@ canonicalised (sorted rows and columns) CSV rendering.
 Usage::
 
     python tools/record_partition_invariance_evidence.py \\
-        --data-path /Volumes/外置硬盘/databases/mimiciv \\
+        --data-path "<mimiciv-root>" \\
         --database miiv --cohort 3000 \\
         --out research_output/partition_invariance/miiv_3000.json
 """
