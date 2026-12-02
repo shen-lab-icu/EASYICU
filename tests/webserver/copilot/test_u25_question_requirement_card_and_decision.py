@@ -275,10 +275,11 @@ const hostEl = {
   querySelector(sel) { return sel === '[data-gpi-input]' ? inputEl : null; },
   querySelectorAll() { return []; },
 };
-const state = { host: hostEl, draft: '' };
+const state = { host: hostEl, session: { session_id: 'synthetic-session' }, draft: '' };
 const confirmed = [];
 const events = window.EasyICU.guidedPi.require('events').create({
   state,
+  projectId: () => 'synthetic-project',
   tr: (en) => en,
   render() {},
   confirmPlanDecision(selection) { confirmed.push(selection); },
@@ -297,6 +298,8 @@ const events = window.EasyICU.guidedPi.require('events').create({
   CONNECT: null, PROVIDER_CONTROL: null, HELP: null, MESSAGE_QUEUE: null,
   EFFORT_MENU: null, RESOURCE_OWNER: null, RUN_FILES: null,
 });
+// Guided binds the rendered composer to the active conversation before clicks.
+events.restoreComposer();
 events.wire();
 clickHandler({
   target: {

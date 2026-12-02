@@ -294,7 +294,7 @@ def test_demo_source_preparation_reports_back_and_offers_one_confirmation() -> N
     assert "job.kind === DEMO_PREP_JOB_KIND" in host_jobs
     assert "DATA_CONSENT.requiresConfirmation(host.session())" in host_jobs
     assert "reason: 'demo-source-binding'" in host_jobs
-    assert "host.authorizeDataSource('use_study_required_data')" in host_jobs
+    assert "host.authorizeDataSource('use_study_required_data', { officialDemo: true })" in host_jobs
     assert "host.authorizeDataSource('begin_local_selection')" in host_jobs
     assert "receipt_kind: 'data_source_binding'" in host_jobs
     assert "sendText" not in host_jobs and "sendMessage" not in host_jobs
