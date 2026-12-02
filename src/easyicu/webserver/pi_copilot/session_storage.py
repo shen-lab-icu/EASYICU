@@ -327,15 +327,25 @@ def reopen_session(gateway, state, params, record, workspace_root, config, repla
         except PiCopilotError as exc:
             if exc.code != "pi_session_not_open":
                 raise
-        _recover(gateway.session_dir, record, workspace_root, config, replay)
-        return gateway.request("session.create", params, timeout=30)
+        journal = _recover(gateway.session_dir, record, workspace_root, config, replay)
+        return gateway.request(
+            "session.create", {**params, "session_file": str(journal)}, timeout=30
+        )
+
+
+def _journal_path(root, file):
+    path = Path(file)
+    if not path.is_absolute() or path.suffix != ".jsonl":
+        raise ValueError
+    # Resolve the directory spelling only. The anchored open checks the journal itself.
+    if Path(os.path.realpath(path.parent, strict=True)) != root:
+        raise ValueError
+    return root / path.name
 
 
 def _recover(root, record, workspace_root, config, replay):
     try:
-        path = Path(record.pi_session_file)
-        if path.parent != root or path.suffix != ".jsonl":
-            raise ValueError
+        path = _journal_path(root, record.pi_session_file)
         with _open_artifact(root, path.name) as handle:
             raw = handle.read()
         size = session_seal.committed_size(record.session_id, root, path.name, raw)
@@ -384,6 +394,7 @@ def _recover(root, record, workspace_root, config, replay):
             kept = raw[:size] + json.dumps(note).encode() + b"\n"
             _write_artifact(root, path.name, kept)
             session_seal.seal_bytes(record.session_id, kept, discarded=discarded)
+        return path
     except PlanLockIntegrityError as exc:
         raise PiCopilotError("plan_lock_mismatch", str(exc), status_code=409) from None
     except _INVALID as exc:
@@ -395,12 +406,12 @@ def _recover(root, record, workspace_root, config, replay):
 def seal_journal(gateway, record, *, initial=False):
     """Seal the committed journal (initial: header only, before the first turn)."""
     root, file = getattr(gateway, "session_dir", None), record.pi_session_file
-    if root is None or not file or Path(file).parent != Path(root):
+    if root is None or not file:
         return
+    root = Path(root)
     try:
-        session_seal.seal(
-            record.session_id, Path(root), Path(file).name, initial=initial
-        )
+        path = _journal_path(root, file)
+        session_seal.seal(record.session_id, root, path.name, initial=initial)
     except (OSError, ValueError) as exc:
         if not initial:  # A turn the seal cannot cover fails, typed.
             raise PiCopilotError(

@@ -297,6 +297,24 @@ def test_persisted_pi_crash_resume(offline_sidecar, tmp_path, monkeypatch):
     staged_app = tmp_path / "node_app/src"
     (staged_app / "freeze.json").write_text(json.dumps(spec))
     sid = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
+    record = service._get_record(sid)
+    journal = Path(record.pi_session_file)
+    outside = tmp_path / journal.name
+    outside.write_bytes(journal.read_bytes())
+    linked = journal.with_name("linked.jsonl")
+    linked.symlink_to(journal)
+    alias = tmp_path / "sessions-alias"
+    alias.symlink_to(journal.parent, target_is_directory=True)
+    sidecar = service.gateway._process
+    sidecar.kill()
+    sidecar.wait(timeout=5)
+    for refused_path in (outside, linked):
+        saved_elsewhere = record.model_copy(update={"pi_session_file": str(refused_path)})
+        with pytest.raises(PiCopilotError) as refused:
+            service._ensure_open(saved_elsewhere)
+        assert refused.value.code == "pi_session_resume_invalid"
+    record.pi_session_file = str(alias / journal.name)
+    assert service._ensure_open(record)["session_file"] == str(journal)
     service.authorize_data_source(sid, project_id=project, action="reuse_project_source")
     run_id = _send_and_wait(service, sid, project, "Synthetic questionnaire hosted freeze for ICU")
     baseline = service.get_session(sid, project_id=project)["session"]["transcript"]
@@ -481,6 +499,31 @@ def test_pre_feature_journal_resumes_only_when_listed(tmp_path, monkeypatch):
     new.write_bytes(raw[: raw.index(b"\n") + 1] + b'{"type":"message","id":"c"}\n')
     session_seal.seal("s-new", journals, new.name)
     assert session_seal.committed_size("s-new", journals, new.name, new.read_bytes()) == len(new.read_bytes())
+    saved_seal = (session_seal._store() / session_seal._name("s-new")).read_bytes()
+    journals.rename(tmp_path / "unavailable-journals")
+    with pytest.raises(PiCopilotError) as unavailable_directory:
+        seal_journal(NS(session_dir=journals), NS(session_id="s-new", pi_session_file=str(new)))
+    assert unavailable_directory.value.code == "pi_session_seal_failed"
+    assert (session_seal._store() / session_seal._name("s-new")).read_bytes() == saved_seal
+
+
+def test_unavailable_session_directory_marks_turn_job_and_replay_failed(offline_sidecar, monkeypatch):
+    service, project = offline_sidecar, "synthetic-seal"
+    session_id = service.create_session(project_id=project, external_llm_opt_in=True)["session"]["session_id"]
+    request, journals = service.gateway.request, service.gateway.session_dir
+
+    def settle_turn(method, params, **kwargs):
+        state = request(method, params, **kwargs)
+        if method == "session.prompt":
+            journals.rename(journals.with_name("unavailable-journals"))
+        return state
+    monkeypatch.setattr(service.gateway, "request", settle_turn)
+    turn = service.send_message(session_id, project_id=project, message="X208 recovered ICU discussion")
+    job = jobs.MANAGER.get(turn["job_id"])
+    _wait_for(lambda: job.status not in {"queued", "running"})
+    (replay,) = service.replay_store.snapshot(session_id=session_id, project_id=project)["turns"]
+    assert job.status == service._get_record(session_id).last_turn_status == replay["status"] == "failed"
+    assert job.error.startswith("pi_session_seal_failed:")
 
 
 def test_pi_copilot_turn_uses_the_python_catalog_and_records_a_guarded_call(
