@@ -1,5 +1,7 @@
 import json
 import os
+import shlex
+import shutil
 import subprocess
 from difflib import unified_diff
 from hashlib import sha256
@@ -286,14 +288,18 @@ def test_io_error_is_not_reclassified(repo, monkeypatch):
 
 def test_git_path_from_environment(repo, tmp_path, monkeypatch):
     root, applier = repo
+    git_executable = shutil.which("git")
+    assert git_executable is not None
     path = tmp_path / "bin"
     path.mkdir()
     shim = path / "git"
     marker = tmp_path / "git-called"
     shim.write_text(
-        f"#!/bin/sh\n: > '{marker}'\nexec '{subprocess.check_output(['which', 'git'], text=True).strip()}' \"$@\"\n"
+        f"#!/bin/sh\n: > {shlex.quote(str(marker))}\n"
+        f'exec {shlex.quote(git_executable)} "$@"\n'
     )
     shim.chmod(0o700)
-    monkeypatch.setenv("PATH", str(path))
+    # Keep helper commands available to the original Git wrapper.
+    monkeypatch.setenv("PATH", str(path), prepend=os.pathsep)
     applier.apply(root, replace(root, "one", "won"), "edit")
     assert marker.exists()
