@@ -28,6 +28,7 @@ from easyicu.pi_engine import (
     hosted_guard as _hg,
     registry as pi_engine_registry,
     review_checkpoint as review,
+    state_upgrade as upgrade,
     tools_data,
     workspace as engine_workspace,
 )
@@ -1703,18 +1704,23 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
         pid = self._assert_project_initialized(project_id)
         return sorted(
             [
-                {k: r[k] for k in ("run_id", "started", "ended", "status")}
+                row
                 for run in run_directories(self.workspace_root, project_id=pid)
-                if (r := read_receipt(run))
+                if (row := upgrade.public_run(run))
             ],
             key=lambda item: item["started"] if isinstance(item["started"], str) else "",
             reverse=True,
         )
 
-    def engine_run_resource(self, run_id: str, project_id: str | None = None) -> tuple[Path, dict[str, Any]]:
+    def engine_run_resource(self, run_id: str, project_id: str | None = None, *, file_name=None) -> tuple[Path, dict[str, Any]]:
         if project_id is not None:
             project_id = self._assert_project_initialized(project_id)
         runs = list(run_directories(self.workspace_root, project_id, run_id))
+        if file_name is not None and len(runs) == 1:
+            code = upgrade.inspect(runs[0]).get("error_code")
+            public_receipt = file_name in (RECEIPT_FILE, READINESS_FILE)
+            if code and (code == upgrade.INVALID or not public_receipt):
+                raise PiCopilotError(code, "Run state unavailable.", status_code=404)
         with suppress(OSError, ValueError):
             receipt = read_receipt(runs[0]) if len(runs) == 1 else None
             if isinstance(receipt, dict) and receipt:
@@ -1728,7 +1734,7 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
 
     def engine_run_file(self, run_id: str, name: str) -> tuple[Path, bytes]:
         try:
-            run, receipt = self.engine_run_resource(run_id)
+            run, receipt = self.engine_run_resource(run_id, file_name=name)
             digests = {
                 item["sha256"] for item in receipt["deliverables"] if item["path"] == name
             }
@@ -1792,6 +1798,10 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
             decision = dict(decision, action="cancel")
         refused = {"error_code": review.REFUSED}
         if restored is None and run_id not in self._engine_reviews:
+            if run_id and project_id and self.project_store.resolve(project_id):
+                runs = list(run_directories(self.workspace_root, project_id, run_id))
+                if len(runs) == 1 and (archive := upgrade.inspect(runs[0], decision)):
+                    return archive
             return review_recovery.resume(self, run_id, project_id, decision) or refused
         with self._lock:
             if not (paused := restored or self._engine_reviews.get(run_id)):
@@ -1810,8 +1820,9 @@ class PiCopilotService(SkillAttachmentService, QuickAnswerService):
                 return refused
             try:
                 writer.read_paused()
-            except ValueError:
-                return refused
+            except ValueError as error:
+                code = str(error)
+                return {"error_code": code} if code in upgrade.REFUSALS else refused
             context.assert_authority_fresh()
             if decision is None or decision == {"action": "reopen"}:
                 return card
