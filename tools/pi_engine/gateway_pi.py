@@ -342,12 +342,23 @@ class PiGateway(ThreadingMixIn, UnixStreamServer):
     def write_replay(self, path: Path) -> None:
         from inspect import getsource
         from deliverables_bridge import REQUIRED_S2432_SECTIONS, project_results_document
+        from easyicu.pi_engine.review_checkpoint import replay_approval_reference
         if not self.call_log:
             return
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         stage = getattr(self, "stage", {})
+        template = REPLAY_TEMPLATE
+        if (approval := replay_approval_reference(getattr(self, "run", None))) is not None:
+            # Splice the preflight after source binding and before replay can dispatch.
+            anchor = "    deviations = {{}}\n"
+            setup, calls = template.split(anchor, 1)
+            setup = setup.replace("Verified parquet source unavailable", "pi_run_input_mismatch")
+            template = setup + (
+                "    from easyicu.pi_engine.review_checkpoint import verify_replay_approval\n"
+                f"    verify_replay_approval(__file__, {approval!r}, ctx, {{raw_directory}}, SOURCE, {{archive}})\n"
+            ) + anchor + calls
         path.write_text(
-            REPLAY_TEMPLATE.format(
+            template.format(
                 projection=f"REQUIRED_S2432_SECTIONS = {REQUIRED_S2432_SECTIONS!r}\n" + getsource(project_results_document),
             calls=json.dumps(self.call_log, indent=1, ensure_ascii=True),
                 source=json.dumps(

@@ -224,12 +224,16 @@ class RunReceipt:
         body = self._receipt | updates
         if isinstance(saved, dict) and isinstance(saved.get("confirmations"), list):
             body["confirmations"] = saved["confirmations"]
-        if skills := body.get("publication_skills"):
-            merge_writer_ack(self._path, skills)
         body["deliverables"] = list(self._deliverables.values())
         body["validator_findings"] = [
             item for rows in self._findings.values() for item in rows
         ]
+        from .review_checkpoint import _recorded_entry
+
+        if not _recorded_entry("run", body, self.run.config.min_cell, self.allowed_tools):
+            raise ValueError("Invalid native run receipt.")
+        if skills := body.get("publication_skills"):
+            merge_writer_ack(self._path, skills)
         was_paused = self._receipt["status"] == "paused"
         if updates and "paused" in (updates["status"], self._receipt["status"]):
             with AnchoredDirectory.open(self.run.private_dir) as directory:
@@ -651,6 +655,7 @@ def dispatch_unpaused(
 def _dispatch_recorded(
     name: str, arguments: Mapping[str, Any], ctx: ToolContext
 ) -> dict[str, Any]:
+    from . import plan_revision
     from .registry import dispatch
 
     if name == "pe_export_package":
@@ -661,7 +666,7 @@ def _dispatch_recorded(
                 return result
             return finish_export(ctx, arguments, result)
     if not (
-        name in {"pe_data_build_table", "pe_sandbox_run_python"}
+        name in {"pe_data_build_table", "pe_sandbox_run_python", "pe_literature_search"}
         or name == "pe_results_write_manuscript"
         or name.startswith("pe_methods_")
     ):
@@ -679,4 +684,4 @@ def _dispatch_recorded(
                 "files": [],
                 "guard": "blocked",
             }
-        return result
+        return plan_revision.record(ctx, name, arguments, result)
