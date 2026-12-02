@@ -60,7 +60,7 @@ def _stub_turn(node_bin, *, lock=None, turns=None, **system_parts):
     gateway = SimpleNamespace(
         stub=True, model="synthetic", node_bin=node_bin, config=SimpleNamespace(subagents=False),
         allowed_tools=set(), stub_rounds=[], model_requests=0, lock=lock or Lock(), sent_system_turns=turns if turns is not None else {},
-        budget=gateway_pi.ProviderBudget(), scope_checked=True,  # X162: system metadata, not the first-prompt gate
+        budget=gateway_pi.ProviderBudget(),
     )
     handler = object.__new__(gateway_pi._PiGatewayHandler)
     handler.server = gateway

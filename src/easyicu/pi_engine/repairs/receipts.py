@@ -7,6 +7,7 @@ from dataclasses import asdict
 from .records import Attempt
 from .workspace import open_directory
 
+# Windows has no O_NOFOLLOW; the module must still import there (platform import smoke).
 _NEW = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 
 

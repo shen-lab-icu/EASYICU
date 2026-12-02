@@ -29,7 +29,7 @@ def _find_prod_scanner_callers(root: Path) -> list[tuple[str, int, str]]:
     targets = {"leakage_scan", "scan_analysis_code", "LeakageFinding"}
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(_REPO_ROOT).as_posix()
-        if path.name == "leakage_scan.py" or any(s in rel for s in ("eval", "bank", "HO30", "DIAG73")):
+        if path.name == "leakage_scan.py" or any(s in rel for s in ("eval", "bank", "DIAG73")):
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
         for node in ast.walk(tree):

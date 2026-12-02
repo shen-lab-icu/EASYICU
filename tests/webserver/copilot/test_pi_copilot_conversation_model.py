@@ -105,7 +105,7 @@ def test_switch_changes_future_conversation_only_and_records_system_event(model_
     assert event["allowed_actions"] == []
     assert "user_message" not in event
     assert event["events"][0] == {
-        "type": "model_changed", "role": "system", "previous_model": "model", "model": "model",
+        "type": "model_changed", "role": "system", "previous_model": "model-a", "model": "model-b",
     }
     memory = service.list_sessions(project_id="project-model")["sessions"]
     assert memory[0]["model_connection"]["model"] == "model-b"

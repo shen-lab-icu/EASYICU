@@ -1410,7 +1410,7 @@ def test_sidecar_projects_safe_agent_activity_and_tool_receipts() -> None:
         toolName: 'easyicu_read_project_file',
         result: {{ details: {{ status: 'ok', code: 'pi_workspace_file_read',
           summary: 'Read index.html', owner: 'easyicu.workspace',
-          details: {{ resource: {{ kind: 'file', file: 'prototype/index.html', label: 'index.html', media_type: 'text/html', sha256: 'a'.repeat(64) }},
+          details: {{ resource: {{ kind: 'file', file: 'prototype/index.html', label: 'index.html', media_type: 'text/html' }},
             text: 'must-not-leak' }} }} }},
       }});
       const unsafeWorkspace = normalizePiEvent({{
@@ -1513,7 +1513,12 @@ def test_sidecar_projects_safe_agent_activity_and_tool_receipts() -> None:
     assert payload["blockedEvent"]["is_error"] is True
     assert payload["blockedEvent"]["code"] == "pi_session_authority_stale"
     assert payload["blockedTranscript"]["content"][0]["is_error"] is True
-    assert "resource" not in payload["workspaceStart"]
+    assert payload["workspaceStart"]["resource"] == {
+        "kind": "file",
+        "file": "prototype/index.html",
+        "label": "index.html",
+        "media_type": "text/plain",
+    }
     assert payload["workspaceEnd"]["resource"]["media_type"] == "text/html"
     assert "resource" not in payload["unsafeWorkspace"]
     assert payload["researchArtifacts"]["resources"] == [{

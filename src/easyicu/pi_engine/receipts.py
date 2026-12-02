@@ -326,11 +326,6 @@ class RunReceipt:
                     ]
             self._write()
 
-    def record_scope_refusal(self, refusal: Mapping[str, Any]) -> None:
-        with self._lock:
-            self._receipt["scope_refusal"] = dict(refusal)
-            self._write()
-
     def finish(self, status: str, *, model_usage: object = ...) -> None:
         with self._lock:
             usage = {}
@@ -341,8 +336,6 @@ class RunReceipt:
                 if usage and "model_usage" not in self._receipt:
                     self._write(status="cancelled", **usage)
                 return
-            if status == "done" and "scope_refusal" in self._receipt:
-                status = "refused"
             self._write(
                 ended=None if status in {"paused", "running"} else _utc_now(),
                 status="failed"
